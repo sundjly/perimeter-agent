@@ -1,10 +1,10 @@
 {
 	"bomFormat": "CycloneDX",
 	"specVersion": "1.6",
-	"serialNumber": "urn:uuid:01b88c46-4535-495e-9e72-81729357d8ed",
+	"serialNumber": "urn:uuid:5430c479-4ccc-4262-bc88-a52f0cbba0b4",
 	"version": 1,
 	"metadata": {
-		"timestamp": "2026-10-22T12:14:51.842Z",
+		"timestamp": "2026-10-22T15:59:47.912Z",
 		"tools": {
 			"components": [
 				{
@@ -39,7 +39,7 @@
 			},
 			{
 				"name": "s6:repo:revision",
-				"value": "c66c785bc71d7539aaa2e0520fc0d8bb06a1b8e4"
+				"value": "f2ef3da3420eb81a52d2d9de66d052d5ddcb3276"
 			},
 			{
 				"name": "s6:coverage:vendor",
@@ -1926,10 +1926,10 @@
 		},
 		{
 			"type": "library",
-			"bom-ref": "pkg:npm/fast-uri@3.1.5",
+			"bom-ref": "pkg:npm/fast-uri@3.1.9",
 			"name": "fast-uri",
-			"version": "3.1.5",
-			"purl": "pkg:npm/fast-uri@3.1.5",
+			"version": "3.1.9",
+			"purl": "pkg:npm/fast-uri@3.1.9",
 			"licenses": [
 				{
 					"license": {
@@ -1940,7 +1940,7 @@
 			"hashes": [
 				{
 					"alg": "SHA-512",
-					"content": "807c00d4ef4b0c870aba730a84e6d2fc78a6c2d7a13b59cf50408a02ee53a4a81a3b5f5f716125e1b96259ed635b1545bc85f3b498e34382fc5d0d4453d7fb27"
+					"content": "852ff45addd86b4e37a0a5ecd2c231acca4a4084d784c2c8ad500a2978b8828cc60bdbfb6115959d7219ce334f4ced3633d05dc4b096a8ad7245780dce257225"
 				}
 			],
 			"properties": [

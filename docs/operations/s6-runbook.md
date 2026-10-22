@@ -89,8 +89,8 @@ npm audit --package-lock-only --ignore-scripts --omit=dev --json > "scratch/npm-
 
 - 落盘规范：原始 JSON **原样落盘不编辑**；同目录 meta 记录 UTC 时间、仓库 revision（与 SBOM `s6:repo:revision` 同源）、lockfile sha256、npm 版本、命令原文；结论另写摘要并区分"扫描器报出"与"已核实可利用"；扫描失败/网络不通必须记 `scan_failed`，**不得写"无漏洞"**。
 - 范围边界：vendor/ 目录与容器镜像不在 npm SBOM/audit 覆盖内（镜像 SBOM/镜像扫描需外部工具，external_blocked）。
-- 当前两份实际扫描及退出码/命令/锁哈希已归档 `docs/s6/evidence/`：全依赖 1 high（exit 1）；仅生产依赖 0 个发现（exit 0）。这是注册表扫描范围内的结果，vendor/镜像仍未覆盖。
-- 当前已知未修发现：fast-uri 3.1.5（dev ajv 传递）5×high+1×moderate，fixAvailable true 未修锁——**扫描已完成 ≠ 已修复，属发布阻塞项**；记账与 GHSA 细节见 `docs/implementation/s6-local-delivery.md` §6.5。
+- 当前两份实际扫描及退出码/命令/锁哈希已归档 `docs/s6/evidence/`：全依赖与仅生产依赖均 0 个发现（exit 0）。这是注册表扫描范围内的结果，vendor/镜像仍未覆盖。
+- 历史发现 fast-uri 3.1.5（dev ajv 传递，6 条 advisory，记账见 `docs/implementation/s6-local-delivery.md` §6.5）已通过 `package.json` `overrides` 把 fast-uri 锁到 3.1.9（满足 ajv `^3.0.1`，全部 advisory range <3.1.8）后清零；负面验证：钉回 3.1.5 复扫 exit 1 且报出发现。修复与复扫细节见 `docs/implementation/s6-dev-vuln-fix.md`。
 
 ## 9. 已实现接口 vs 人工外部步骤（总表）
 

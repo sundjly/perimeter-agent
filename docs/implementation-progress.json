@@ -139,11 +139,11 @@
         "s6-worm-kms-dpa",
         "s6-sbom-scan"
       ],
-      "evidence": "079cd53：离线CycloneDX1.6 SBOM，10/10测试、全仓typecheck0、真实锁126组件、官方schema通过；Grok round-1 approve限本地包。runbook/P0索引及原始扫描归档docs/s6/evidence/：全依赖1 high（fast-uri@3.1.5，dev ajv）未修；生产依赖扫描0发现。锁未改、未push；无企业P0放行/24h soak/WORM/KMS/DPA/客户具名批准。",
+      "evidence": "079cd53：离线CycloneDX1.6 SBOM，10/10测试、全仓typecheck0、官方schema通过；Grok round-1 approve限本地包。s6-dev-vuln-fix：package.json overrides 把 dev 传递 fast-uri 3.1.5→3.1.9（ajv ^3.0.1 范围内，全部 advisory range <3.1.8），锁 diff 仅 3 行、生产依赖零变化、Pi 包 1.1.0 未动；docs/s6/evidence/ 四产物重生成：全依赖与仅生产扫描均 0 发现 exit 0、SBOM 126 组件、官方 1.6 schema valid=true；负面验证两项（钉回 3.1.5 复扫 exit 1 报出发现；lockfileVersion 改坏 CLI 拒出文件）。全量 890 pass / 0 fail、typecheck 0。无企业P0放行/24h soak/WORM/KMS/DPA/客户具名批准。",
       "blockers": [
         "客户安全负责人具名批准、KMS/WORM合规介质（external_blocked）"
       ],
-      "nextTask": "另立依赖漏洞修复包并复扫；补vendor/镜像供应链、隔离目录恢复演练和真实环境审批证据。"
+      "nextTask": "补vendor/镜像供应链、隔离目录恢复演练和真实环境审批证据。"
     },
     "S7": {
       "name": "规模与生态",

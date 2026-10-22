@@ -68,7 +68,7 @@ Node ≥22.19，git；不再需要全局 pi。零凭据 demo 使用 mock-model�
 | **四眼审批与保护路径边界** | S2 已交付独立 `approver` 角色、防自批铁律、审批绑定 `argsHash` + 上下文快照（HEAD/policyHash/ACL 版本）双重核验、`deny_reads`（B1）、出站 DLP 默认 block（B3）、SCM scoped grant（B2）。**缺口**：bash 命令写文件仍不识别路径；`clone/repoUrl` 与空 `init` 的 `.git/config`、`.git/hooks` 及 `Dockerfile.*`、`*.tf*`、`.env.*` 挂载/路径保护未全覆盖；审批快照未绑定未提交（dirty）工作区文件内容 hash | Phase 2 在远程 FS/挂载层统一收口路径写保护；补齐未覆盖模式与 dirty 工作区快照校验 |
 | 真实环境未跑过 | 真实模型上游、缓存实际收益与吞吐、DLP 真实流量误报率、真实 K8s + CNI egress 默认拒绝、PVC 恢复演练均只有本地 / mock / 静态或单机 Docker 校验 | 一条真实获批模型通道 + 一个带 CNI/PVC 的真实集群 |
 | Node ≥22.19 | 从 22.18 提上来，因为 pi 包 `engines` 声明 22.19。22.18 只做过 M0 的导入烟测，不算兼容 | — |
-| 运行时依赖与供应链 | 运行时锁在 `ws`、`yaml` 与四个 `1.1.0` Pi 包；S6 已生成离线 CycloneDX 1.6 SBOM（生产依赖 0 漏洞，全量含 dev 传递依赖 `fast-uri@3.1.5` 1 项 high 待修） | 升级前先读 CHANGELOG 再跑全量测试；清理 dev 传递漏洞并补容器镜像 SBOM |
+| 运行时依赖与供应链 | 运行时锁在 `ws`、`yaml` 与四个 `1.1.0` Pi 包；S6 已生成离线 CycloneDX 1.6 SBOM（生产与全量依赖均 0 发现；dev 传递 `fast-uri` 已 override 至 3.1.9，见 `docs/implementation/s6-dev-vuln-fix.md`） | 升级前先读 CHANGELOG 再跑全量测试；补容器镜像与 `vendor/` SBOM |
 | Pod 工作区与持久恢复 | S3 已实现创建 `receipt-store`、`state-lock` 与备份恢复脚本，但 K8s 模板默认仍是 `emptyDir`，删除 Pod 会丢未推送改动 | 切换 PVC/快照方案并完成隔离目录恢复演练 |
 | local 后端无文件系统隔离 | 生产模式已在代码层强制禁止 `LocalBackend`、`allowLocal` 与 Docker 默认 bridge；local 仅限本地开发测试 | 生产保持强制 docker / kubectl 隔离后端 |
 | 真实计费基线与商业对账 | S4/S5 已交付持久 `budget-ledger`、分段 deadline、有界 tail 分页与 270 次本地基准管道，但模型目录价格仍为 0，未接供应商真实账单对账 | 真实模型价格表与商业账单对账 |
@@ -311,5 +311,5 @@ P0＝公司试用前阻断项；P1＝试用到稳定运营；P2＝证据充分�
    - **SQLite WAL 准实时复制与会话 Fork**：引入 LiteFS / Litestream 将 `session.sqlite` WAL 增量实时复制至对象存储（S3/MinIO），结合工作区快照支持秒级冷启动恢复与多分支方案探索（`sessions.fork`）。
 
 5. **生产实证与供应链闭环（S6 上线门禁，优先级 P0）**
-   - 修复全量依赖扫描中的 dev 传递高危漏洞（`fast-uri@3.1.5`），补齐容器镜像与 `vendor/` 的 SBOM 及漏洞扫描。
+   - ~~修复 dev 传递高危漏洞 `fast-uri@3.1.5`~~（已修，3.1.9）；补齐容器镜像与 `vendor/` 的 SBOM 及漏洞扫描。
    - 在真实 K8s 集群（带 CNI NetworkPolicy 与 PVC）及真实商业模型通道下完成：egress 默认拒绝实测、DLP 真实流量误报率基线、真实模型价格与商业账单对账、24h soak 与隔离目录恢复演练。

@@ -1,16 +1,20 @@
 {
-  "recordedAt": "2026-10-22T12:53:29.569Z",
-  "repoRevision": "c66c785bc71d7539aaa2e0520fc0d8bb06a1b8e4",
+  "recordedAt": "2026-10-22T16:01:42.845Z",
+  "repoRevision": "f2ef3da3420eb81a52d2d9de66d052d5ddcb3276",
   "workspaceCodeUncommitted": [
-    "scripts/s6-supply-chain.ts",
-    "tests/s6-supply-chain.test.ts",
-    "src/evals/s5-token-benchmark.ts",
-    "scripts/s5-token-benchmark.ts",
-    "tests/s5-token-benchmark.test.ts"
+    "package.json",
+    "package-lock.json"
   ],
-  "lockSha256": "96aa0f81b3945db3b642eed3cad0237fa7ddd5c33adb2cc851895774ccb11112",
+  "lockSha256": "8e0a7d707aeea0b663e4d6187e60e84c7d481a21c2174e618ab100158a178608",
   "nodeVersion": "v24.21.0",
   "npmVersion": "11.19.0",
+  "remediation": {
+    "package": "fast-uri",
+    "fromVersion": "3.1.5",
+    "toVersion": "3.1.9",
+    "appliedVia": "package.json overrides (dev ajv@8.20.0 transitive; satisfies ajv ^3.0.1)",
+    "allAdvisoryRangesFixedAt": "<3.1.8"
+  },
   "scans": [
     {
       "command": [
@@ -20,10 +24,10 @@
         "--ignore-scripts",
         "--json"
       ],
-      "exitCode": 1,
+      "exitCode": 0,
       "artifact": "npm-audit-all.json",
-      "artifactMtime": "2026-10-22T12:52:30.771Z",
-      "summary": "1 high; fast-uri 3.1.5 dev via ajv; unresolved"
+      "artifactMtime": "2026-10-22T16:00:31.149Z",
+      "summary": "0 findings across all dependencies after fast-uri override remediation (was 1 high fast-uri@3.1.5)"
     },
     {
       "command": [
@@ -36,7 +40,7 @@
       ],
       "exitCode": 0,
       "artifact": "npm-audit-prod.json",
-      "artifactMtime": "2026-10-22T12:49:24.046Z",
+      "artifactMtime": "2026-10-22T16:00:31.898Z",
       "summary": "0 findings in registry audit for production dependencies; vendor and images uncovered"
     }
   ],
@@ -45,14 +49,15 @@
     "tests/s6-supply-chain.test.ts": "ab1115d46e059d7adfce2e496f59a497c52c22bb50c29826d954dff8587078c0"
   },
   "artifactHashes": {
-    "sbom.cdx.json": "f59c3d1e0a6c324ec0edc72a5eaf23666dc575d410887698c3fc67b0f26005cb",
-    "npm-audit-all.json": "41c3bbf0f2649d8bf31f9507d79d19760b269058371ffc34c33a10d2cc37c745",
+    "sbom.cdx.json": "f415186793d0788a40f9c1f834cf9521bad2c37ec7823f397a333d28d996ba84",
+    "npm-audit-all.json": "0590635acb81c10a8c258bb7ff052e0b8e73f1e9a863b7fa4fdc190164db6bfe",
     "npm-audit-prod.json": "0590635acb81c10a8c258bb7ff052e0b8e73f1e9a863b7fa4fdc190164db6bfe",
-    "schema-validation.json": "00ad7b7999b385925e0583d79008223b253ba6b62734737bb77cdf3bf508a96d"
+    "schema-validation.json": "9d84af338bdba5c175b5b300719c9e8efda7fbf1cfdb4f4436a39f4fcadfa2e6"
   },
   "limits": [
-    "No remediation or enterprise release approval",
+    "Registry audit only; vendor/ and container images remain outside SBOM and scan coverage",
     "Timestamps use artifact mtime, not independently measured exact scan duration",
-    "Schema check ignores iri-reference/idn-email formats; generated artifact uses neither"
+    "Schema check stubs iri-reference/idn-email formats unsupported by ajv-formats; generated artifact uses neither",
+    "fast-uri fix verified by negative re-test: pinning back 3.1.5 makes npm audit exit 1 with findings"
   ]
 }
