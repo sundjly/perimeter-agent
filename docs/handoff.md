@@ -64,15 +64,16 @@ Node ≥22.19，git；不再需要全局 pi。零凭据 demo 使用 mock-model�
 
 | 项 | 现状 | 解锁条件 |
 |---|---|---|
-| **身份只是演示级** | 所有人共用一个网关 token，actor 由客户端经 `?actor=` 自报（`src/gateway/server.ts`）。持 token 者可冒充任何成员，包括 owner；角色检查、批准人审计因此只防误操作，不防恶意。**不要拿多人共享去过安全评审** | OIDC/SAML，actor 改由服务端从凭证解出 |
-| 真实环境未跑过 | 真实模型上游、缓存实际收益与吞吐、新 Docker 镜像（只装 pi-env daemon）、真实 K8s、egress 默认拒绝。全部只有本地 / mock / 静态校验 | 一条真实模型通道 + 一个真实集群 |
+| **企业身份与 CSRF 边界** | S1 已交付生产 JWT（RS256/ES256 + JWKS fresh/maxStale 轮换）、`__Host-perimeter_session` Cookie、测试 IdP OIDC Authorization Code + PKCE、持久吊销（`revocations.json`）与撤权断连；demo 模式保留共享 token。**缺口**：尚未接真实客户企业 IdP/SAML 联邦；Cookie 仅靠 SameSite=Strict + Origin 白名单，未实现 double-cookie 或 Header CSRF token | 接入真实客户 IdP 参数；补齐状态变更端点显式 CSRF Header/Token |
+| **四眼审批与保护路径边界** | S2 已交付独立 `approver` 角色、防自批铁律、审批绑定 `argsHash` + 上下文快照（HEAD/policyHash/ACL 版本）双重核验、`deny_reads`（B1）、出站 DLP 默认 block（B3）、SCM scoped grant（B2）。**缺口**：bash 命令写文件仍不识别路径；`clone/repoUrl` 与空 `init` 的 `.git/config`、`.git/hooks` 及 `Dockerfile.*`、`*.tf*`、`.env.*` 挂载/路径保护未全覆盖；审批快照未绑定未提交（dirty）工作区文件内容 hash | Phase 2 在远程 FS/挂载层统一收口路径写保护；补齐未覆盖模式与 dirty 工作区快照校验 |
+| 真实环境未跑过 | 真实模型上游、缓存实际收益与吞吐、DLP 真实流量误报率、真实 K8s + CNI egress 默认拒绝、PVC 恢复演练均只有本地 / mock / 静态或单机 Docker 校验 | 一条真实获批模型通道 + 一个带 CNI/PVC 的真实集群 |
 | Node ≥22.19 | 从 22.18 提上来，因为 pi 包 `engines` 声明 22.19。22.18 只做过 M0 的导入烟测，不算兼容 | — |
-| 运行时依赖放宽 | 从 `ws`、`yaml` 两个加到六个：`@earendil-works/chord`、`pi-ai`、`pi-durable`、`pi-env`，四个都精确锁在 `1.1.0`（不带 `^`）。pi-durable 自称 Experimental，版本之间 API 无兼容保证 | 升级前先读 CHANGELOG 再跑全量测试；durable 引用只许出现在 `src/runtime/` 与 `translate.ts`，改动面就锁在这两处 |
-| Pod 工作区是 emptyDir | 删除 Pod 会丢未推送的改动 | 持久工作区方案 |
-| local 后端无文件系统隔离 | 只隔离了进程环境变量，不能作为生产安全边界 | 生产用 docker / kubectl |
-| 没有基线数字 | 模型目录价格为 0，不当真实计费；golden suite 完成率仍未跑出 | 真实模型凭据 |
+| 运行时依赖与供应链 | 运行时锁在 `ws`、`yaml` 与四个 `1.1.0` Pi 包；S6 已生成离线 CycloneDX 1.6 SBOM（生产依赖 0 漏洞，全量含 dev 传递依赖 `fast-uri@3.1.5` 1 项 high 待修） | 升级前先读 CHANGELOG 再跑全量测试；清理 dev 传递漏洞并补容器镜像 SBOM |
+| Pod 工作区与持久恢复 | S3 已实现创建 `receipt-store`、`state-lock` 与备份恢复脚本，但 K8s 模板默认仍是 `emptyDir`，删除 Pod 会丢未推送改动 | 切换 PVC/快照方案并完成隔离目录恢复演练 |
+| local 后端无文件系统隔离 | 生产模式已在代码层强制禁止 `LocalBackend`、`allowLocal` 与 Docker 默认 bridge；local 仅限本地开发测试 | 生产保持强制 docker / kubectl 隔离后端 |
+| 真实计费基线与商业对账 | S4/S5 已交付持久 `budget-ledger`、分段 deadline、有界 tail 分页与 270 次本地基准管道，但模型目录价格仍为 0，未接供应商真实账单对账 | 真实模型价格表与商业账单对账 |
 
-历史下一步为目标集群/新镜像验证、真实模型与缓存收益评测、POC 客户任务集。本次未做 OIDC/SAML、跨进程 SQLite、sticky 扩容、四眼审批、Helm、多 SCM、monorepo。**企业目标的执行顺序以文末 S0–S7 为准：可信身份与安全边界必须先于客户多人试用；水平扩展后置。**
+当前进度详见 `docs/implementation-progress.json` 与 `docs/README.md`（S0/S1 已完成本地闭环，S2–S6 为 partial 待外部环境实证，S7 待启动）。**企业目标的执行顺序仍以文末 S0–S7 为准：安全收口与真实环境实证先于水平扩展。**
 
 ## 流程约定
 
@@ -272,3 +273,43 @@ P0＝公司试用前阻断项；P1＝试用到稳定运营；P2＝证据充分�
 - **疑似凭据泄露**：隔离入口/沙箱，吊销服务与客户端 credential，轮换 Git/模型 key，定位日志/备份/产物暴露范围；恢复前再次跑出口/身份负面测试。不要把泄露 secret 再发给模型排查。
 - **发布回滚**：记录镜像 digest、依赖锁、policy/schema/价格版本；先备份并 canary。schema 不向后兼容时恢复整套一致备份或前向修复，不只换旧镜像。回滚不得放宽授权/出口/审批。
 - **每次交接更新**：已完成阶段/commit、实际测试环境/命令/结果、证据路径、遗留风险及责任人、下一最小任务。生产批准、风险例外、真实成本数字没有证据就写“未知”，不沿用历史绿灯推定。
+
+### 10. 分布式协同与多端架构改进分析（对照 `pi_durable_flutter_collaborative_architecture.md` 与 `README.md`）
+
+本节基于 `pi_durable_flutter_collaborative_architecture.md`（Pi Durable + Yjs/Yrs CRDT + 分布式 Virtual Actor 调研）与当前 `README.md` 已落地能力（S0–S6）进行交叉比对，明确**可吸收的架构改进项**与**违背四条铁律的严禁照搬项**。
+
+#### 10.1 调研方案借鉴清单与严禁照搬红线
+
+| 调研模块 (`pi_durable_flutter_collaborative_architecture.md`) | 可借鉴契约 | perimeter 落点与安全裁剪（严禁照搬项） |
+|---|---|---|
+| **§1/§6/§7 有状态 Virtual Actor + 无状态边缘网关** | 将 Pi Durable 单进程独占 SQLite 约束映射为按 `workspace_id/sessionId` 寻址的分布式单一存活 Actor；无状态接入层负责 TLS/JWT/限流与路由，节点故障秒级漂移后执行 `harness.resume()` | 落点 **S7 规模与生态**。**严禁照搬**调研 §7 多 worker 无锁共挂同一 RW 卷与 `ALLOW_NONE_AUTHENTICATION=yes`；必须结合本项目 `state-lock.ts` 与带单调 `fencing_token` 的 Etcd/K8s Lease 防止脑裂双写 |
+| **§2 单连接多路复用与通道分层** | 单条 WS/QUIC 连接通过首字节通道标识复用状态同步帧、实时感知（Awareness）帧与 Durable 控制流，避免多连接握手开销与状态撕裂 | 落点 `src/gateway/transport.ts` 与 `src/protocol/`。在自有 v2 协议上区分**可靠控制流**（prompt/approve/abort/receipt）与**可丢弃瞬态感知流**（光标/思考阶段/流式预览），慢端背压优先降级瞬态帧，绝不阻塞审批与中止 |
+| **§3.2/§4.2 相对位置锚点 (`Y.RelativePosition`)** | 将代码选区或搜索匹配点编码为抗并发漂移的相对位置锚点，解决多人或长推理期间行号/字符偏移失效导致的错误覆盖 | 落点 `src/runtime/` 工具集与协作扩展。**严禁照搬**调研 §4.3 把 `[User Selection Context: ...]` 直接拼接进用户 prompt 文本（会污染模型上下文与审计摘要）；选区锚点必须走独立结构化字段或自定义 doc |
+| **§3.1/§3.3 VFS 双向同步桥与诊断标注** | 内存文档树与沙箱磁盘之间防抖刷盘（执行 `bash`/测试前强制 `flush()`），沙箱工具改盘后通过最小 diff 反向同步，并维护随代码浮动的行级诊断标注 (`execution_annotations`) | 落点 Phase 2 远程文件同步与前端 diff 视图。**严禁照搬**调研 §4.3 `flushCrdtFilesToDisk` 仅做 `startsWith(workDir)` 就直接写盘；任何协同落盘必须强制过 `policy.yaml` 的 `deny_paths`、`deny_reads` 与 `path-guard.ts` 校验，禁止借 CRDT 旁路策略与审批 |
+| **§4.2 工具重放策略 (`replay: 'safe'`)** | 区分无副作用查询与有副作用修改的重放语义 | **严禁照搬 `replay: 'safe'`**：Pi Durable 中 `safe` 工具在崩溃恢复时会跳过 `beforeTool` 直接执行，绕过本项目的 `deny_reads`（B1 凭据防读）、撤权复核（S1）与网关强制审计（铁律 4）。所有受策略约束工具必须保持默认 `unsafe` |
+| **§4.2/§7 沙箱内跑 `pi --mode rpc` 并注入 API Key** | 子进程 LF (`\n`) 严格切分 JSONL、绑定 `abortSignal` 清理进程 | **严禁照搬 `pi --mode rpc` 与沙箱注入 `OPENAI_API_KEY`**：直接违反**铁律 2（凭据不进沙箱）**与 M7 单一运行时纪律。模型凭据与推理必须 100% 留在可信网关 + `ModelGW`，沙箱只跑零凭据 `pi-env` daemon |
+| **§5.2 客户端离线幂等队列与增量恢复** | 弱网断线期间暂存携带原 UUIDv7 `requestId` 的待发指令，重连后按原键幂等冲刷；重连基于本地状态游标仅同步缺失增量 | 落点 `web/app.js` 与 `scripts/attach.ts`。仅允许 `prompt`/`steer` 按原 `requestId` 离线重放（对齐 S3 `receipt-store`）；**高风险 `approve` 严禁离线队列自动重放**，重连后必须校验最新上下文快照并由 approver 重新确认 |
+
+#### 10.2 基于 `README.md` 与调研对比的五大待改进方向
+
+1. **安全与策略边界收口（S1/S2 已知缺口闭环，优先级 P0）**
+   - **远程 FS 层统一路径拦截（解决 `README.md` 边界 1）**：当前 `deny_paths` 仅对带 `path` 参数的工具生效，bash 重定向（如 `echo x > .github/workflows/ci.yml`）仍可绕过，且 `clone/repoUrl`、空 `init` 的 `.git/config` / `.git/hooks` 及 `Dockerfile.*`、`*.tf*`、`.env.*` 尚未全覆盖。需在 `RemoteExecutionEnv` / 容器只读挂载与路径守卫层统一收口。
+   - **四眼审批绑定工作区 Dirty 状态指纹**：当前审批快照绑定 `HEAD`、`policyHash` 与 `ACL 版本`，但若工作区存在未提交（dirty）修改或多人协同编辑中的内存改动，仅验 `HEAD` 无法发现审批窗口期内的文件内容篡改。应将工作区未提交 diff hash（或协同文档 StateVector）纳入 `approvals.ts` 双重核验。
+   - **浏览器 Cookie 会话补齐显式 CSRF 防护**：`README.md` 已注明浏览器会话仅靠 `SameSite=Strict` + `Origin` 白名单，未实现 double-cookie 或 Header CSRF token，亦未在网关内直接集成完备企业 IdP PKCE 生产配置；应在 `/auth/*` 及状态变更请求补齐自定义 Header/CSRF token 校验。
+
+2. **多人代码协同与抗并发漂移（S5+ 协同体验演进，优先级 P1）**
+   - **抗漂移代码锚点与选区绑定**：当前多端（Web/CLI）仅共享对话流（Transcript）与审批卡，不共享代码选区与相对位置锚点。借鉴调研 `search_code_anchors` + `Y.RelativePosition` 思想，在客户端提交 `prompt`/`steer` 时支持结构化上报文件与选区相对锚点，降低并发修改或长耗时推理下的 edit 冲突率。
+   - **细粒度在场感知（Granular Presence）与结构化诊断**：扩展现有 `session.presence`，补充 Agent 与协作者当前的 `activeFile`、执行阶段（`thinking` / `editing` / `running_bash` / `waiting_approval`）及行级执行标注（将测试报错、策略拒绝、DLP 命中绑定到具体文件位置展示，替代纯文本日志翻找）。
+
+3. **弱网/跨端传输与轻量重连同步（S5+ 传输演进，优先级 P1）**
+   - **游标化轻量重连（避免每次闪断重拉全量 tail 快照）**：当前重连一律触发全量 `session.snapshot`（虽已有 S5 有界 tail 200 项限制）。可借鉴 `SyncStep1/SyncStep2` 思想，attach 握手携带客户端最后确认的 `lastSeq` 与 `snapshotHash`：若服务端 Hub 内存窗口未溢出且权限未变，仅补齐缺失增量事件；否则回退全量 `session.snapshot`。
+   - **客户端未确认草稿与幂等重放队列**：Web/CLI 为未收到 `receipt` 确认的 `prompt`/`steer` 维护本地待发队列并锁定原 `requestId`，断线恢复后自动或提示按原 `requestId` 重试，杜绝弱网连击产生重复任务与重复计费。
+
+4. **S7 分布式水平扩展与存储容灾蓝图（解决 SQLite 单实例独占瓶颈，优先级 P2）**
+   - **无状态边缘网关 + 有状态 Session Actor 集群**：将当前单进程网关拆分为无状态 Edge Gateway（处理 TLS、OIDC/JWT、CSRF、WebSocket 多路复用与扇出）与 Stateful Session Actor 节点池（每 `sessionId` 全局唯一存活 Owner 进程独占打开 `session.sqlite`）。
+   - **租约围栏（Lease + Fencing Token）与秒级故障漂移**：通过 Etcd/K8s Lease 维护 `sessionId -> actorNode` 路由表；节点 OOM 或发版滚动时，新节点获取更高 `fencing_token` 并接管持久化卷，调用 `harness.resume()` 在 3 秒内恢复会话，旧节点失锁立即停止写入与上游调用。
+   - **SQLite WAL 准实时复制与会话 Fork**：引入 LiteFS / Litestream 将 `session.sqlite` WAL 增量实时复制至对象存储（S3/MinIO），结合工作区快照支持秒级冷启动恢复与多分支方案探索（`sessions.fork`）。
+
+5. **生产实证与供应链闭环（S6 上线门禁，优先级 P0）**
+   - 修复全量依赖扫描中的 dev 传递高危漏洞（`fast-uri@3.1.5`），补齐容器镜像与 `vendor/` 的 SBOM 及漏洞扫描。
+   - 在真实 K8s 集群（带 CNI NetworkPolicy 与 PVC）及真实商业模型通道下完成：egress 默认拒绝实测、DLP 真实流量误报率基线、真实模型价格与商业账单对账、24h soak 与隔离目录恢复演练。
