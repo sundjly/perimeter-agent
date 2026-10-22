@@ -15,7 +15,11 @@ const CONTAINER_HOME = "/home/agent";
 
 export interface LaunchContext {
 	sessionId: string;
-	/** 宿主机上的工作区路径 */
+	/**
+	 * 宿主机上的工作区路径。docker/local 后端的 git 工作区创建（repoUrl clone / 无仓库
+	 * init）在执行环境启动前由 Session 在此路径上完成，使受保护挂载能在 launch 参数里
+	 * 覆盖 .git/config、.git/hooks 与仓库内容（见 repoUrl）。
+	 */
 	workspace: string;
 	/**
 	 * 宿主机上的沙箱 HOME（接线生成的，在 workspace 之外）。
@@ -29,10 +33,9 @@ export interface LaunchContext {
 	/** 要传进沙箱的环境变量（策略上下文等） */
 	env: NodeJS.ProcessEnv;
 	/**
-	 * 会话待克隆的仓库地址（Session 从 repoUrl 透传）。非空表示容器启动后
-	 * 还有一次容器内 `git clone` —— clone 要求目标目录为空，因此受保护路径的
-	 * stub 预创建与 RO 挂载必须整体让位（否则 clone fatal），这是结构性限制，
-	 * 见 protected-mounts.ts 的流形门控与残余声明。
+	 * 会话待克隆的仓库地址（Session 从 repoUrl 透传）。S2 gaps 收口后它只作为流形
+	 * 标记：docker/local 会话的克隆已在启动前由 Session 在宿主侧完成，launch 不再
+	 * 为它整体让位受保护挂载；kubectl 流形维持容器内 clone（真实集群 external_blocked）。
 	 */
 	repoUrl?: string;
 }
@@ -519,25 +522,23 @@ export class DockerBackend implements ExecutionBackend {
 		const name = containerName(ctx.sessionId, this.#gatewayId);
 		const targetNetwork = this.#verifiedNetworkId ?? (this.#opts.network === "none" ? "none" : (this.#opts.network ?? "bridge"));
 
-		// S2 Phase B：受保护路径 RO 挂载。挂载参数只由服务端从 policy 派生，
-		// 客户端输入进不来。策略文件损坏（解析失败）→ fail-closed 抛错拒绝会话启动；
-		// 策略文件不存在（纯函数测试用的假路径）→ 维持现状零挂载 —— 生产启动前
-		// readyz 已强制策略在位，这条分支只为测试存在。clone 型会话整体跳过：
-		// git clone 需空目录，任何预置都会让启动后的 clone 失败（结构性残余，
-		// 见 protected-mounts.ts 模块头）。
+		// S2 gaps 收口：受保护挂载不再因 repoUrl 整体让位 —— docker/local 会话的 clone/init
+		// 已在执行环境启动**之前**由网关在宿主侧完成（session.ts #cloneOnHost/#initOnHost），
+		// launch 派生挂载时 .git 与仓库内容已就位，clone 流形与预置仓库流形同一条派生路径。
+		// 策略文件损坏（解析失败）→ fail-closed 抛错拒绝会话启动；策略文件不存在（纯函数
+		// 测试用的假路径）→ 维持现状零挂载 —— 生产启动前 readyz 已强制策略在位，这条分支
+		// 只为测试存在。kubectl 流形（挂载面在 pod 模板）不变，真实集群 external_blocked。
 		let protectedMountArgs: string[] = [];
-		if (!ctx.repoUrl) {
-			let policyText = "";
-			try {
-				policyText = readFileSync(ctx.policyFile, "utf8");
-			} catch (err) {
-				if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-			}
-			if (policyText) {
-				const { targets } = deriveProtectedTargets(policyText);
-				const applied = applyProtectedMounts(ctx.workspace, targets, workdir);
-				protectedMountArgs = applied.mounts.flatMap((m) => ["-v", `${m.hostSource}:${m.containerTarget}:ro`]);
-			}
+		let policyText = "";
+		try {
+			policyText = readFileSync(ctx.policyFile, "utf8");
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+		}
+		if (policyText) {
+			const { targets, uncovered } = deriveProtectedTargets(policyText);
+			const applied = applyProtectedMounts(ctx.workspace, targets, workdir, { uncovered });
+			protectedMountArgs = applied.mounts.flatMap((m) => ["-v", `${m.hostSource}:${m.containerTarget}:ro`]);
 		}
 
 		const mountRoot = "/opt/perimeter";
@@ -564,8 +565,9 @@ export class DockerBackend implements ExecutionBackend {
 			// 只挂工作区与 HOME；宿主机其余部分在容器里不存在
 			"-v",
 			`${ctx.workspace}:${workdir}`,
-			// S2 Phase B：policy 派生的受保护路径 RO bind（见上方推导）。排在
-			// workspace 之后，嵌套 bind 由内核按挂载点深度解析，更具体的 RO 生效。
+			// S2 gaps 收口：policy 派生的受保护路径 RO bind（含 .git/config、.git/hooks 与
+			// 通配符展开，见上方推导）。排在 workspace 之后，嵌套 bind 由内核按挂载点深度
+			// 解析，更具体的 RO 生效。
 			...protectedMountArgs,
 			...(ctx.home ? ["-v", `${ctx.home}:${home}`] : []),
 			"-v",

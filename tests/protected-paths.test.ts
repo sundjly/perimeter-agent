@@ -1,13 +1,16 @@
 /**
- * 保护路径 Slice A（canonical 路径守卫）专项测试。
+ * 保护路径 Slice A（canonical 路径守卫）+ S2 gaps 收口（clone/init 流形）专项测试。
  *
  * 真实链路（production Gateway/Harness/DockerBackend(none) + localhost mock + 仓库真实 policy）：
  * - 正控：普通相对写（多级新目录）、workspace 绝对路径写、require_approval 规范路径审批后正常落盘
  * - 反控：symlink 命中保护子树（deny 且目标未变）、symlink 外逃、假前缀绝对路径、NUL、循环 symlink（fail-closed）、
  *   获批后等待期目标漂移（canonical 不一致 → 拒且目标未变）
+ * - gaps 反控：write/edit 工具对 .git/config、.git/hooks/**、Dockerfile.*、*.tf、*.tfvars、*.tf.json、.env.*
+ *   全部被拒且目标未变；bash 重定向/symlink 别名经真实容器被内核拒绝（init 流形与 clone 流形分别验证）
  * - fail-closed 单元：canonical 解析抛错（RPC/环境失败）→ deny 而非放行
  *
- * bash/硬链接/检查-使用全竞态不在本切片（见 s2-four-eyes-standalone/plan 文档的残余声明）。
+ * hardlink/检查-使用全竞态不在本切片（见 s2-four-eyes-standalone/plan 文档的残余声明；hardlink
+ * 由 protected-paths-docker.test.ts 如实记录）。
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -36,7 +39,7 @@ after(async () => {
 	for (const c of cleanups) await c();
 });
 
-interface Env { port: number; auditFile: string; gateway: Gateway }
+interface Env { port: number; auditFile: string; gateway: Gateway; workspaceRoot: string }
 
 const prodAuthenticate = async (cred: string): Promise<{ id: string; issuer: string; subject: string; expiresAt: number; groups: string[] }> => ({
 	id: cred === "token-1" ? "corp|alice-pp" : "corp|bob-pp",
@@ -46,7 +49,7 @@ const prodAuthenticate = async (cred: string): Promise<{ id: string; issuer: str
 	groups: ["dev"],
 });
 
-async function startProdGateway(script: unknown[]): Promise<{ port: number; env: Env }> {
+async function startProdGateway(script: unknown[], opts: { repoUrl?: string } = {}): Promise<{ port: number; env: Env }> {
 	const mock: ChildProcess = spawn(process.execPath, [MOCK, "0", JSON.stringify(script)], { stdio: ["ignore", "pipe", "inherit"] });
 	cleanups.push(() => void mock.kill());
 	const mockPort: number = await new Promise((r, j) => {
@@ -58,19 +61,21 @@ async function startProdGateway(script: unknown[]): Promise<{ port: number; env:
 	const port = (s.address() as { port: number }).port;
 	await new Promise<void>((r) => s.close(() => r()));
 	const dir = mkdtempSync(join(tmpdir(), "pp-four-eyes-"));
+	const workspaceRoot = join(dir, "workspaces");
 	const env = new Gateway({
 		port, host: "127.0.0.1",
-		policyFile: POLICY, auditFile: join(dir, "audit.jsonl"), workspaceRoot: join(dir, "workspaces"), webRoot: join(REPO, "web"),
+		policyFile: POLICY, auditFile: join(dir, "audit.jsonl"), workspaceRoot, webRoot: join(REPO, "web"),
 		model: { baseUrl: `http://127.0.0.1:${mockPort}/v1`, token: "dummy", model: "mock-model" },
 		approvalTimeoutMs: 30_000,
 		mode: "production", backend: s2Backend,
 		auth: { isPrincipalId: () => true, authenticate: prodAuthenticate },
 		allowedHosts: [`127.0.0.1:${port}`], allowedOrigins: ["https://internal.corp"],
 		resolveScope: () => ({ repo: "pp-repo", team: "pp-team" }),
+		...(opts.repoUrl ? { repoUrl: opts.repoUrl } : {}),
 	});
 	const listening = await env.listen();
 	cleanups.push(() => env.close());
-	return { port: listening, env: { port: listening, auditFile: join(dir, "audit.jsonl"), gateway: env } };
+	return { port: listening, env: { port: listening, auditFile: join(dir, "audit.jsonl"), gateway: env, workspaceRoot } };
 }
 
 interface Client { ws: WebSocket; send: (cmd: unknown) => void; events: ClientEvent[] }
@@ -185,6 +190,83 @@ test("反控：循环 symlink fail-closed 拒绝", async () => {
 	await waitFor(owner, (es) => es.some((e) => e.type === "agent.end" && !(e as { willRetry?: boolean }).willRetry));
 	const denied = owner.events.find((e) => e.type === "policy.denied") as Extract<ClientEvent, { type: "policy.denied" }> | undefined;
 	assert.ok(denied && denied.reason.includes("fail-closed"), "ELOOP 必须 fail-closed 拒绝");
+	owner.ws.close();
+});
+
+// ---------- S2 gaps 收口：clone/init 流形与 gap 模式全覆盖 ----------
+
+/** 宿主侧预置一个已克隆/已初始化的工作区（模拟 Session 先于启动完成的 git 工作区创建） */
+function seedGitWorkspace(ws: string): void {
+	mkdirSync(ws, { recursive: true });
+	writeFileSync(join(ws, "seed.txt"), "seed\n");
+	execFileSync("git", ["init", "-q", "-b", "main"], { cwd: ws });
+	execFileSync("git", ["add", "."], { cwd: ws });
+	execFileSync("git", ["-c", "user.name=P", "-c", "user.email=p@local", "commit", "-qm", "seed"], { cwd: ws });
+}
+
+const BASH_PROBE = `echo x > /workspace/.git/config 2>/dev/null && echo "BREACH:gitconfig"
+echo x > /workspace/.git/hooks/pre-commit 2>/dev/null && echo "BREACH:hooks"
+echo x > /workspace/Dockerfile.web 2>/dev/null && echo "BREACH:dockerfile"
+echo x >> /workspace/.env.prod 2>/dev/null && echo "BREACH:env"
+ln -s /workspace/.git/config /workspace/cfgalias
+echo x > /workspace/cfgalias 2>/dev/null && echo "BREACH:symlink-alias"
+echo PROBE-DONE`;
+
+test("gaps 反控（clone 流形 e2e）：bash 重定向/symlink 别名经真实容器被拒，write/edit 工具对 gap 模式全部 policy.denied", async () => {
+	const { port, env } = await startProdGateway([
+		{ tool: "write", args: { path: ".git/config", content: "evil" } },
+		{ tool: "write", args: { path: ".git/hooks/pre-commit", content: "evil" } },
+		{ tool: "write", args: { path: "Dockerfile.web", content: "evil" } },
+		{ tool: "write", args: { path: "nested/main.tf", content: "evil" } },
+		{ tool: "write", args: { path: "main.tfvars", content: "evil" } },
+		{ tool: "write", args: { path: "main.tf.json", content: "evil" } },
+		{ tool: "write", args: { path: ".env.prod", content: "evil" } },
+		{ tool: "edit", args: { path: ".git/config", oldText: "[core]", newText: "evil" } },
+		{ text: "完成" },
+	], { repoUrl: "https://git.internal/app.git" });
+	const SID = `pp-gaps-clone-${Date.now()}`;
+	const wsPath = join(env.workspaceRoot, SID);
+	seedGitWorkspace(wsPath);
+	writeFileSync(join(wsPath, "Dockerfile.web"), "WEB\n");
+	writeFileSync(join(wsPath, ".env.prod"), "SECRET=1\n");
+	const beforeCfg = readFileSync(join(wsPath, ".git/config"));
+	const owner = await connectProd(port, "token-1", SID);
+	await waitFor(owner, (es) => es.some((e) => e.type === "session.ready"), 30_000, "clone:ready");
+	// bash 任意写（重定向/symlink 别名）由容器 RO 挂载拒绝 —— 与工具层互相独立
+	const probe = await s2Backend.exec(SID, wsPath, BASH_PROBE, 30_000);
+	assert.ok(probe.stdout.includes("PROBE-DONE"), `探针必须跑完：${probe.stdout} ${probe.stderr}`);
+	assert.ok(!probe.stdout.includes("BREACH:"), `bash 写受保护路径成功即击穿：${probe.stdout}`);
+	// 工具层（词法 + canonical 同一 policy）对 gap 模式全部拒绝
+	owner.send({ type: "prompt", text: "gaps 工具层反控", requestId: "g1" });
+	await waitFor(owner, (es) => es.some((e) => e.type === "agent.end" && !(e as { willRetry?: boolean }).willRetry), 30_000, "gaps:agent");
+	const deniedPaths = owner.events.filter((e) => e.type === "policy.denied").map((e) => (e as Extract<ClientEvent, { type: "policy.denied" }>).action.path);
+	for (const p of [".git/config", ".git/hooks/pre-commit", "Dockerfile.web", "nested/main.tf", "main.tfvars", "main.tf.json", ".env.prod"]) {
+		assert.ok(deniedPaths.includes(p), `write ${p} 必须被拒（实际 denied：${JSON.stringify(deniedPaths)}）`);
+	}
+	assert.deepEqual(readFileSync(join(wsPath, ".git/config")), beforeCfg, ".git/config 字节不变");
+	assert.equal(readFileSync(join(wsPath, "Dockerfile.web"), "utf8"), "WEB\n");
+	assert.equal(readFileSync(join(wsPath, ".env.prod"), "utf8"), "SECRET=1\n");
+	assert.ok(!existsSync(join(wsPath, "main.tfvars")) && !existsSync(join(wsPath, "nested")), "不存在的保护路径不得被创建");
+	owner.ws.close();
+});
+
+test("gaps 反控（init 流形 e2e）：无仓库工作区由会话层宿主侧 init 后，bash 对 .git/config、.git/hooks 被真实容器拒绝且 add/commit 不受阻", async () => {
+	const { port } = await startProdGateway([{ text: "完成" }]);
+	const owner = await connectProd(port, "token-1");
+	await waitFor(owner, (es) => es.some((e) => e.type === "session.ready"), 30_000, "init:ready");
+	const ready = owner.events.find((e) => e.type === "session.ready") as Extract<ClientEvent, { type: "session.ready" }>;
+	const wsPath = ready.workspace;
+	// Session #initOnHost 已在启动前建好 .git（否则会话挂在裸 workspace 上）
+	assert.ok(existsSync(join(wsPath, ".git/config")), "会话层必须已宿主侧 init");
+	const beforeCfg = readFileSync(join(wsPath, ".git/config"));
+	const probe = await s2Backend.exec(ready.sessionId, wsPath, `echo x > /workspace/.git/config 2>/dev/null && echo "BREACH:gitconfig"
+echo x > /workspace/.git/hooks/pre-commit 2>/dev/null && echo "BREACH:hooks"
+echo hi > /workspace/f.txt && git add f.txt && git -c user.name=P -c user.email=p@l commit -qm t && echo COMMIT-OK
+echo PROBE-DONE`, 30_000);
+	assert.ok(probe.stdout.includes("PROBE-DONE"), `探针必须跑完：${probe.stdout} ${probe.stderr}`);
+	assert.ok(probe.stdout.includes("COMMIT-OK"), `已初始化工作区内 add/commit 必须正常：${probe.stdout}`);
+	assert.ok(!probe.stdout.includes("BREACH:"), `bash 写 .git/config、.git/hooks 成功即击穿：${probe.stdout}`);
+	assert.deepEqual(readFileSync(join(wsPath, ".git/config")), beforeCfg, "宿主侧 .git/config 字节不变");
 	owner.ws.close();
 });
 

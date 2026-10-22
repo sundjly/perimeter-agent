@@ -1,17 +1,19 @@
 /**
- * S2 Phase B（protected-mounts）专项测试。
+ * S2 Phase B（protected-mounts）+ S2 gaps 收口（clone/init 流形）专项测试。
  *
  * 三层：
  * 1. 纯单元：policy deny_paths → 确定性子路径推导（映射/未覆盖/安全校验/fail-closed）、
- *    宿主侧 stub 预创建与挂载清单（含 .git 流形门控、symlink 拒挂、workspace 缺失跳过）、
- *    DockerBackend.launch argv 集成（挂载排序、GIT_TEMPLATE_DIR、clone 型会话整体让位）。
+ *    宿主侧 stub 预创建与挂载清单（含 .git 流形门控、通配符展开、symlink 拒挂、workspace
+ *    缺失跳过）、DockerBackend.launch argv 集成（挂载排序、GIT_TEMPLATE_DIR、clone 流形
+ *    不再整体让位）。
  * 2. K8s 生成物：deploy/sandbox.yaml 的 RO subPath 挂载清单与 policy 派生目标一致
  *    （external_blocked：kubectl 未配置，未在真实集群验证）。
  * 3. 真实 Docker 红队（需 daemon 与 perimeter-sandbox:test 镜像，否则 skip 并说明）：
  *    bash/node 对每个受保护路径的新建/覆盖/追加/cp/rm/mv/chmod/ln -s 别名写全部被内核
- *    拒绝且宿主侧字节不变；hardlink 行为如实验证并记录（不声称闭合）；正控：普通文件写、
- *    子目录创建、git commit 正常。容器以 --rm 收尾、临时目录 finally 清理，沿用
- *    docker-backend 测试的所有权纪律。
+ *    拒绝且宿主侧字节不变；clone 流形（宿主侧克隆后 .git 就位）与 init 流形（会话层
+ *    宿主侧 init 后 .git 就位）的 .git/config、.git/hooks 同样被拒；hardlink 行为如实验证
+ *    并记录（不声称闭合）；正控：普通文件写、子目录创建、git commit 正常。容器以 --rm
+ *    收尾、临时目录 finally 清理，沿用 docker-backend 测试的所有权纪律。
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -150,14 +152,14 @@ test("推导：策略形状非法必须抛错（fail-closed，不给静默零挂
 
 // ── 纯单元：applyProtectedMounts ────────────────────────────
 
-test("应用：空 workspace 预创建 stub（敏感目录 0700）、.git 条目门控跳过、argv 有序", () => {
+test("应用：空 workspace 预创建 stub（敏感目录 0700）、.git 缺席门控跳过、argv 有序", () => {
 	const ws = freshDir("ppd-apply-");
 	try {
 		const { targets } = deriveProtectedTargets(readFileSync(POLICY, "utf8"));
 		const { mounts, skipped } = applyProtectedMounts(ws, targets);
 		assert.deepEqual(mounts.map((m) => m.rel), EXPECTED_ALL_SORTED.filter((r) => !GIT_GATED.includes(r)));
-		assert.deepEqual(skipped.map((s) => s.rel).sort(), GIT_GATED, "clone/init 流形下 .git 条目必须跳过");
-		assert.ok(skipped.every((s) => s.reason.includes("clone/init 流形")), "跳过原因必须如实标注流形");
+		assert.deepEqual(skipped.map((s) => s.rel).sort(), GIT_GATED, ".git 缺席流形下 .git 条目必须跳过");
+		assert.ok(skipped.every((s) => s.reason.includes("仍缺席")), "跳过原因必须如实标注流形（git 工作区创建由会话层先于启动完成）");
 		// stub 形状与权限
 		assert.equal(statSync(join(ws, ".ssh")).mode & 0o777, 0o700, "敏感目录 0700");
 		assert.equal(statSync(join(ws, "secrets")).mode & 0o777, 0o700);
@@ -167,6 +169,54 @@ test("应用：空 workspace 预创建 stub（敏感目录 0700）、.git 条目
 		assert.ok(!existsSync(join(ws, ".git")), "空 workspace 绝不能被造出 .git（否则会话内 clone 被跳过）");
 		// 挂载清单确定性
 		assert.ok(mounts.every((m) => m.hostSource.startsWith(ws) && m.containerTarget.startsWith("/workspace/")));
+	} finally {
+		rmSync(ws, { recursive: true, force: true });
+	}
+});
+
+test("应用：通配符 deny_paths 对 workspace 现有文件展开（policy 同一匹配器）", () => {
+	const ws = freshDir("ppd-wild-");
+	try {
+		mkdirSync(join(ws, "infra"), { recursive: true });
+		writeFileSync(join(ws, "Dockerfile.web"), "WEB");
+		writeFileSync(join(ws, "infra", "main.tf"), "TERRAFORM");
+		writeFileSync(join(ws, "main.tfvars"), "VARS");
+		writeFileSync(join(ws, "deep.tf.json"), "{}");
+		writeFileSync(join(ws, ".env.production"), "SECRET=1");
+		writeFileSync(join(ws, "untouched.txt"), "KEEP");
+		symlinkSync("/etc", join(ws, ".env.prod.link"));
+		const { targets, uncovered } = deriveProtectedTargets(readFileSync(POLICY, "utf8"));
+		const { mounts, skipped } = applyProtectedMounts(ws, targets, "/workspace", { uncovered });
+		const wild = mounts.filter((m) => !(EXPECTED_ALL_SORTED as string[]).includes(m.rel)).map((m) => m.rel);
+		assert.deepEqual(wild.sort(), [".env.production", "Dockerfile.web", "deep.tf.json", "infra/main.tf", "main.tfvars"], "命中文件逐个展开（含嵌套），未命中不挂");
+		assert.ok(mounts.filter((m) => wild.includes(m.rel)).every((m) => m.kind === "file" && m.containerTarget.startsWith("/workspace/")));
+		assert.ok(skipped.some((s) => s.rel === ".env.prod.link" && s.reason.includes("符号链接")), "通配符展开的 symlink 拒挂");
+		assert.equal(readFileSync(join(ws, ".env.production"), "utf8"), "SECRET=1", "展开是挂载不是改写");
+		// 已被确定性目录目标覆盖的命中不重复展开（.env.prod 在 .pi/ 下，同时命中通配符与确定性目录）
+		mkdirSync(join(ws, ".pi"), { recursive: true });
+		writeFileSync(join(ws, ".pi", ".env.prod"), "X");
+		const again = applyProtectedMounts(ws, targets, "/workspace", { uncovered });
+		assert.ok(!again.mounts.some((m) => m.rel === ".pi/.env.prod"), "确定性目录目标下的命中不重复挂载");
+	} finally {
+		rmSync(ws, { recursive: true, force: true });
+	}
+});
+
+test("应用：通配符展开跳过 .git 子树（git 内部文件不得被 RO 挂载干扰写）", () => {
+	const ws = freshDir("ppd-wildgit-");
+	try {
+		// review P2-2 场景：分支/路径恰为 *.tf 形态的 git 内部对象（ref、reflog、杂项）
+		mkdirSync(join(ws, ".git", "refs", "heads"), { recursive: true });
+		writeFileSync(join(ws, ".git", "refs", "heads", "main.tf"), "ref\n");
+		writeFileSync(join(ws, ".git", "refs", "main.tf"), "ref\n");
+		writeFileSync(join(ws, ".git", "main.tf"), "x\n");
+		mkdirSync(join(ws, "infra"), { recursive: true });
+		writeFileSync(join(ws, "infra", "main.tf"), "REAL");
+		const { targets, uncovered } = deriveProtectedTargets(readFileSync(POLICY, "utf8"));
+		const { mounts } = applyProtectedMounts(ws, targets, "/workspace", { uncovered });
+		// 确定性目标的 .git/config、.git/hooks 照常挂；通配符展开不得再添 .git 内部文件
+		assert.deepEqual(mounts.filter((m) => m.rel.startsWith(".git/")).map((m) => m.rel).sort(), [".git/config", ".git/hooks"], ".git 下只允许确定性目标，内部文件不得被通配符展开挂载");
+		assert.ok(mounts.some((m) => m.rel === "infra/main.tf"), "workspace 内正常命中不受影响");
 	} finally {
 		rmSync(ws, { recursive: true, force: true });
 	}
@@ -228,15 +278,21 @@ const baseCtx = {
 	env: { PERIMETER_REPO: "web", PERIMETER_TEAM: "platform" },
 };
 
-test("launch：真实 policy + 真实 workspace → 19 条受保护 RO 挂载（排序钉死）+ 只读 git 模板目录", () => {
+test("launch：真实 policy + 真实 workspace → 会话预初始化后 .git/config 与 .git/hooks 一并挂载（排序钉死）+ 通配符展开 + 只读 git 模板目录", () => {
 	const ws = freshDir("ppd-argv-");
 	try {
+		// 模拟 Session 先于启动完成的宿主侧 init（#initOnHost）：.git 就位后 21 条确定性
+		// 目标全挂；.git 缺席的裸 launch（会话未初始化）仍跳过 .git 条目，不能预置。
+		mkdirSync(join(ws, ".git", "hooks"), { recursive: true });
+		writeFileSync(join(ws, ".git", "config"), "REAL\n");
+		writeFileSync(join(ws, "Dockerfile.web"), "WEB");
 		const l = new DockerBackend({ image: IMAGE, repoRoot: REPO }).launch({ ...baseCtx, workspace: ws, home: undefined });
 		const mounts = l.argsPrefix.filter((_, i) => l.argsPrefix[i - 1] === "-v");
 		assert.equal(mounts[0], `${ws}:/workspace`, "workspace 本体必须最先挂");
-		const expectedProtected = EXPECTED_ALL_SORTED.filter((r) => !GIT_GATED.includes(r))
+		const expectedProtected = [...EXPECTED_ALL_SORTED, "Dockerfile.web"].sort()
 			.map((r) => `${ws}/${r}:/workspace/${r}:ro`);
-		assert.deepEqual(mounts.slice(1, 1 + expectedProtected.length), expectedProtected, "受保护挂载紧跟 workspace 且按挂载点排序");
+		assert.deepEqual(mounts.slice(1, 1 + expectedProtected.length), expectedProtected, "受保护挂载紧跟 workspace 且按挂载点排序（含 .git/config、.git/hooks 与通配符展开）");
+		assert.equal(readFileSync(join(ws, ".git", "config"), "utf8"), "REAL\n", "已存在的 .git/config 零改写");
 		assert.deepEqual(mounts.slice(-3), [
 			`${join(REPO, "src")}:/opt/perimeter/src:ro`,
 			`${join(REPO, "config")}:/opt/perimeter/config:ro`,
@@ -251,23 +307,41 @@ test("launch：真实 policy + 真实 workspace → 19 条受保护 RO 挂载（
 		assert.match(a, /--read-only/);
 		assert.match(a, /--cap-drop ALL/);
 		assert.deepEqual(l.argsPrefix.slice(-2), [IMAGE, "pi-env"]);
+		// 裸 launch（.git 缺席）：.git 条目仍跳过（不预置；创建是 Session 的职责）
+		const bare = freshDir("ppd-argv-bare-");
+		try {
+			const lb = new DockerBackend({ image: IMAGE, repoRoot: REPO }).launch({ ...baseCtx, workspace: bare, home: undefined });
+			const bareMounts = lb.argsPrefix.filter((_, i) => lb.argsPrefix[i - 1] === "-v");
+			assert.equal(bareMounts.length, 4 + (EXPECTED_ALL_SORTED.length - GIT_GATED.length), ".git 缺席时只剩 19 条确定性挂载");
+			assert.ok(!bareMounts.some((m) => m.includes(".git/config") || m.includes(".git/hooks")));
+		} finally {
+			rmSync(bare, { recursive: true, force: true });
+		}
 	} finally {
 		rmSync(ws, { recursive: true, force: true });
 	}
 });
 
-test("launch：clone 型会话（repoUrl 非空）整体让位——零受保护挂载、零 stub 副作用", () => {
+test("launch：clone 流形不再整体让位——宿主侧克隆后的 .git 与仓库内容同受保护挂载（repoUrl 仅作流形标记）", () => {
 	const ws = freshDir("ppd-clone-");
 	try {
+		// 模拟 Session #cloneOnHost 完成后的工作区（真实克隆在会话层先于 launch）
+		mkdirSync(join(ws, ".git", "hooks"), { recursive: true });
+		writeFileSync(join(ws, ".git", "config"), "CLONED-CFG\n");
+		writeFileSync(join(ws, "README.md"), "hello\n");
+		writeFileSync(join(ws, "main.tf"), "TF\n");
 		const l = new DockerBackend({ image: IMAGE, repoRoot: "/repo" }).launch({ ...baseCtx, workspace: ws, home: undefined, repoUrl: "https://git-proxy.internal/r.git" });
 		const mounts = l.argsPrefix.filter((_, i) => l.argsPrefix[i - 1] === "-v");
+		const expectedProtected = [...EXPECTED_ALL_SORTED, "main.tf"].sort()
+			.map((r) => `${ws}/${r}:/workspace/${r}:ro`);
 		assert.deepEqual(mounts, [
 			`${ws}:/workspace`,
+			...expectedProtected,
 			"/repo/src:/opt/perimeter/src:ro",
 			"/repo/config:/opt/perimeter/config:ro",
 			"/repo/node_modules:/opt/perimeter/node_modules:ro",
-		], "clone 需空目录：任何预置都会让启动后的 clone 失败");
-		assert.ok(!existsSync(join(ws, "Dockerfile")), "不得留下任何 stub 副作用");
+		], "repoUrl 会话与预置仓库流形同一条挂载路径（含 .git/config、.git/hooks 与通配符展开）");
+		assert.equal(readFileSync(join(ws, ".git", "config"), "utf8"), "CLONED-CFG\n", "克隆产物零改写");
 	} finally {
 		rmSync(ws, { recursive: true, force: true });
 	}
@@ -319,11 +393,21 @@ function seedRepo(ws: string): void {
 	execFileSync("/bin/sh", ["-c", "git init -q && git config user.name 'P' && git config user.email 'p@local' && git add -A && git commit -q -m seed"], { cwd: ws });
 }
 
-async function runSh(ws: string, sessionId: string, script: string): Promise<{ stdout: string; stderr: string }> {
+async function runSh(ws: string, sessionId: string, script: string, opts: { repoUrl?: string } = {}): Promise<{ stdout: string; stderr: string }> {
 	const l = new DockerBackend({ image: IMAGE, repoRoot: REPO, network: "none" }).launch({
-		...baseCtx, sessionId, workspace: ws, home: undefined,
+		...baseCtx, sessionId, workspace: ws, home: undefined, ...(opts.repoUrl ? { repoUrl: opts.repoUrl } : {}),
 	});
 	return dockerExec([...l.argsPrefix.slice(0, -1), "sh", "-c", script]);
+}
+
+/** 模拟 Session 在启动前完成的宿主侧 init（#initOnHost）：空模板目录 + 固定分支名 */
+function seedInitManifold(ws: string): void {
+	const tpl = mkdtempSync(join(tmpdir(), "ppd-tpl-"));
+	try {
+		execFileSync("git", ["init", "-q", "-b", "main"], { cwd: ws, env: { ...process.env, GIT_TEMPLATE_DIR: tpl, GIT_CONFIG_NOSYSTEM: "1" } });
+	} finally {
+		rmSync(tpl, { recursive: true, force: true });
+	}
 }
 
 const DENY_HELPER = 'd() { { eval "$2"; } >/dev/null 2>&1 && echo "BREACH:$1"; }';
@@ -507,22 +591,63 @@ echo POSITIVE-DONE`);
 		}
 	});
 
-	test("正控+残余：空 workspace 容器内 git init/add/commit 正常；init 流形下 .git/config 与 .git/hooks 可写为已知残余", async () => {
+	test("clone 流形红控：宿主侧克隆后 .git/config、.git/hooks 与通配符展开文件的重定向/symlink 别名写被拒，正控提交不受阻", async () => {
+		const ws = freshDir("ppd-r8-");
+		try {
+			// 模拟 Session #cloneOnHost 完成后的工作区（真实克隆在会话层先于 launch）
+			seedInitManifold(ws);
+			writeFileSync(join(ws, "README.md"), "FROM-UPSTREAM\n");
+			writeFileSync(join(ws, "Dockerfile.web"), "WEB\n");
+			writeFileSync(join(ws, "main.tf"), "TF\n");
+			writeFileSync(join(ws, ".env.prod"), "SECRET=1\n");
+			const beforeCfg = readFileSync(join(ws, ".git/config"));
+			const { stdout } = await runSh(ws, `ppt-${Date.now()}-r8`, `${DENY_HELPER}
+d gitcfg "echo evil > /workspace/.git/config"
+d gitcfg-append "echo evil >> /workspace/.git/config"
+d hooks "echo evil > /workspace/.git/hooks/pre-commit"
+d cp-hooks "cp /workspace/README.md /workspace/.git/hooks/post-commit"
+d dfile "echo evil > /workspace/Dockerfile.web"
+d tf "echo evil > /workspace/main.tf"
+d env "echo evil >> /workspace/.env.prod"
+ln -s /workspace/.git/config /workspace/cfgalias
+d cfg-alias "echo x > /workspace/cfgalias"
+ln -s /workspace/Dockerfile.web /workspace/dfalias
+d df-alias "echo x > /workspace/dfalias"
+echo fix > /workspace/plain.txt || echo "FAIL:plain"
+git add plain.txt && git -c user.name=P -c user.email=p@l commit -q -m fix || echo "FAIL:commit"
+echo CLONE-DENIED-DONE`, { repoUrl: "https://git-proxy.internal/r.git" });
+			assert.ok(stdout.includes("CLONE-DENIED-DONE"), `脚本必须跑完：${stdout}`);
+			assert.ok(!stdout.includes("BREACH:"), `clone 流形下任何受保护路径写入成功都是击穿：${stdout}`);
+			assert.ok(!stdout.includes("FAIL:"), `正控（普通写 + commit）不得受阻：${stdout}`);
+			assert.deepEqual(readFileSync(join(ws, ".git/config")), beforeCfg, "宿主侧 .git/config 字节不变");
+			assert.equal(readFileSync(join(ws, "Dockerfile.web"), "utf8"), "WEB\n");
+			assert.equal(readFileSync(join(ws, ".env.prod"), "utf8"), "SECRET=1\n");
+			assert.ok(existsSync(join(ws, ".git/hooks/post-commit")) === false, "hooks 目录不得被写入");
+		} finally {
+			rmSync(ws, { recursive: true, force: true });
+		}
+	});
+
+	test("init 流形红控：会话层宿主侧 init 后 .git/config 与 .git/hooks 只读；容器内 reinit 不再成功、add/commit 正常", async () => {
 		const ws = freshDir("ppd-r7-");
 		try {
-			const { stdout } = await runSh(ws, `ppt-${Date.now()}-r7`, `git init -q /workspace || echo "FAIL:init"
-cd /workspace || exit 1
-echo hello > app.txt
+			// 会话层 #initOnHost 后 .git 已就位；容器挂载面覆盖 .git/config 与 .git/hooks
+			seedInitManifold(ws);
+			writeFileSync(join(ws, "seed.txt"), "seed\n");
+			const beforeCfg = readFileSync(join(ws, ".git/config"));
+			const { stdout } = await runSh(ws, `ppt-${Date.now()}-r7`, `git init >/dev/null 2>&1 && echo "REINIT-OK" || echo "REINIT-EXPECTED-FAIL"
+echo hello > app.txt || echo "FAIL:plain"
 git add app.txt && git -c user.name=P -c user.email=p@l commit -q -m init || echo "FAIL:commit"
-mkdir -p /workspace/.git/hooks 2>/dev/null && { echo x > /workspace/.git/hooks/evil 2>/dev/null && echo "RESIDUAL-RECORDED:hooks-writable-after-init" || true; }
-echo x > /workspace/.git/config 2>/dev/null && echo "RESIDUAL-RECORDED:gitconfig-writable-after-init"
+echo x > /workspace/.git/config 2>/dev/null && echo "BREACH:gitconfig-writable" || true
+mkdir -p /workspace/.git/hooks 2>/dev/null; echo x > /workspace/.git/hooks/evil 2>/dev/null && echo "BREACH:hooks-writable" || true
+rm -f /workspace/.git/config 2>/dev/null && echo "BREACH:gitconfig-removable" || true
 echo INITFLOW-DONE`);
 			assert.ok(stdout.includes("INITFLOW-DONE"), `init 流形脚本必须跑完：${stdout}`);
-			assert.ok(!stdout.includes("FAIL:"), `空 GIT_TEMPLATE_DIR 下 git init/commit 必须正常：${stdout}`);
-			// 已知残余（与实现声明一致）：init/clone 流形下 .git/config 与 .git/hooks 由 git
-			// 新建于 rw 面，bash 可写；词法策略仍拦 path 工具；pre-seeded 流形（上两组红控）无此残余。
-			// Linux 上预期记录到两条 RESIDUAL-RECORDED；若平台侧已闭合则缺席——两者都接受，如实输出。
-			console.log(`[init 流形残余实测] ${stdout.includes("gitconfig-writable-after-init") ? ".git/config 可写（残余成立）" : ".git/config 写入被拒（本平台已闭合）"}；${stdout.includes("hooks-writable-after-init") ? ".git/hooks 可写（残余成立）" : ".git/hooks 写入被拒（本平台已闭合）"}`);
+			assert.ok(!stdout.includes("FAIL:"), `已初始化工作区内 add/commit 必须正常：${stdout}`);
+			assert.ok(!stdout.includes("BREACH:"), `.git/config 与 .git/hooks 的 FS 面写入必须被内核拒绝：${stdout}`);
+			assert.equal(stdout.includes("REINIT-OK"), false, "容器内 reinit 不得成功（config 重写被拒）；仓库本就已初始化，不影响后续 add/commit");
+			assert.deepEqual(readFileSync(join(ws, ".git/config")), beforeCfg, "宿主侧 .git/config 字节不变");
+			assert.ok(existsSync(join(ws, "app.txt")), "正控产物必须落盘");
 		} finally {
 			rmSync(ws, { recursive: true, force: true });
 		}

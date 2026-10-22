@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-10-22T00:00:00Z",
+  "updatedAt": "2026-10-23T00:00:00Z",
   "reviewer": "grok",
   "reviewVerdict": "各阶段最终复审见 docs/README.md；历史轮次记录见提交 3eeaa57",
   "stages": {
@@ -65,16 +65,15 @@
         "s2-redirect-check",
         "s2-protected-paths-plan"
       ],
-      "evidence": "基线 116e1a6，保护路径 e162088。四眼审批、容器隔离基底、路径守卫 exec helper、SDK session pin/teardown、敏感读+出站 DLP（生产默认 block）、SCM scoped grants（B2）均有实现与最终 Grok approve（见 docs/README.md）。企业接受仍为 partial。",
+      "evidence": "基线 116e1a6，保护路径 e162088。四眼审批、容器隔离基底、路径守卫 exec helper、SDK session pin/teardown、敏感读+出站 DLP（生产默认 block）、SCM scoped grants（B2）均有实现与最终 Grok approve（见 docs/README.md）。clone/init 保护缺口与保护模式覆盖已收口（docs/implementation/s2-protected-paths-gaps.md）：docker/local 会话的 git 工作区创建（#cloneOnHost/#initOnHost）先于执行环境启动，launch 对三种流形（clone/init/预置）同一条派生路径 RO 挂载 .git/config、.git/hooks；deny_paths 通配符条目（Dockerfile.*、*.tf、*.tfvars、*.tf.json、.env.*）按 policy 同一匹配器对 launch 时已有文件展开挂载。grok round-1 复审 approve 后修复轮闭合 P2-1/P2-2/P2-3：init 失败对称清理 .git（Break A 实证变红）、通配符展开跳过 .git 子树（Break B 实证变红）、宿主 git 协议面锁死 ext::/file://（file:// 用例 Break C 实证变红，ext 为本 git 默认已拒的回归钉子）。负面验证共五轮均变红后恢复；npm test 898/898 全绿，typecheck 0，真实容器红队含 clone/init 流形各 1 项（本机 Docker 实测）。",
       "blockers": [
         "kubectl context未配置（external_blocked）",
         "客户生产环境真实 CNI 与外部生产审批（external_blocked）"
       ],
-      "nextTask": "补 clone/init 保护缺口与保护模式覆盖；真实集群与 CNI 出口验证待外部环境。",
+      "nextTask": "提交 grok 复审 s2-protected-paths-gaps 修复轮（P2-1/P2-2/P2-3 已闭合）；真实集群与 CNI 出口验证待外部环境。",
       "missing": [
-        "clone/repoUrl 路径绕过既有挂载保护；空 init 的 .git/config、.git/hooks 可写",
-        "Dockerfile.*、*.tf、*.tfvars、*.tf.json、.env.* 保护未全覆盖",
-        "真实 Linux/K8s/CNI 出口未实证"
+        "真实 Linux/K8s/CNI 出口未实证（external_blocked）",
+        "kubectl 流形：工作区在 Pod 内，宿主侧 clone/init 不可达，pod 模板挂载面与容器内 clone 的互斥未验证（external_blocked，见实现记录 §6）"
       ]
     },
     "S3": {

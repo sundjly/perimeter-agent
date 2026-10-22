@@ -1,7 +1,9 @@
 import { initialState, reduce, type ViewState } from "../../web/view-model.js";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { AuditLog, contentHash, type AuditEntry } from "../audit/log.ts";
 import type { ClientCommand, ClientEvent, SessionView, Role, MessageView, ToolView } from "../protocol/types.ts";
@@ -75,6 +77,43 @@ export const DEFAULT_TOOLS_TAIL_BYTES = 512 * 1024;
  * 每次模型调用重签，长会话无感。归属只在签发时由网关进程写入，不经任何客户端输入。
  */
 const MODEL_SCOPED_TOKEN_TTL_MS = 10 * 60_000;
+
+/**
+ * 宿主侧 git（S2 gaps：clone/init 收口，见 #cloneOnHost/#initOnHost）。
+ *
+ * detached + 整组杀：execFile 的 timeout 只杀直接子进程（handoff 坑表），
+ * git 的传输子进程会漏网。环境白名单只给 PATH/HOME/GIT_TERMINAL_PROMPT/
+ * GIT_CONFIG_NOSYSTEM（+可选 GIT_TEMPLATE_DIR），不继承网关进程环境 ——
+ * 凭据只经沙箱 HOME 的 .gitconfig（insteadOf 重写）进 URL，与容器内 git 同源。
+ * 返回退出码；stdout/stderr 丢弃（stderr 可能回显带凭据的重写 URL，不进日志）。
+ * 协议面锁死（P2-3 纵深）：容器内 clone 时仓库对象的解析在沙箱，收口后同一解析
+ * 面落在网关进程权限上 —— ext::/file:// 传输一律拒绝，宿主 FS/命令执行不因
+ * 服务端配置的 repoUrl 形态多开一个口子。
+ */
+function runHostGit(args: string[], home: string, cwd: string, timeoutMs: number, templateDir?: string): Promise<number> {
+	return new Promise((resolve) => {
+		const child = spawn("git", ["-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", ...args], {
+			cwd,
+			detached: true,
+			stdio: ["ignore", "ignore", "ignore"],
+			env: {
+				PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+				HOME: home,
+				GIT_TERMINAL_PROMPT: "0",
+				GIT_CONFIG_NOSYSTEM: "1",
+				...(templateDir ? { GIT_TEMPLATE_DIR: templateDir } : {}),
+			},
+		});
+		let done = false;
+		const finish = (code: number) => { if (!done) { done = true; resolve(code); } };
+		const timer = setTimeout(() => {
+			try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch { /* 已退出 */ }
+			finish(-1);
+		}, timeoutMs);
+		child.on("error", () => { clearTimeout(timer); finish(-1); });
+		child.on("close", (code) => { clearTimeout(timer); finish(code ?? -1); });
+	});
+}
 
 export class Session {
 	#opts: SessionOptions;
@@ -186,12 +225,21 @@ export class Session {
 				repoUrl: opts.repoUrl,
 			};
 			if (this.#backend.kind !== "kubectl") await this.#backend.prepare?.(ctx);
+			// S2 gaps 收口：docker/local 会话的 git 工作区创建在执行环境启动**之前**于宿主侧完成。
+			// 容器挂载面只能在启动时附加，而容器内 clone/init 必须写 .git/config —— 顺序反过来
+			// 两者必然互斥，这正是「clone/init 流形下 .git/config、.git/hooks 裸奔」残余的根源。
+			// 先创建后启动，launch 派生挂载时 .git 已就位（与预置仓库流形同一条挂载路径）。
+			// kubectl 工作区在 Pod 内、网关不可达，维持容器内 clone（真实集群 external_blocked）。
+			if (this.#backend.kind !== "kubectl" && !existsSync(join(opts.workspace, ".git"))) {
+				if (opts.repoUrl) await this.#cloneOnHost(home);
+				else await this.#initOnHost(home);
+			}
 			if (!this.#alive) return;
 			
 			if (this.#backend.kind !== "local" && !this.#backend.environment) throw new Error("远程后端缺少执行环境，拒绝回退宿主机");
 			this.#env = await (this.#backend.environment?.(ctx) ?? new LocalBackend().environment(ctx));
 			if (!this.#alive) { await this.#env.close(); return; }
-			if (opts.repoUrl) {
+			if (opts.repoUrl && this.#backend.kind === "kubectl") {
 				const git = await this.#env.env.exists(".git", BACKGROUND_CONTEXT);
 				if (!git.ok) throw new Error("无法检查工作区");
 				if (!git.value) await this.#clone(home);
@@ -310,11 +358,46 @@ export class Session {
 		}
 	}
 
+	/**
+	 * 容器内 clone（仅 kubectl 流形：工作区在 Pod 内，网关不可达）。docker/local 已改走
+	 * 宿主侧 #cloneOnHost（先于执行环境启动，使受保护挂载能覆盖 .git/config、.git/hooks）。
+	 * 真实集群上该流形的 FS 面收口依赖 pod 模板，未验证（external_blocked）。
+	 */
 	async #clone(home: string): Promise<void> {
 		if (!this.#opts.wiring?.gitProxyUrl) throw new Error("配置 repoUrl 必须有 git 代理");
 		const result = await this.#env!.env.exec(["git", "clone", "-q", "--", this.#opts.repoUrl!, "."], { timeout: this.#opts.cloneTimeoutMs ?? 30_000 }, BACKGROUND_CONTEXT);
 		if (!result.ok || result.value.exitCode !== 0) { await this.#env!.env.remove(".git", { recursive: true, force: true }, BACKGROUND_CONTEXT); throw new Error("clone 失败"); }
 		this.#opts.audit.append({ kind: "repo.clone", sessionId: this.sessionId, actor: this.#opts.actor, summary: "clone 完成" });
+	}
+
+	/** 宿主侧克隆（docker/local）：env 与凭据边界与容器内同一套 —— 只给 PATH/HOME
+	 *（沙箱 HOME 的 .gitconfig 承载 insteadOf 重写与 grant，与容器内 git 同源），
+	 * GIT_CONFIG_NOSYSTEM 隔离宿主机系统配置；GIT_TERMINAL_PROMPT=0 防交互挂起。
+	 * 失败只清 .git（与容器内流形同语义，不碰平台可能预置的其它内容）并抛错由
+	 * 会话启动失败路径收尾；stderr 可能含带凭据的重写 URL，不进错误/审计。 */
+	async #cloneOnHost(home: string): Promise<void> {
+		if (!this.#opts.wiring?.gitProxyUrl) throw new Error("配置 repoUrl 必须有 git 代理");
+		const code = await runHostGit(["clone", "-q", "--", this.#opts.repoUrl!, "."], home, this.#opts.workspace, this.#opts.cloneTimeoutMs ?? 30_000);
+		if (code !== 0) { rmSync(join(this.#opts.workspace, ".git"), { recursive: true, force: true }); throw new Error("clone 失败"); }
+		this.#opts.audit.append({ kind: "repo.clone", sessionId: this.sessionId, actor: this.#opts.actor, summary: "clone 完成（宿主侧，先于执行环境启动）" });
+	}
+
+	/**
+	 * 宿主侧初始化空仓库（无 repoUrl 流形）：让 .git/config 与 .git/hooks 在 launch 前
+	 * 就位并被 RO 挂载。GIT_TEMPLATE_DIR 指向一次性空目录（与容器内 GIT_TEMPLATE_DIR
+	 * 语义一致：hooks 无模板可拷，也不受宿主机 init.templateDir 影响）；-b main 固定
+	 * 分支名，不依赖宿主机 init.defaultBranch。
+	 */
+	async #initOnHost(home: string): Promise<void> {
+		const template = mkdtempSync(join(tmpdir(), "perimeter-git-tpl-"));
+		try {
+			const code = await runHostGit(["init", "-q", "-b", "main"], home, this.#opts.workspace, 15_000, template);
+			// 失败清残留 .git（与 #cloneOnHost 对称）：半途 .git 留在原地，durable 重启时
+			// existsSync(.git) 判真跳过 init，残缺仓库被 stub 补齐 RO 挂载后带病启动。
+			if (code !== 0) { rmSync(join(this.#opts.workspace, ".git"), { recursive: true, force: true }); throw new Error("工作区初始化失败"); }
+		} finally {
+			rmSync(template, { recursive: true, force: true });
+		}
 	}
 
 	snapshot(): SessionView {

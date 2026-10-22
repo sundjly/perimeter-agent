@@ -11,9 +11,13 @@
  *   因此保护「根部 P」即覆盖词法策略命中的根部写入面。
  * - "**\/P"（P 无通配符）→ 文件 P。
  * - 不带 "**\/" 前缀的无通配符 glob 同样按其字面路径映射。
- * - 余下形状（`Dockerfile.*`、`*.tf`、`.env.*` 等含通配符段）**无法映射为确定
- *   子路径**，如实列入 uncovered，不假装覆盖；任意深度的同名嵌套路径同样不在
- *   挂载面内（只能靠词法策略），残余如实声明。
+ * - 通配符形状（`Dockerfile.*`、`*.tf`、`.env.*` 等）无法映射为**确定**子路径，
+ *   但可按 policy 单一来源在 workspace **现有**文件上展开：applyProtectedMounts
+ *   以 policy/glob.ts 的同一匹配器（pathGlobToRegex）枚举命中文件逐个 RO 挂载
+ *   （.git 子树整体跳过：其 config/hooks 由确定性目标覆盖，内部文件挂 RO 只会
+ *   干扰 git 正常写，见 expandWildcardMounts）。
+ *   边界如实：launch 之后新建的同类文件没有 FS 面（只能靠词法策略与 path-guard），
+ *   任意深度枚举有扫描上限（见 MAX_WILDCARD_SCAN）。
  *
  * 安全约束：
  * - 挂载参数只由服务端从 policy 派生，不接受任何客户端输入。
@@ -22,19 +26,22 @@
  * - 祖先目录已挂载时子孙条目去重（祖先 RO 已覆盖）。
  *
  * 流形门控（关键事实，来自 gateway/session.ts 的启动顺序）：
- * - 会话内 clone（repoUrl 配置）发生在容器启动**之后**，而 `git clone` 要求
- *   目标目录为空 —— 因此 clone 型会话在启动时**整体跳过** stub 预创建与受保护
- *   挂载（任何预置都会让 clone 失败），这是结构性限制，列为已知残余。
- * - `.git/config` / `.git/hooks` 只在 `.git` 已存在（平台预克隆/预置仓库）时
- *   挂载；`.git` 不存在时不能预置（理由同上），此时 hooks/config 的 FS 面是
- *   已知残余，词法策略仍拦 path 工具。
- * - `.git/hooks` 在 `.git` 缺席流形下的绕道：容器注入空的只读 GIT_TEMPLATE_DIR
- *   （见 execution-backend），使容器内 `git init/clone` 不向 .git/hooks 拷贝
- *   模板，预创建的空 RO hooks 目录因此不破坏 init 流程。
+ * - S2 gaps 收口后，docker/local 会话的 git 工作区创建（clone / init）都在执行环境
+ *   启动**之前**由网关在宿主侧完成（Session #cloneOnHost / #initOnHost）：容器挂载面
+ *   只能在启动时附加，而容器内 clone/init 必须写 .git/config —— 顺序反过来两者必然
+ *   互斥，这正是「clone/init 流形下 .git/config、.git/hooks 裸奔」residual 的根源。
+ *   因此 launch 派生挂载时 .git 已就位，clone 流形与预置仓库流形走同一条挂载路径。
+ * - `.git/config` / `.git/hooks` 只在 `.git` 已存在时挂载；仍缺席（kubectl 流形：
+ *   工作区在 Pod 内、网关不可达，维持容器内 clone）则跳过并给固定类别原因，
+ *   真实集群行为 external_blocked。
+ * - GIT_TEMPLATE_DIR（execution-backend 注入的空只读目录）继续保证容器内 git 不会
+ *   向 .git/hooks 拷贝模板；.git/config 以 RO 挂载后，容器内对已初始化仓库再跑
+ *   `git init` 会在「重写 config」一步报错——仓库本就已初始化，add/commit/push 不受影响。
  */
-import { chmodSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
+import { pathGlobToRegex } from "../policy/glob.ts";
 
 /** 容器内空的只读 git 模板目录（tmpfs ro 挂载，见 execution-backend.launch）。
  * 刻意不放 /opt/perimeter 下：那是网关代码挂载命名空间，durable 容器的
@@ -62,6 +69,9 @@ interface Derived {
 const UNCOVERED_WILDCARD = "通配符段无法映射为 workspace 内确定子路径";
 const UNCOVERED_TRAVERSAL = "含遍历段（..），拒绝映射";
 const UNCOVERED_FORBIDDEN = "目标为 workspace 根或 .git 本身，禁止挂载";
+
+/** 通配符展开的目录扫描上限：恶意/超大海量仓库不得把会话启动变成无界遍历 */
+const MAX_WILDCARD_SCAN = 100_000;
 
 /** 禁止作为 RO 挂载目标的路径（workspace 根会锁死全仓；.git 整体会锁死 index/objects） */
 const FORBIDDEN_RELS = new Set(["", ".", ".git"]);
@@ -168,6 +178,12 @@ export interface ApplyResult {
 	skipped: { rel: string; reason: string }[];
 }
 
+export interface ApplyOptions {
+	/** deriveProtectedTargets 的 uncovered 列表：其中通配符类条目按 policy 同一匹配器
+	 * 对 workspace 现有文件展开为逐文件 RO 挂载（见模块头注释的边界声明） */
+	uncovered?: UncoveredEntry[];
+}
+
 const SENSITIVE_DIRS = new Set([".ssh", ".aws", "secrets"]);
 
 /**
@@ -176,12 +192,13 @@ const SENSITIVE_DIRS = new Set([".ssh", ".aws", "secrets"]);
  * - 目录不存在 → 宿主侧创建空目录（敏感目录 0700，其余 0755）；
  *   文件不存在 → 创建空文件（0644）。**已存在的路径一律原样挂载、绝不改写**
  *   —— 保护的是「不被写」，不是「内容是什么」。
- * - `.git/*` 条目要求 `.git` 已存在（预置仓库流形）；不存在时跳过并给固定
- *   类别原因（clone 需空目录，见模块头注释）。
+ * - `.git/*` 条目要求 `.git` 已存在；docker/local 会话由 Session 在启动前完成
+ *   clone/init 保证这一点，仍缺席（kubectl 流形/直接构造后端）则跳过并给固定
+ *   类别原因，不预置（容器内 clone/init 必须写 .git/config，预置必败）。
  * - 符号链接目标一律跳过：不把宿主侧任意位置经链接挂进容器。
  * - workspace 本身缺失 → 全部跳过（纯函数测试用的假路径不该被 mkdir 出来）。
  */
-export function applyProtectedMounts(workspace: string, targets: ProtectedTarget[], containerRoot = "/workspace"): ApplyResult {
+export function applyProtectedMounts(workspace: string, targets: ProtectedTarget[], containerRoot = "/workspace", opts: ApplyOptions = {}): ApplyResult {
 	const mounts: PlannedMount[] = [];
 	const skipped: { rel: string; reason: string }[] = [];
 	let wsStat;
@@ -217,7 +234,7 @@ export function applyProtectedMounts(workspace: string, targets: ProtectedTarget
 				skipped.push({
 					rel: t.rel,
 					reason: gitReady === "absent"
-						? "clone/init 流形：.git 尚不存在，不能预置（git clone 需空目录）——FS 面已知残余，词法策略仍生效"
+						? ".git 仍缺席（kubectl 流形或直接构造后端：git 工作区创建应先于启动完成）——FS 面残余，词法策略仍生效"
 						: ".git 形状异常（非目录或符号链接），跳过",
 				});
 				continue;
@@ -264,6 +281,82 @@ export function applyProtectedMounts(workspace: string, targets: ProtectedTarget
 		});
 	}
 	// argv 确定性：按容器内挂载点排序
+	if (opts.uncovered?.length) expandWildcardMounts(workspace, targets, opts.uncovered, mounts, skipped, containerRoot);
 	mounts.sort((a, b) => (a.containerTarget < b.containerTarget ? -1 : a.containerTarget > b.containerTarget ? 1 : 0));
 	return { mounts, skipped };
+}
+
+/**
+ * 通配符 deny_paths 展开：用 policy/glob.ts 的 pathGlobToRegex（与策略引擎同一匹配器，
+ * 单一来源）枚举 workspace 现有文件/目录，命中的逐个 RO 挂载。
+ *
+ * 边界（如实）：只覆盖 launch 时已存在的路径；launch 后新建的同类文件无 FS 面；
+ * 扫描条目有上限（MAX_WILDCARD_SCAN），超出部分不挂载并留固定类别原因。
+ * .git 子树整体不下探：确定性目标已覆盖 .git/config、.git/hooks；内部文件
+ * （refs/reflog 等，形如 *.tf 的分支名即可命中）被通配符展开成 RO 会干扰 git
+ * 正常写，还白耗扫描预算。
+ */
+function expandWildcardMounts(
+	workspace: string,
+	targets: ProtectedTarget[],
+	uncovered: UncoveredEntry[],
+	mounts: PlannedMount[],
+	skipped: { rel: string; reason: string }[],
+	containerRoot: string,
+): void {
+	const globs = uncovered.filter((u) => u.reason === UNCOVERED_WILDCARD).map((u) => ({ src: u.glob, re: pathGlobToRegex(u.glob) }));
+	if (globs.length === 0) return;
+	// 确定性目标已覆盖的子树不再重复挂载（祖先 RO bind 已覆盖子孙写入面）
+	const coveredPrefixes = targets.map((t) => `${t.rel}/`);
+	const taken = new Set(mounts.map((m) => m.rel));
+	let scanned = 0;
+	const visit = (dir: string, relPrefix: string): void => {
+		let names: string[];
+		try {
+			names = readdirSync(dir);
+		} catch {
+			return; // 不可读子树直接放弃（不跟随、不报错），词法策略仍在
+		}
+		for (const name of names) {
+			if (scanned >= MAX_WILDCARD_SCAN) return;
+			scanned++;
+			const rel = relPrefix ? `${relPrefix}/${name}` : name;
+			// .git 子树整体跳过（见上方边界注释）
+			if (rel === ".git") continue;
+			const hostPath = join(dir, name);
+			let st;
+			try {
+				st = lstatSync(hostPath);
+			} catch {
+				continue;
+			}
+			if (st.isDirectory()) {
+				// 命中 glob 的目录整体挂为 RO 并不再下探（子孙已被目录挂载覆盖）；未命中才递归
+				if (globs.some((g) => g.re.test(rel))) {
+					addIfMountable(rel, hostPath, st, true);
+					continue;
+				}
+				visit(hostPath, rel);
+				continue;
+			}
+			if (!globs.some((g) => g.re.test(rel))) continue;
+			addIfMountable(rel, hostPath, st, false);
+		}
+	};
+	const addIfMountable = (rel: string, hostPath: string, st2: { isDirectory(): boolean; isSymbolicLink(): boolean }, isDir: boolean): void => {
+		// 双保险：展开结果按确定性目标同一套校验（禁根/.git 本体、已覆盖去重、symlink 拒挂）
+		if (coveredPrefixes.some((p) => rel.startsWith(p)) || taken.has(rel)) return;
+		if (validateSegments(rel) !== "ok") {
+			skipped.push({ rel, reason: "通配符展开命中禁止目标（workspace 根或 .git 本体）" });
+			return;
+		}
+		if (st2.isSymbolicLink()) {
+			skipped.push({ rel, reason: "通配符展开命中符号链接，拒绝挂载" });
+			return;
+		}
+		taken.add(rel);
+		mounts.push({ rel, kind: isDir ? "dir" : "file", hostSource: hostPath, containerTarget: `${containerRoot}/${rel}` });
+	};
+	visit(workspace, "");
+	if (scanned >= MAX_WILDCARD_SCAN) skipped.push({ rel: "<通配符展开>", reason: `目录扫描达上限（${MAX_WILDCARD_SCAN}），超出部分未挂载（词法策略仍在）` });
 }
