@@ -50,7 +50,7 @@ test("Durable 审批：先到先得，批准人和超时决定进入审计", asy
 	await fixture([], async (host, dir, _reopen, events) => {
 		const pending = host.approvals.request("call", { tool: "bash", command: "git push" }, "push", "不可逆", "alice", 1000, new AbortController().signal, {
 			sessionIdentity: "test", tenantIdentity: "default", repoIdentity: "default",
-			gitRevision: "0".repeat(40), policyHash: "f".repeat(64), aclVersion: 1, reliable: false, isProduction: false,
+			gitRevision: "0".repeat(40), dirtyHash: "0".repeat(64), policyHash: "f".repeat(64), aclVersion: 1, reliable: false, isProduction: false,
 		});
 		while (!events.some((event) => event.type === "approval.request")) await new Promise((resolve) => setTimeout(resolve, 5));
 		const request = events.find((event) => event.type === "approval.request")!;

@@ -1,6 +1,6 @@
 import { initialState, reduce, type ViewState } from "../../web/view-model.js";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,6 +71,11 @@ export const HISTORY_MAX_ITEM_BYTES = 64 * 1024;
  * S5c：导出同上，供网关构造期合计校验 */
 const DEFAULT_TOOLS_TAIL_ITEMS = 200;
 export const DEFAULT_TOOLS_TAIL_BYTES = 512 * 1024;
+
+/**
+ * dirty 指纹单个 exec 的预算（秒级传给 exec）：审批热路径不留无界挂起，超时/失败一律零值占位。
+ */
+const DIRTY_FINGERPRINT_TIMEOUT_MS = 10_000;
 
 /**
  * S4c：模型 scoped 凭证的短 TTL（10min）—— 被窃凭证的可用窗口有界；tokenProvider
@@ -315,6 +320,48 @@ export class Session {
 	}
 	getAclVersion(): number { return this.#aclVersion; }
 
+	/**
+	 * 工作区未提交内容指纹（dirty snapshot）：`git diff HEAD --binary` 输出 + 未跟踪且未忽略
+	 * 文件的路径与 blob hash（排序）合并后 SHA-256。与 HEAD 同一执行通道计算；diff/hash-object
+	 * 输出只参与摘要，不进模型/事件/审计（deny_reads 文件内容不出沙箱，只出 hash）。
+	 * 每次 exec 带预算（path-guard.ts 同规：秒级 timeout），超时/失败统一走零值占位失败路径，
+	 * 与 gitRevision/policyHash 零值同语义：demo 兼容，生产 fail-closed。stdout 只收不混 stderr
+	 * （exit 0 下的诊断噪声混入会破坏确定性 hash）。
+	 */
+	async #dirtyFingerprint(): Promise<string> {
+		if (!this.#env?.env) return "0".repeat(64);
+		const run = async (args: string[]): Promise<{ ok: boolean; out: string }> => {
+			let stdout = "";
+			const res = await this.#env!.env.exec(args, {
+				timeout: Math.max(1, Math.ceil(DIRTY_FINGERPRINT_TIMEOUT_MS / 1000)),
+				onOutput: (text, _ctx, info) => { if (info.stream !== "stdout") return; stdout += text; },
+			}, BACKGROUND_CONTEXT);
+			return { ok: res.ok && res.value.exitCode === 0, out: stdout };
+		};
+		try {
+			const diff = await run(["git", "diff", "HEAD", "--binary"]);
+			if (!diff.ok) return "0".repeat(64);
+			const others = await run(["git", "ls-files", "--others", "--exclude-standard", "-z"]);
+			if (!others.ok) return "0".repeat(64);
+			// 未跟踪文件单次 hash-object 覆盖全部路径（argv 直传，路径↔hash 按输入序配对，指纹语义
+			// 不变），收敛审批热路径 exec 次数；路径数超出系统 argv 上限时该次失败 → 零值占位，
+			// 不静默降级为部分指纹。
+			const paths = others.out.split("\0").filter(Boolean);
+			const entries: string[] = [];
+			if (paths.length > 0) {
+				const blobs = await run(["git", "hash-object", "--", ...paths]);
+				if (!blobs.ok) return "0".repeat(64);
+				const lines = blobs.out.split("\n").filter(Boolean);
+				if (lines.length !== paths.length) return "0".repeat(64);
+				for (const [i, path] of paths.entries()) entries.push(`${path}\0${lines[i]!.trim()}`);
+			}
+			entries.sort();
+			return createHash("sha256").update(`${diff.out}\0${entries.join("\0")}`, "utf8").digest("hex");
+		} catch {
+			return "0".repeat(64);
+		}
+	}
+
 	async getApprovalContext(): Promise<ApprovalContext> {
 		const policyContent = existsSync(this.#opts.policyFile) ? readFileSync(this.#opts.policyFile, "utf8") : "";
 		const policyHash = contentHash(policyContent);
@@ -339,11 +386,13 @@ export class Session {
 		if (isProd && (!reliable || !this.#opts.repo)) {
 			reliable = false;
 		}
+		const dirtyHash = await this.#dirtyFingerprint();
 		return {
 			sessionIdentity: this.sessionId,
 			tenantIdentity: this.#opts.team,
 			repoIdentity: this.#opts.repo,
 			gitRevision,
+			dirtyHash,
 			policyHash,
 			aclVersion: this.#aclVersion,
 			reliable,

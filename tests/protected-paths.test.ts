@@ -4,7 +4,8 @@
  * 真实链路（production Gateway/Harness/DockerBackend(none) + localhost mock + 仓库真实 policy）：
  * - 正控：普通相对写（多级新目录）、workspace 绝对路径写、require_approval 规范路径审批后正常落盘
  * - 反控：symlink 命中保护子树（deny 且目标未变）、symlink 外逃、假前缀绝对路径、NUL、循环 symlink（fail-closed）、
- *   获批后等待期目标漂移（canonical 不一致 → 拒且目标未变）
+ *   获批后等待期目标漂移分层：工作区内容漂移在 decide 被 dirty 指纹失效（四眼层）；
+ *   ignored symlink 改指对指纹不可见（规格），由派发期 canonical 复检拒绝（目标未变）
  * - gaps 反控：write/edit 工具对 .git/config、.git/hooks/**、Dockerfile.*、*.tf、*.tfvars、*.tf.json、.env.*
  *   全部被拒且目标未变；bash 重定向/symlink 别名经真实容器被内核拒绝（init 流形与 clone 流形分别验证）
  * - fail-closed 单元：canonical 解析抛错（RPC/环境失败）→ deny 而非放行
@@ -270,7 +271,9 @@ echo PROBE-DONE`, 30_000);
 	owner.ws.close();
 });
 
-test("require_approval：canonical 升格不丢审批门；获批后等待期目标漂移被拒且目标未变", async () => {
+test("require_approval：canonical 升格不丢审批门；等待期工作区内容漂移在 decide 被 dirty 指纹失效", async () => {
+	// symlink 改指 = 工作区内容变化：dirty 快照在审批决断时先行失效（早于派发期 canonical 复检），
+	// 文件未写、审计仅一条 deny 决策（invalidated）。
 	const { port, env } = await startProdGateway([
 		{ tool: "write", args: { path: "alias.json", content: "NEW" } },
 		{ text: "完成" },
@@ -290,19 +293,60 @@ test("require_approval：canonical 升格不丢审批门；获批后等待期目
 	// alias.json → package.json：词法 allow，canonical 命中 require_approval_paths → 必须走审批
 	owner.send({ type: "prompt", text: "canonical 升格审批", requestId: "d1" });
 	await waitFor(bob, (es) => es.some((e) => e.type === "approval.request"), 20_000, "drift:approval.request");
-	// 等待期漂移：改指向备份文件
+	// 等待期漂移：改指向备份文件（未跟踪 symlink 内容变化 → 指纹不一致）
+	rmSync(join(wsPath, "alias.json"));
+	symlinkSync("package.json.bak", join(wsPath, "alias.json"));
+	bob.ws.send(JSON.stringify({ type: "approve", approvalId: (bob.events.find((e) => e.type === "approval.request") as Extract<ClientEvent, { type: "approval.request" }>).approvalId, decision: "allow" }));
+	await waitFor(owner, (es) => es.some((e) => e.type === "agent.end" && !(e as { willRetry?: boolean }).willRetry));
+
+	const dirtyDenied = bob.events.find((e) => e.type === "error" && String(e.message).includes("dirty 指纹不一致"));
+	assert.ok(dirtyDenied, "决断期工作区内容漂移必须被 dirty 指纹失效");
+	assert.equal(readFileSync(join(wsPath, "package.json"), "utf8"), "{}", "package.json 不得被写");
+	assert.equal(readFileSync(join(wsPath, "package.json.bak"), "utf8"), "bak", "备份文件不得被写");
+	const decisions = await auditDecisions(env.auditFile);
+	// 审批在决断阶段被置 invalidated（verdict deny），工具从未进入派发，不存在执行 allow
+	assert.equal(decisions.filter((d) => d.kind === "approval.decision").length, 1, "仅一条审批决策审计");
+	assert.equal(decisions.find((d) => d.kind === "approval.decision")?.verdict, "deny", "失效决策不得以 allow 落审");
+	owner.ws.close();
+	bob.ws.close();
+});
+
+test("require_approval：ignored symlink 漂移对 dirty 指纹不可见（规格），由派发期 canonical 复检拒绝", async () => {
+	// 指纹规格只覆盖「未跟踪且未忽略」：被 .gitignore 的 alias.json 改指不改变指纹，
+	// 审批放行后由派发期 canonical 复检兜住（目标不一致 → 拒且目标未变）。
+	const { port, env } = await startProdGateway([
+		{ tool: "write", args: { path: "alias.json", content: "NEW" } },
+		{ text: "完成" },
+	]);
+	const owner = await connectProd(port, "token-1");
+	await waitFor(owner, (es) => es.some((e) => e.type === "session.ready"));
+	const wsPath = (owner.events.find((e) => e.type === "session.ready") as Extract<ClientEvent, { type: "session.ready" }>).workspace;
+	writeFileSync(join(wsPath, "package.json"), "{}");
+	writeFileSync(join(wsPath, "package.json.bak"), "bak");
+	writeFileSync(join(wsPath, ".gitignore"), "alias.json\n");
+	initGitFixture(wsPath);
+	symlinkSync("package.json", join(wsPath, "alias.json"));
+	owner.send({ type: "share", actor: "corp|bob-pp", role: "approver" });
+	await new Promise((r) => setTimeout(r, 150));
+	const bob = await connectProd(port, "token-b", (owner.events.find((e) => e.type === "session.ready") as Extract<ClientEvent, { type: "session.ready" }>).sessionId);
+	await waitFor(bob, (es) => es.some((e) => e.type === "session.snapshot"));
+
+	owner.send({ type: "prompt", text: "ignored 漂移审批", requestId: "d2" });
+	await waitFor(bob, (es) => es.some((e) => e.type === "approval.request"), 20_000, "ignored:approval.request");
+	// 等待期漂移：改指向备份文件（ignored，指纹不变，审批可放行）
 	rmSync(join(wsPath, "alias.json"));
 	symlinkSync("package.json.bak", join(wsPath, "alias.json"));
 	bob.ws.send(JSON.stringify({ type: "approve", approvalId: (bob.events.find((e) => e.type === "approval.request") as Extract<ClientEvent, { type: "approval.request" }>).approvalId, decision: "allow" }));
 	await waitFor(owner, (es) => es.some((e) => e.type === "agent.end" && !(e as { willRetry?: boolean }).willRetry));
 
 	const driftDenied = owner.events.find((e) => e.type === "policy.denied") as Extract<ClientEvent, { type: "policy.denied" }> | undefined;
-	assert.ok(driftDenied && driftDenied.reason.includes("漂移"), "等待期目标漂移必须被拒");
+	assert.ok(driftDenied && driftDenied.reason.includes("漂移"), "派发期目标漂移必须被拒");
 	assert.equal(readFileSync(join(wsPath, "package.json"), "utf8"), "{}", "package.json 不得被写");
 	assert.equal(readFileSync(join(wsPath, "package.json.bak"), "utf8"), "bak", "备份文件不得被写");
 	const decisions = await auditDecisions(env.auditFile);
 	// B 的 allow 决策审计合法存在；阻断的是 dispatch（文件未变即执行未发生），不存在额外执行 allow
 	assert.equal(decisions.filter((d) => d.kind === "approval.decision").length, 1, "仅一条审批决策审计");
+	assert.equal(decisions.find((d) => d.kind === "approval.decision")?.verdict, "allow", "allow 决策审计合法存在");
 	owner.ws.close();
 	bob.ws.close();
 });

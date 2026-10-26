@@ -25,7 +25,7 @@ npm run attach -- --session <id> --url http://127.0.0.1:8787 --bearer <jwt>
 npm run gen:deploy
 ```
 
-CLI 支持消息、`/steer 文本`、`/approve id allow|deny`、`/abort`。网页地址保留会话 id，刷新/重连得到当前快照。会话内置基于职责分离的四眼审批（Two-Person Rule）：角色区分为 owner、editor、approver 与 viewer；owner/editor 可发消息、插话、中止，但严禁审批本人发起的任务（防自批铁律），同一主体换不同凭证亦判定违规；approver 仅负责审批，禁止发起任务与管理 share；审批绑定完整意图 hash（argsHash，原文不泄露）与上下文快照（工作区 HEAD、策略规则 hash 与 ACL 版本），执行前执行双重核验，代码提交或成员变更即刻失效。demo 模式兼容既有 `npm run demo`；production 模式严禁默认共享 token 与自报身份，通过 OIDC/JWT（基于 `node:crypto`，支持 RS/ES 签名与 JWKS 轮换）验签，服务端组映射（`resolveScope`）决定 repo/team 访问权限，CLI 支持 `--bearer` 标头握手；浏览器通过 `POST /auth/session` 换取 HttpOnly/Secure/SameSite=Strict Cookie 配合严格 Origin 白名单（未实现 double-cookie 或 Header CSRF token；未实现浏览器 Authorization Code+PKCE 交互）。
+CLI 支持消息、`/steer 文本`、`/approve id allow|deny`、`/abort`。网页地址保留会话 id，刷新/重连得到当前快照。会话内置基于职责分离的四眼审批（Two-Person Rule）：角色区分为 owner、editor、approver 与 viewer；owner/editor 可发消息、插话、中止，但严禁审批本人发起的任务（防自批铁律），同一主体换不同凭证亦判定违规；approver 仅负责审批，禁止发起任务与管理 share；审批绑定完整意图 hash（argsHash，原文不泄露）与上下文快照（工作区 HEAD、未提交内容指纹、策略规则 hash 与 ACL 版本），执行前执行双重核验，代码提交、工作区未提交内容变化或成员变更即刻失效。demo 模式兼容既有 `npm run demo`；production 模式严禁默认共享 token 与自报身份，通过 OIDC/JWT（基于 `node:crypto`，支持 RS/ES 签名与 JWKS 轮换）验签，服务端组映射（`resolveScope`）决定 repo/team 访问权限，CLI 支持 `--bearer` 标头握手；浏览器通过 `POST /auth/session` 换取 HttpOnly/Secure/SameSite=Strict Cookie 配合严格 Origin 白名单（未实现 double-cookie 或 Header CSRF token；未实现浏览器 Authorization Code+PKCE 交互）。
 
 真实模型：配置 PERIMETER_MODEL_GATEWAY_URL、PERIMETER_MODEL_PROXY_TOKEN、PERIMETER_MODEL，再运行 PERIMETER_DEMO_REAL=1 npm run demo。URL 必须指向模型网关；上游认证在模型网关配置，不进沙箱。eval CLI 同样读取这三个变量，审批默认拒绝，可用 --approve 比较审批成本；报告包含缓存命中率，未跑真实模型基线。
 

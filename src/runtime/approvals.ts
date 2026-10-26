@@ -11,6 +11,8 @@ export interface ApprovalContext {
 	tenantIdentity: string;
 	repoIdentity: string;
 	gitRevision: string;
+	/** 工作区未提交内容指纹（dirty snapshot）：与 HEAD 同通道计算，无法计算时为零值占位 */
+	dirtyHash: string;
 	policyHash: string;
 	aclVersion: number;
 	reliable?: boolean;
@@ -26,6 +28,7 @@ export function isContextReliable(ctx?: Partial<ApprovalContext>, isProduction =
 		if (!ctx.repoIdentity || typeof ctx.repoIdentity !== "string" || !ctx.repoIdentity.trim()) return false;
 		if (!ctx.gitRevision || !/^[a-f0-9]{40}$/.test(ctx.gitRevision) || ctx.gitRevision === "0".repeat(40)) return false;
 		if (!ctx.policyHash || !/^[a-f0-9]{64}$/.test(ctx.policyHash) || ctx.policyHash === "0".repeat(64)) return false;
+		if (!ctx.dirtyHash || !/^[a-f0-9]{64}$/.test(ctx.dirtyHash) || ctx.dirtyHash === "0".repeat(64)) return false;
 		if (typeof ctx.aclVersion !== "number" || ctx.aclVersion < 1) return false;
 		return true;
 	}
@@ -50,6 +53,7 @@ export type Approval = {
 	tenantIdentity: string;
 	repoIdentity: string;
 	gitRevision: string;
+	dirtyHash: string;
 	policyHash: string;
 	aclVersion: number;
 	reliable?: boolean;
@@ -133,6 +137,7 @@ export class Approvals {
 			tenantIdentity: context?.tenantIdentity ?? "",
 			repoIdentity: context?.repoIdentity ?? "",
 			gitRevision: context?.gitRevision ?? "0".repeat(40),
+			dirtyHash: context?.dirtyHash ?? "0".repeat(64),
 			policyHash: context?.policyHash ?? "0".repeat(64),
 			aclVersion: context?.aclVersion ?? 1,
 			reliable: isContextReliable(context, isProd),
@@ -154,6 +159,7 @@ export class Approvals {
 			tenantIdentity: ctx.tenantIdentity,
 			repoIdentity: ctx.repoIdentity,
 			gitRevision: ctx.gitRevision,
+			dirtyHash: ctx.dirtyHash,
 			policyHash: ctx.policyHash,
 			aclVersion: ctx.aclVersion,
 			reliable: ctx.reliable,
@@ -235,12 +241,12 @@ export class Approvals {
 			// 与零值占位区分——demo 无 git 兼容是显式 unreliable 标记（全零 revision），
 			// 仅 production 拒，不构成 production 后门。
 			const missingBinding =
-				!snapshotItem.gitRevision || !snapshotItem.repoIdentity || !snapshotItem.sessionIdentity ||
+				!snapshotItem.gitRevision || !snapshotItem.dirtyHash || !snapshotItem.repoIdentity || !snapshotItem.sessionIdentity ||
 				!snapshotItem.tenantIdentity || !snapshotItem.policyHash || typeof snapshotItem.aclVersion !== "number";
 			if (missingBinding) {
 				invalidationReason = "审批记录缺少必需安全绑定（旧数据不可批准高风险）";
-			} else if ((isProd || snapshotItem.isProduction) && (snapshotItem.gitRevision === "0".repeat(40) || snapshotItem.policyHash === "0".repeat(64))) {
-				invalidationReason = "生产审批绑定不可靠（代码版本或策略哈希为零值占位）";
+			} else if ((isProd || snapshotItem.isProduction) && (snapshotItem.gitRevision === "0".repeat(40) || snapshotItem.policyHash === "0".repeat(64) || snapshotItem.dirtyHash === "0".repeat(64))) {
+				invalidationReason = "生产审批绑定不可靠（代码版本、策略哈希或工作区指纹为零值占位）";
 			}
 
 			// 检查当前上下文双重核验
@@ -258,6 +264,8 @@ export class Approvals {
 							invalidationReason = `仓库标识不一致（当前 ${currentCtx.repoIdentity} !== 审批时 ${snapshotItem.repoIdentity}）`;
 						} else if (currentCtx.gitRevision !== snapshotItem.gitRevision) {
 							invalidationReason = `代码版本漂移（当前 ${currentCtx.gitRevision} !== 审批时 ${snapshotItem.gitRevision}）`;
+						} else if (currentCtx.dirtyHash !== snapshotItem.dirtyHash) {
+							invalidationReason = "工作区未提交内容已变化（dirty 指纹不一致）";
 						} else if (currentCtx.policyHash !== snapshotItem.policyHash) {
 							invalidationReason = "安全策略规则已更新";
 						} else if (currentCtx.aclVersion !== snapshotItem.aclVersion) {
@@ -399,12 +407,12 @@ export class Approvals {
 
 		// 旧 doc 缺 binding 不可 allow：字段整体缺失任何模式一律拒。
 		const missingBinding =
-			!item.gitRevision || !item.repoIdentity || !item.sessionIdentity ||
+			!item.gitRevision || !item.dirtyHash || !item.repoIdentity || !item.sessionIdentity ||
 			!item.tenantIdentity || !item.policyHash || typeof item.aclVersion !== "number";
 		if (missingBinding) return { ok: false, reason: "审批记录缺少必需安全绑定（旧数据不可批准高风险）" };
 		// 零值占位仅 production 拒（demo 无 git 兼容靠 reliable:false 显式标识）。
-		if (isProd && (item.gitRevision === "0".repeat(40) || item.policyHash === "0".repeat(64))) {
-			return { ok: false, reason: "生产审批绑定不可靠（代码版本或策略哈希为零值占位）" };
+		if (isProd && (item.gitRevision === "0".repeat(40) || item.policyHash === "0".repeat(64) || item.dirtyHash === "0".repeat(64))) {
+			return { ok: false, reason: "生产审批绑定不可靠（代码版本、策略哈希或工作区指纹为零值占位）" };
 		}
 
 		// 意图一致性（tool、path、command 及完整 argsHash，防止同 tool/path 内容篡改）
@@ -431,6 +439,9 @@ export class Approvals {
 			}
 			if (currentContext.gitRevision !== item.gitRevision) {
 				return { ok: false, reason: `代码版本漂移（当前 ${currentContext.gitRevision} !== 审批时 ${item.gitRevision}）` };
+			}
+			if (currentContext.dirtyHash !== item.dirtyHash) {
+				return { ok: false, reason: "工作区未提交内容已变化（dirty 指纹不一致）" };
 			}
 			if (currentContext.policyHash !== item.policyHash) {
 				return { ok: false, reason: "安全策略规则已更新" };
