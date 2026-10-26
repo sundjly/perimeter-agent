@@ -156,6 +156,10 @@ const MIME: Record<string, string> = {
 /** sessionId 会直接参与工作区路径拼接，必须限死字符集 */
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
+/** S5e：重连握手 epoch 参数形状（与 Session.epoch 的 base64url 同尺）；形状合法才参与
+ * resume 判定，否则视为未携带 */
+const RESUME_EPOCH_SAFE = /^[A-Za-z0-9_-]{1,64}$/;
+
 /** __Host- 前缀：浏览器强制 Secure、Path=/、不带 Domain，子域/兄弟站点无法覆盖 */
 const SESSION_COOKIE = "__Host-perimeter_session";
 /** git grants 登记条目（R55-A：含 currentExpAt=当前生效 grant 的 exp，供提前调度计算） */
@@ -1201,6 +1205,14 @@ export class Gateway {
 		// actor 来自服务端认证结果；demo 下是客户端自报，production 下是 issuer|sub
 		const actor = identity.actor;
 		const requested = url.searchParams.get("session");
+		// S5e：游标化轻量重连握手参数（均可选；缺失或形状非法一律视为未携带 → 走全量快照，
+		// 旧客户端行为不变）。lastSeq/epoch 不是凭据（epoch 只是 Session 实例标识），仍按
+		// 站内参数纪律做字符集白名单
+		const lastSeqRaw = url.searchParams.get("lastSeq");
+		const epochRaw = url.searchParams.get("epoch");
+		const resume = lastSeqRaw !== null && epochRaw !== null && /^\d{1,15}$/.test(lastSeqRaw) && RESUME_EPOCH_SAFE.test(epochRaw)
+			? { lastSeq: Number(lastSeqRaw), epoch: epochRaw }
+			: undefined;
 		const attachOpts: AttachOpts = {
 			limits: this.#limits,
 			conns: this.#conns,
@@ -1212,6 +1224,7 @@ export class Gateway {
 			isPrincipalId: this.#cfg.auth?.isPrincipalId?.bind(this.#cfg.auth),
 			gatewayDraining: () => this.#draining || this.#closed,
 			handleCreate: (conn, cmd, actor) => this.#handleCreateCommand(conn, cmd, actor),
+			...(resume ? { resume } : {}),
 		};
 
 		if (requested !== null && !SESSION_ID.test(requested)) {
@@ -2453,6 +2466,9 @@ interface AttachOpts {
 	gatewayDraining?: () => boolean;
 	/** S3b：显式 create 是网关级操作（收据幂等），不属于当前会话；由网关判定并定向应答 */
 	handleCreate?: (conn: Conn, cmd: Extract<ClientCommand, { type: "create" }>, actor: string) => void;
+	/** S5e：游标化轻量重连 —— 客户端最后确认的 lastSeq 与上次 attach 时的 Session 实例
+	 * 标识（epoch）。可选；旧客户端不携带则行为不变（始终全量快照） */
+	resume?: { lastSeq: number; epoch: string };
 }
 
 function attach(ws: WebSocket, session: Session, actor: string, opts: AttachOpts): void {
@@ -2581,22 +2597,52 @@ function attach(ws: WebSocket, session: Session, actor: string, opts: AttachOpts
 	// 控制帧不参与 seq 序列。之前这里发的是一条 seq=lastSeq 的伪 session.state，
 	// 它会把前端的 state.seq 直接顶到最新，导致随后 resume 补发的事件
 	// 全部被「seq <= state.seq」的去重逻辑丢掉 —— 断线期间的事件实际补不回来。
-	conn.outbox.send(JSON.stringify({ type: "control", control: "attached", lastSeq: session.lastSeq }));
-	void session.start().then(() => session.snapshotFrame((frame) => {
-		conn.overflow = false;
-		if (conn.closed || conn.revoked || conn.ws.readyState !== conn.ws.OPEN || opts.revoked.has(conn.actor)) return;
-		if (!opts.isAuthorized(conn.actor, metas.get(session)!.data)) {
-			conn.closed = true;
-			conn.outbox.clear();
-			conn.ws.close(4003, "资源权限已撤销");
-			void session.expirePending(conn.actor);
-			return;
+	// S5e：附带 epoch（Session 实例标识），重连客户端回传后服务端用于识别 Hub 重建。
+	conn.outbox.send(JSON.stringify({ type: "control", control: "attached", lastSeq: session.lastSeq, epoch: session.epoch }));
+	void session.start().then(() => {
+		// S5e：游标化轻量重连 —— epoch 一致（无 Hub 重建）、内存窗口仍覆盖 lastSeq 且补发
+		// 区间未跨 ACL 世代 → 只补缺失增量；否则回退下方原全量快照路径。旧客户端
+		// （不携 lastSeq/epoch）与一切回退场景行为不变。
+		if (opts.resume?.epoch === session.epoch) {
+			const resume = session.resumeEvents(opts.resume.lastSeq);
+			if (resume.ok) {
+				// S5e-r1：补发前先算总字节 —— maxQueuedBytes 可配置且可小于补发窗口上限（1MiB），
+				// 逐帧塞入超限会触发 Outbox 1013 断连，客户端带同一游标重连 → 反复断连。超过
+				// 限额一半即放弃增量，落回下方全量快照（有界 tail，既有回退路径）
+				const meta = metas.get(session)!.data;
+				const payloads = resume.events.map(({ seq, event }) => JSON.stringify({ seq, event: personalizeFor(session, meta, event, conn.actor) }));
+				const totalBytes = payloads.reduce((sum, payload) => sum + Buffer.byteLength(payload), 0);
+				if (totalBytes <= opts.limits.maxQueuedBytes / 2) {
+					conn.overflow = false;
+					if (conn.closed || conn.revoked || conn.ws.readyState !== conn.ws.OPEN || opts.revoked.has(conn.actor)) return;
+					if (!opts.isAuthorized(conn.actor, metas.get(session)!.data)) {
+						conn.closed = true;
+						conn.outbox.clear();
+						conn.ws.close(4003, "资源权限已撤销");
+						void session.expirePending(conn.actor);
+						return;
+					}
+					// 补发与快照栅栏同缝：resumeEvents 同步取窗口、这里同步逐帧下发（无 await，
+					// #emit 不可能插入），不重不漏；presence/snapshot 按当前 meta 逐连接个性化
+					for (const payload of payloads) conn.outbox.send(payload);
+					return;
+				}
+			}
 		}
-		if (frame.event.type === "session.snapshot") frame.event.view = {
-			...frame.event.view, role: roleOf(metas.get(session)!.data, conn.actor)!, participants: participants(session),
-		};
-		conn.outbox.send(JSON.stringify(frame));
-	})).catch(() => { conn.overflow = false; });
+		return session.snapshotFrame((frame) => {
+			conn.overflow = false;
+			if (conn.closed || conn.revoked || conn.ws.readyState !== conn.ws.OPEN || opts.revoked.has(conn.actor)) return;
+			if (!opts.isAuthorized(conn.actor, metas.get(session)!.data)) {
+				conn.closed = true;
+				conn.outbox.clear();
+				conn.ws.close(4003, "资源权限已撤销");
+				void session.expirePending(conn.actor);
+				return;
+			}
+			if (frame.event.type === "session.snapshot") frame.event = personalizeFor(session, metas.get(session)!.data, frame.event, conn.actor);
+			conn.outbox.send(JSON.stringify(frame));
+		});
+	}).catch(() => { conn.overflow = false; });
 }
 
 function broadcast(
@@ -2617,12 +2663,13 @@ function broadcast(
 			void session.expirePending(conn.actor);
 			continue;
 		}
-		const personalized = event.type === "session.snapshot" ? {
-			...event, view: { ...event.view, role: roleOf(meta, conn.actor), participants: participants(session) },
-		} : event.type === "session.presence" ? { ...event, role: roleOf(meta, conn.actor) } : event;
+		const personalized = personalizeFor(session, meta, event, conn.actor);
 		const payload = JSON.stringify({ seq, event: personalized });
 		if (conn.overflow) {
-			if ((event.type === "error" || event.type === "session.ready") && conn.outbox.length < 100) conn.outbox.send(payload);
+			// S5e-r1：overflow 期间被 skip 的广播帧不得被游标越过 —— 转发的 error/session.ready
+			// 不带 seq（无 seq 帧客户端不推进 lastSeq），否则游标跳过被丢帧，重连补发永远盖不住缺口。
+			// 代价：重连补发覆盖该 error（追加语义）时会重复显示一条，纯客户端展示可接受
+			if ((event.type === "error" || event.type === "session.ready") && conn.outbox.length < 100) conn.outbox.send(JSON.stringify({ event: personalized }));
 			continue;
 		}
 		if (conn.outbox.length >= 100) {
@@ -2638,9 +2685,7 @@ function broadcast(
 					void session.expirePending(conn.actor);
 					return;
 				}
-				if (frame.event.type === "session.snapshot") frame.event.view = {
-					...frame.event.view, role: roleOf(meta, conn.actor)!, participants: participants(session),
-				};
+				if (frame.event.type === "session.snapshot") frame.event = personalizeFor(session, meta, frame.event, conn.actor);
 				conn.outbox.send(JSON.stringify(frame));
 			}).catch(() => conn.ws.close());
 		} else conn.outbox.send(payload);
@@ -2654,6 +2699,14 @@ function participants(session: Session) {
 	const counts = new Map<string, number>();
 	for (const conn of transports.get(session) ?? []) counts.set(conn.actor, (counts.get(conn.actor) ?? 0) + 1);
 	return [...counts].map(([actor, clients]) => ({ actor, clients, role: roleOf(metas.get(session)!.data, actor)! }));
+}
+
+/** S5e：快照/presence 的逐连接个性化（resume 补发、attach 快照与 broadcast 同一把尺）；
+ * 其余增量事件原样透传 */
+function personalizeFor(session: Session, meta: Meta, event: ClientEvent, actor: string): ClientEvent {
+	if (event.type === "session.snapshot") return { ...event, view: { ...event.view, role: roleOf(meta, actor)!, participants: participants(session) } };
+	if (event.type === "session.presence") return { ...event, role: roleOf(meta, actor) };
+	return event;
 }
 
 /** 握手后的拒绝：控制帧也受限，所有发送走统一 Outbox 限额 */

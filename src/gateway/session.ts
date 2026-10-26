@@ -72,6 +72,11 @@ export const HISTORY_MAX_ITEM_BYTES = 64 * 1024;
 const DEFAULT_TOOLS_TAIL_ITEMS = 200;
 export const DEFAULT_TOOLS_TAIL_BYTES = 512 * 1024;
 
+/** S5e：重连补发窗口的上限（条数与序列化字节，取更严，与 tail 默认同尺：200 项 / 1MiB）。
+ * 补发量受此约束：缺失增量超出窗口 → 一律回退全量快照，服务端不提供无界回放 */
+export const RESUME_WINDOW_MAX_ITEMS = 200;
+export const RESUME_WINDOW_MAX_BYTES = 1024 * 1024;
+
 /**
  * dirty 指纹单个 exec 的预算（秒级传给 exec）：审批热路径不留无界挂起，超时/失败一律零值占位。
  */
@@ -143,6 +148,13 @@ export class Session {
 	/** S5b：快照 tools 出口上限（项数/序列化字节，取更严） */
 	#toolsItems: number;
 	#toolsBytes: number;
+	/** S5e：会话 Hub 实例标识（每实例随机）。客户端 attach 回传用于识别 Hub 重建：
+	 * 网关重启/会话回收重建后 seq 从头计数，旧 lastSeq 不可比对新实例，必须回退快照 */
+	readonly epoch = randomBytes(12).toString("base64url");
+	/** S5e：重连补发窗口（只记 #emit 的广播事件）与已淘汰的最大 seq（地板）。 */
+	#window: { seq: number; event: ClientEvent; aclVersion: number; bytes: number }[] = [];
+	#windowBytes = 0;
+	#windowFloor = 0;
 	constructor(opts: SessionOptions) {
 		this.#opts = opts;
 		this.#aclVersion = opts.aclVersion ?? 1;
@@ -802,17 +814,40 @@ export class Session {
 		if (event.type === "session.snapshot") {
 			// S5a：内部 #view 吃全量（上面 reduce 已完成），出口换成有界尾页 ——
 			// 长会话/慢端不再被整段历史撑爆单帧（maxFrameBytes 超限会 1009 断连）
-			this.#opts.send({ type: "session.snapshot", view: this.#outboundView({ ...event.view, audit: [...this.#audit] }) }, ++this.#seq);
+			const seq = ++this.#seq;
+			const outbound: ClientEvent = { type: "session.snapshot", view: this.#outboundView({ ...event.view, audit: [...this.#audit] }) };
+			this.#recordBroadcast(seq, outbound);
+			this.#opts.send(outbound, seq);
 			return;
 		}
 		// S5b：增量工具事件的单工具大输出按 64KiB 截断 —— progress 是累计快照，一个多 MiB
 		// 的 bash 输出会让单帧撞 maxFrameBytes 被 1009 断连。内部 #view 已在上面吃全量，
 		// 这里只裁出口；不依赖 vendor 的输出窗口默认值（handoff §3.2 在本层接线）
 		if (event.type === "tool.progress" || event.type === "tool.end") {
-			this.#opts.send(this.#clipToolEvent(event), ++this.#seq);
+			const seq = ++this.#seq;
+			const clipped = this.#clipToolEvent(event);
+			this.#recordBroadcast(seq, clipped);
+			this.#opts.send(clipped, seq);
 			return;
 		}
-		this.#opts.send(event, ++this.#seq);
+		const seq = ++this.#seq;
+		this.#recordBroadcast(seq, event);
+		this.#opts.send(event, seq);
+	}
+
+	/** S5e：记入补发窗口。#emit 恒为广播（定向应答 history/tools.page 从 handle 直发、
+	 * 不进窗口）——未被点名的连接本就不少数据。窗口有界（条数/字节取更严，淘汰最旧、
+	 * 最新一项恒保留），并记下已淘汰的最大 seq 作地板：补发覆盖判定用。
+	 * 每事件快照签发时的 aclVersion，供 resume 判定 ACL 世代跳变 */
+	#recordBroadcast(seq: number, event: ClientEvent): void {
+		const bytes = Buffer.byteLength(JSON.stringify(event), "utf8");
+		this.#window.push({ seq, event, aclVersion: this.#aclVersion, bytes });
+		this.#windowBytes += bytes;
+		while (this.#window.length > 1 && (this.#window.length > RESUME_WINDOW_MAX_ITEMS || this.#windowBytes > RESUME_WINDOW_MAX_BYTES)) {
+			const dropped = this.#window.shift()!;
+			this.#windowBytes -= dropped.bytes;
+			this.#windowFloor = dropped.seq;
+		}
 	}
 
 	/** S5b：增量工具事件的 output 超 64KiB 时确定性截断并带 truncated/originalBytes；
@@ -841,6 +876,23 @@ export class Session {
 				return frame;
 			}
 		}
+	}
+
+	/** S5e：游标化轻量重连（handoff §10.2.3）。客户端 attach 回传最后确认的 lastSeq（epoch
+	 * 比对由调用方完成）。返回 ok 时给出 seq∈(lastSeq, now] 的全部广播增量：客户端把它
+	 * 应用在既有状态上，与重新拉全量快照不重不漏。ok=false = 无法保证一致，调用方必须
+	 * 回退全量 session.snapshot：窗口溢出（所需增量已淘汰，地板判定）、补发区间跨 ACL
+	 * 世代（share/unshare bump 前签发的事件，权限变化永不增量补发）、lastSeq 非法或超出
+	 * 当前 seq。不重新引入旧 replay/gap 协议：补不补、补多少全由服务端在窗口内决定，
+	 * 客户端不能要求无界回放。同步方法：窗口与 seq 的读取在同一同步段内完成（#emit 不
+	 * 可能插入），与快照栅栏同语义 —— 返回值之后的增量走实时广播，正好衔接不重不漏 */
+	resumeEvents(lastSeq: number): { ok: true; events: { seq: number; event: ClientEvent }[] } | { ok: false } {
+		if (!Number.isSafeInteger(lastSeq) || lastSeq < 0 || lastSeq > this.#seq) return { ok: false };
+		// 地板之下可能有已被淘汰的广播事件，客户端未必收到过 → 不能保证覆盖
+		if (lastSeq < this.#windowFloor) return { ok: false };
+		const range = this.#window.filter((item) => item.seq > lastSeq);
+		if (range.some((item) => item.aclVersion !== this.#aclVersion)) return { ok: false };
+		return { ok: true, events: range.map(({ seq, event }) => ({ seq, event })) };
 	}
 	async stop(reason = "会话结束"): Promise<void> {
 		if (!this.#alive && this.#gitGrantRevokedOk) return;

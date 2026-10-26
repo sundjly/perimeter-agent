@@ -8,6 +8,11 @@ params.delete("actor");
 let state = initialState();
 let ws;
 let connected = false;
+// S5e：游标化轻量重连。lastSeq 是客户端最后确认的帧 seq（只在快照基准之后才记，
+// 快照覆盖 ≤seq 的全部事件，作为补发基准）；hubEpoch 是服务端 attach 控制帧附带的
+// Session 实例标识，变化（网关重启/会话回收重建）即作废旧游标回退全量快照
+let lastSeq = null;
+let hubEpoch = "";
 // W4：与会话绑定的 CSRF 令牌（signed double-submit）；HTTP 侧 WS 握手经 Sec-WebSocket-Protocol
 // 携带，不进 URL。网关重启后密钥轮换，因此每次 connect() 重新获取（无会话时 401，忽略即可）。
 let csrfToken = "";
@@ -124,12 +129,29 @@ async function connect() {
 	const query = new URLSearchParams();
 	const sid = state.sessionId || params.get("session");
 	if (sid) query.set("session", sid);
+	// S5e：携带最后确认的 seq 与 Hub 标识；服务端内存窗口仍覆盖且权限未变时只补缺失增量，
+	// 否则回退全量快照（服务端决定，客户端不能要求无界回放）。首连/游标作废时不携带
+	if (sid && lastSeq !== null && hubEpoch) {
+		query.set("lastSeq", String(lastSeq));
+		query.set("epoch", hubEpoch);
+	}
 	ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/?${query}`, csrfToken ? [csrfToken] : undefined);
 	ws.onopen = () => { connected = true; reconnectAttempts = 0; render(state); };
 	ws.onmessage = ({ data }) => {
 		const frame = JSON.parse(data);
+		// S5e：Hub 标识变化（服务端重建会话）→ 旧游标作废，本次连接由服务端回退全量快照
+		if (frame.control === "attached") {
+			if (frame.epoch !== hubEpoch) { hubEpoch = frame.epoch ?? ""; lastSeq = null; }
+			return;
+		}
 		if (frame.event) {
 			state = reduce(state, frame.event);
+			// S5e：快照帧重置基准（覆盖 ≤seq 全部事件）；其余帧按序推进游标。
+			// 无 seq 的帧（定向错误等）不推进
+			if (typeof frame.seq === "number") {
+				if (frame.event.type === "session.snapshot") lastSeq = frame.seq;
+				else if (lastSeq !== null && frame.seq > lastSeq) lastSeq = frame.seq;
+			}
 			// S5a/S5c：分页应答（或失败）后恢复按钮；错误也算一次失败尝试，不把按钮卡死
 			if (frame.event.type === "history.page" || frame.event.type === "tools.page" || frame.event.type === "error") {
 				loadingOlder = false;

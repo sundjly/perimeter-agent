@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-10-26T05:52:32Z",
+  "updatedAt": "2026-10-26T08:30:00Z",
   "reviewer": "grok",
   "reviewVerdict": "各阶段最终复审见 docs/README.md；历史轮次记录见提交 3eeaa57",
   "stages": {
@@ -117,17 +117,20 @@
         "s5-history-pagination",
         "s5-reconnect-backoff",
         "s5-token-benchmark",
-        "s5-permission-source"
+        "s5-permission-source",
+        "s5-cursor-reconnect"
       ],
-      "evidence": "S5a e2d69a6：有界消息tail与history.page；S5b 9a603d8：有界工具tail与增量裁剪；S5c c66c785：合计名义预算校验、tools.page，Grok round-1 approve，typecheck与68文件871测试通过（tools 12/12连跑3次），两项变异有效。web指数退避+jitter及4001/4003停止重连已核实；权限事实仍来自服务端。S5d 89cacec：诚实统计层/CLI入口完成，9/9、12/12 CLI负控、typecheck0；原始30任务×3模式×3次270/270、129.01s，最终报告同源重转换，Grok round-2 approve。recovery.durationMs为recTime+200/不可用250派生口径，跨模式时长不可比较；其TTFT及恢复就绪为真实观测。docs/s5/evidence/metadata.json绑定源码与管道哈希。",
+      "evidence": "S5a e2d69a6：有界消息tail与history.page；S5b 9a603d8：有界工具tail与增量裁剪；S5c c66c785：合计名义预算校验、tools.page，Grok round-1 approve，typecheck与68文件871测试通过（tools 12/12连跑3次），两项变异有效。web指数退避+jitter及4001/4003停止重连已核实；权限事实仍来自服务端。S5d 89cacec：诚实统计层/CLI入口完成，9/9、12/12 CLI负控、typecheck0；原始30任务×3模式×3次270/270、129.01s，最终报告同源重转换，Grok round-2 approve。recovery.durationMs为recTime+200/不可用250派生口径，跨模式时长不可比较；其TTFT及恢复就绪为真实观测。docs/s5/evidence/metadata.json绑定源码与管道哈希。 S5e 游标化轻量重连（2026-10-26，见 docs/implementation/s5-cursor-reconnect.md）：attach 握手可携带客户端最后确认的 lastSeq+epoch（Session 实例标识），服务端内存补发窗口（200 项/1MiB 有界，只记广播增量）仍覆盖且补发区间未跨 ACL 世代时只补缺失增量，否则回退既有全量 session.snapshot；epoch 变化（网关重启/空闲回收重建实例，测试实证 1012 回收后新 epoch）固定回退。不引入 replay/gap 协议语义：补发范围、是否补全由服务端在窗口内决定，客户端不能要求无界回放；补发与实时增量同同步段衔接（快照栅栏同缝），同一客户端状态跨重连续算后与全量快照逐字段 deepEqual。协议零新增事件/命令（CLIENT_EVENT_TYPES 25 个、共享 reducer、protocol-coverage 不变）；旧客户端（不携带/形状非法/seq 超前）行为不变（负控钉住）；scripts/attach.ts 不改（CLI 无自动重连）。负面变异三轮实证变红后恢复（去窗口地板判定→溢出测试红；epoch 比对恒真→Hub 重建测试红；去 ACL 世代核对→ACL 测试红），第四轮（app.js 快照基准语义）无法确定性触发未变红，如实记录为客户端加固项。npm run typecheck 0；npm test 916/916 pass 0 fail（基线 911+5），cursor-reconnect 5/5 连跑 3 次稳定。 修复轮 r1（2026-10-26，同文档「修复轮 r1」节）：闭合 grok round-1 P2-1/P2-3 与协调者发现的补发超限问题——① overflow 期间转发的 error/session.ready 不再携带 seq（无 seq 帧客户端不推进 lastSeq，被丢帧不被游标掩盖；代价：重连补发覆盖到该 error 时可能重复显示一条，纯展示层）；② resume 补发前先算总字节，超过 maxQueuedBytes 一半即回退全量快照（此前逐帧塞入可触发 Outbox 1013 断连、客户端同游标重连反复断连；payload 只序列化一次）；③ overflow 恢复快照分支并入 personalizeFor（语义等价）。P2-2（热路径双倍序列化）记为已知取舍不改。新增 2 项测试（overflow 丢帧→自愈快照前断开→带游标重连完整状态；小 maxQueuedBytes 时回退快照不断连），负面验证两项均手工改坏实际路径实证变红后手工改回（未用 git checkout/restore）；npm run typecheck 0；npm test 918/918 pass 0 fail（基线 916+2），cursor-reconnect 7/7 连跑 3 次稳定。",
       "blockers": [
         "真实大样本任务集与模型计费对账（external_blocked）",
         "病态JSON转义/最新项保留时绝对帧界未建立；越规callId可能分页拒绝；并行工具完结可能使游标失效需重新接入"
       ],
       "missing": [
-        "真实配对成本/完成率/TTFT门槛均未实测达成"
+        "真实配对成本/完成率/TTFT门槛均未实测达成（external_blocked）",
+        "游标重连仅单网关进程内存窗口：跨网关重启的增量补发需持久化 ring，属 S7 蓝图，未实现",
+        "overflow 转发 error 在重连补发覆盖到时可能重复显示一条（追加语义，纯展示层，r1 已知取舍）"
       ],
-      "nextTask": "S5a–d本地功能与报告闭环，无push；真实通道具备后补配对基线/商业usage与账单对账，再评估优化门槛。"
+      "nextTask": "S5a–e 本地功能闭环完成（无 push）；修复轮 r1 已闭合待复审验收；真实通道具备后补配对基线/商业 usage 与账单对账，再评估优化门槛；跨重启补发随 S7 持久化评估。"
     },
     "S6": {
       "name": "企业交付演练",
