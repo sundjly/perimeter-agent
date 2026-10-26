@@ -202,7 +202,7 @@ test("应用：通配符 deny_paths 对 workspace 现有文件展开（policy �
 	}
 });
 
-test("应用：通配符展开跳过 .git 子树（git 内部文件不得被 RO 挂载干扰写）", () => {
+test("应用：通配符展开跳过 .git 子树（任意层级，git 内部文件不得被 RO 挂载干扰写）", () => {
 	const ws = freshDir("ppd-wildgit-");
 	try {
 		// review P2-2 场景：分支/路径恰为 *.tf 形态的 git 内部对象（ref、reflog、杂项）
@@ -210,13 +210,19 @@ test("应用：通配符展开跳过 .git 子树（git 内部文件不得被 RO 
 		writeFileSync(join(ws, ".git", "refs", "heads", "main.tf"), "ref\n");
 		writeFileSync(join(ws, ".git", "refs", "main.tf"), "ref\n");
 		writeFileSync(join(ws, ".git", "main.tf"), "x\n");
+		// review P2-6 场景：嵌套仓库（平台预置工作区手工放入），其 .git 内部 *.tf 形态文件同样不得展开
+		mkdirSync(join(ws, "sub", ".git", "objects"), { recursive: true });
+		writeFileSync(join(ws, "sub", ".git", "x.tf"), "nested\n");
+		writeFileSync(join(ws, "sub", ".git", "objects", "y.tf"), "nested\n");
+		writeFileSync(join(ws, "sub", "keep.tf"), "REAL");
 		mkdirSync(join(ws, "infra"), { recursive: true });
 		writeFileSync(join(ws, "infra", "main.tf"), "REAL");
 		const { targets, uncovered } = deriveProtectedTargets(readFileSync(POLICY, "utf8"));
 		const { mounts } = applyProtectedMounts(ws, targets, "/workspace", { uncovered });
-		// 确定性目标的 .git/config、.git/hooks 照常挂；通配符展开不得再添 .git 内部文件
-		assert.deepEqual(mounts.filter((m) => m.rel.startsWith(".git/")).map((m) => m.rel).sort(), [".git/config", ".git/hooks"], ".git 下只允许确定性目标，内部文件不得被通配符展开挂载");
+		// 确定性目标的 .git/config、.git/hooks 照常挂；通配符展开不得再添任意层级的 .git 内部文件
+		assert.deepEqual(mounts.filter((m) => m.rel.split("/").includes(".git")).map((m) => m.rel).sort(), [".git/config", ".git/hooks"], "任意层级的 .git 下只允许确定性目标，内部文件不得被通配符展开挂载");
 		assert.ok(mounts.some((m) => m.rel === "infra/main.tf"), "workspace 内正常命中不受影响");
+		assert.ok(mounts.some((m) => m.rel === "sub/keep.tf"), "嵌套 .git 同级的正常文件仍被展开");
 	} finally {
 		rmSync(ws, { recursive: true, force: true });
 	}

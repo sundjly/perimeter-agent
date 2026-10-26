@@ -14,8 +14,8 @@
  * - 通配符形状（`Dockerfile.*`、`*.tf`、`.env.*` 等）无法映射为**确定**子路径，
  *   但可按 policy 单一来源在 workspace **现有**文件上展开：applyProtectedMounts
  *   以 policy/glob.ts 的同一匹配器（pathGlobToRegex）枚举命中文件逐个 RO 挂载
- *   （.git 子树整体跳过：其 config/hooks 由确定性目标覆盖，内部文件挂 RO 只会
- *   干扰 git 正常写，见 expandWildcardMounts）。
+ *   （任意层级的 .git 子树整体跳过：其 config/hooks 由确定性目标覆盖，嵌套仓库的
+ *   内部文件同理；挂 RO 只会干扰 git 正常写，见 expandWildcardMounts）。
  *   边界如实：launch 之后新建的同类文件没有 FS 面（只能靠词法策略与 path-guard），
  *   任意深度枚举有扫描上限（见 MAX_WILDCARD_SCAN）。
  *
@@ -292,9 +292,9 @@ export function applyProtectedMounts(workspace: string, targets: ProtectedTarget
  *
  * 边界（如实）：只覆盖 launch 时已存在的路径；launch 后新建的同类文件无 FS 面；
  * 扫描条目有上限（MAX_WILDCARD_SCAN），超出部分不挂载并留固定类别原因。
- * .git 子树整体不下探：确定性目标已覆盖 .git/config、.git/hooks；内部文件
- * （refs/reflog 等，形如 *.tf 的分支名即可命中）被通配符展开成 RO 会干扰 git
- * 正常写，还白耗扫描预算。
+ * 任意层级的 .git 子树整体不下探（含嵌套仓库）：确定性目标已覆盖 .git/config、
+ * .git/hooks；内部文件（refs/reflog 等，形如 *.tf 的分支名即可命中）被通配符
+ * 展开成 RO 会干扰 git 正常写，还白耗扫描预算。
  */
 function expandWildcardMounts(
 	workspace: string,
@@ -321,8 +321,8 @@ function expandWildcardMounts(
 			if (scanned >= MAX_WILDCARD_SCAN) return;
 			scanned++;
 			const rel = relPrefix ? `${relPrefix}/${name}` : name;
-			// .git 子树整体跳过（见上方边界注释）
-			if (rel === ".git") continue;
+			// 任意层级的 .git 子树整体跳过（见上方边界注释）：嵌套仓库同样不下探
+			if (name === ".git") continue;
 			const hostPath = join(dir, name);
 			let st;
 			try {

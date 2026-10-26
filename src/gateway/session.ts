@@ -422,11 +422,13 @@ export class Session {
 	/**
 	 * 容器内 clone（仅 kubectl 流形：工作区在 Pod 内，网关不可达）。docker/local 已改走
 	 * 宿主侧 #cloneOnHost（先于执行环境启动，使受保护挂载能覆盖 .git/config、.git/hooks）。
+	 * 协议面锁死与 runHostGit 同款（P2-5 对称）：ext::/file:// 传输一律拒绝，服务端配置的
+	 * repoUrl 形态不得在沙箱内多开宿主 FS/命令执行口子。
 	 * 真实集群上该流形的 FS 面收口依赖 pod 模板，未验证（external_blocked）。
 	 */
 	async #clone(home: string): Promise<void> {
 		if (!this.#opts.wiring?.gitProxyUrl) throw new Error("配置 repoUrl 必须有 git 代理");
-		const result = await this.#env!.env.exec(["git", "clone", "-q", "--", this.#opts.repoUrl!, "."], { timeout: this.#opts.cloneTimeoutMs ?? 30_000 }, BACKGROUND_CONTEXT);
+		const result = await this.#env!.env.exec(["git", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "clone", "-q", "--", this.#opts.repoUrl!, "."], { timeout: this.#opts.cloneTimeoutMs ?? 30_000 }, BACKGROUND_CONTEXT);
 		if (!result.ok || result.value.exitCode !== 0) { await this.#env!.env.remove(".git", { recursive: true, force: true }, BACKGROUND_CONTEXT); throw new Error("clone 失败"); }
 		this.#opts.audit.append({ kind: "repo.clone", sessionId: this.sessionId, actor: this.#opts.actor, summary: "clone 完成" });
 	}

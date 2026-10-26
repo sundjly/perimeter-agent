@@ -9,6 +9,8 @@
  *   本机 git 2.54 默认 file 直传克隆是**成功**的，删掉该 -c 此用例必红。
  * - repoUrl 为 ext:: 形态 payload 不得执行（-c protocol.ext.allow=never）。本 git 版本
  *   默认已拒 ext，此用例钉的是「未来 git 默认放开」的回归，纵深断言。
+ * - kubectl 流形保留的容器内 #clone 同样必须前置同款协议锁死旗标（P2-5 对称；
+ *   fake kubectl 后端记录 exec argv，删旗标则 deepEqual 必红）。
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -17,8 +19,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { AuditLog } from "../src/audit/log.ts";
-import { LocalBackend } from "../src/gateway/execution-backend.ts";
+import { LocalBackend, type ExecutionBackend } from "../src/gateway/execution-backend.ts";
 import { Session } from "../src/gateway/session.ts";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
@@ -43,7 +46,7 @@ function makeDeps(prefix: string): { dir: string; ws: string; auditFile: string 
 	return { dir, ws, auditFile: join(dir, "audit.jsonl") };
 }
 
-function openSession(deps: { dir: string; ws: string; auditFile: string }, opts: { sessionId: string; repoUrl?: string; wiring?: ConstructorParameters<typeof Session>[0]["wiring"] }): Session {
+function openSession(deps: { dir: string; ws: string; auditFile: string }, opts: { sessionId: string; repoUrl?: string; wiring?: ConstructorParameters<typeof Session>[0]["wiring"]; backend?: ExecutionBackend }): Session {
 	return new Session({
 		sessionId: opts.sessionId,
 		actor: "t@local",
@@ -53,7 +56,7 @@ function openSession(deps: { dir: string; ws: string; auditFile: string }, opts:
 		sandboxHome: join(deps.dir, "home"),
 		policyFile: POLICY,
 		audit: AuditLog.open(deps.auditFile),
-		backend: new LocalBackend({ PATH: process.env.PATH }),
+		backend: opts.backend ?? new LocalBackend({ PATH: process.env.PATH }),
 		...(opts.repoUrl ? { repoUrl: opts.repoUrl } : {}),
 		...(opts.wiring ? { wiring: opts.wiring } : {}),
 		send: () => {},
@@ -108,4 +111,35 @@ test("repoUrl 为 ext:: 形态 payload 不得以网关权限执行", async () =>
 	assert.ok(!existsSync(marker), "ext:: payload 不得执行");
 	assert.ok(!existsSync(join(deps.ws, ".git")), "clone 失败不得残留 .git");
 	assert.ok((await errorSummaries(deps.auditFile)).some((s) => s.includes("clone 失败")), "拒绝原因必须留痕");
+});
+
+test("kubectl 流形：容器内 #clone 必须前置与 runHostGit 同款协议锁死旗标（P2-5 对称）", async () => {
+	const deps = makeDeps("hostgit-kctl-");
+	const repoUrl = "https://git.internal/app.git";
+	// fake kubectl 后端：exists 报 .git 缺席迫使 #clone 真实发起，exec 只记录 argv 即返回成功；
+	// clone 成功后 start 因缺模型配置走启动失败收尾，不影响 argv 断言
+	const execArgv: string[][] = [];
+	const fakeEnv = {
+		exec: (command: string | readonly string[]) => {
+			execArgv.push([...command]);
+			return Promise.resolve({ ok: true, value: { exitCode: 0 } }) as unknown as ReturnType<ExecutionEnv["exec"]>;
+		},
+		exists: async () => ({ ok: true, value: false }),
+	};
+	const kubectl: ExecutionBackend = {
+		kind: "kubectl",
+		launch: () => { throw new Error("测试不触及 launch"); },
+		environment: async () => ({ env: fakeEnv as unknown as ExecutionEnv, close: async () => {} }),
+	};
+	await openSession(deps, {
+		sessionId: "hostgit-kctl",
+		repoUrl,
+		wiring: { proxyToken: "model-tok", gitProxyUrl: "http://127.0.0.1:9", gitProxyToken: "git-tok" },
+		backend: kubectl,
+	}).start();
+	assert.deepEqual(execArgv, [["git", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "clone", "-q", "--", repoUrl, "."]],
+		"容器内 clone 必须且只此一次 exec，并前置同款协议锁死旗标（删旗标或挪到 clone 之后必红）");
+	const kinds: string[] = [];
+	for await (const e of AuditLog.replay(deps.auditFile)) kinds.push(e.kind);
+	assert.ok(kinds.includes("repo.clone"), "exit 0 必须走 clone 成功路径（而非失败清 .git）");
 });
