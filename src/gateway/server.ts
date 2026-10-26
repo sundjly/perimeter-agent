@@ -18,7 +18,7 @@ import { parseCommand } from "../protocol/validate.ts";
 import { type ExecutionBackend, LocalBackend, DockerBackend, KubectlBackend, dockerClientEnv, safeDockerCmd } from "./execution-backend.ts";
 import { type SandboxWiring, writeGitCredentialConfig } from "./sandbox-config.ts";
 import type { ModelGateway } from "../runtime/models.ts";
-import { type Authenticator, BrowserSessions, JwtAuthenticator, type Principal, RemoteJwks, scopeFromGroups } from "./auth.ts";
+import { type Authenticator, BrowserSessions, csrfTokenOk, issueCsrfToken, JwtAuthenticator, type Principal, RemoteJwks, scopeFromGroups } from "./auth.ts";
 import { DEFAULT_LIMITS, type Limits, Outbox, RateLimiter, hostAllowed, originAllowed, validateLimits } from "./transport.ts";
 import { DEFAULT_HISTORY_TAIL_BYTES, DEFAULT_TOOLS_TAIL_BYTES, Session } from "./session.ts";
 import { acquireGatewayLock, type HeldLock, lockStillHeld, releaseGatewayLock } from "./state-lock.ts";
@@ -303,6 +303,8 @@ export class Gateway {
 	#revocationsFile: string;
 	#sessionsFile: string;
 	#pkceSecret: Buffer;
+	/** W4：CSRF HMAC 密钥（32B 随机，仅进程内存，重启轮换）——见 #csrfRoute 与 WS cookie 握手 */
+	#csrfSecret: Buffer;
 	#hosts: ReadonlySet<string> | undefined;
 	#origins: ReadonlySet<string> | undefined;
 	#demoToken?: Buffer;
@@ -543,6 +545,7 @@ export class Gateway {
 			});
 		}
 		this.#pkceSecret = randomBytes(32);
+		this.#csrfSecret = randomBytes(32);
 		// R-Q50-3：活会话 grant 续签调度（配置 renewIntervalMs 才启用；可注入 timer）
 		let wss: WebSocketServer | undefined;
 		try {
@@ -1611,6 +1614,13 @@ export class Gateway {
 			await this.#demoSessionRoute(req, res, url);
 			return;
 		}
+		// W4：CSRF 令牌签发（demo/production 同一口径）：持有效会话 Cookie 才签发。令牌不进
+		// URL/日志；跨站 JS 读不到响应（本网关不发 CORS 头，fetch 跨源响应不透明）。
+		if (url.pathname === "/auth/csrf") {
+			if (req.method !== "GET") { res.writeHead(405, { allow: "GET" }).end("method not allowed"); return; }
+			await this.#csrfRoute(req, res);
+			return;
+		}
 		if (this.#cfg.mode === "production" && url.pathname.startsWith("/auth/")) { await this.#authRoute(req, res, url); return; }
 		if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405, { allow: "GET, HEAD" }).end("method not allowed"); return; }
 		this.#serveStatic(req, res, url);
@@ -1648,6 +1658,19 @@ export class Gateway {
 		}
 		try { this.#audit.checkWritable(); } catch { return false; }
 		return true;
+	}
+
+	/** W4：签发与会话绑定的 CSRF 令牌（signed double-submit 的服务端半边）。无有效会话一律 401；
+	 * GET 只读无副作用，跨站读不到响应（无 CORS 头），无需 Origin 校验；HMAC 密钥 256-bit，猜测不可行 */
+	async #csrfRoute(req: IncomingMessage, res: ServerResponse): Promise<void> {
+		const deny = (status: number) => {
+			if (!res.headersSent) res.writeHead(status, { "cache-control": "no-store" }).end();
+		};
+		const sid = cookieOf(req.headers.cookie, SESSION_COOKIE);
+		const principal = sid ? this.#browser.get(sid) : undefined;
+		if (!principal || this.#revoked.has(principal.id)) return deny(401);
+		res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+		res.end(JSON.stringify({ csrf: issueCsrfToken(this.#csrfSecret, sid!) }));
 	}
 
 	/** R76-R3：demo 专用 —— 静态网关 token（+ 自报 actor）换与生产同形态的会话 Cookie。
@@ -1838,6 +1861,11 @@ export class Gateway {
 		}
 		if (url.pathname === "/auth/logout") {
 			const sid = cookieOf(req.headers.cookie, cookieName);
+			// W4：显式 CSRF 第二道 —— 存在会话时必须携带与该会话绑定的 X-Perimeter-CSRF 令牌
+			//（缺失/错误/他会话令牌一律 403；无 cookie 的 logout 保持原幂等 204 清 cookie 不变）
+			const csrfHeader = req.headers["x-perimeter-csrf"];
+			const csrfToken = typeof csrfHeader === "string" ? csrfHeader : Array.isArray(csrfHeader) ? csrfHeader[0] : undefined;
+			if (sid && !csrfTokenOk(this.#csrfSecret, sid, csrfToken)) return send(403);
 			this.#flushPendingLogoutPersistence(); // R55-C：重试入口（上次 save 失败的 tombstones 补盘）
 			if (sid) {
 				// R55-C：logout 事务——内存先全部撤（browser/conn/WS 各自独立），一次 git
@@ -2141,6 +2169,15 @@ export class Gateway {
 		this.#wss.handleUpgrade(req, socket, head, (ws) => this.#onConnection(ws, req, identity!));
 	}
 
+	/** W4：WS cookie 握手的显式 CSRF 校验 —— 令牌只能走 Sec-WebSocket-Protocol 头（浏览器侧
+	 * new WebSocket(url, [token])，不进 URL 不进日志）；缺失/错误/他会话令牌一律 false。
+	 * demo 与 production 的 cookie 路径同一规则；Bearer/query-token 路径不依赖 ambient cookie 不校验 */
+	#wsCsrfOk(req: IncomingMessage, sid: string): boolean {
+		const protoHeader = req.headers["sec-websocket-protocol"];
+		const proto = typeof protoHeader === "string" ? protoHeader : Array.isArray(protoHeader) ? protoHeader[0] : undefined;
+		return csrfTokenOk(this.#csrfSecret, sid, proto?.trim());
+	}
+
 	async #authenticateWS(
 		req: IncomingMessage,
 		url: URL,
@@ -2165,6 +2202,7 @@ export class Gateway {
 			// principal（与 query 路径同为自报 actor 口径，重连身份一致）。Cookie 无效 → 401。
 			const sid = cookieOf(req.headers.cookie, SESSION_COOKIE);
 			if (sid) {
+				if (!this.#wsCsrfOk(req, sid)) return { ok: false, reason: "unauthorized" };
 				const principal = this.#browser.get(sid);
 				if (!principal || this.#revoked.has(principal.id) || principal.expiresAt <= Date.now()) {
 					return { ok: false, reason: "unauthorized" };
@@ -2185,6 +2223,7 @@ export class Gateway {
 			// cookie 凭证必须带精确命中的 Origin（防跨站 WebSocket 劫持）
 			sid = cookieOf(req.headers.cookie, SESSION_COOKIE);
 			if (!sid || origin === undefined) return { ok: false, reason: "unauthorized" };
+			if (!this.#wsCsrfOk(req, sid)) return { ok: false, reason: "unauthorized" };
 			principal = this.#browser.get(sid);
 		}
 		if (!principal || this.#revoked.has(principal.id)) return { ok: false, reason: "unauthorized" };

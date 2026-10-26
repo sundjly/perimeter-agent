@@ -64,7 +64,7 @@ Node ≥22.19，git；不再需要全局 pi。零凭据 demo 使用 mock-model�
 
 | 项 | 现状 | 解锁条件 |
 |---|---|---|
-| **企业身份与 CSRF 边界** | S1 已交付生产 JWT（RS256/ES256 + JWKS fresh/maxStale 轮换）、`__Host-perimeter_session` Cookie、测试 IdP OIDC Authorization Code + PKCE、持久吊销（`revocations.json`）与撤权断连；demo 模式保留共享 token。**缺口**：尚未接真实客户企业 IdP/SAML 联邦；Cookie 仅靠 SameSite=Strict + Origin 白名单，未实现 double-cookie 或 Header CSRF token | 接入真实客户 IdP 参数；补齐状态变更端点显式 CSRF Header/Token |
+| **企业身份与 CSRF 边界** | S1 已交付生产 JWT（RS256/ES256 + JWKS fresh/maxStale 轮换）、`__Host-perimeter_session` Cookie、测试 IdP OIDC Authorization Code + PKCE、持久吊销（`revocations.json`）与撤权断连；demo 模式保留共享 token；Cookie 会话状态变更面已补显式 CSRF：signed double-submit（`GET /auth/csrf` 签发，`X-Perimeter-CSRF` 头 / WS `Sec-WebSocket-Protocol` 携带，HMAC 绑定会话、常量时间比较，见 `docs/implementation/s1-csrf-token.md`）。**缺口**：尚未接真实客户企业 IdP/SAML 联邦；未实现 double-cookie 形态（Header 令牌已等价补上第二道） | 接入真实客户 IdP 参数 |
 | **四眼审批与保护路径边界** | S2 已交付独立 `approver` 角色、防自批铁律、审批绑定 `argsHash` + 上下文快照（HEAD/policyHash/ACL 版本）双重核验、`deny_reads`（B1）、出站 DLP 默认 block（B3）、SCM scoped grant（B2）。**缺口**：bash 命令写文件仍不识别路径；`clone/repoUrl` 与空 `init` 的 `.git/config`、`.git/hooks` 及 `Dockerfile.*`、`*.tf*`、`.env.*` 挂载/路径保护未全覆盖；审批快照未绑定未提交（dirty）工作区文件内容 hash | Phase 2 在远程 FS/挂载层统一收口路径写保护；补齐未覆盖模式与 dirty 工作区快照校验 |
 | 真实环境未跑过 | 真实模型上游、缓存实际收益与吞吐、DLP 真实流量误报率、真实 K8s + CNI egress 默认拒绝、PVC 恢复演练均只有本地 / mock / 静态或单机 Docker 校验 | 一条真实获批模型通道 + 一个带 CNI/PVC 的真实集群 |
 | Node ≥22.19 | 从 22.18 提上来，因为 pi 包 `engines` 声明 22.19。22.18 只做过 M0 的导入烟测，不算兼容 | — |
@@ -295,7 +295,7 @@ P0＝公司试用前阻断项；P1＝试用到稳定运营；P2＝证据充分�
 1. **安全与策略边界收口（S1/S2 已知缺口闭环，优先级 P0）**
    - **远程 FS 层统一路径拦截（解决 `README.md` 边界 1）**：当前 `deny_paths` 仅对带 `path` 参数的工具生效，bash 重定向（如 `echo x > .github/workflows/ci.yml`）仍可绕过，且 `clone/repoUrl`、空 `init` 的 `.git/config` / `.git/hooks` 及 `Dockerfile.*`、`*.tf*`、`.env.*` 尚未全覆盖。需在 `RemoteExecutionEnv` / 容器只读挂载与路径守卫层统一收口。
    - **四眼审批绑定工作区 Dirty 状态指纹**：当前审批快照绑定 `HEAD`、`policyHash` 与 `ACL 版本`，但若工作区存在未提交（dirty）修改或多人协同编辑中的内存改动，仅验 `HEAD` 无法发现审批窗口期内的文件内容篡改。应将工作区未提交 diff hash（或协同文档 StateVector）纳入 `approvals.ts` 双重核验。
-   - **浏览器 Cookie 会话补齐显式 CSRF 防护**：`README.md` 已注明浏览器会话仅靠 `SameSite=Strict` + `Origin` 白名单，未实现 double-cookie 或 Header CSRF token，亦未在网关内直接集成完备企业 IdP PKCE 生产配置；应在 `/auth/*` 及状态变更请求补齐自定义 Header/CSRF token 校验。
+   - **浏览器 Cookie 会话显式 CSRF 防护（已交付）**：`/auth/logout` 与 cookie 认证的 WS upgrade 已补 `X-Perimeter-CSRF` signed double-submit（HMAC 绑定会话、常量时间比较，`GET /auth/csrf` 签发，WS 经 `Sec-WebSocket-Protocol` 携带；Bearer/demo query-token 不受影响），见 `docs/implementation/s1-csrf-token.md`；剩余：在网关内直接集成完备企业 IdP PKCE 生产配置。
 
 2. **多人代码协同与抗并发漂移（S5+ 协同体验演进，优先级 P1）**
    - **抗漂移代码锚点与选区绑定**：当前多端（Web/CLI）仅共享对话流（Transcript）与审批卡，不共享代码选区与相对位置锚点。借鉴调研 `search_code_anchors` + `Y.RelativePosition` 思想，在客户端提交 `prompt`/`steer` 时支持结构化上报文件与选区相对锚点，降低并发修改或长耗时推理下的 edit 冲突率。

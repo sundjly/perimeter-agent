@@ -1,4 +1,4 @@
-import { createPublicKey, randomBytes, verify, type KeyObject } from "node:crypto";
+import { createHmac, createPublicKey, randomBytes, timingSafeEqual, verify, type KeyObject } from "node:crypto";
 
 /**
  * 可信身份：principal 只能由服务端校验凭证得出，永远不来自客户端自报。
@@ -424,6 +424,22 @@ export interface PersistedBrowserSession {
 	sessionId: string;
 	principal: Principal;
 	sessionExpiresAt: number;
+}
+
+/**
+ * 浏览器会话 CSRF（signed double-submit）：令牌 = HMAC-SHA256(csrfSecret, "perimeter-csrf:"+sid)，
+ * 与会话绑定，服务端无状态可签发可校验；csrfSecret 只在网关进程内（重启轮换，客户端重取）。
+ * 校验用常量时间比较；令牌以自定义 Header（HTTP）或 Sec-WebSocket-Protocol（WS 握手）提交。
+ */
+export function issueCsrfToken(key: Buffer, sid: string): string {
+	return createHmac("sha256", key).update(`perimeter-csrf:${sid}`).digest("base64url");
+}
+
+export function csrfTokenOk(key: Buffer, sid: string, token: string | undefined): boolean {
+	if (!token) return false;
+	const expected = Buffer.from(issueCsrfToken(key, sid));
+	const got = Buffer.from(token);
+	return got.length === expected.length && timingSafeEqual(got, expected);
 }
 
 /** 浏览器会话：cookie 里只有不透明随机 id，principal 与过期时间只在服务端 */

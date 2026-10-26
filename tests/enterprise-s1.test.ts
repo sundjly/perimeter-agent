@@ -489,8 +489,17 @@ test("安全浏览器会话（Cookie 方案）：POST /auth/session 颁发 HttpO
 	// 提取 cookie 字符串
 	const cookieVal = cookie!.split(";")[0]!;
 
-	// 浏览器使用 cookie + 正确 Origin 接入 WebSocket
-	const ws = new WebSocket(`ws://127.0.0.1:${listening}/`, {
+	// W4：GET /auth/csrf 取与会话绑定的 CSRF 令牌；WS 握手经 Sec-WebSocket-Protocol 携带
+	const csrfRes = await fetch(`http://127.0.0.1:${listening}/auth/csrf`, {
+		headers: { Host: `127.0.0.1:${listening}`, Cookie: cookieVal },
+	});
+	assert.equal(csrfRes.status, 200, "持有效会话 Cookie 必须 200 签发 CSRF 令牌");
+	assert.match(csrfRes.headers.get("cache-control") ?? "", /no-store/, "CSRF 响应必须 no-store");
+	const { csrf: csrfToken } = (await csrfRes.json()) as { csrf: string };
+	assert.match(csrfToken, /^[A-Za-z0-9_-]{43}$/);
+
+	// 浏览器使用 cookie + 正确 Origin + CSRF 子协议接入 WebSocket
+	const ws = new WebSocket(`ws://127.0.0.1:${listening}/`, [csrfToken], {
 		headers: {
 			Host: `127.0.0.1:${listening}`,
 			Origin: "https://console.corp.local",
@@ -1935,8 +1944,15 @@ test("s1-bearer-page-query: 生产网页初次 GET 绝不带凭证 query，支�
 
 	const cookieValue = setCookie.split(";")[0];
 
-	// 4. 后续 WS 连接使用 Cookie 升级，URL 查询串绝不含 token、actor 或 bearer
-	const ws = new WebSocket(`ws://127.0.0.1:${port}/?session=s1`, {
+	// W4：持 Cookie 取 CSRF 令牌，WS 握手经 Sec-WebSocket-Protocol 携带
+	const csrfRes = await fetch(`http://127.0.0.1:${port}/auth/csrf`, {
+		headers: { Origin: "https://console.corp.local", Host: `127.0.0.1:${port}`, Cookie: cookieValue! },
+	});
+	assert.equal(csrfRes.status, 200);
+	const csrfToken = ((await csrfRes.json()) as { csrf: string }).csrf;
+
+	// 4. 后续 WS 连接使用 Cookie + CSRF 子协议升级，URL 查询串绝不含 token、actor 或 bearer
+	const ws = new WebSocket(`ws://127.0.0.1:${port}/?session=s1`, [csrfToken], {
 		headers: {
 			Cookie: cookieValue,
 			Origin: "https://console.corp.local",
@@ -2263,7 +2279,13 @@ test("s1-pkce: OIDC Authorization Code + PKCE S256 协议正常流与完备负�
 	// 4. 提取会话 Cookie 并成功建立 WebSocket 连接
 	const matchedCookie = sessionCookies.split(",").find((c) => c.includes("__Host-perimeter_session="));
 	const sessionCookieVal = (matchedCookie ?? "").split(";")[0]?.trim() ?? "";
-	const ws = new WebSocket(`ws://127.0.0.1:${gwPort}/`, {
+	// W4：持 Cookie 取 CSRF 令牌，WS 握手经 Sec-WebSocket-Protocol 携带
+	const pkceCsrfRes = await fetch(`http://127.0.0.1:${gwPort}/auth/csrf`, {
+		headers: { Host: `127.0.0.1:${gwPort}`, Cookie: sessionCookieVal },
+	});
+	assert.equal(pkceCsrfRes.status, 200);
+	const pkceCsrfToken = ((await pkceCsrfRes.json()) as { csrf: string }).csrf;
+	const ws = new WebSocket(`ws://127.0.0.1:${gwPort}/`, [pkceCsrfToken], {
 		headers: {
 			Host: `127.0.0.1:${gwPort}`,
 			Origin: "https://console.corp.local",
@@ -2629,8 +2651,15 @@ test("s1-persistent-revocation: 持久化吊销与会话存储在进程重启后
 			});
 			assert.ok([4001, 1006].includes(wsAliceCloseCode), "重启后旧 Cookie 连接必须被拒绝或关闭");
 
-			// 验证未吊销的 Bob 拿旧 Cookie 接入：actor 依然是 https://corp.local|bob，未被会话 ID 覆盖
-			const rebootBobWs = new WebSocket(`ws://127.0.0.1:${port}/`, {
+			// 验证未吊销的 Bob 拿旧 Cookie 接入：actor 依然是 https://corp.local|bob，未被会话 ID 覆盖。
+			// W4：重启后 csrfSecret 轮换 —— 客户端用旧 Cookie 向新实例重取 CSRF 令牌（与 app.js
+			// 每次 connect() 重取同一口径）
+			const bobCsrfRes = await fetch(`http://127.0.0.1:${port}/auth/csrf`, {
+				headers: { Host: `127.0.0.1:${port}`, Cookie: bobCookie },
+			});
+			assert.equal(bobCsrfRes.status, 200, "重启后旧 Cookie 仍可换取新实例的 CSRF 令牌");
+			const bobCsrfToken = ((await bobCsrfRes.json()) as { csrf: string }).csrf;
+			const rebootBobWs = new WebSocket(`ws://127.0.0.1:${port}/`, [bobCsrfToken], {
 				headers: {
 					Host: `127.0.0.1:${port}`,
 					Origin: "https://console.corp.local",
@@ -2989,8 +3018,14 @@ process.on("message", (msg) => {
 	});
 	assert.ok(aliceErr === 401 || (aliceErr instanceof Error && /401/.test(aliceErr.message)) || [4001, 1006].includes(aliceErr), "子进程重启后 Alice 旧会话被拒");
 
-	// Bob 携旧 Cookie 连接新网关，验证正常接入且未被改写为随机会话 ID
-	const wsBob = new WebSocket(`ws://127.0.0.1:${port}/`, {
+	// Bob 携旧 Cookie 连接新网关，验证正常接入且未被改写为随机会话 ID。
+	// W4：重启后 csrfSecret 轮换，先向新实例重取 CSRF 令牌再握手
+	const bobCsrfRes = await fetch(`http://127.0.0.1:${port}/auth/csrf`, {
+		headers: { Host: `127.0.0.1:${port}`, Cookie: bobCookie },
+	});
+	assert.equal(bobCsrfRes.status, 200);
+	const bobCsrfToken = ((await bobCsrfRes.json()) as { csrf: string }).csrf;
+	const wsBob = new WebSocket(`ws://127.0.0.1:${port}/`, [bobCsrfToken], {
 		headers: { Host: `127.0.0.1:${port}`, Origin: "https://console.corp.local", Cookie: bobCookie },
 	});
 	await new Promise<void>((r) => wsBob.on("open", r));

@@ -653,8 +653,14 @@ test("R76：demo 浏览器入口 —— 按 app.js 实际请求序列（静态�
 	assert.match(setCookie, /Secure/);
 	assert.match(setCookie, /SameSite=Strict/);
 	const cookie = setCookie.split(";")[0]!;
-	// ③ app.js connect()：WS 只带 Cookie（无 query 凭据，S1 不变量）→ session.ready
-	const ws = new WebSocket(`ws://127.0.0.1:${port}/?session=${sid}`, { headers: { cookie } });
+	// W4：按 app.js connect() 实际序列 —— GET /auth/csrf 取与会话绑定的 CSRF 令牌，
+	// WS 经 Sec-WebSocket-Protocol 携带（不进 URL/日志）
+	const csrfRes = await fetch(`http://127.0.0.1:${port}/auth/csrf`, { headers: { host: `127.0.0.1:${port}`, cookie } });
+	assert.equal(csrfRes.status, 200);
+	const csrfToken = ((await csrfRes.json()) as { csrf: string }).csrf;
+	assert.match(csrfToken, /^[A-Za-z0-9_-]{43}$/, "CSRF 令牌必须是 32 字节 HMAC 的 base64url（43 字符）");
+	// ③ app.js connect()：WS 只带 Cookie + CSRF 子协议（无 query 凭据，S1 不变量）→ session.ready
+	const ws = new WebSocket(`ws://127.0.0.1:${port}/?session=${sid}`, [csrfToken], { headers: { cookie } });
 	const events: ClientEvent[] = [];
 	ws.on("message", (raw) => { const m = JSON.parse(String(raw)); if (m.type !== "control" && m.event) events.push(m.event); });
 	await new Promise((r) => ws.once("open", r));
@@ -672,7 +678,8 @@ test("R76：demo 浏览器入口 —— 按 app.js 实际请求序列（静态�
 	});
 	assert.equal(s2.status, 204);
 	const cookie2 = (s2.headers.get("set-cookie") ?? "").split(";")[0]!;
-	const approver = new WebSocket(`ws://127.0.0.1:${port}/?session=${sid}`, { headers: { cookie: cookie2 } });
+	const csrf2 = ((await (await fetch(`http://127.0.0.1:${port}/auth/csrf`, { headers: { host: `127.0.0.1:${port}`, cookie: cookie2 } })).json()) as { csrf: string }).csrf;
+	const approver = new WebSocket(`ws://127.0.0.1:${port}/?session=${sid}`, [csrf2], { headers: { cookie: cookie2 } });
 	const closed = new Promise<number | undefined>((r) => approver.on("close", (c) => r(c)));
 	await new Promise((r) => approver.once("open", r));
 	cleanups.push(() => void approver.close());

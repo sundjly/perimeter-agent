@@ -8,6 +8,9 @@ params.delete("actor");
 let state = initialState();
 let ws;
 let connected = false;
+// W4：与会话绑定的 CSRF 令牌（signed double-submit）；HTTP 侧 WS 握手经 Sec-WebSocket-Protocol
+// 携带，不进 URL。网关重启后密钥轮换，因此每次 connect() 重新获取（无会话时 401，忽略即可）。
+let csrfToken = "";
 const expanded = new Set();
 let loadingOlder = false;
 let loadingOlderTools = false;
@@ -114,10 +117,14 @@ async function connect() {
 			authed = res.ok;
 		} catch {}
 	}
+	try {
+		const res = await fetch("/auth/csrf");
+		if (res.ok) csrfToken = (await res.json()).csrf ?? "";
+	} catch {}
 	const query = new URLSearchParams();
 	const sid = state.sessionId || params.get("session");
 	if (sid) query.set("session", sid);
-	ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/?${query}`);
+	ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/?${query}`, csrfToken ? [csrfToken] : undefined);
 	ws.onopen = () => { connected = true; reconnectAttempts = 0; render(state); };
 	ws.onmessage = ({ data }) => {
 		const frame = JSON.parse(data);

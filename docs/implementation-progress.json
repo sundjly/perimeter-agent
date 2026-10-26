@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-10-23T00:00:00Z",
+  "updatedAt": "2026-10-26T05:52:32Z",
   "reviewer": "grok",
   "reviewVerdict": "各阶段最终复审见 docs/README.md；历史轮次记录见提交 3eeaa57",
   "stages": {
@@ -41,14 +41,15 @@
         "s1-inflight-recheck",
         "s1-persistent-revocation",
         "s1-static-path",
-        "s1-web-cli-client"
+        "s1-web-cli-client",
+        "s1-csrf-token"
       ],
-      "evidence": "S0/S1 交付见 docs/implementation/s0-s1-completion.md；Grok grok-s0-s1-completion-round-2 与 grok-s1-round-5 approve。",
+      "evidence": "S0/S1 交付见 docs/implementation/s0-s1-completion.md；Grok grok-s0-s1-completion-round-2 与 grok-s1-round-5 approve。s1-csrf-token（2026-10-26，见 docs/implementation/s1-csrf-token.md）：cookie 会话状态变更面补显式 CSRF signed double-submit —— 令牌=HMAC-SHA256(csrfSecret,sid) 与会话绑定、常量时间比较；GET /auth/csrf 签发（no-store，无会话 401）；POST /auth/logout 存在会话时必须携 X-Perimeter-CSRF（缺失/错误/他会话令牌/跨 Origin 403 且不销毁会话，无 cookie 幂等 204 保持）；cookie WS 握手经 Sec-WebSocket-Protocol 携带令牌（demo/production 同规则，缺失/错误/他会话 401，跨 Origin 403）；web/app.js 每次 connect 自动重取并以子协议携带（不进 URL，CSP/textContent 不变）；Bearer 与 demo query-token 路径零影响（负测钉住）。守卫变异两轮（csrfTokenOk 恒真→3 项红；拆 demo WS 校验点→恰 1 项红）均实证变红后恢复；npm run typecheck 0，npm test 911/911 pass 0 fail（首轮 bounded-runner 时延抖动项单跑改动前后均 45/45，与改动无关）。",
       "blockers": [
         "真实客户IdP（issuer/audience/组映射由客户提供，external_blocked）"
       ],
       "missing": [],
-      "nextTask": "提交 grok 进行第二轮复审验收。"
+      "nextTask": "提交 grok 进行第二轮复审验收（含 s1-csrf-token）。"
     },
     "S2": {
       "name": "强隔离和审批",
