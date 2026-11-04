@@ -2664,11 +2664,12 @@ function broadcast(
 			continue;
 		}
 		const personalized = personalizeFor(session, meta, event, conn.actor);
-		const payload = JSON.stringify({ seq, event: personalized });
 		if (conn.overflow) {
 			// S5e-r1：overflow 期间被 skip 的广播帧不得被游标越过 —— 转发的 error/session.ready
 			// 不带 seq（无 seq 帧客户端不推进 lastSeq），否则游标跳过被丢帧，重连补发永远盖不住缺口。
-			// 代价：重连补发覆盖该 error（追加语义）时会重复显示一条，纯客户端展示可接受
+			// 代价：重连补发覆盖该 error（追加语义）时会重复显示一条，纯客户端展示可接受。
+			// 被 skip 的帧不做 { seq, event } 全量序列化（round-2 P2-1：洪泛路径上白付一次），
+			// payload 只在下方非 overflow 分支构造
 			if ((event.type === "error" || event.type === "session.ready") && conn.outbox.length < 100) conn.outbox.send(JSON.stringify({ event: personalized }));
 			continue;
 		}
@@ -2688,7 +2689,7 @@ function broadcast(
 				if (frame.event.type === "session.snapshot") frame.event = personalizeFor(session, meta, frame.event, conn.actor);
 				conn.outbox.send(JSON.stringify(frame));
 			}).catch(() => conn.ws.close());
-		} else conn.outbox.send(payload);
+		} else conn.outbox.send(JSON.stringify({ seq, event: personalized }));
 	}
 }
 

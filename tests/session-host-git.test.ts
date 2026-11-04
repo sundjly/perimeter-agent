@@ -10,7 +10,8 @@
  * - repoUrl 为 ext:: 形态 payload 不得执行（-c protocol.ext.allow=never）。本 git 版本
  *   默认已拒 ext，此用例钉的是「未来 git 默认放开」的回归，纵深断言。
  * - kubectl 流形保留的容器内 #clone 同样必须前置同款协议锁死旗标（P2-5 对称；
- *   fake kubectl 后端记录 exec argv，删旗标则 deepEqual 必红）。
+ *   fake kubectl 后端记录 exec argv，删旗标则 deepEqual 必红），且必须带正 timeout
+ *   （followups round-1 P2-1：无预算可在会话启动期无界挂起，删 timeout 必红）。
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -19,7 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import type { ExecutionEnv, ShellExecOptions } from "@earendil-works/pi-durable/env";
 import { AuditLog } from "../src/audit/log.ts";
 import { LocalBackend, type ExecutionBackend } from "../src/gateway/execution-backend.ts";
 import { Session } from "../src/gateway/session.ts";
@@ -116,12 +117,14 @@ test("repoUrl 为 ext:: 形态 payload 不得以网关权限执行", async () =>
 test("kubectl 流形：容器内 #clone 必须前置与 runHostGit 同款协议锁死旗标（P2-5 对称）", async () => {
 	const deps = makeDeps("hostgit-kctl-");
 	const repoUrl = "https://git.internal/app.git";
-	// fake kubectl 后端：exists 报 .git 缺席迫使 #clone 真实发起，exec 只记录 argv 即返回成功；
+	// fake kubectl 后端：exists 报 .git 缺席迫使 #clone 真实发起，exec 只记录 argv 与 timeout 即返回成功；
 	// clone 成功后 start 因缺模型配置走启动失败收尾，不影响 argv 断言
 	const execArgv: string[][] = [];
+	const execTimeouts: unknown[] = [];
 	const fakeEnv = {
-		exec: (command: string | readonly string[]) => {
+		exec: (command: string | readonly string[], options: ShellExecOptions | undefined) => {
 			execArgv.push([...command]);
+			execTimeouts.push(options?.timeout);
 			return Promise.resolve({ ok: true, value: { exitCode: 0 } }) as unknown as ReturnType<ExecutionEnv["exec"]>;
 		},
 		exists: async () => ({ ok: true, value: false }),
@@ -139,6 +142,8 @@ test("kubectl 流形：容器内 #clone 必须前置与 runHostGit 同款协议�
 	}).start();
 	assert.deepEqual(execArgv, [["git", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "clone", "-q", "--", repoUrl, "."]],
 		"容器内 clone 必须且只此一次 exec，并前置同款协议锁死旗标（删旗标或挪到 clone 之后必红）");
+	assert.ok(typeof execTimeouts[0] === "number" && Number.isFinite(execTimeouts[0]) && execTimeouts[0] > 0,
+		`容器内 clone 必须带正 timeout（session.ts 默认 30_000，可经 cloneTimeoutMs 覆盖），实际：${JSON.stringify(execTimeouts)}`);
 	const kinds: string[] = [];
 	for await (const e of AuditLog.replay(deps.auditFile)) kinds.push(e.kind);
 	assert.ok(kinds.includes("repo.clone"), "exit 0 必须走 clone 成功路径（而非失败清 .git）");

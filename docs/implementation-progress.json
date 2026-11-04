@@ -72,7 +72,7 @@
         "kubectl context未配置（external_blocked）",
         "客户生产环境真实 CNI 与外部生产审批（external_blocked）"
       ],
-      "nextTask": "提交 grok 复审 s2-approval-dirty-snapshot 修复轮与 s2-protected-paths-followups（P2-5/P2-6 已闭合，提交时显式排除仓库根无关文件 pi_durable_flutter_collaborative_architecture.md，即 round-2 P2-7）；真实集群与 CNI 出口验证待外部环境。",
+      "nextTask": "s2-approval-dirty-snapshot（6ef42de）与 s2-protected-paths-followups（d7e3cb0）均已 grok approve 并本地提交，未 push；真实集群与 CNI 出口验证待外部环境。",
       "missing": [
         "真实 Linux/K8s/CNI 出口未实证（external_blocked）",
         "kubectl 流形：工作区在 Pod 内，宿主侧 clone/init 不可达，pod 模板挂载面与容器内 clone 的互斥未验证（external_blocked，见实现记录 §6）"
@@ -130,7 +130,7 @@
         "游标重连仅单网关进程内存窗口：跨网关重启的增量补发需持久化 ring，属 S7 蓝图，未实现",
         "overflow 转发 error 在重连补发覆盖到时可能重复显示一条（追加语义，纯展示层，r1 已知取舍）"
       ],
-      "nextTask": "S5a–e 本地功能闭环完成（无 push）；修复轮 r1 已闭合待复审验收；真实通道具备后补配对基线/商业 usage 与账单对账，再评估优化门槛；跨重启补发随 S7 持久化评估。"
+      "nextTask": "S5a–e 本地功能闭环完成；游标重连含修复轮 r1 已 grok approve 并本地提交（bee9569，未 push）；真实通道具备后补配对基线/商业 usage 与账单对账，再评估优化门槛；跨重启补发随 S7 持久化评估。"
     },
     "S6": {
       "name": "企业交付演练",
