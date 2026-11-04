@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 	<head>
 		<meta charset="utf-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<title>Perimeter Agent</title>
 		<link rel="stylesheet" href="/app.css" />
 	</head>
@@ -11,10 +11,19 @@
 			<div class="brand">
 				<span class="dot" id="conn-dot"></span>
 				<strong>Perimeter Agent</strong>
-				<span class="muted" id="model">—</span>
 			</div>
-			<div class="muted" id="usage">token 0</div>
+			<span class="muted" id="model">—</span>
+			<div class="status-line">
+				<span class="small" id="conn-label"></span>
+				<span class="small" id="phase-label" hidden></span>
+				<span class="small" id="inbox-count" hidden></span>
+				<span class="muted" id="usage">token 0</span>
+				<button type="button" id="notify" class="ghost small" hidden>开启提醒</button>
+				<button type="button" id="session-chip" class="ghost small mono" hidden title="点按复制会话链接（只含 session 参数，不含凭据）"></button>
+			</div>
 		</header>
+
+		<section id="approval-tray" hidden></section>
 
 		<main>
 			<section class="pane" id="conversation-pane">
@@ -34,7 +43,30 @@
 				<summary>审计日志 <span class="muted" id="audit-count">0 条</span></summary>
 				<div id="audit" class="scroll mono"></div>
 			</details>
+
+			<section class="pane" id="collab-pane">
+				<h2>协作</h2>
+				<div id="participants" class="scroll"></div>
+				<form id="share-form" hidden>
+					<div class="row">
+						<input id="share-actor" placeholder="对方 actor" autocomplete="off" />
+						<select id="share-role">
+							<option value="editor">editor</option>
+							<option value="approver">approver</option>
+							<option value="viewer">viewer</option>
+						</select>
+						<button type="submit">共享</button>
+						<!-- W8-r2：直接按输入 actor 撤销（离线成员不在参与者列表）；type=button 防止触发表单提交的 share --><button type="button" id="share-unshare" class="ghost">取消共享</button>
+					</div>
+				</form>
+			</section>
 		</main>
+
+		<nav id="tabs">
+			<button type="button" id="tab-conversation">对话</button>
+			<button type="button" id="tab-audit">审计</button>
+			<button type="button" id="tab-collab">协作</button>
+		</nav>
 
 		<script type="module" src="/app.js"></script>
 	</body>

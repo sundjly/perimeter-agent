@@ -19,6 +19,7 @@
 body {
 	margin: 0;
 	height: 100vh;
+	height: 100dvh; /* W8：dvh 回退 vh；软键盘另由 visualViewport 同步收窄 */
 	display: flex;
 	flex-direction: column;
 	background: var(--bg);
@@ -30,7 +31,8 @@ header {
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
-	padding: 10px 16px;
+	gap: 8px; /* W8-r1：挤压到极限时品牌与状态行仍留一膡 */
+	padding: calc(10px + env(safe-area-inset-top)) 16px 10px; /* W8：刘海屏顶部安全区 */
 	border-bottom: 1px solid var(--border);
 	background: var(--panel);
 }
@@ -40,8 +42,23 @@ header {
 	align-items: center;
 	gap: 8px;
 }
+/* W8：不换行防挤压下逐字竖排；挤压由 #model ellipsis 吸收（窄屏整体隐藏） */
+.brand strong,
+#model,
+#conn-label,
+#phase-label {
+	white-space: nowrap;
+}
+#model {
+	/* W8-r1：model 是 header 直接子项、纯余量吸收器——先让位，点/品牌/连接/阶段永不被压缩 */
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
 
 .dot {
+	flex-shrink: 0; /* W8-r1：窄屏 header 挤压时连接点不得被压成竖线 */
 	width: 8px;
 	height: 8px;
 	border-radius: 50%;
@@ -49,9 +66,6 @@ header {
 }
 .dot.on {
 	background: var(--ok);
-}
-.dot.busy {
-	background: var(--warn);
 }
 
 .muted {
@@ -68,7 +82,7 @@ header {
 main {
 	flex: 1;
 	display: grid;
-	grid-template-columns: 1fr 420px;
+	grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); /* W8-r1：对话主列，审计/协作侧栏不反客 */
 	min-height: 0;
 }
 
@@ -82,7 +96,8 @@ main {
 	border-right: none;
 }
 
-.pane h2 {
+.pane h2,
+#audit-pane > summary {
 	margin: 0;
 	padding: 10px 16px;
 	font-size: 13px;
@@ -91,6 +106,10 @@ main {
 	border-bottom: 1px solid var(--border);
 	display: flex;
 	justify-content: space-between;
+}
+/* W8-r1：审计栏标题与 h2 同一样式，去掉 details 折叠三角（点击仍可折叠） */
+#audit-pane > summary {
+	list-style: none;
 }
 
 .scroll {
@@ -181,7 +200,7 @@ main {
 
 form {
 	border-top: 1px solid var(--border);
-	padding: 10px 16px;
+	padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); /* W8：底部安全区 */
 	background: var(--panel);
 }
 
@@ -196,21 +215,139 @@ textarea {
 	font: inherit;
 }
 
-.row {
+input,
+select {
+	background: var(--bg);
+	color: var(--text);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	padding: 8px;
+	font: inherit;
+	min-width: 0;
+}
+#share-actor {
+	flex: 1;
+	min-width: 110px; /* W8-r2：防四个控件同排时输入框被挤到不可用（实测 23px） */
+}
+
+.status-line {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+}
+#phase-label {
+	color: var(--warn);
+}
+#session-chip {
+	padding: 3px 10px;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+#usage {
+	white-space: nowrap; /* W8-r1：token 计数不折行，挤压交给 #model ellipsis */
+}
+
+/* W8：审批常驻置顶托盘（窄屏在所有 Tab 上方可见） */
+#approval-tray {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 16px;
+	border-bottom: 1px solid var(--pending);
+	background: rgba(181, 139, 47, 0.08);
+	max-height: 40vh;
+	overflow-y: auto;
+}
+#approval-tray[hidden] {
+	display: none;
+}
+.approval.expired {
+	opacity: 0.5;
+	color: var(--muted);
+	border-color: var(--muted);
+}
+/* W8-r1：批准/拒绝独立成行（不与倒计时文字同行），互相留间距 */
+.approval-actions {
 	display: flex;
 	gap: 8px;
 	margin-top: 8px;
 }
 
+.participant {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 6px 0;
+	border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+	word-break: break-all;
+}
+
+/* W8：窄屏底部 Tab（宽屏 display:none 不响应） */
+#tabs {
+	display: none;
+	border-top: 1px solid var(--border);
+	background: var(--panel);
+	padding-bottom: env(safe-area-inset-bottom);
+}
+#tabs button {
+	flex: 1;
+	border-radius: 0;
+	background: transparent;
+	color: var(--muted);
+	border-left: 1px solid var(--border);
+	font-weight: 400;
+	padding: 10px 0;
+}
+#tabs button:first-child {
+	border-left: none;
+}
+#tabs button.active {
+	color: var(--accent);
+	font-weight: 600;
+}
+
+/* W8：streaming 呼吸点；prefers-reduced-motion 时静止 */
+.dot.busy {
+	background: var(--warn);
+	animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse {
+	50% {
+		opacity: 0.35;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.dot.busy {
+		animation: none;
+	}
+}
+
+.row {
+	display: flex;
+	gap: 8px;
+	margin-top: 8px;
+}
+/* W8-r2：share 行四个控件（输入/角色/共享/取消共享）窄面板放不下时换行 */
+#share-form .row {
+	flex-wrap: wrap;
+}
+
+/* W8-r2：主按钮文字随主题取反色底色——亮色主题 accent 是深蓝，深色字看不清；
+ * 暗色主题 accent 是亮蓝，深色字对比反而更高（约 6.9:1） */
 button {
 	background: var(--accent);
-	color: #06121f;
+	color: var(--bg);
 	border: 0;
 	border-radius: 6px;
 	padding: 7px 16px;
 	font: inherit;
 	font-weight: 600;
 	cursor: pointer;
+	white-space: nowrap; /* W8-r1：不换行防逐字竖排/折行，挤压交给可收缩的兄弟项 */
 }
 button.ghost {
 	background: transparent;
@@ -253,11 +390,60 @@ button.danger {
 @media (max-width: 900px) {
 	main {
 		grid-template-columns: 1fr;
-		grid-template-rows: 1fr 240px;
+		grid-template-rows: 1fr 240px 200px;
 	}
 	.pane {
 		border-right: none;
 		border-bottom: 1px solid var(--border);
+	}
+}
+
+/* W8：手机（≤720px）——Tab 切换替代并排，触控目标 ≥44px，16px 输入防 iOS 聚焦缩放 */
+@media (max-width: 720px) {
+	main {
+		display: block;
+	}
+	.pane {
+		display: none;
+		height: 100%;
+		border-bottom: none;
+	}
+	.pane.active {
+		display: flex;
+	}
+	#tabs {
+		display: flex;
+	}
+	.pane h2,
+	.pane > summary {
+		min-height: 44px;
+	}
+	/* W8-r2：实际交互控件（含会话芯片、提醒按钮、Tab）触控高度 ≥44px；
+	 * 芯片/提醒可保持紧凑宽度，工具卡折叠 summary 维持 r1 取舍（一行自然高度） */
+	button,
+	input,
+	select {
+		min-height: 44px;
+	}
+	#model {
+		display: none; /* W8-r1：窄屏 model 整体让位，保证点/品牌/连接状态/阶段完整可读 */
+	}
+	#conn-label,
+	#phase-label {
+		flex-shrink: 0; /* 连接状态与阶段完整可见，不截断 */
+	}
+	/* 紧凑 notify：高度由上方 44px 规则保证，宽度保持紧凑 */
+	#notify {
+		font-size: 12px;
+		padding: 6px 10px;
+	}
+	textarea,
+	input,
+	select {
+		font-size: 16px;
+	}
+	#usage {
+		display: none;
 	}
 }
 
@@ -276,3 +462,21 @@ button.danger {
 .tool { margin: var(--space) 0; padding: var(--space); }
 .tool pre { white-space: pre-wrap; }
 .msg { white-space: pre-wrap; }
+
+/* W8：亮色一套变量（默认 ：root 为暗色）；置于文件末尾以覆盖前文同特异性定义 */
+@media (prefers-color-scheme: light) {
+	:root {
+		--bg: #f6f8fa;
+		--panel: #ffffff;
+		--border: #d0d7de;
+		--text: #1f2328;
+		--muted: #59636e;
+		--accent: #0969da;
+		--ok: #1a7f37;
+		--warn: #9a6700;
+		--danger: #cf222e;
+		--deny: #cf222e;
+		--pending: #9a6700;
+		--info: #0969da;
+	}
+}

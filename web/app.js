@@ -1,4 +1,5 @@
 import { initialState, reduce } from "./view-model.js";
+import { approvalRemaining, canManage, connectionStatus, notifySummary, notifyUi, sessionHref, shortId, titleWithBadge } from "./ui-model.js";
 import { labels } from "./labels.js";
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -19,6 +20,11 @@ let csrfToken = "";
 const expanded = new Set();
 let loadingOlder = false;
 let loadingOlderTools = false;
+// W8：后台提醒开关。W8-r2：已授权（granted）的浏览器加载即启用（依据既有授权，本页面不再
+// 发起新请求所以无需新手势）；仅 default 显示「开启提醒」按钮并在手势中 requestPermission；
+// denied / 不支持的环境静默关闭
+let notifyEnabled = "Notification" in window ? notifyUi(Notification.permission).enabled : false;
+
 function node(tag, text, className = "") {
 	const element = document.createElement(tag);
 	element.textContent = text;
@@ -27,7 +33,20 @@ function node(tag, text, className = "") {
 }
 function send(command) { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(command)); }
 function render(state) {
-	$("conn-dot").className = `dot ${connected ? "on" : "off"}`;
+	// W8：状态栏——连接状态文字、agent 阶段/streaming、inbox 队列；streaming 复用 busy 点
+	$("conn-dot").className = `dot ${!connected ? "off" : state.streaming ? "busy" : "on"}`;
+	$("conn-label").textContent = connectionStatus(connected, reconnectAttempts, labels);
+	const phaseText = state.phase || (state.streaming ? labels.streaming : "");
+	$("phase-label").hidden = !phaseText;
+	$("phase-label").textContent = phaseText;
+	$("inbox-count").hidden = !state.inbox.length;
+	$("inbox-count").textContent = `${labels.inboxPrefix} ${state.inbox.length}`;
+	const supported = "Notification" in window;
+	// W8-r2：按钮显隐交给 notifyUi——granted 时 notifyEnabled 已为 true，仅 default 显示
+	$("notify").hidden = notifyEnabled || !supported || !notifyUi(Notification.permission).showButton;
+	// W8：会话短 id 芯片，点按复制只含 ?session= 的会话链接（sessionHref，无凭据）
+	$("session-chip").hidden = !state.sessionId;
+	$("session-chip").textContent = shortId(state.sessionId);
 	$("model").textContent = `${state.model ?? "—"} · ${state.participants.map((person) => `${person.actor} (${person.role}, ${person.clients})`).join(" · ")} · ${state.sessionId}`;
 	$("usage").textContent = `token ${state.usage.total} · 缓存 ${state.usage.cacheHitRate == null ? "—" : (100 * state.usage.cacheHitRate).toFixed(1) + "%"}`;
 	const stream = $("stream");
@@ -67,25 +86,48 @@ function render(state) {
 		card.append(node("summary", `${tool.action.tool}: ${tool.action.command ?? tool.action.path ?? ""}`), node("pre", tool.output + clipNote));
 		children.push({ order: tool.order ?? Number.MAX_SAFE_INTEGER, element: card });
 	}
-	for (const approval of state.approvals) {
-		const card = node("div", `${labels.pending} · ${approval.actor ?? "用户"}\n${approval.action.tool}: ${approval.action.command ?? approval.action.path ?? ""}\n${approval.reason}\n${Math.max(0, Math.ceil((approval.expiresAt - Date.now()) / 1000))} 秒 · 无人应答按拒绝处理`, "approval pending");
-		if (state.role === "approver") for (const decision of ["allow", "deny"]) {
-			const button = node("button", labels[decision]);
-			button.disabled = !connected || Date.now() >= approval.expiresAt;
-			button.onclick = () => send({ type: "approve", approvalId: approval.approvalId, decision });
-			card.append(button);
-		}
-		children.push({ order: Number.MAX_SAFE_INTEGER, element: card });
-	}
 	for (const error of state.errors) children.push({ order: Number.MAX_SAFE_INTEGER, element: node("div", error, "deny") });
 	stream.replaceChildren(...children.sort((a, b) => a.order - b.order).map((item) => item.element));
 	$("audit").replaceChildren(...state.audit.map((entry) => node("div", `${entry.at} ${entry.kind} ${entry.actor ?? ""} ${entry.approver ? "审批人 " + entry.approver : ""} ${entry.summary}`, "audit-row")));
 	$("audit-count").textContent = `${state.audit.length} 条`;
+	// W8：审批移出消息流，进常驻置顶托盘（窄屏在所有 Tab 上方可见）；倒计时由每秒
+	// setInterval 重渲染驱动，过期整卡置灰。按钮显隐只是 UX，服务端仍是唯一裁决
+	const tray = $("approval-tray");
+	tray.hidden = !state.approvals.length;
+	tray.replaceChildren(...state.approvals.map((approval) => {
+		const { seconds, expired } = approvalRemaining(approval, Date.now());
+		const card = node("div", `${labels.pending} · ${approval.actor ?? "用户"}\n${approval.action.tool}: ${approval.action.command ?? approval.action.path ?? ""}\n${approval.reason}\n${expired ? labels.expired : `${seconds} ${labels.secondsSuffix} · ${labels.noResponseDeny}`}`, `approval pending${expired ? " expired" : ""}`);
+		if (state.role === "approver") {
+			// W8-r1：按钮独立成行不与倒计时挤在一行；拒绝用 danger 色系与批准区分
+			const actions = node("div", "", "approval-actions");
+			for (const decision of ["allow", "deny"]) {
+				const button = node("button", labels[decision], decision === "deny" ? "danger" : "");
+				button.disabled = !connected || expired;
+				button.onclick = () => send({ type: "approve", approvalId: approval.approvalId, decision });
+				actions.append(button);
+			}
+			card.append(actions);
+		}
+		return card;
+	}));
+	// W8：协作面板——参与者列表；share/unshare 操作面只对 owner 显示（发既有 share/unshare 命令）
+	$("share-form").hidden = !canManage(state.role);
+	$("participants").replaceChildren(...state.participants.map((person) => {
+		const row = node("div", `${person.actor} · ${person.role} · ${person.clients} ${labels.clientsSuffix}`, "participant");
+		if (canManage(state.role) && person.role !== "owner") {
+			const unshare = node("button", labels.unshare, "ghost small");
+			unshare.onclick = () => send({ type: "unshare", actor: person.actor });
+			row.append(unshare);
+		}
+		return row;
+	}));
 	$("send").textContent = state.streaming ? labels.queue : labels.send;
 	const canExecute = state.role === "owner" || state.role === "editor";
 	$("send").disabled = $("input").disabled = !canExecute || !connected;
 	$("steer").hidden = !state.streaming || !canExecute;
 	$("abort").hidden = !state.streaming || !canExecute;
+	// W8：页面不可见时标题带待审批角标，可见即清
+	document.title = document.hidden && state.approvals.length ? titleWithBadge(labels.appTitle, state.approvals.length) : labels.appTitle;
 }
 let reconnectAttempts = 0;
 async function connect() {
@@ -162,6 +204,12 @@ async function connect() {
 				history.replaceState(null, "", "?" + params.toString());
 			}
 			render(state);
+			// W8：后台新审批 + 已授权提醒 → 系统通知（正文只有工具名与截断摘要，textContent 语义）+ 短振；
+			// approve 依然只能人工点按发出，绝不缓存或自动重放
+			if (frame.event.type === "approval.request" && document.hidden && notifyEnabled) {
+				try { new Notification(labels.pending, { body: notifySummary(frame.event.action), tag: frame.event.approvalId }); } catch {}
+				navigator.vibrate?.(150);
+			}
 		} else if (frame.control === "error") {
 			state = reduce(state, { type: "error", message: frame.message });
 			render(state);
@@ -169,10 +217,12 @@ async function connect() {
 	};
 	ws.onclose = ({ code }) => {
 		connected = false;
+		// W8：先推进重连计数再渲染，「重连中 第N次」才与计划中的下一次一致；
+		// 4001/4003 不再重连，保持「已断开」（延迟基数同旧版 = 断开前已尝试次数）
+		if (code !== 4001 && code !== 4003) reconnectAttempts++;
 		render(state);
 		if (code === 4001 || code === 4003) return;
-		const delay = Math.min(30000, 1000 * Math.pow(1.5, reconnectAttempts)) + Math.random() * 500;
-		reconnectAttempts++;
+		const delay = Math.min(30000, 1000 * Math.pow(1.5, reconnectAttempts - 1)) + Math.random() * 500;
 		setTimeout(connect, delay);
 	};
 	ws.onerror = () => ws.close();
@@ -181,6 +231,56 @@ function prompt(type) { const text = $("input").value.trim(); if (!text) return;
 $("composer").onsubmit = (event) => { event.preventDefault(); prompt("prompt"); };
 $("steer").onclick = () => prompt("steer");
 $("abort").onclick = () => send({ type: "abort" });
+// W8：share 表单——owner 给 actor 授角色，发既有 share 命令
+$("share-form").onsubmit = (event) => {
+	event.preventDefault();
+	const actor = $("share-actor").value.trim();
+	if (!actor) return;
+	send({ type: "share", actor, role: $("share-role").value });
+	$("share-actor").value = "";
+};
+// W8-r2：按输入 actor 直接撤销（离线/未连接成员不在 participants 列表里，
+// 只有这条路能撤销其授权）；发既有 unshare 命令，空输入不发，协议零新增
+$("share-unshare").onclick = () => {
+	const actor = $("share-actor").value.trim();
+	if (!actor) return;
+	send({ type: "unshare", actor });
+	$("share-actor").value = "";
+};
+// W8：会话链接复制（只含 ?session=，凭据在 Cookie/WS 子协议里，不进 URL）
+$("session-chip").onclick = () => {
+	navigator.clipboard?.writeText(sessionHref(location.origin, location.pathname, state.sessionId)).catch(() => {});
+};
+// W8：后台提醒——Notification.requestPermission 必须由用户手势触发（此 onclick 即是）
+$("notify").onclick = () => {
+	if (!("Notification" in window)) return;
+	Notification.requestPermission().then((permission) => {
+		if (permission !== "granted") return;
+		notifyEnabled = true;
+		render(state);
+	});
+};
+document.addEventListener("visibilitychange", () => render(state));
+// W8：窄屏（≤720px）Tab 切换「对话/审计/协作」，宽屏三栏并排不响应；审计用 details
+// 承载，切过去时展开，避免「切了却什么都没有」
+const TABS = ["conversation", "audit", "collab"];
+function selectTab(tab) {
+	if (tab === "audit") $("audit-pane").open = true;
+	for (const name of TABS) {
+		$(`tab-${name}`).classList.toggle("active", name === tab);
+		$(`${name}-pane`).classList.toggle("active", name === tab);
+	}
+}
+for (const name of TABS) $(`tab-${name}`).onclick = () => selectTab(name);
+selectTab("conversation");
+// W8：软键盘遮挡的择简方案——visualViewport 高度同步进 body（CSS 基线 100dvh 在 iOS
+// 上不随键盘收缩，靠这里收窄）；不支持的环境保持 dvh 基线
+if (window.visualViewport) {
+	const vv = window.visualViewport;
+	const syncViewport = () => { document.body.style.height = `${Math.round(vv.height)}px`; };
+	vv.addEventListener("resize", syncViewport);
+	syncViewport();
+}
 setInterval(() => { if (state.approvals.length) render(state); }, 1000);
 connect();
 window.login = async (bearerToken) => {
