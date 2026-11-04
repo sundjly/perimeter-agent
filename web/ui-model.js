@@ -38,6 +38,27 @@ export function notifyUi(permission) {
 	return { enabled: permission === "granted", showButton: permission === "default" };
 }
 
+/** codex round-2 P2：thinking 展开键随消息 id 生命周期迁移（纯函数，返回原集合或
+ * 新集合，不改传入）。translate.ts 给每条 assistant 发同一临时 id（"live"），直到
+ * message.end 才携带 entryId（view-model 随即把 message.id 换成 entryId）：end 时把
+ * 展开键从临时 id 迁到 entryId（生成中展开 → 结束后仍展开）；message.start 时删除
+ * 该 id 残留键（下一条 assistant 复用 "live"，不得继承上一条的展开态，新消息默认
+ * 折叠）。其余事件原集合返回（渲染热路径不重建集合） */
+export function nextThinkingOpen(open, event) {
+	if (event.type === "message.start" && open.has(event.messageId)) {
+		const next = new Set(open);
+		next.delete(event.messageId);
+		return next;
+	}
+	if (event.type === "message.end" && event.entryId !== undefined && open.has(event.messageId)) {
+		const next = new Set(open);
+		next.delete(event.messageId);
+		next.add(event.entryId);
+		return next;
+	}
+	return open;
+}
+
 /** 会话链接：只含 ?session=，绝不含凭据（bearer/token 走 Cookie/WS 子协议，不进 URL） */
 export function sessionHref(origin, pathname, sessionId) {
 	return `${origin}${pathname}?session=${encodeURIComponent(sessionId)}`;
@@ -46,4 +67,11 @@ export function sessionHref(origin, pathname, sessionId) {
 /** sessionId 截断显示（状态栏一行放不下完整 id） */
 export function shortId(id, max = 12) {
 	return id.length > max ? id.slice(0, max) + "…" : id;
+}
+
+/** W9：Enter 是否发送（纯函数）。IME 组合中（isComposing）不发送；Shift+Enter 换行；
+ * 移动端（pointer: coarse）Enter 换行、按钮发送；非 Enter 一律 false。
+ * Esc 中止刻意不做：streaming 时误触中止任务代价大，中止仍走按钮 */
+export function enterSends(event, coarse) {
+	return event.key === "Enter" && !event.shiftKey && !event.isComposing && !coarse;
 }

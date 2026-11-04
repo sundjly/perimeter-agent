@@ -460,8 +460,102 @@ button.danger {
 .deny { color: var(--deny); border-left: 3px solid var(--deny); padding: var(--space); }
 .pending { border: 1px solid var(--pending); padding: var(--space); white-space: pre-wrap; }
 .tool { margin: var(--space) 0; padding: var(--space); }
-.tool pre { white-space: pre-wrap; }
+/* W9：长输出横向滚动不撑破窄屏 */
+.tool pre { white-space: pre; overflow-x: auto; max-width: 100%; }
 .msg { white-space: pre-wrap; }
+
+/* W9：安全子集富渲染（token 树 → createElement+textContent，无 HTML 解释） */
+.msg p { margin: 0 0 8px; }
+.msg ul,
+.msg ol { margin: 0 0 8px; padding-left: 20px; }
+.msg li { margin: 2px 0; }
+.msg > :last-child { margin-bottom: 0; }
+.msg p code,
+.msg li code {
+	font-family: var(--mono);
+	font-size: 12px;
+	background: var(--panel);
+	border: 1px solid var(--border);
+	border-radius: 4px;
+	padding: 0 4px;
+}
+.codeblock {
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	margin: 0 0 8px;
+	overflow: hidden;
+}
+.codeblock-head {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	padding: 2px 8px;
+	border-bottom: 1px solid var(--border);
+	background: var(--panel);
+}
+.codeblock-lang {
+	font-family: var(--mono);
+	font-size: 11px;
+	color: var(--muted);
+}
+.codeblock pre {
+	margin: 0;
+	padding: 8px;
+	overflow-x: auto;
+	max-width: 100%;
+	white-space: pre;
+	font-family: var(--mono);
+	font-size: 12px;
+}
+.thinking-box { margin: 0 0 8px; }
+.thinking-box summary {
+	cursor: pointer;
+	color: var(--muted);
+	font-size: 12px;
+}
+.thinking-box .thinking { margin: 4px 0 0; }
+
+/* W9：断线待发队列灰卡（仅内存，刷新即丢） */
+.pending-hint {
+	font-size: 12px;
+	color: var(--warn);
+	margin-bottom: 8px;
+}
+.msg.pending-send {
+	color: var(--muted);
+	border: 1px dashed var(--border);
+	border-radius: 6px;
+	padding: 8px 10px;
+	/* W9-r1：正文占满可换行，「取消」固定右侧；窄屏放不下时按钮另起一行右对齐，间距由 gap 统一 */
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	gap: 8px;
+}
+.pending-send .pending-text { flex: 1 1 200px; min-width: 0; }
+.pending-send button { margin-left: auto; }
+
+/* W9：滚动跟随 —— 上翻后新内容到达时的悬浮回底按钮；底部留白让悬浮按钮不遮末条内容 */
+#stream-wrap {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+/* W9-r1：留白 ≥ 悬浮按钮占位（窄屏 16px 偏移 + 44px 触控高）+ 呼吸间距，保证不遮任何可交互控件 */
+#stream {
+	padding-bottom: 80px;
+}
+/* W9-r1：改居中悬浮（原右下会盖住待发卡的「取消」按钮） */
+#jump {
+	position: absolute;
+	left: 50%;
+	transform: translateX(-50%);
+	bottom: 16px;
+	z-index: 2;
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
 
 /* W8：亮色一套变量（默认 ：root 为暗色）；置于文件末尾以覆盖前文同特异性定义 */
 @media (prefers-color-scheme: light) {
@@ -478,5 +572,9 @@ button.danger {
 		--deny: #cf222e;
 		--pending: #9a6700;
 		--info: #0969da;
+	}
+	/* W9：红底白字（白 #ffffff 对 #cf222e 约 5.4:1 ≥ 4.5；暗色 #2a0a0a 对 #f87171 约 6.6:1 不变） */
+	button.danger {
+		color: #ffffff;
 	}
 }

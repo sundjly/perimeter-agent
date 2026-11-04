@@ -1,3 +1,5 @@
 export const labels = { send: "发送", queue: "排队", steer: "插话", abort: "中止", allow: "批准", deny: "拒绝", pending: "需要人工审批", viewer: "只读", connected: "已连接", disconnected: "连接断开", loadOlder: "加载更早", loadOlderTools: "加载更早工具",
 	// W8：H5 适配新增文案（app.js 不硬编码中文）
-	reconnecting: "重连中 第{n}次", streaming: "生成中", inboxPrefix: "队列", secondsSuffix: "秒", noResponseDeny: "无人应答按拒绝处理", expired: "已过期 · 按拒绝处理", appTitle: "Perimeter Agent", clientsSuffix: "端", unshare: "取消共享" };
+	reconnecting: "重连中 第{n}次", streaming: "生成中", inboxPrefix: "队列", secondsSuffix: "秒", noResponseDeny: "无人应答按拒绝处理", expired: "已过期 · 按拒绝处理", appTitle: "Perimeter Agent", clientsSuffix: "端", unshare: "取消共享",
+	// W9：富渲染 / 待发队列 / 滚动跟随
+	thinking: "思考过程", copyCode: "复制", copyOutput: "复制输出", jumpNew: "↓ 新消息", pendingSend: "待发送", pendingPrompt: "消息", cancel: "取消", pendingHint: "未连接：消息已暂存在本页内存，刷新即丢失，重连后自动发送", pendingFull: "待发队列已满（32 条上限），请取消部分后再试" };

@@ -28,7 +28,11 @@
 		<main>
 			<section class="pane" id="conversation-pane">
 				<h2>对话</h2>
-				<div id="stream" class="scroll"></div>
+				<div id="stream-wrap">
+					<div id="stream" class="scroll"></div>
+					<!-- W9：上翻后新内容到达时的悬浮回底按钮；文案由 labels 提供 -->
+					<button type="button" id="jump" class="ghost small" hidden></button>
+				</div>
 				<form id="composer">
 					<textarea id="input" rows="3" placeholder="描述要做的事，例如：修复登录超时的 bug"></textarea>
 					<div class="row">

@@ -1,5 +1,7 @@
 import { initialState, reduce } from "./view-model.js";
-import { approvalRemaining, canManage, connectionStatus, notifySummary, notifyUi, sessionHref, shortId, titleWithBadge } from "./ui-model.js";
+import { approvalRemaining, canManage, connectionStatus, enterSends, nextThinkingOpen, notifySummary, notifyUi, sessionHref, shortId, titleWithBadge } from "./ui-model.js";
+import { parseRich } from "./rich.js";
+import { cancelPending, createFlusher, enqueue, PENDING_FLUSH_BATCH, PENDING_FLUSH_INTERVAL, shouldQueue } from "./pending-queue.js";
 import { labels } from "./labels.js";
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -18,18 +20,94 @@ let hubEpoch = "";
 // 携带，不进 URL。网关重启后密钥轮换，因此每次 connect() 重新获取（无会话时 401，忽略即可）。
 let csrfToken = "";
 const expanded = new Set();
+// codex round-1 P2：思考过程手动展开状态按消息 id 记住（同工具卡 expanded 做法），
+// 默认折叠只用于首次；thinking delta / 审批倒计时的每秒重渲染不清除用户选择。
+// r3 P2：键随 id 生命周期迁移（message.end 固化 entryId、message.start 清复用临时 id
+// 残留），迁移纯函数见 ui-model.nextThinkingOpen（onmessage 里 reduce 前调用）
+const thinkingOpen = new Set();
 let loadingOlder = false;
 let loadingOlderTools = false;
 // W8：后台提醒开关。W8-r2：已授权（granted）的浏览器加载即启用（依据既有授权，本页面不再
 // 发起新请求所以无需新手势）；仅 default 显示「开启提醒」按钮并在手势中 requestPermission；
 // denied / 不支持的环境静默关闭
 let notifyEnabled = "Notification" in window ? notifyUi(Notification.permission).enabled : false;
+// W9：断线待发队列（仅内存，刷新即丢，UI 有提示；approve 绝不入队）。r2：服务端默认
+// 每连接 20 条/秒限速（transport.ts DEFAULT_LIMITS，超限 1008 断连且不执行）→ 冲刷
+// 分批节流：每 250ms 至多 4 条（远低于限额）；容量上限拒绝入队。r3：冲刷调度提取为
+// pending-queue.js 的生产函数 createFlusher（批次/间隔常量同模块导出），app.js 只做
+// 接线 —— 行为测试可用假时钟直接驱动生产函数验证真实节流与顺序
+let pending = [];
+const PENDING_MAX = 32;
+const flusher = createFlusher({
+	getQueue: () => pending,
+	setQueue: (next) => { pending = next; render(state); },
+	isOpen: () => ws?.readyState === WebSocket.OPEN,
+	send: (entry) => send(entry),
+	schedule: (fn, ms) => setTimeout(fn, ms),
+	cancel: (handle) => clearTimeout(handle),
+	batch: PENDING_FLUSH_BATCH,
+	interval: PENDING_FLUSH_INTERVAL,
+});
+// codex round-1 P1-2：冲刷必须等本连接的恢复同步完成。时序（server.ts，不改它）：
+// attach 先同步发 attached 控制帧（2601 行，携带 attach 时刻 session.lastSeq 与 epoch），
+// 快照/resume 补发在 session.start() 完成后的异步 then 里（2611-2649 行）—— 旧实现
+// 在 onopen（attached 之前）就冲刷，重启恢复场景下受理消息落在首份快照之后且无后续
+// 成帧，原页面看不到回流。同步完成的可判定信号：全量路径的 session.snapshot 帧；
+// resume 增量补发无结束信号帧，用「帧 seq ≥ attached.lastSeq」判定追平
+let synced = false;
+let attachTargetSeq = null;
+// W9：滚动跟随。距底部 ≤32px 视为在底部，新内容自动跟随；上翻后不打断，内容有增长时
+// 显示悬浮「↓ 新消息」按钮
+let stickToBottom = true;
+let streamSignature = "";
 
 function node(tag, text, className = "") {
 	const element = document.createElement(tag);
 	element.textContent = text;
 	element.className = className;
 	return element;
+}
+// W9：把解析器输出的 token 树组装进 DOM —— 全部 createElement + textContent，
+// token 不含任何标记语义，恶意输入只能以文本形态出现
+function appendSpans(container, spans) {
+	for (const span of spans) {
+		if (span.kind === "bold") container.append(node("strong", span.text));
+		else if (span.kind === "code") container.append(node("code", span.text));
+		else container.append(document.createTextNode(span.text));
+	}
+}
+function appendRich(container, blocks) {
+	for (const block of blocks) {
+		if (block.kind === "code") {
+			const wrap = node("div", "", "codeblock");
+			const head = node("div", "", "codeblock-head");
+			const lang = node("span", block.lang, "codeblock-lang");
+			lang.hidden = !block.lang;
+			const copy = node("button", labels.copyCode, "ghost small");
+			copy.type = "button";
+			copy.onclick = () => navigator.clipboard?.writeText(block.text).catch(() => {});
+			head.append(lang, copy);
+			const pre = node("pre", "", "");
+			pre.append(node("code", block.text));
+			wrap.append(head, pre);
+			container.append(wrap);
+		} else if (block.kind === "list") {
+			const list = document.createElement(block.ordered ? "ol" : "ul");
+			for (const item of block.items) {
+				const li = document.createElement("li");
+				appendSpans(li, item.spans);
+				list.append(li);
+			}
+			container.append(list);
+		} else {
+			const p = document.createElement("p");
+			block.lines.forEach((spans, index) => {
+				if (index) p.append(document.createElement("br"));
+				appendSpans(p, spans);
+			});
+			container.append(p);
+		}
+	}
 }
 function send(command) { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(command)); }
 function render(state) {
@@ -76,17 +154,54 @@ function render(state) {
 		};
 		children.push({ order: -Infinity, element: olderTools });
 	}
-	for (const message of state.messages) if (message.text || message.thinking) children.push({ order: message.order ?? 0, element: node("div", `${message.actor ?? (message.role === "user" ? "用户" : "助手")}\n${message.text}`, `msg ${message.role}`) });
+	for (const message of state.messages) {
+		if (!message.text && !message.thinking) continue;
+		const card = node("div", "", `msg ${message.role}`);
+		card.append(node("span", message.actor ?? (message.role === "user" ? "用户" : "助手"), "who"));
+		// W9：thinking 非空 → 「思考过程」折叠；codex round-1 P2：手动展开态按消息 id
+		// 记住（thinkingOpen），重渲染不清除，默认折叠只用于首次
+		if (message.thinking) {
+			const thinking = node("details", "", "thinking-box");
+			thinking.open = thinkingOpen.has(message.id);
+			thinking.ontoggle = () => { if (thinking.open) thinkingOpen.add(message.id); else thinkingOpen.delete(message.id); };
+			thinking.append(node("summary", labels.thinking), node("div", message.thinking, "thinking"));
+			card.append(thinking);
+		}
+		appendRich(card, parseRich(message.text));
+		children.push({ order: message.order ?? 0, element: card });
+	}
 	for (const tool of state.tools) {
 		const card = node("details", "", `tool ${tool.ok === false ? "deny" : "info"}`);
 		card.open = expanded.has(tool.callId);
 		card.ontoggle = () => { if (card.open) expanded.add(tool.callId); else expanded.delete(tool.callId); };
 		// S5b：截断标记走 textContent 拼接（CSP 约束不变）；originalBytes 缺省时只报截断
 		const clipNote = tool.truncated ? `\n（已截断${tool.originalBytes ? `，原始 ${tool.originalBytes} 字节` : ""}）` : "";
-		card.append(node("summary", `${tool.action.tool}: ${tool.action.command ?? tool.action.path ?? ""}`), node("pre", tool.output + clipNote));
+		// W9：展开态输出区带「复制输出」（失败静默）；长输出 pre 横向滚动不撑破窄屏
+		const copy = node("button", labels.copyOutput, "ghost small");
+		copy.type = "button";
+		copy.onclick = () => navigator.clipboard?.writeText(tool.output).catch(() => {});
+		const body = node("div", "", "tool-body");
+		body.append(node("pre", tool.output + clipNote), copy);
+		card.append(node("summary", `${tool.action.tool}: ${tool.action.command ?? tool.action.path ?? ""}`), body);
 		children.push({ order: tool.order ?? Number.MAX_SAFE_INTEGER, element: card });
 	}
 	for (const error of state.errors) children.push({ order: Number.MAX_SAFE_INTEGER, element: node("div", error, "deny") });
+	// W9：断线待发队列灰卡（仅内存；可单条取消；只可能是 prompt/steer）
+	if (pending.length) {
+		children.push({ order: Number.MAX_SAFE_INTEGER, element: node("div", labels.pendingHint, "pending-hint") });
+		// W9-r2：容量上限提示（拒绝入队时输入保留，提示随满队列常驻显示）
+		if (pending.length >= PENDING_MAX) children.push({ order: Number.MAX_SAFE_INTEGER, element: node("div", labels.pendingFull, "deny") });
+		for (const entry of pending) {
+			// W9-r1：标题语义化（prompt=消息/steer=插话）；正文与「取消」分属 flex 子项，不再内联拼接挤压正文
+			const card = node("div", "", "msg pending-send");
+			const text = node("div", `${labels.pendingSend} · ${entry.type === "steer" ? labels.steer : labels.pendingPrompt}\n${entry.text}`, "pending-text");
+			const cancel = node("button", labels.cancel, "ghost small");
+			cancel.type = "button";
+			cancel.onclick = () => { pending = cancelPending(pending, entry.requestId); render(state); };
+			card.append(text, cancel);
+			children.push({ order: Number.MAX_SAFE_INTEGER, element: card });
+		}
+	}
 	stream.replaceChildren(...children.sort((a, b) => a.order - b.order).map((item) => item.element));
 	$("audit").replaceChildren(...state.audit.map((entry) => node("div", `${entry.at} ${entry.kind} ${entry.actor ?? ""} ${entry.approver ? "审批人 " + entry.approver : ""} ${entry.summary}`, "audit-row")));
 	$("audit-count").textContent = `${state.audit.length} 条`;
@@ -123,13 +238,32 @@ function render(state) {
 	}));
 	$("send").textContent = state.streaming ? labels.queue : labels.send;
 	const canExecute = state.role === "owner" || state.role === "editor";
-	$("send").disabled = $("input").disabled = !canExecute || !connected;
+	// W9：断线不再禁用输入 —— 提交会进本页待发队列（approve/abort 等仍只在连接时可用）
+	$("send").disabled = $("input").disabled = !canExecute;
 	$("steer").hidden = !state.streaming || !canExecute;
 	$("abort").hidden = !state.streaming || !canExecute;
 	// W8：页面不可见时标题带待审批角标，可见即清
 	document.title = document.hidden && state.approvals.length ? titleWithBadge(labels.appTitle, state.approvals.length) : labels.appTitle;
+	// W9：滚动跟随 —— 在底部则贴底且隐藏「↓ 新消息」；不在底部且内容有增长才亮按钮。
+	// 签名含 pending（本地队列变化不经过服务端事件）
+	const signature = `${state.messages.length}:${state.tools.length}:${state.errors.length}:${pending.length}:${state.messages.reduce((n, m) => n + m.text.length + m.thinking.length, 0) + state.tools.reduce((n, t) => n + t.output.length, 0)}`;
+	const grew = signature !== streamSignature;
+	streamSignature = signature;
+	if (stickToBottom) {
+		stream.scrollTop = stream.scrollHeight;
+		$("jump").hidden = true;
+	} else if (grew) $("jump").hidden = false;
 }
 let reconnectAttempts = 0;
+// codex round-1 P1-1：冲刷经生产调度 createFlusher（见 pending-queue.js：分批节流、
+// 逐条核对 OPEN、只有真正 send 出去的条目才出队）。原 requestId 原样重发安全：服务端
+// S3b 幂等账本对同 actor+requestId 重发固定拒绝且不重复生成
+// codex round-1 P1-2：本连接的快照/增量同步完成（见 synced 处时序注释）才首次冲刷
+function completeSync() {
+	if (synced) return;
+	synced = true;
+	if (pending.length) flusher.flush();
+}
 async function connect() {
 	// 生产页面严禁从 location.search (params) 读取 bearer、token 或 actor！
 	// 支持从一次性 hash (#bearer=... 或 #token=...) 引导；读到后立即从地址栏抹除
@@ -178,15 +312,31 @@ async function connect() {
 		query.set("epoch", hubEpoch);
 	}
 	ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/?${query}`, csrfToken ? [csrfToken] : undefined);
-	ws.onopen = () => { connected = true; reconnectAttempts = 0; render(state); };
+	ws.onopen = () => {
+		connected = true;
+		reconnectAttempts = 0;
+		// codex round-1 P1-2：连接打开 ≠ 可以冲刷 —— attached/快照/增量补发尚未到达，
+		// 等 completeSync（flusher.flush 由它触发）；中途 send 抛错或断线余量保留在队列
+		synced = false;
+		attachTargetSeq = null;
+		render(state);
+	};
 	ws.onmessage = ({ data }) => {
 		const frame = JSON.parse(data);
 		// S5e：Hub 标识变化（服务端重建会话）→ 旧游标作废，本次连接由服务端回退全量快照
 		if (frame.control === "attached") {
 			if (frame.epoch !== hubEpoch) { hubEpoch = frame.epoch ?? ""; lastSeq = null; }
+			// codex round-1 P1-2：记录 attach 时刻的服务端 lastSeq 作为 resume 补发追平判定；
+			// 服务端无新事件可补（attachTargetSeq ≤ 已有 lastSeq）时不会再有帧到达，直接视为同步完成
+			attachTargetSeq = typeof frame.lastSeq === "number" ? frame.lastSeq : null;
+			if (!synced && attachTargetSeq !== null && lastSeq !== null && attachTargetSeq <= lastSeq) completeSync();
 			return;
 		}
 		if (frame.event) {
+			// r3 P2：thinking 展开键随消息 id 生命周期迁移（"live" → entryId 固化、复用
+			// 临时 id 不继承上一条），必须在 reduce 前 —— reduce 的 message.end 会把 id 换成 entryId
+			const migrated = nextThinkingOpen(thinkingOpen, frame.event);
+			if (migrated !== thinkingOpen) { thinkingOpen.clear(); for (const id of migrated) thinkingOpen.add(id); }
 			state = reduce(state, frame.event);
 			// S5e：快照帧重置基准（覆盖 ≤seq 全部事件）；其余帧按序推进游标。
 			// 无 seq 的帧（定向错误等）不推进
@@ -198,6 +348,12 @@ async function connect() {
 			if (frame.event.type === "history.page" || frame.event.type === "tools.page" || frame.event.type === "error") {
 				loadingOlder = false;
 				loadingOlderTools = false;
+			}
+			// codex round-1 P1-2：全量快照 = 本连接同步完成；resume 增量补发无结束信号帧，
+			// 收到 seq ≥ attach 时刻 lastSeq 的帧即追平。同步完成后才开始冲刷待发队列
+			if (!synced) {
+				if (frame.event.type === "session.snapshot") completeSync();
+				else if (attachTargetSeq !== null && typeof frame.seq === "number" && frame.seq >= attachTargetSeq) completeSync();
 			}
 			if (state.sessionId) {
 				params.set("session", state.sessionId);
@@ -217,6 +373,9 @@ async function connect() {
 	};
 	ws.onclose = ({ code }) => {
 		connected = false;
+		synced = false;
+		attachTargetSeq = null;
+		flusher.cancel();
 		// W8：先推进重连计数再渲染，「重连中 第N次」才与计划中的下一次一致；
 		// 4001/4003 不再重连，保持「已断开」（延迟基数同旧版 = 断开前已尝试次数）
 		if (code !== 4001 && code !== 4003) reconnectAttempts++;
@@ -227,10 +386,34 @@ async function connect() {
 	};
 	ws.onerror = () => ws.close();
 }
-function prompt(type) { const text = $("input").value.trim(); if (!text) return; send({ type, text, requestId: crypto.randomUUID() }); $("input").value = ""; }
+// W9：断线时 prompt/steer 进内存待发队列（锁定创建时的原 requestId，UI 显示灰卡可单条取消）；
+// approve 绝不走此路径 —— 托盘按钮断线即禁用，队列模块也拒收。
+// r3 P1：仅 connected && synced && 队列为空才直发，否则一律追加队尾，经同一同步门
+// （completeSync）与节流路径发送 —— 两批之间/onopen 后快照前的新提交都排在旧待发之后，
+// 不再绕过同步门插队
+function prompt(type) {
+	const text = $("input").value.trim();
+	if (!text) return;
+	const command = { type, text, requestId: crypto.randomUUID() };
+	if (!shouldQueue({ connected, synced, queueLength: pending.length })) send(command);
+	else if (pending.length >= PENDING_MAX) return; // W9-r2：队列已满拒绝入队，输入保留可重试（提示行随满队列显示）
+	else {
+		pending = enqueue(pending, command);
+		render(state);
+	}
+	$("input").value = "";
+}
 $("composer").onsubmit = (event) => { event.preventDefault(); prompt("prompt"); };
 $("steer").onclick = () => prompt("steer");
 $("abort").onclick = () => send({ type: "abort" });
+// W9：桌面 Enter 发送 / Shift+Enter 换行；IME 组合中不发送；移动端（pointer: coarse）
+// Enter 换行、按钮发送。Esc 刻意不做中止：streaming 时误触代价大，中止仍走按钮
+$("input").addEventListener("keydown", (event) => {
+	if (enterSends(event, matchMedia("(pointer: coarse)").matches)) {
+		event.preventDefault();
+		prompt("prompt");
+	}
+});
 // W8：share 表单——owner 给 actor 授角色，发既有 share 命令
 $("share-form").onsubmit = (event) => {
 	event.preventDefault();
@@ -273,6 +456,17 @@ function selectTab(tab) {
 }
 for (const name of TABS) $(`tab-${name}`).onclick = () => selectTab(name);
 selectTab("conversation");
+// W9：滚动跟随与「↓ 新消息」
+$("jump").textContent = labels.jumpNew;
+$("jump").onclick = () => {
+	stickToBottom = true;
+	$("jump").hidden = true;
+	$("stream").scrollTop = $("stream").scrollHeight;
+};
+$("stream").addEventListener("scroll", () => {
+	stickToBottom = $("stream").scrollTop + $("stream").clientHeight >= $("stream").scrollHeight - 32;
+	if (stickToBottom) $("jump").hidden = true;
+});
 // W8：软键盘遮挡的择简方案——visualViewport 高度同步进 body（CSS 基线 100dvh 在 iOS
 // 上不随键盘收缩，靠这里收窄）；不支持的环境保持 dvh 基线
 if (window.visualViewport) {

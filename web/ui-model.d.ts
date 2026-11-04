@@ -4,5 +4,7 @@ export function titleWithBadge(base: string, pendingCount: number): string;
 export function notifySummary(action: { tool: string; command?: string; path?: string }, maxLen?: number): string;
 export function canManage(role: string): boolean;
 export function notifyUi(permission: string | undefined): { enabled: boolean; showButton: boolean };
+export function nextThinkingOpen(open: Set<string>, event: { type: string; messageId?: string; entryId?: string; [key: string]: unknown }): Set<string>;
 export function sessionHref(origin: string, pathname: string, sessionId: string): string;
 export function shortId(id: string, max?: number): string;
+export function enterSends(event: { key: string; shiftKey?: boolean; isComposing?: boolean }, coarse: boolean): boolean;
