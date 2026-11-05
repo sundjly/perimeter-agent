@@ -1,4 +1,4 @@
-export function connectionStatus(connected: boolean, attempts: number, text: Record<string, string>): string;
+export function connectionStatus(connected: boolean, attempts: number, text: Record<string, string>, online?: boolean): string;
 export function approvalRemaining(approval: { expiresAt: number }, now: number): { seconds: number; expired: boolean };
 export function titleWithBadge(base: string, pendingCount: number): string;
 export function notifySummary(action: { tool: string; command?: string; path?: string }, maxLen?: number): string;

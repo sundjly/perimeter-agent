@@ -1,9 +1,11 @@
 /** W8：web 操作面的纯 UI 逻辑（无 DOM、无协议依赖），node --test 可直接单测。 */
 
-/** 连接状态文案：connected 优先；断开且已有重连计划 → 「重连中 第N次」（text.reconnecting
- * 的 {n} 占位）；否则「已断开」。文案取自 labels，模块本身不含中文串 */
-export function connectionStatus(connected, attempts, text) {
+/** 连接状态文案：connected 优先；断开且浏览器断网（navigator.onLine === false，W10）→「离线」；
+ * 断开且已有重连计划 → 「重连中 第{n}次」（text.reconnecting 的 {n} 占位）；否则「已断开」。
+ * 文案取自 labels，模块本身不含中文串 */
+export function connectionStatus(connected, attempts, text, online = true) {
 	if (connected) return text.connected;
+	if (!online) return text.offline;
 	if (attempts > 0) return text.reconnecting.replace("{n}", String(attempts));
 	return text.disconnected;
 }

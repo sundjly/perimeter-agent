@@ -11,6 +11,9 @@ params.delete("actor");
 let state = initialState();
 let ws;
 let connected = false;
+// W10：浏览器联网状态（navigator.onLine）。断网且 WS 连不上 → 状态栏「离线」；
+// online 事件立即重连（只取消计划中的退避定时器，复用既有 connect，不重置其他状态）
+let online = navigator.onLine;
 // S5e：游标化轻量重连。lastSeq 是客户端最后确认的帧 seq（只在快照基准之后才记，
 // 快照覆盖 ≤seq 的全部事件，作为补发基准）；hubEpoch 是服务端 attach 控制帧附带的
 // Session 实例标识，变化（网关重启/会话回收重建）即作废旧游标回退全量快照
@@ -113,7 +116,7 @@ function send(command) { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.str
 function render(state) {
 	// W8：状态栏——连接状态文字、agent 阶段/streaming、inbox 队列；streaming 复用 busy 点
 	$("conn-dot").className = `dot ${!connected ? "off" : state.streaming ? "busy" : "on"}`;
-	$("conn-label").textContent = connectionStatus(connected, reconnectAttempts, labels);
+	$("conn-label").textContent = connectionStatus(connected, reconnectAttempts, labels, online);
 	const phaseText = state.phase || (state.streaming ? labels.streaming : "");
 	$("phase-label").hidden = !phaseText;
 	$("phase-label").textContent = phaseText;
@@ -255,6 +258,13 @@ function render(state) {
 	} else if (grew) $("jump").hidden = false;
 }
 let reconnectAttempts = 0;
+// W10：退避重连定时器句柄 —— online 事件立即重连时取消计划中的下一次（reconnectAttempts
+// 不动，保持既有退避语义）；正常触发时自清
+let reconnectTimer = null;
+function fireConnect() {
+	reconnectTimer = null;
+	connect();
+}
 // codex round-1 P1-1：冲刷经生产调度 createFlusher（见 pending-queue.js：分批节流、
 // 逐条核对 OPEN、只有真正 send 出去的条目才出队）。原 requestId 原样重发安全：服务端
 // S3b 幂等账本对同 actor+requestId 重发固定拒绝且不重复生成
@@ -382,7 +392,7 @@ async function connect() {
 		render(state);
 		if (code === 4001 || code === 4003) return;
 		const delay = Math.min(30000, 1000 * Math.pow(1.5, reconnectAttempts - 1)) + Math.random() * 500;
-		setTimeout(connect, delay);
+		reconnectTimer = setTimeout(fireConnect, delay);
 	};
 	ws.onerror = () => ws.close();
 }
@@ -475,6 +485,37 @@ if (window.visualViewport) {
 	vv.addEventListener("resize", syncViewport);
 	syncViewport();
 }
+// W10：Service Worker（可安装 + 离线外壳）。sw.js 是 ES module（import sw-policy 的
+// 纯函数），注册必须带 type: "module"（Chrome 91+/Firefox 99+/Safari 15+，现代浏览器
+// 均支持）。仅 https 或 localhost 属 secure context（浏览器行为，如实记录）；注册失败
+// 静默 —— 无 SW 只影响离线与安装，不影响在线功能
+navigator.serviceWorker?.register("/sw.js", { type: "module" }).catch(() => {});
+// W10：断网/恢复。断网立即把状态栏置「离线」；恢复时取消计划中的退避重连、立即重连
+addEventListener("offline", () => { online = false; render(state); });
+addEventListener("online", () => {
+	online = true;
+	render(state);
+	// 连接已建立或正在握手时无需动作；否则取消计划中的退避定时器立即重连
+	if (connected || ws?.readyState === WebSocket.CONNECTING) return;
+	if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+	connect();
+});
+// W10：安装提示。beforeinstallprompt 到达且非 standalone 才显示；prompt() 必须由用户手势
+// 触发（此 onclick 即是）；已安装（display-mode: standalone）永远不显示
+let deferredInstall = null;
+addEventListener("beforeinstallprompt", (event) => {
+	event.preventDefault();
+	if (matchMedia("(display-mode: standalone)").matches) return;
+	deferredInstall = event;
+	$("install").hidden = false;
+});
+$("install").onclick = () => {
+	if (!deferredInstall) return;
+	deferredInstall.prompt().catch(() => {});
+	deferredInstall = null;
+	$("install").hidden = true;
+};
+addEventListener("appinstalled", () => { deferredInstall = null; $("install").hidden = true; });
 setInterval(() => { if (state.approvals.length) render(state); }, 1000);
 connect();
 window.login = async (bearerToken) => {

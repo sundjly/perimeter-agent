@@ -5,6 +5,17 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<title>Perimeter Agent</title>
 		<link rel="stylesheet" href="/app.css" />
+		<!-- W10：PWA —— 可安装 + 离线外壳。theme-color 亮暗两套与 app.css 同值；
+			图标是仓库内自制 SVG（web/icon.svg）转出的 PNG -->
+		<link rel="manifest" href="/manifest.webmanifest" />
+		<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f1419" />
+		<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f8fa" />
+		<link rel="icon" href="/icon.svg" type="image/svg+xml" />
+		<link rel="apple-touch-icon" href="/icon-192.png" />
+		<meta name="mobile-web-app-capable" content="yes" />
+		<meta name="apple-mobile-web-app-capable" content="yes" />
+		<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+		<meta name="apple-mobile-web-app-title" content="Perimeter" />
 	</head>
 	<body>
 		<header>
@@ -19,6 +30,8 @@
 				<span class="small" id="inbox-count" hidden></span>
 				<span class="muted" id="usage">token 0</span>
 				<button type="button" id="notify" class="ghost small" hidden>开启提醒</button>
+				<!-- W10：安装按钮。beforeinstallprompt 到达且非 standalone 才显示，文案同 #notify 风格 -->
+				<button type="button" id="install" class="ghost small" hidden>安装</button>
 				<button type="button" id="session-chip" class="ghost small mono" hidden title="点按复制会话链接（只含 session 参数，不含凭据）"></button>
 			</div>
 		</header>
