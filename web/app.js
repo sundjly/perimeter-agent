@@ -189,6 +189,17 @@ function render(state) {
 		children.push({ order: tool.order ?? Number.MAX_SAFE_INTEGER, element: card });
 	}
 	for (const error of state.errors) children.push({ order: Number.MAX_SAFE_INTEGER, element: node("div", error, "deny") });
+	// S11：服务端已受理、排队等待运行的输入（带 text 时渲染卡片；与快照/inbox.update 同源，
+	// 刷新或重连后仍在）。textContent 渲染，CSP 约束不变
+	for (const item of state.inbox) {
+		if (!item.text) continue;
+		const clipNote = item.truncated ? `${labels.queuedTruncated}${item.originalBytes ? `，原始 ${item.originalBytes} 字节` : ""}）` : "";
+		const card = node("div", `${labels.queuedMessage}${item.actor ? " · " + item.actor : ""} · ${item.mode === "steer" ? labels.steer : labels.pendingPrompt}\n${item.text}${clipNote}`, "msg queued");
+		children.push({ order: Number.MAX_SAFE_INTEGER, element: card });
+	}
+	// S11 r1：出口预算——服务端只随队列前 8 条下发文本预览，其余只带计数，用一条灰提示卡说明
+	const queuedBare = state.inbox.filter((item) => !item.text).length;
+	if (queuedBare) children.push({ order: Number.MAX_SAFE_INTEGER, element: node("div", labels.queuedMore.replace("{n}", String(queuedBare)), "msg queued") });
 	// W9：断线待发队列灰卡（仅内存；可单条取消；只可能是 prompt/steer）
 	if (pending.length) {
 		children.push({ order: Number.MAX_SAFE_INTEGER, element: node("div", labels.pendingHint, "pending-hint") });
@@ -249,7 +260,8 @@ function render(state) {
 	document.title = document.hidden && state.approvals.length ? titleWithBadge(labels.appTitle, state.approvals.length) : labels.appTitle;
 	// W9：滚动跟随 —— 在底部则贴底且隐藏「↓ 新消息」；不在底部且内容有增长才亮按钮。
 	// 签名含 pending（本地队列变化不经过服务端事件）
-	const signature = `${state.messages.length}:${state.tools.length}:${state.errors.length}:${pending.length}:${state.messages.reduce((n, m) => n + m.text.length + m.thinking.length, 0) + state.tools.reduce((n, t) => n + t.output.length, 0)}`;
+	// S11：签名含 queued 卡（inbox 带 text 的条目变化同样经过服务端事件，纳入增长判定）
+	const signature = `${state.messages.length}:${state.tools.length}:${state.errors.length}:${pending.length}:${state.inbox.length}:${state.messages.reduce((n, m) => n + m.text.length + m.thinking.length, 0) + state.tools.reduce((n, t) => n + t.output.length, 0) + state.inbox.reduce((n, item) => n + (item.text?.length ?? 0), 0)}`;
 	const grew = signature !== streamSignature;
 	streamSignature = signature;
 	if (stickToBottom) {

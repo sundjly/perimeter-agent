@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { Harness, LiveDoc, createRegistry, type Conversation, type HarnessSettings, type Storage, type SnapshotEvent, watchEvents } from "@earendil-works/pi-durable";
+import { Harness, InboxDoc, LiveDoc, createRegistry, type AgentEvent, type Conversation, type HarnessSettings, type Storage, type SnapshotEvent, watchEvents } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { localEnvironment } from "./execution-env.ts";
@@ -9,9 +9,9 @@ import { createPathGuardResolver } from "./path-guard.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { AuditLog } from "../audit/log.ts";
 import { contentHash } from "../audit/log.ts";
-import type { ClientEvent } from "../protocol/types.ts";
+import type { ClientEvent, QueuedInputView } from "../protocol/types.ts";
 import { PolicyEngine } from "../policy/engine.ts";
-import { snapshotView, newTranslateState, toClientEvent } from "../protocol/translate.ts";
+import { queuedInputText, snapshotView, newTranslateState, toClientEvent } from "../protocol/translate.ts";
 import { AuthorsDoc } from "./authors.ts";
 import { Approvals, ApprovalsDoc, type ApprovalContext } from "./approvals.ts";
 import { gatewayModels, type ModelGateway } from "./models.ts";
@@ -49,6 +49,41 @@ export const RUNTIME_SETTINGS: HarnessSettings = { toolExecution: "sequential", 
  * Pod 场景真实集群 kill/close 未验证，保持 unknown；主动 setsid 逃逸出组的后代不在覆盖范围。
  */
 const DEFAULT_GUARD_TIMEOUT_MS = 3_000;
+
+/** S11 r1（P1 出口预算）：排队文本只作预览下发。单项 2KiB + 每次下发前 8 项 → inbox
+ * 预览文本部分 ≤ 8×2KiB×6（JSON 最坏转义：控制字符每字节膨胀成 \u00XX 六字节）≈ 96KiB；
+ * 其余条目的 {id,mode} 元数据随成员数 O(n) 增长，整体快照的绝对帧界尚未建立。33 条 64KiB
+ * 最坏转义输入下实时/attach/resume 实测不撞 1009（预算测试见 tests/restart-echo.test.ts）。快照（#view）、实时 inbox.update 与 durable
+ * overflow/resume 快照（watch 的 snapshot 分支走 #view）共用同一出口 */
+export const QUEUED_PREVIEW_BYTES = 2048;
+/** 每次下发带 text/actor 的最大条数（按队列顺序前 N 项，write 类条目本就不带 text、
+ * 占位不补齐）；其余只给 {id,mode}，前端显示「另有 N 条排队」 */
+export const QUEUED_PREVIEW_ITEMS = 8;
+
+/** 排队成员（durable 快照/事件里的 inbox 条目形状，QueuedItem 未导出，按结构声明） */
+export interface QueuedMember { id: unknown; mode: "steer" | "followUp" | "write"; }
+
+/** S11 r1（P2 快照一致性）：排队输入可见视图的单一出口。成员与顺序以传入的 members 为准
+ * （快照或 inbox_update 事件的同一提交版本），只按 id 反查补齐 text/actor，绝不增删成员 ——
+ * 快照捕获与补齐之间的并发放置/新入队不改变输出成员集，查不到回退 {id,mode}。
+ * 反查只对前 QUEUED_PREVIEW_ITEMS 项逐 id 调 storage.submission（单键查询），不再全量
+ * 扫描 submission 历史（r1 前每次 inbox_update 批全量 scanSubmissions，复杂度随会话
+ * 历史线性增长） */
+export async function queuedInputView(
+	members: readonly QueuedMember[],
+	deps: { lookup: (id: string) => Promise<{ content: unknown; requestId?: string } | undefined>; authors?: { requests: Readonly<Record<string, string | undefined>> } | undefined },
+): Promise<QueuedInputView[]> {
+	return Promise.all(members.map(async (member, index): Promise<QueuedInputView> => {
+		const id = String(member.id);
+		if (member.mode === "write" || index >= QUEUED_PREVIEW_ITEMS) return { id, mode: member.mode };
+		const found = await deps.lookup(id);
+		if (!found) return { id, mode: member.mode };
+		const clip = queuedInputText(found.content, QUEUED_PREVIEW_BYTES);
+		const actor = found.requestId ? deps.authors?.requests[found.requestId] : undefined;
+		return { id, mode: member.mode, ...(clip.text ? { text: clip.text } : {}), ...(actor ? { actor } : {}),
+			...(clip.truncated ? { truncated: true, originalBytes: clip.originalBytes } : {}) };
+	}));
+}
 
 export interface RuntimeStream {
 	snapshot: Awaited<ReturnType<HarnessHost["view"]>>;
@@ -177,6 +212,10 @@ export class HarnessHost {
 		view.approvals = (approvals?.items ?? []).filter((item) => item.status === "pending").map((item) => ({
 			approvalId: item.id, action: item.action, reason: item.reason, actor: item.requester ?? item.actor, expiresAt: item.expiresAt, argsHash: item.argsHash,
 		}));
+		// S11（W11）：排队输入带 text/actor —— 受理即可见的回显，不等 placed（见 queuedInputView）。
+		// r1（P2）：以传入快照的 inbox 成员与顺序为准，仅按 id 补齐，绝不增删成员 —— 快照捕获
+		// 与补齐之间的并发放置/入队不改变快照内容（交错测试见 tests/restart-echo.test.ts）
+		view.inbox = await this.queuedView(snapshot.inbox);
 		const authors = await this.harness.snapshot(AuthorsDoc, this.root.id, BACKGROUND_CONTEXT);
 		const messages = new Map(view.messages.map((message) => [message.id, message]));
 		let submissions = await this.#storage.scanSubmissions({ conversationId: this.root.id }, 1000, undefined, BACKGROUND_CONTEXT);
@@ -191,6 +230,28 @@ export class HarnessHost {
 		return view;
 	}
 
+	/** S11（W11）：排队中输入的可见视图（r1 起单一出口，见 queuedInputView）。members 由
+	 * 调用方传入：#view 传快照的 inbox，watch 传批内最新 inbox_update 事件的 items。补齐
+	 * 按 id 反查当前 InboxDoc 的 content + storage.submission 的 requestId（AuthorsDoc 归属）；
+	 * placed/撤回后查不到自动回退 {id,mode}。数据都在 durable 存储，重启恢复后仍然成立。
+	 * 公开仅为供测试驱动同一出口（交错测试） */
+	async queuedView(members: readonly QueuedMember[]): Promise<QueuedInputView[]> {
+		const [inbox, authors] = await Promise.all([
+			this.harness.snapshot(InboxDoc, this.root.id, BACKGROUND_CONTEXT),
+			this.harness.snapshot(AuthorsDoc, this.root.id, BACKGROUND_CONTEXT),
+		]);
+		const contents = new Map((inbox?.items ?? []).map((item) => [String(item.id), item]));
+		return queuedInputView(members, {
+			lookup: async (id) => {
+				const item = contents.get(id);
+				if (!item || item.mode === "write") return undefined;
+				const record = await this.#storage.submission(item.id, BACKGROUND_CONTEXT);
+				return { content: item.content, requestId: record?.requestId };
+			},
+			authors,
+		});
+	}
+
 	async watch(): Promise<RuntimeStream> {
 		const stream = await watchEvents(this.harness, this.root.id, BACKGROUND_CONTEXT);
 		let state = newTranslateState(stream.snapshot);
@@ -199,6 +260,12 @@ export class HarnessHost {
 			start: (listener) => stream.start(async (events) => {
 				const authors = events.some((event) => event.type === "submission")
 					? await this.harness.snapshot(AuthorsDoc, this.root.id, BACKGROUND_CONTEXT) : undefined;
+				// S11：排队输入变化时补 text/actor（受理即可见；读不到对应项时回退 id+mode，
+				// 与并发放置竞态下自愈）。r1：成员以批内最新 inbox_update 事件的 items 为准，
+				// 仅按 id 补齐（同一提交版本的成员，见 queuedInputView）
+				const inboxUpdates = events.filter((event): event is Extract<AgentEvent, { type: "inbox_update" }> => event.type === "inbox_update");
+				const queued = inboxUpdates.length
+					? new Map((await this.queuedView(inboxUpdates.at(-1)!.items)).map((item) => [item.id, item])) : undefined;
 				const actors = new Map(events.flatMap((event) => event.type === "submission" && event.record.entry !== undefined && event.record.requestId
 					? [[String(event.record.entry), authors?.requests[event.record.requestId]] as const] : []));
 				const converted: ClientEvent[] = [];
@@ -217,6 +284,9 @@ export class HarnessHost {
 						if (start?.type === "message.start" && end?.type === "message_end") start.actor = actors.get(String(end.entry.id));
 					}
 					converted.push(...batch);
+				}
+				if (queued) for (const event of converted) if (event.type === "inbox.update") {
+					event.items = event.items.map((item) => queued.get(item.id) ?? item);
 				}
 				await listener(converted);
 			}),

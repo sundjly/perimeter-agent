@@ -535,6 +535,14 @@ button.danger {
 .pending-send .pending-text { flex: 1 1 200px; min-width: 0; }
 .pending-send button { margin-left: auto; }
 
+/* S11：服务端已受理、排队等待运行的输入灰卡（受理即可见；与 pending-send 同视觉语言） */
+.msg.queued {
+	color: var(--muted);
+	border: 1px dashed var(--border);
+	border-radius: 6px;
+	padding: 8px 10px;
+}
+
 /* W9：滚动跟随 —— 上翻后新内容到达时的悬浮回底按钮；底部留白让悬浮按钮不遮末条内容 */
 #stream-wrap {
 	position: relative;

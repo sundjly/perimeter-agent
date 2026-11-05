@@ -11,7 +11,7 @@ export type ClientEvent =
 	| { type: "session.ready"; sessionId: string; workspace: string; model: string | null }
 	| { type: "session.state"; streaming: boolean; messageCount: number; model: string | null }
 	| { type: "session.snapshot"; view: SessionView }
-	| { type: "inbox.update"; items: { id: string; mode: string }[] }
+	| { type: "inbox.update"; items: QueuedInputView[] }
 	| { type: "session.presence"; participants: Participant[]; role?: Role }
 	| { type: "agent.start" }
 	| { type: "agent.end"; willRetry: boolean }
@@ -161,6 +161,10 @@ export interface AuditEntryView {
 
 export type Role = "owner" | "editor" | "approver" | "viewer";
 export interface Participant { actor: string; role: Role; clients: number }
+/** S11：排队中输入的可见视图。id/mode 恒有；text/actor 由网关从 durable InboxDoc 与
+ * AuthorsDoc 补齐（W11：用户消息在服务端受理后即可见，不必等当前 run 结束才 placed）。
+ * text 超 HISTORY_MAX_ITEM_BYTES 时截断带标记；write 类条目无 text */
+export interface QueuedInputView { id: string; mode: string; text?: string; actor?: string; truncated?: boolean; originalBytes?: number }
 /** S5a：单条消息的截断标记——文本/思考超过单项上限时按确定性规则裁剪，原始字节长度保留 */
 export interface MessageView { id: string; order?: number; role: "user" | "assistant"; text: string; thinking: string; actor?: string; truncated?: boolean; originalBytes?: number }
 /** S5a/S5a2：快照与分页应答携带的历史元信息。oldestIncluded 是尾页首条在服务端
@@ -178,7 +182,7 @@ export interface SessionToolsMeta { total: number; oldestIncluded: number; curso
 export interface ToolView { callId: string; order?: number; action: ActionDescriptor; output: string; ok?: boolean; truncated?: boolean; originalBytes?: number }
 export interface SessionView {
 	sessionId: string; model: string | null; streaming: boolean; messages: MessageView[]; tools: ToolView[];
-	inbox: { id: string; mode: string }[]; approvals: { approvalId: string; action: ActionDescriptor; reason: string; actor?: string; expiresAt: number; argsHash?: string }[];
+	inbox: QueuedInputView[]; approvals: { approvalId: string; action: ActionDescriptor; reason: string; actor?: string; expiresAt: number; argsHash?: string }[];
 	participants: Participant[]; usage: Usage; audit: AuditEntryView[]; role: Role;
 	/** S5a：快照为有界尾页时必带；全量快照（旧服务端）缺省 */
 	history?: SessionHistoryMeta;

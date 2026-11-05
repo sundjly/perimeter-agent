@@ -31,6 +31,20 @@ function text(message: { content: unknown }): string {
 	return message.content.filter((block) => block.type === "text").map((block) => block.text).join("");
 }
 
+/** S11：排队中输入（durable InboxDoc 的 content）的可见文本提取。字符串原样；块数组取
+ * text 块拼接（与 message text 同一口径）；超 maxBytes 按码点边界截断并带
+ * truncated/originalBytes（与 S5a 单项截断同规）。write 类条目不经过本函数。
+ * r1：maxBytes 由调用方传预览预算（QUEUED_PREVIEW_BYTES=2KiB），不再按 64KiB 单项尺 */
+export function queuedInputText(content: unknown, maxBytes: number): { text: string; truncated: boolean; originalBytes: number } {
+	const raw = text({ content });
+	const bytes = Buffer.byteLength(raw, "utf8");
+	if (bytes <= maxBytes) return { text: raw, truncated: false, originalBytes: bytes };
+	const buf = Buffer.from(raw, "utf8");
+	let end = maxBytes;
+	while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
+	return { text: buf.subarray(0, end).toString("utf8"), truncated: true, originalBytes: bytes };
+}
+
 function thinking(message: { content: unknown }): string {
 	if (!Array.isArray(message.content)) return "";
 	return message.content.filter((block) => block.type === "thinking").map((block) => block.thinking).join("");

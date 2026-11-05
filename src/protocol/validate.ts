@@ -18,6 +18,9 @@ const CURSOR_SAFE = /^v2\.[0-9]{1,12}\.[A-Za-z0-9_-]{1,64}\.[0-9a-f]{32}$/;
 const TOOLS_CURSOR_SAFE = /^t2\.[0-9]{1,12}\.[A-Za-z0-9_-]{1,64}\.[0-9a-f]{32}$/;
 /** S5a：单页项数上限（与默认 tail 项数同值；服务端还会按会话配置取更严） */
 export const HISTORY_MAX_PAGE_ITEMS = 200;
+/** S11：单项展示字段上限（排队输入可见文本同尺）。与 session.ts 同值；定义在协议层
+ * 供 runtime（harness-host 排队输入视图）引用，避免 runtime → gateway 反向依赖 */
+export const HISTORY_MAX_ITEM_BYTES = 64 * 1024;
 const KEYS: Record<string, string[]> = {
 	prompt: ["type", "text", "requestId"],
 	steer: ["type", "text", "requestId"],

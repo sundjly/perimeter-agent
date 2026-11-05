@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { AuditLog, contentHash, type AuditEntry } from "../audit/log.ts";
 import type { ClientCommand, ClientEvent, SessionView, Role, MessageView, ToolView } from "../protocol/types.ts";
-import { HISTORY_MAX_PAGE_ITEMS } from "../protocol/validate.ts";
+import { HISTORY_MAX_ITEM_BYTES, HISTORY_MAX_PAGE_ITEMS } from "../protocol/validate.ts";
 import { isSafeScopedIdentityValue, mintScopedToken } from "../modelgw/scoped-token.ts";
 import { HarnessHost } from "../runtime/harness-host.ts";
 import type { ModelGateway } from "../runtime/models.ts";
@@ -64,8 +64,9 @@ const DEFAULT_PROMPT_LEDGER_MAX_ENTRIES = 10_000;
 const DEFAULT_HISTORY_TAIL_ITEMS = 200;
 /** S5c：导出默认字节预算，供网关构造期按「实际生效值」做 historyTail+toolsTail 合计校验 */
 export const DEFAULT_HISTORY_TAIL_BYTES = 1024 * 1024;
-/** S5a：单项展示上限（text/thinking 各自按 UTF-8 字节裁剪，码点边界对齐），超限带 truncated 标记与原始长度 */
-export const HISTORY_MAX_ITEM_BYTES = 64 * 1024;
+/** S5a：单项展示上限（text/thinking 各自按 UTF-8 字节裁剪，码点边界对齐），超限带 truncated 标记与原始长度。
+ * 常量本体在协议层 validate.ts（S11：排队输入可见文本同尺引用）；此处保持既有导出面 */
+export { HISTORY_MAX_ITEM_BYTES };
 /** S5b：快照 tools 出口的默认上限。字节预算与 messages（1MiB）分账，512KiB + 单项余量
  * （单个工具各展示字段 ≤64KiB）+ 固定字段合计仍留有 < maxFrameBytes(2MiB) 的余量。
  * S5c：导出同上，供网关构造期合计校验 */
