@@ -1,0 +1,26 @@
+# 供应链漏洞例外清单（scripts/image-supply-chain-gate.ts 消费）。
+# 每条必填 id / target / reason / expiry（YYYY-MM-DD，须为真实日历日期）；缺字段或日期非法使门禁失败；
+# 过期条目视为无效并使门禁失败（expiry 当天仍有效，次日失效）——到期前复核：漏洞仍在则续期并更新理由，已消除则删除条目。
+# target 取值：control-plane / sandbox / vendor（与扫描目标同名）。
+# 当前条目依据 docs/supply-chain/2026-11-06/ 实跑扫描（W14-r1 重扫，工具 syft 1.57.0 / trivy 0.76.2）。
+# W14 首扫曾有的 18 条 npm bundled 豁免已随「最终镜像删除 npm 工具链」（deploy/control-plane.Dockerfile、
+# deploy/sandbox.Dockerfile，W14-r1 真修复）消除并删除条目；重扫确认两镜像 0 个 npm bundled HIGH。
+entries:
+  # ---- control-plane：kubectl v1.37.2 内置 Go 依赖 ----
+  # 共同理由：kubectl v1.37.2 已是 dl.k8s.io/stable.txt 当前最新（2026-11-06 核对），
+  # 修复版本尚未随任何已发布 kubectl 提供；kubectl 仅由网关以最小 RBAC 调用
+  # （deploy/control-plane.yaml Role perimeter-sandbox-pods），沙箱/租户不触达该二进制；
+  # 升级路径 = dl.k8s.io 发布含修复版本后更新 Dockerfile ARG 与双架构 sha256 重建。
+  - id: CVE-2026-78669
+    target: control-plane
+    reason: kubectl v1.37.2（当前 stable 最新）内置 golang.org/x/net v0.57.0，修复 0.60.0 未随任何已发布 kubectl；仅网关最小 RBAC 调用，租户不触达；新版发布后升级 ARG+sha256
+    expiry: 2027-02-06
+  - id: CVE-2026-56851
+    target: control-plane
+    reason: kubectl v1.37.2（当前 stable 最新）内置 golang.org/x/text v0.40.0，修复 0.41.0 未随任何已发布 kubectl；仅网关最小 RBAC 调用，租户不触达；新版发布后升级 ARG+sha256
+    expiry: 2027-02-06
+  # ---- control-plane：debian 12 zlib1g，trivy Status=will_not_fix ----
+  - id: CVE-2023-45853
+    target: control-plane
+    reason: trivy Status=will_not_fix：CVE 仅影响 minizip 组件，Debian 不将其构建进 zlib1g（官方裁定不受影响，无可升级修复版本）；基础镜像 node:22-slim 已是最新 digest sha256:5ec23b...d96d
+    expiry: 2027-02-06

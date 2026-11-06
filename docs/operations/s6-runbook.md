@@ -14,17 +14,18 @@
 | 策略生成物再生成（含漂移守卫） | `npm run gen:deploy` |
 | 备份 / 恢复 | `npm run backup` / `npm run restore`（见 §4） |
 | SIEM 导出 | `npm run export:siem` |
-| 审计链校验（W12） | `npm run audit:verify -- --file <audit.jsonl> [--expected-head <sha256>]`（见 §1） |
+| 审计链校验（W12） | `node scripts/audit-verify.ts --file <audit.jsonl> [--expected-head <sha256>]`（见 §1；W14-r1 起镜像内无 npm，统一用 node 直调；宿主侧 `npm run audit:verify` 仍等效） |
 | SBOM 生成（S6） | `node scripts/s6-supply-chain.ts --lock package-lock.json --out <file>`（见 §8） |
+| 镜像/vendor 供应链扫描与门禁（W14） | `scripts/image-supply-chain.sh`（见 §10） |
 
 ## 1. 审计或磁盘故障【已实现边界 + 人工处置】
 
 - 【已实现】网关侧行为：清理失败不中断后续清理；审计唯一写入者是网关；SIEM 导出走 `npm run export:siem`（白名单字段）。
-- 【人工】按 §9 纪律：停止新任务与高风险批准（保留 abort/deny/清理）；**不删审计文件腾磁盘**；扩容/清理由运维执行；恢复写入后核对链头再放流量。核对入口（【已实现，W12】）：`npm run audit:verify -- --file <audit.jsonl> [--expected-head <sha256>]`（`scripts/audit-verify.ts` 调既有 `AuditLog.verify`；退出码 0=通过 / 1=篡改截尾损坏缺失 / 2=参数错误；输出只有链元数据无条目内容）。定期核对**必须带外部锚点的链头**（`--expected-head`），否则验不出整链重写与尾部截断。
+- 【人工】按 §9 纪律：停止新任务与高风险批准（保留 abort/deny/清理）；**不删审计文件腾磁盘**；扩容/清理由运维执行；恢复写入后核对链头再放流量。核对入口（【已实现，W12】）：`node scripts/audit-verify.ts --file <audit.jsonl> [--expected-head <sha256>]`（调既有 `AuditLog.verify`；退出码 0=通过 / 1=篡改截尾损坏缺失 / 2=参数错误；输出只有链元数据无条目内容；W14-r1 起镜像内统一 node 直调，`npm run audit:verify` 在宿主仍等效）。定期核对**必须带外部锚点的链头**（`--expected-head`），否则验不出整链重写与尾部截断。
 - 【人工】磁盘判满：`df -h <stateRoot>`；审计文件路径以部署配置为准（backup 时经 `--audit-file` 显式给出）。
 - 【已实现，W12-r2/r3】审计锁为内核级独占锁（`<审计文件>.lock.sqlite`，node:sqlite；判定与 state-lock 同一原语 `src/kernel-lock.ts`）：互斥由内核持有、进程死亡自动释放——**正常崩溃（SIGKILL/OOM）无需人工解锁**，同 Pod 容器重启（hostname/PID 1 不变）与 Pod 重建都直接可取锁（容器冒烟实测：容器外 `docker kill --signal=KILL`（State=exited/ExitCode=137）后 `docker start` 即就绪；两容器同卷同时启动恰一个就绪）。活实例在位时第二实例固定类别拒绝启动（fail-closed），**活锁永远拒绝，不得删锁强拉**。锁文件里 holder 表的 pid/hostname/nonce/startedAt 只是诊断元数据，不参与判定。
 - 【已实现，W12-r3】**失锁检测接入写入与健康判定**：AuditLog 在每次 append 前、healthy、checkWritable 都做 stillHeld()（锁文件 inode 比对）——锁文件被外力删除/替换后，本实例粘滞标记不健康并拒绝后续写入（固定类别 AuditLockLostError，唯一恢复=重启）；gateway readyz 据此翻红并拒新工具调用，modelgw/gitproxy 的 /healthz 同样反映审计健康（失锁 503，K8s 摘流）。进程级实测：A 持锁 → 删 A 的锁文件 → B 在新锁文件上取得锁写入 → A 的 append 被拒、healthy=false，链不分叉（verify 通过）。这不豁免「不得删除活实例锁文件」的纪律：删除/替换后的新实例可写、旧实例必拒，但锁文件被删的窗口本身是运维事故，要按事件处理。
-- 【已实现，W12-r3】**旧版锁文件升级口径（准确表述）**：旧版 JSON 锁（`gateway.lock`、`<审计>.lock`）对新版**无效**——新版只读 `*.lock.sqlite` 锁库，不读旧文件，旧文件残留**不阻塞**新版启动；backup 已排除新旧两代锁文件（`*.lock`、`*.lock.sqlite` 及 `-journal`）且**绝不自动删除任何锁文件**。升级前提是旧实例已全部停机：**新旧两代锁协议互不互斥**（旧版锁不是内核锁库，新版也不读旧文件），必须从进程/容器/Pod 层确认旧实例全部停止，新版启动成功**不能**证明旧实例已停（W12-r5 勘误）；确认无活实例后旧文件可人工删除，不删也不影响运行（进程级实测：真实旧名残留 → 新版启动成功 → 停机 backup 成功 → restore 成功）。仍需人工的场景只有两类：①新版锁库 `*.lock.sqlite` 本身不是有效 SQLite 锁库（损坏，错误类别 corrupt）——核对无活实例后人工删除；②**存储层不支持 POSIX 锁**（NFS 等，部署约束见 deployment.md §7）——表现为互斥失效或误 BUSY。崩溃重启后仍必须用 `npm run audit:verify -- --file <审计文件>` 核链完整（崩溃可能留下半行，尾部损坏会拒绝启动，见 AuditLog.readLastEntry 注释）。
+- 【已实现，W12-r3】**旧版锁文件升级口径（准确表述）**：旧版 JSON 锁（`gateway.lock`、`<审计>.lock`）对新版**无效**——新版只读 `*.lock.sqlite` 锁库，不读旧文件，旧文件残留**不阻塞**新版启动；backup 已排除新旧两代锁文件（`*.lock`、`*.lock.sqlite` 及 `-journal`）且**绝不自动删除任何锁文件**。升级前提是旧实例已全部停机：**新旧两代锁协议互不互斥**（旧版锁不是内核锁库，新版也不读旧文件），必须从进程/容器/Pod 层确认旧实例全部停止，新版启动成功**不能**证明旧实例已停（W12-r5 勘误）；确认无活实例后旧文件可人工删除，不删也不影响运行（进程级实测：真实旧名残留 → 新版启动成功 → 停机 backup 成功 → restore 成功）。仍需人工的场景只有两类：①新版锁库 `*.lock.sqlite` 本身不是有效 SQLite 锁库（损坏，错误类别 corrupt）——核对无活实例后人工删除；②**存储层不支持 POSIX 锁**（NFS 等，部署约束见 deployment.md §7）——表现为互斥失效或误 BUSY。崩溃重启后仍必须用 `node scripts/audit-verify.ts --file <审计文件>` 核链完整（崩溃可能留下半行，尾部损坏会拒绝启动，见 AuditLog.readLastEntry 注释）。
 - 【已实现边界】并发的存活与互斥要分开说：互斥=至多一个实例取得锁（内核保证，实测两容器同时启动恰一个就绪）；瞬时竞争下两方都 BUSY 失败在本地开发机出现过（SQLite 并发怪癖，fail-closed 方向）——此后再次启动必成功有测试覆盖，K8s 对 CrashLoop 的重启会自愈；**真实集群上的表现未验证（external_blocked）**，未加自动重试掩盖。
 
 ## 2. 服务就绪与独占锁【已实现】
@@ -95,12 +96,25 @@ npm audit --package-lock-only --ignore-scripts --omit=dev --json > "scratch/npm-
 ```
 
 - 落盘规范：原始 JSON **原样落盘不编辑**；同目录 meta 记录 UTC 时间、仓库 revision（与 SBOM `s6:repo:revision` 同源）、lockfile sha256、npm 版本、命令原文；结论另写摘要并区分"扫描器报出"与"已核实可利用"；扫描失败/网络不通必须记 `scan_failed`，**不得写"无漏洞"**。
-- 范围边界：vendor/ 目录与容器镜像不在 npm SBOM/audit 覆盖内（镜像 SBOM/镜像扫描需外部工具，external_blocked）。
-- 当前两份实际扫描及退出码/命令/锁哈希已归档 `docs/s6/evidence/`：全依赖与仅生产依赖均 0 个发现（exit 0）。这是注册表扫描范围内的结果，vendor/镜像仍未覆盖。
+- 范围边界：容器镜像 SBOM/扫描与 vendor 组件 SBOM/注册表匹配已由 W14 `scripts/image-supply-chain.sh` 覆盖（§10；vendor 为具名 partial——注册表匹配只覆盖 manifest 声明的目标包已发布版本，本地补丁差异不在其内）；npm SBOM 本身仍不覆盖镜像。生产侧签名（cosign/KMS）与镜像仓库准入策略仍 external_blocked。
+- 当前两份实际扫描及退出码/命令/锁哈希已归档 `docs/s6/evidence/`：全依赖与仅生产依赖均 0 个发现（exit 0）。这是注册表扫描范围内的结果。
 - 历史发现 fast-uri 3.1.5（dev ajv 传递，6 条 advisory，记账见 `docs/implementation/s6-local-delivery.md` §6.5）已通过 `package.json` `overrides` 把 fast-uri 锁到 3.1.9（满足 ajv `^3.0.1`，全部 advisory range <3.1.8）后清零；负面验证：钉回 3.1.5 复扫 exit 1 且报出发现。修复与复扫细节见 `docs/implementation/s6-dev-vuln-fix.md`。
+
+## 10. 镜像与 vendor 供应链扫描（W14，发布前门禁）【已实现，可复跑】
+
+```bash
+scripts/image-supply-chain.sh   # 退出码 0=门禁通过；非 0=门禁失败或扫描失败（都要处置，不得忽略）
+```
+
+- 覆盖：control-plane 镜像、sandbox 镜像、vendor/ 目录；镜像目标产出 CycloneDX 1.6 SBOM（syft）与 trivy 漏洞报告，vendor 目标产出 `scripts/vendor-sbom.ts` 从 `vendor/pi-env/manifest.json` 生成的可核对组件 SBOM（purl+产物 sha256，生成时重算磁盘哈希核对）+ syft 目录扫描 + `trivy sbom` 注册表匹配报告，写入 `docs/supply-chain/<UTC 日期>/`；单文件 >2MB 自动移 `/tmp/image-supply-chain/<日期>/`（run-metadata.json 记录）。扫描工具（syft/trivy）以容器运行且按 @sha256 digest 锁定，宿主不安装任何工具；扫描目标镜像经 docker save 导出 tar 只读挂载，扫描容器不挂 docker.sock（零特权）。工具 digest 与升级流程见 `docs/implementation/image-supply-chain.md` §1。
+- **vendor 边界（W14-r1）**：注册表匹配只覆盖 manifest 声明的目标包已发布版本（`@earendil-works/pi-env@1.1.0`）；本地补丁差异、编译产物与 pi-env 二进制不在注册表匹配范围内——vendor 覆盖为具名 partial，不得称闭环。
+- 门禁（`scripts/image-supply-chain-gate.ts`）：CRITICAL 或有修复版本的 HIGH → 非零退出；HIGH 无修复版本及以下级别只报告。报告信封必须与 `--target <名>:<image|fs>=<file>` 声明类型一致（SchemaVersion=2/ArtifactType 匹配/仅 fs 允许缺 Results；Severity/FixedVersion 字段损坏拒绝，fail-closed）。例外清单 `deploy/vuln-allowlist.yaml`（每条必填 id/target/reason/expiry；缺字段、日期不是真实日历日期或过期条目使门禁失败）。处置记录见 `docs/implementation/image-supply-chain.md` §4/§9。
+- 漏洞 DB 联网下载（trivy cache，默认 `/tmp/trivy-cache`）；离线/下载失败 = 脚本失败，不跳过不写“无漏洞”；DB 版本/更新时间随产物落盘（trivy-db-metadata.json）。
+- **发布前【人工】**：跑本脚本并归档当日产物；门禁失败时按简表处置（修复→重建镜像→重扫；不可修→allowlist 附理由与到期日，或如实标未处置风险）；基础镜像 digest 变更须同步 Dockerfile 注释并重建镜像、跑 `scripts/container-smoke.sh` 与沙箱运行验证。首次扫描（2026-11-06）：sandbox 基础镜像升级消掉 OS 包全部 HIGH/CRITICAL；W14-r1 真修复：两镜像最终层删除 npm 工具链（审计入口改 `node scripts/audit-verify.ts`），重扫 npm bundled HIGH 全消，allowlist 由 21 条减至 3 条（kubectl 2 + zlib1g will_not_fix 1，到期 2027-02-06 复核）；新 sandbox 镜像在部署等价限制下通过运行验证与 Docker 集成测试（见 image-supply-chain.md §9）。
+- 生产侧镜像签名（cosign/KMS）与镜像仓库准入策略：external_blocked，不伪造。
 
 ## 9. 已实现接口 vs 人工外部步骤（总表）
 
 | 已实现（可直接执行/有测试） | 人工外部（未自动化，不得冒充完成） |
 |---|---|
-| backup/restore 全流程与校验、state-lock 判读、预算账本与 usage_unknown 记账、审计哈希链+verify API、SIEM 导出、gen:deploy 生成物、SBOM 生成 | 真实集群/CNI 出口验证、IdP 接入与凭证轮换、KMS/WORM/外部审计锚定、DPA 与零留存合同、隔离目录恢复演练、漏洞扫描执行与结论、发布 canary/回滚决策、资源回收审批、soak、成本对账、客户安全负责人具名批准 |
+| backup/restore 全流程与校验、state-lock 判读、预算账本与 usage_unknown 记账、审计哈希链+verify API、SIEM 导出、gen:deploy 生成物、SBOM 生成、镜像/vendor 供应链扫描与门禁（W14，§10） | 真实集群/CNI 出口验证、IdP 接入与凭证轮换、KMS/WORM/外部审计锚定、DPA 与零留存合同、隔离目录恢复演练、npm audit 执行与结论、镜像门禁失败时的处置决策与发布放行、镜像签名（cosign/KMS）与镜像仓库准入、发布 canary/回滚决策、资源回收审批、soak、成本对账、客户安全负责人具名批准 |

@@ -346,9 +346,11 @@ test("Dockerfile：基础镜像带 digest、非 root USER、npm ci --omit=dev、
 	assert.ok(/COPY vendor\//.test(DOCKERFILE.split("pi-env-patch.ts apply")[0]!), "必须先 COPY vendor 再 apply");
 	assert.match(DOCKERFILE, /node scripts\/pi-env-patch\.ts apply/);
 	assert.match(DOCKERFILE, /verifyPiEnvPatchInstalled/);
-	// W13：审计链校验 CLI 必须进镜像 —— 容器内只读根补不了文件，
-	// 缺它则 npm run audit:verify 直接 MODULE_NOT_FOUND（真集群实测）
+	// W13：审计链校验 CLI 必须进镜像 —— 容器内只读根补不了文件；W14-r1 起镜像删除 npm
+	// 工具链，核对入口为 node scripts/audit-verify.ts（真集群实测口径同步 k8s-e2e）
 	assert.match(DOCKERFILE, /COPY scripts\/audit-verify\.ts scripts\//);
+	// W14-r1：最终镜像删除 npm 工具链（运行期入口全是 node，npm 仅构建期使用）
+	assert.match(DOCKERFILE, /rm -rf .*\/usr\/local\/lib\/node_modules\/npm/);
 	const dockerignore = readFileSync(join(REPO, ".dockerignore"), "utf8");
 	assert.ok(dockerignore.includes("!scripts/pi-env-patch.ts"), "构建上下文必须含补丁脚本");
 });

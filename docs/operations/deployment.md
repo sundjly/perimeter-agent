@@ -23,8 +23,8 @@ docker run --rm --entrypoint node perimeter-control-plane:<tag> \
 - 一个镜像三种入口：`perimeter-entrypoint gateway|modelgw|gitproxy`（`deploy/entrypoint.sh`，三个 server.ts 都支持环境变量直接启动）。
 - 基础镜像按 digest 锁定：`node:22-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d`（2026-11-05 `docker pull` + `docker inspect` 实取）。**升级**：pull 新版 → `docker inspect --format '{{join .RepoDigests "\n"}}' node:22-slim` → 替换 Dockerfile FROM 行 → 重新构建并冒烟。
 - kubectl 固定 `v1.37.2`，官方 sha256 双架构校验（amd64 `c04487…` / arm64 `fcc16f…`，全值在 Dockerfile ARG；下载/校验失败即构建失败）。**升级**：从 `https://dl.k8s.io/release/<新版本>/bin/linux/<arch>/kubectl.sha256` 取两架构新值，改三个 ARG，重建。只有 gateway 用 kubectl（kubectl 后端；所需 RBAC 见 control-plane.yaml 的 Role `perimeter-sandbox-pods`，逐动词依据在清单注释里）。
-- 非 root 固定 UID/GID 10001；`npm ci --omit=dev`（只装锁内生产依赖）。
-- 镜像 SBOM/漏洞扫描：不在 npm SBOM/audit 覆盖内（runbook §8），需外部工具 —— **external_blocked**。
+- 非 root 固定 UID/GID 10001；`npm ci --omit=dev`（只装锁内生产依赖，仅构建期使用）；W14-r1 起最终镜像删除 npm 工具链（npm/npx/corepack/yarn），运行期入口全部为 node（审计核验 `node scripts/audit-verify.ts`），供应链依据见 image-supply-chain.md §9。
+- 镜像 SBOM/漏洞扫描：已由 W14 `scripts/image-supply-chain.sh` 实现（容器化 syft/trivy、digest 锁定、`docs/supply-chain/<日期>/` 产物 + 门禁 `deploy/vuln-allowlist.yaml`），步骤与门禁规则见 s6-runbook §10 与 `docs/implementation/image-supply-chain.md`；基础镜像升级后必须重扫。生产侧签名（cosign/KMS）与镜像仓库准入仍 external_blocked。
 
 ## 2. 推送与 digest 替换【人工执行，步骤已实现】
 
@@ -78,16 +78,16 @@ apply 后必做【人工】：确认 gateway Pod Ready（探针 Host 与 `PERIME
 kubectl apply -f deploy/control-plane-egress.example.yaml
 ```
 
-## 5. 本机镜像冒烟【已实现，2026-11-05 r4 实测，可复跑脚本】
+## 5. 本机镜像冒烟【已实现，可复跑脚本；最近一次：2026-11-06 W14-r1 新镜像 exit 0】
 
-r4 重建产物：`perimeter-control-plane:smoke`，arm64，**422 MB**（421,884,482 B），image id `sha256:3dfa9c93699e…`（完整值 `docker image inspect` 可取；本地构建无 registry digest，push 后按 §2 取）。全部冒烟固化为一个可执行脚本（`set -euo pipefail`，参数化镜像名，run 参数全部变量复用，敏感值用明显的 `REPLACE-*` 测试占位；r4 起所有健康检查先独立赋值再 echo——检查失败立即非零退出，不再被命令替换吞掉）：
+W14-r1 重建产物（删除 npm 工具链后）：`perimeter-control-plane:smoke`，arm64，**422 MB**（421,904,231 B），image id `sha256:aba3b1fea821…`；`scripts/container-smoke.sh` 全 15 步 exit 0（SMOKE-PASS）。W12-r4 基线记录如下（镜像 id 已随 r1 重建变化，检查项不变）：
 
 ```bash
 docker build -f deploy/control-plane.Dockerfile -t perimeter-control-plane:smoke .
 scripts/container-smoke.sh perimeter-control-plane:smoke   # 退出码 0 = 全过；任何检查失败立即非零退出
 ```
 
-脚本覆盖（r4 实测输出，exit 0）：
+冒烟固化为一个可执行脚本（`set -euo pipefail`，参数化镜像名，run 参数全部变量复用，敏感值用明显的 `REPLACE-*` 测试占位；所有健康检查先独立赋值再 echo——检查失败立即非零退出，不再被命令替换吞掉）。脚本覆盖（r4 实测输出，exit 0）：
 
 | 步骤 | 检查 | 实测输出（脱敏） |
 |---|---|---|
@@ -109,8 +109,10 @@ scripts/container-smoke.sh perimeter-control-plane:smoke   # 退出码 0 = 全�
 **审计校验 CLI**（runbook §1 的核对入口）：
 
 ```bash
-npm run audit:verify -- --file <audit.jsonl> [--expected-head <sha256>]
+node scripts/audit-verify.ts --file <audit.jsonl> [--expected-head <sha256>]
 # 退出码：0=通过；1=篡改/截尾/损坏/文件缺失；2=参数错误。输出只有链元数据，无条目内容。
+# W14-r1：控制面镜像已删 npm 工具链，镜像内（含网关 Pod）统一用 node 直调；
+# 宿主侧 npm run audit:verify 仍等效。
 ```
 
 ## 6. 回滚【人工纪律 + 已实现机制】
@@ -140,11 +142,11 @@ npm run audit:verify -- --file <audit.jsonl> [--expected-head <sha256>]
 
 | 已实现（有清单/代码/测试） | 人工 | external_blocked |
 |---|---|---|
-| 三入口镜像 + digest 锁定 + sha256 校验安装 kubectl + 构建期 pi-env 补丁 apply/核验；K8s 清单（restricted 含 initContainers/单实例 Recreate ×3/RBAC/NetPol 最小放行/PVC/探针 httpHeaders/内部 Host/repoUrl 组合校验）；egress 示例清单（TEST-NET 占位）；审计校验 CLI；清单安全不变量测试与负面验证；三入口进程级正控/负控/同卷重启；审计失锁检测（append/healthy/checkWritable + healthz/readyz fail-closed）；旧锁文件升级全链测试（真实旧名 → 启动 → backup → restore）；本机 restricted 容器冒烟（`scripts/container-smoke.sh` 可复跑，含崩溃证据链与并发存活） | Secret 创建与轮换、storageClass 选择、镜像 push 与 digest 替换、PVC 卷属主初始化（K8s 由 fsGroup 完成）、入口层占位标签替换与 TLS/来源收窄、TEST-NET CIDR 替换与外联审批、SCM/模型上游真实地址与 allowlist、apply 与回滚执行、storageClass 确认为本地盘/块存储（POSIX 锁语义要求） | 真实集群/CNI 出口验证（含 DNAT 后 netpol 语义、kube-dns 标签差异、并发竞争后 K8s 重启自愈的实际表现）、真实 IdP/KMS/WORM、镜像 SBOM/扫描、真实沙箱镜像的 kubectl 全链路（其中 kubectl 链路与部分集群行为已由 W13 本机演练覆盖，见 §9，真实生产集群仍 external_blocked） |
+| 三入口镜像 + digest 锁定 + sha256 校验安装 kubectl + 构建期 pi-env 补丁 apply/核验；K8s 清单（restricted 含 initContainers/单实例 Recreate ×3/RBAC/NetPol 最小放行/PVC/探针 httpHeaders/内部 Host/repoUrl 组合校验）；egress 示例清单（TEST-NET 占位）；审计校验 CLI；清单安全不变量测试与负面验证；三入口进程级正控/负控/同卷重启；审计失锁检测（append/healthy/checkWritable + healthz/readyz fail-closed）；旧锁文件升级全链测试（真实旧名 → 启动 → backup → restore）；本机 restricted 容器冒烟（`scripts/container-smoke.sh` 可复跑，含崩溃证据链与并发存活） | Secret 创建与轮换、storageClass 选择、镜像 push 与 digest 替换、PVC 卷属主初始化（K8s 由 fsGroup 完成）、入口层占位标签替换与 TLS/来源收窄、TEST-NET CIDR 替换与外联审批、SCM/模型上游真实地址与 allowlist、apply 与回滚执行、storageClass 确认为本地盘/块存储（POSIX 锁语义要求） | 真实集群/CNI 出口验证（含 DNAT 后 netpol 语义、kube-dns 标签差异、并发竞争后 K8s 重启自愈的实际表现）、真实 IdP/KMS/WORM、镜像签名（cosign/KMS）与镜像仓库准入策略、真实沙箱镜像的 kubectl 全链路（其中 kubectl 链路与部分集群行为已由 W13 本机演练覆盖，见 §9，真实生产集群仍 external_blocked） |
 
 ## 9. 本地集群演练（W13，OrbStack，可复跑脚本）
 
-2026-11-06 用生产清单（安全语义零改动；占位符只在临时目录渲染时替换）在 OrbStack K8s v1.36.5 单节点上完成集群级端到端实测：production 网关 → kubectl 后端建沙箱 Pod → repo-clone init 受信任 clone（经 gitproxy）→ 会话内模型调用（经 modelgw，上游为集群内 mock 模型）→ 工具在 Pod 内执行 → 审计 PVC + Pod 内 `npm run audit:verify` exit 0，并实测 netpol（逐目标可归因：对照可达→受限阻断→删策略可达→恢复再阻断）、Pod Security restricted 准入拒绝、网关 Pod 删重建后 durable 会话恢复。**W13-r2 最终验收：31 PASS / 0 FAIL / 4 SKIP（metadata 不可归因）**；证据归档 `docs/k8s-e2e/evidence/<runid>/`（采集时脱敏的 up/test transcript、protect-*.err、driver 逐 attempt json；MANIFEST 声明齐全性；旧归档目录每轮实跑后替换删除）。演练 namespace/registry 每次唯一（含 run id）且带 owner 标签；**up 在任何资源创建前落盘最小 state 并逐阶段追加，已有未清理 state 时拒绝（提示先 down）；down 按 state + owner 核验清理部分完成的 up，成功后删 secrets/、render/、E2E_ROOT**；context 不匹配时不删任何东西。外部预建 Pod（无模板）+ repoUrl 组合固定拒绝（无受信任 repo-clone init，fail-closed）。复跑：
+2026-11-06 用生产清单（安全语义零改动；占位符只在临时目录渲染时替换）在 OrbStack K8s v1.36.5 单节点上完成集群级端到端实测：production 网关 → kubectl 后端建沙箱 Pod → repo-clone init 受信任 clone（经 gitproxy）→ 会话内模型调用（经 modelgw，上游为集群内 mock 模型）→ 工具在 Pod 内执行 → 审计 PVC + Pod 内审计核验 exit 0（当时入口为 `npm run audit:verify`；W14-r1 起镜像删 npm，复跑入口为 `node scripts/audit-verify.ts`，k8s-e2e 脚本已同步但未重跑集群），并实测 netpol（逐目标可归因：对照可达→受限阻断→删策略可达→恢复再阻断）、Pod Security restricted 准入拒绝、网关 Pod 删重建后 durable 会话恢复。**W13-r2 最终验收：31 PASS / 0 FAIL / 4 SKIP（metadata 不可归因）**；证据归档 `docs/k8s-e2e/evidence/<runid>/`（采集时脱敏的 up/test transcript、protect-*.err、driver 逐 attempt json；MANIFEST 声明齐全性；旧归档目录每轮实跑后替换删除）。演练 namespace/registry 每次唯一（含 run id）且带 owner 标签；**up 在任何资源创建前落盘最小 state 并逐阶段追加，已有未清理 state 时拒绝（提示先 down）；down 按 state + owner 核验清理部分完成的 up，成功后删 secrets/、render/、E2E_ROOT**；context 不匹配时不删任何东西。外部预建 Pod（无模板）+ repoUrl 组合固定拒绝（无受信任 repo-clone init，fail-closed）。复跑：
 
 ```bash
 scripts/k8s-local-e2e.sh up     # 镜像推送取 digest → canary → 渲染 → apply → 端口转发 → 就绪

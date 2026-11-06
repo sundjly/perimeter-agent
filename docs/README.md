@@ -27,11 +27,12 @@
 | S3 恢复 | — | [lifecycle](reviews/grok-s3a-lifecycle-round-1.md)、[receipt](reviews/grok-s3b-receipt-round-1.md)、[crash](reviews/grok-s3c-crash-side-effects-round-1.md)、[backup-restore r2](reviews/grok-s3d-backup-restore-round-2.md) |
 | S4 模型预算 | [s4-model-budget](implementation/s4-model-budget.md) | [s4a](reviews/grok-s4a-deadline-drain-round-1.md)、[s4b](reviews/grok-s4b-persistent-budget-round-1.md)、[s4c](reviews/grok-s4c-scoped-wiring-round-1.md) |
 | S5 交互/token | [history](implementation/s5-history-pagination.md)、[tools-bounded](implementation/s5-tools-bounded.md)、[tools-paging](implementation/s5-tools-paging.md)、[token-benchmark](implementation/s5-token-benchmark.md) | [s5a r2](reviews/grok-s5a-history-pagination-round-2.md)、[s5b](reviews/grok-s5b-tools-bounded-round-1.md)、[s5c](reviews/grok-s5c-tools-paging-round-1.md)、[s5d r2](reviews/grok-s5d-token-benchmark-round-2.md) |
-| S6 本地交付 | [s6-local-delivery](implementation/s6-local-delivery.md)、[s5d-s6 协调者验收](implementation/s5d-s6-coordinator-validation.md) | [s6 r1](reviews/grok-s6-local-delivery-round-1.md) |
+| S6 本地交付 | [s6-local-delivery](implementation/s6-local-delivery.md)、[s5d-s6 协调者验收](implementation/s5d-s6-coordinator-validation.md)、[image-supply-chain](implementation/image-supply-chain.md)、[s6-dev-vuln-fix](implementation/s6-dev-vuln-fix.md) | [s6 r1](reviews/grok-s6-local-delivery-round-1.md) |
 
 ## 运维与证据
 
-- [operations/s6-runbook.md](operations/s6-runbook.md)：备份恢复、凭据轮换、发布回滚、SBOM 与漏洞扫描。
+- [operations/s6-runbook.md](operations/s6-runbook.md)：备份恢复、凭据轮换、发布回滚、SBOM 与漏洞扫描（§8）、镜像/vendor 扫描与发布前门禁（§10，W14）。
+- [supply-chain/](supply-chain/)：镜像与 vendor 供应链扫描产物（SBOM、trivy 报告、门禁简表、run-metadata，按日期目录）。
 - [operations/deployment.md](operations/deployment.md)：控制面容器化部署（W12）——镜像构建（含构建期 pi-env 补丁核验）/推送/digest 替换、Secret 清单、apply 顺序、公网出站白名单示例（`deploy/control-plane-egress.example.yaml`）、回滚与本机冒烟记录；§9 本地集群演练（W13，含 r1/r2 修复轮：资源归属与 state 生命周期、netpol 逐目标归因、runtimeClass 显式开关、证据归档与 down 收尾）。
 - [implementation/k8s-e2e.md](implementation/k8s-e2e.md)：本机 K8s（OrbStack）集群级端到端实测（W13，k8s-e2e）——生产清单真实集群跑通（网关/kubectl 沙箱/clone/模型/审计）、集群层安全属性实测（netpol 逐目标归因/Pod Security）与发现修复（crun 不可用、subPath 目录化、audit CLI 进镜像、CA 轮换须重启；r1：repo-clone init 受信任 clone、资源 owner 标签、runtimeClass fail-closed 门；r2：state 生命周期、日志先脱敏后截尾、down 收尾删 secrets/render、外部 Pod+repoUrl fail-closed、cloneVerified 审计口径、快照窗口重试的实例回收窗口）；可复跑脚本 `scripts/k8s-local-e2e.sh`；证据归档 `docs/k8s-e2e/evidence/`。
 - [s5/](s5/)：S5 原始基准报告、最终统计报告与证据（`evidence/metadata.json` 绑定源码哈希）。

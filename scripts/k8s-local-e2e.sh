@@ -1765,12 +1765,12 @@ EOF
 		skipitem "恢复会话未触发新沙箱 Pod（attach 未发新 prompt 时不强制重建，如实记录）"
 	fi
 
-	say "test/8 网关 Pod 内 npm run audit:verify exit 0"
-	if k -n "$NS" exec "$gw_pod2" -c gateway -- npm run audit:verify -- --file /var/lib/perimeter/audit/gateway.jsonl \
+	say "test/8 网关 Pod 内 node scripts/audit-verify.ts exit 0（W14-r1：镜像已删 npm 工具链）"
+	if k -n "$NS" exec "$gw_pod2" -c gateway -- node scripts/audit-verify.ts --file /var/lib/perimeter/audit/gateway.jsonl \
 		> "$LOG_DIR/audit-verify.out" 2>&1; then
-		pass "npm run audit:verify exit 0（$(head -1 "$LOG_DIR/audit-verify.out" | cut -c1-90)…）"
+		pass "node scripts/audit-verify.ts exit 0（$(head -1 "$LOG_DIR/audit-verify.out" | cut -c1-90)…）"
 	else
-		failitem "npm run audit:verify 非零退出（$(tail -2 "$LOG_DIR/audit-verify.out" | tr '\n' ' ' | cut -c1-140)）"
+		failitem "node scripts/audit-verify.ts 非零退出（$(tail -2 "$LOG_DIR/audit-verify.out" | tr '\n' ' ' | cut -c1-140)）"
 	fi
 
 	say "SUMMARY pass=$PASS fail=$FAIL skip=${SKIP}（其中 netpol UNKNOWN=${np_unknown}）"

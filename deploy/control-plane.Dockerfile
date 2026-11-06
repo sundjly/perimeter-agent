@@ -51,7 +51,15 @@ COPY deploy/entrypoint.sh /usr/local/bin/perimeter-entrypoint
 RUN node scripts/pi-env-patch.ts apply \
 	&& node --input-type=module -e "const m = await import('/opt/perimeter/src/runtime/pi-env-patch.ts'); const s = m.verifyPiEnvPatchInstalled(); if (s.kind !== 'patched') { console.error('pi-env 补丁安装态非 patched：' + JSON.stringify(s.states)); process.exit(1); } console.log('pi-env patch:', s.kind);"
 
+# W14-r1（真修复）：最终镜像删除 npm 工具链（npm/npx/corepack/yarn 及其 bundled 依赖）。
+# 运行期入口全是 node（perimeter-entrypoint；审计核验 node scripts/audit-verify.ts），
+# npm 仅 docker build 构建期 npm ci 使用；原 allowlist 的 9 个 npm bundled HIGH
+# （两 target 同 id）随删除消除而非豁免。影响镜像内的运维入口变更见 deployment.md §5。
+
 RUN set -eu; \
+	rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+		/usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+		/opt/yarn-v1.22.22 /usr/local/bin/yarn /usr/local/bin/yarnpkg; \
 	case "$(uname -m)" in \
 		x86_64) arch=amd64; want="$KUBECTL_SHA256_AMD64" ;; \
 		aarch64) arch=arm64; want="$KUBECTL_SHA256_ARM64" ;; \
