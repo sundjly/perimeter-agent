@@ -1,0 +1,23 @@
+node:fs:2425
+    return binding.writeFileUtf8(
+                   ^
+
+Error: EROFS: read-only file system, open '/workspace/.env'
+    at Object.writeFileSync (node:fs:2425:20)
+    at Object.appendFileSync (node:fs:2507:6)
+    at [eval]:1:15
+    at runScriptInThisContext (node:internal/vm:209:10)
+    at node:internal/process/execution:446:12
+    at [eval]-wrapper:6:24
+    at runScriptInContext (node:internal/process/execution:444:60)
+    at evalFunction (node:internal/process/execution:279:30)
+    at evalTypeScript (node:internal/process/execution:291:3)
+    at node:internal/main/eval_string:74:3 {
+  errno: -30,
+  code: 'EROFS',
+  syscall: 'open',
+  path: '/workspace/.env'
+}
+
+Node.js v22.19.0
+command terminated with exit code 1

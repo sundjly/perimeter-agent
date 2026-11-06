@@ -247,7 +247,9 @@ export class Session {
 			// 容器挂载面只能在启动时附加，而容器内 clone/init 必须写 .git/config —— 顺序反过来
 			// 两者必然互斥，这正是「clone/init 流形下 .git/config、.git/hooks 裸奔」残余的根源。
 			// 先创建后启动，launch 派生挂载时 .git 已就位（与预置仓库流形同一条挂载路径）。
-			// kubectl 工作区在 Pod 内、网关不可达，维持容器内 clone（真实集群 external_blocked）。
+			// kubectl 流形：clone 由 repo-clone init 在受信任 init 阶段完成（W13-r1）——
+			// Pod Ready 即全部 init exit 0，agent 容器带着只读 subPath 挂载启动，
+			// 保护路径不再因 clone 让位（W13 round-1 审查的 P1 修复）。
 			if (this.#backend.kind !== "kubectl" && !existsSync(join(opts.workspace, ".git"))) {
 				if (opts.repoUrl) await this.#cloneOnHost(home);
 				else await this.#initOnHost(home);
@@ -258,9 +260,13 @@ export class Session {
 			this.#env = await (this.#backend.environment?.(ctx) ?? new LocalBackend().environment(ctx));
 			if (!this.#alive) { await this.#env.close(); return; }
 			if (opts.repoUrl && this.#backend.kind === "kubectl") {
-				const git = await this.#env.env.exists(".git", BACKGROUND_CONTEXT);
-				if (!git.ok) throw new Error("无法检查工作区");
-				if (!git.value) await this.#clone(home);
+				// W13-r2：clone 结果审计只基于**后端返回的已验证结果**（repo-clone init exit 0，
+				// EnvironmentHandle.cloneVerified），不再按 backend.kind 推断：标记缺失 = 没有
+				// 可核对的成功证据（如外部预建 Pod 流形），fail-closed 拒绝会话启动，不做成功审计。
+				if (this.#env?.cloneVerified !== true) {
+					throw new Error("clone 结果未经后端验证（缺 repo-clone init 退出 0 的证据），拒绝写成功审计（固定类别 fail-closed）");
+				}
+				this.#opts.audit.append({ kind: "repo.clone", sessionId: this.sessionId, actor: this.#opts.actor, summary: "clone 完成（repo-clone init，Pod Ready=init exit 0）" });
 			}
 			let model = opts.model;
 			if (!model && opts.wiring?.modelGatewayUrl) {
@@ -418,20 +424,6 @@ export class Session {
 			if (actor) await this.#host.approvals.expirePendingForActor(actor);
 			else await this.#host.approvals.expirePending();
 		}
-	}
-
-	/**
-	 * 容器内 clone（仅 kubectl 流形：工作区在 Pod 内，网关不可达）。docker/local 已改走
-	 * 宿主侧 #cloneOnHost（先于执行环境启动，使受保护挂载能覆盖 .git/config、.git/hooks）。
-	 * 协议面锁死与 runHostGit 同款（P2-5 对称）：ext::/file:// 传输一律拒绝，服务端配置的
-	 * repoUrl 形态不得在沙箱内多开宿主 FS/命令执行口子。
-	 * 真实集群上该流形的 FS 面收口依赖 pod 模板，未验证（external_blocked）。
-	 */
-	async #clone(home: string): Promise<void> {
-		if (!this.#opts.wiring?.gitProxyUrl) throw new Error("配置 repoUrl 必须有 git 代理");
-		const result = await this.#env!.env.exec(["git", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never", "clone", "-q", "--", this.#opts.repoUrl!, "."], { timeout: this.#opts.cloneTimeoutMs ?? 30_000 }, BACKGROUND_CONTEXT);
-		if (!result.ok || result.value.exitCode !== 0) { await this.#env!.env.remove(".git", { recursive: true, force: true }, BACKGROUND_CONTEXT); throw new Error("clone 失败"); }
-		this.#opts.audit.append({ kind: "repo.clone", sessionId: this.sessionId, actor: this.#opts.actor, summary: "clone 完成" });
 	}
 
 	/** 宿主侧克隆（docker/local）：env 与凭据边界与容器内同一套 —— 只给 PATH/HOME

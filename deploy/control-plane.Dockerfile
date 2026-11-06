@@ -38,6 +38,9 @@ COPY config/ config/
 # scripts/pi-env-patch.ts 是既有补丁 CLI（下方构建期 apply+verify 用）
 COPY vendor/ vendor/
 COPY scripts/pi-env-patch.ts scripts/
+# 审计链校验 CLI：runbook §1 的核对入口（npm run audit:verify）。容器内只读根、
+# 无法临时补文件 —— 缺了它，网关 Pod 里 npm run audit:verify 直接 MODULE_NOT_FOUND（W13 实测）。
+COPY scripts/audit-verify.ts scripts/
 # kubectl 后端按会话渲染 Pod 的模板（PERIMETER_SANDBOX_TEMPLATE 默认指这里）
 COPY deploy/sandbox.yaml deploy/sandbox.yaml
 COPY deploy/entrypoint.sh /usr/local/bin/perimeter-entrypoint

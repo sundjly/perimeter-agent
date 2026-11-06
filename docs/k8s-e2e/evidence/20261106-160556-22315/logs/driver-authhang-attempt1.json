@@ -1,0 +1,14 @@
+{
+ "ok": false,
+ "attempt": 1,
+ "sessionId": "w13e2e01",
+ "podNameExpected": "perimeter-sandbox-w13e2e01-ff1ebef4",
+ "toolOutputs": [],
+ "assistantTexts": [],
+ "errors": [
+  "认证失败：Error: POST /auth/session 超时（3000ms 无响应，请求已销毁）"
+ ],
+ "snapshots": 0,
+ "historyFound": false,
+ "cloneCandidate": false
+}

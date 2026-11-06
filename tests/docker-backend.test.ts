@@ -580,6 +580,17 @@ test("没有 templatePath 时不创建 Pod —— 沿用外部编排器建好的
 	assert.equal(b.provisionPlan(ctx), null);
 });
 
+test("外部预建 Pod（无 templatePath）+ repoUrl → 固定拒绝（W13-r2 fail-closed）", async () => {
+	// 外部 Pod 流形没有受信任 repo-clone init：clone 无处发生、成败无法验证。
+	// 固定类别拒绝，不做容器内 clone 回退（round-2 问题 6）；检查在 prepare 最前，
+	// 不发起任何 kubectl 调用（本机无集群也能测）。
+	const b = new KubectlBackend({ podTemplate: "p-{session}", namespace: "ns", readyTimeoutMs: 500 });
+	await assert.rejects(
+		() => b.environment({ ...ctx, repoUrl: "https://git.internal/app.git" }),
+		/外部预建 Pod（未配置 templatePath）不支持 repoUrl/,
+	);
+});
+
 test("exec 的 argv：进本会话的容器、切到容器内工作区、命令整体交给 sh", () => {
 	const b = new DockerBackend({ image: "img", repoRoot: "/repo", gatewayId: "gw" });
 	const args = b.execArgs("s1", "node --test && echo ok");

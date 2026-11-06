@@ -1,0 +1,4 @@
+本地偏差（runtimeClass）：canary 实证节点运行时不支持 crun handler：
+  Failed to create pod sandbox: rpc error: code = Unknown desc = RuntimeHandler "crun" not supported
+沙箱以无 runtimeClassName 运行（W13-r1：经 PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS=1
+显式开关放行；无内核级隔离已如实记录；生产清单语义不变；生产集群验证 external_blocked）。

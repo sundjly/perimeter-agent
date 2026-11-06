@@ -27,6 +27,62 @@ spec:
     fsGroup: 10001
     seccompProfile:
       type: RuntimeDefault
+  initContainers:
+    # ── repo-clone：clone 型会话（repoUrl）专用，渲染器按名启用/移除（只动这一个，
+    # 不碰其他 init/subPath）。受信任 init 阶段 clone：等网关经 kubectl cp 投递的
+    # .gitconfig（有界超时，超时失败）→ 协议面锁死的 git clone 进空 workspace → 退出。
+    # 0=clone 完成；凭据等待超时或 clone 失败 → 非零退出 → Pod 永不 Ready →
+    # 会话启动失败（fail-closed）。凭据只落在 sandbox-home emptyDir（与 agent 同一卷，
+    # 生命周期同 Pod，Pod 删除即销毁）。
+    - name: repo-clone
+      image: CUSTOMER_BUILD_IMAGE
+      imagePullPolicy: IfNotPresent
+      # 身份与安全上下文继承 Pod 层（runAsNonRoot 10001 / RuntimeDefault）；
+      # 写面只有 workspace 与 sandbox-home 两个 emptyDir，rootfs 保持只读。
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      # 240×0.5s=120s 有界等待；clone 必须前置与 Session 容器内 clone 同款的协议锁死
+      # 旗标（ext/file 协议解析发生在沙箱，不得多开宿主 FS/命令执行口子）。
+      command: ["sh", "-c", "i=0; while [ ! -f \"$HOME/.gitconfig\" ]; do i=$((i+1)); [ \"$i\" -gt 240 ] && { echo 'repo-clone: 等待网关投递 git 凭据超时（120s）' >&2; exit 1; }; sleep 0.5; done; git -c protocol.ext.allow=never -c protocol.file.allow=never clone -q -- \"$PERIMETER_REPO_URL\" /workspace"]
+      env:
+        # init 不继承 agent 的 env：HOME（找 .gitconfig）与 clone 地址都要显式给。
+        # PERIMETER_REPO_URL 由渲染器按会话写入，只进本 init，不进 agent 容器。
+        - name: HOME
+          value: /home/agent
+        - name: PERIMETER_REPO_URL
+          value: REPO_URL
+      volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+        # 与 agent 共用同一 emptyDir：网关把会话配置 cp 到本 init（agent 尚未启动，
+        # 凭据必须投给还在等它的 repo-clone），agent 启动后从同一卷读到 .gitconfig。
+        - name: sandbox-home
+          mountPath: /home/agent
+    # ⚠️ 文件型受保护条目必须在 agent 容器挂载前真实存在。kubelet 对缺失 subPath
+    # 的自动创建落成的是**目录**（真实集群实测，W13，OrbStack v1.36.5）：目录型
+    # 挂载让写类操作命中 EISDIR 而不是 EROFS，deny_paths 的 OS 面语义错位；
+    # .git/config 变目录则容器内 clone 直接 fatal。目录型条目（.aws/.ssh 等）
+    # kubelet 自动建目录即可，无需预创建；.git 目录在此一并保证（.git/config 的父级）。
+    # clone 型会话（repoUrl）由 repo-clone init 在受信任 init 阶段完成 clone（见下），
+    # 本 init 在其后幂等补齐（clone 已生成的真实文件不动，只补缺失条目）；
+    # agent 容器随后带着只读 subPath 挂载启动 —— 受保护路径在 OS 层全程在场（W13-r1）。
+    - name: prepare-protected-files
+      image: CUSTOMER_BUILD_IMAGE
+      imagePullPolicy: IfNotPresent
+      # 身份与安全上下文继承 Pod 层（runAsNonRoot 10001 / RuntimeDefault）；
+      # 写入面只有 workspace emptyDir，rootfs 保持只读。
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      command: ["sh", "-c", "mkdir -p /workspace/.git && for f in .cursorrules .env .git/config .gitconfig .gitlab-ci.yml .npmrc AGENTS.md AGENTS.override.md CLAUDE.md Dockerfile Jenkinsfile azure-pipelines.yml; do [ -f \"/workspace/$f\" ] || : > \"/workspace/$f\"; done"]
+      volumeMounts:
+        - name: workspace
+          mountPath: /workspace
   containers:
     - name: agent
       # 客户自带构建镜像：环境保真度是选云沙箱而非浏览器内执行的首要理由
@@ -49,7 +105,8 @@ spec:
         # 副本，而 cp 进 emptyDir 的东西只在 Pod 内。两者对沙箱都是可读的 ——
         # 里面本来就是给沙箱用的代理 token，不是上游凭据。
         #
-        # ⚠️ 整条 kubectl 路径**未在真实集群验证过**，只验证了命令行形状。
+        # W13 本机 OrbStack 集群实证：kubectl 路径全链路已跑通（含 clone 流形，凭据
+        # 投递给 repo-clone init）；生产集群（gVisor/生产 CNI）差异仍 external_blocked。
         - name: PERIMETER_POLICY_FILE
           value: /etc/perimeter/policy.yaml
         - name: PERIMETER_REPO
@@ -79,13 +136,14 @@ spec:
         # 语义：同一 workspace emptyDir 的子路径以只读再挂载，容器内 bash/python 写这些
         # 路径（新建/覆盖/rm/mv/chmod）被内核拒绝（EROFS），与 docker 后端的 RO bind 对齐。
         # ⚠️ 部署前置（与 docker 侧流形门控同源）：
-        # 1. 这些路径必须在容器启动前存在于 emptyDir 中（目录由平台预创建；文件型条目
-        #    需预置空文件或实际文件）—— kubelet 对缺失 subPath 的自动创建行为与
-        #    文件型 subPath 的挂载语义未在真实集群验证；
-        # 2. 会话内 git clone（repoUrl 流形）要求空目录 —— clone 型会话必须整组关掉
-        #    这些挂载（与 docker 侧 ctx.repoUrl 门控同源），否则 clone fatal。
-        # ⚠️ external_blocked：kubectl 未配置，本组挂载未在真实集群 apply/验证过，
-        # 只完成了生成物与本文件的单测（tests/protected-paths-docker.test.ts）。
+        # 1. 这些路径必须在容器启动前存在于 emptyDir 中 —— 由上方 initContainer
+        #    prepare-protected-files 预创建（W13：kubelet 对缺失 subPath 自动建的是
+        #    目录而非文件，真实集群实测）；目录型条目由 kubelet 自动建目录。
+        # 2. 会话内 git clone（repoUrl 流形）由 repo-clone init 在空目录上先行完成，
+        #    随后 prepare-protected-files 幂等补齐缺失条目 —— clone 与保护挂载不再互斥，
+        #    见 deploy/sandbox.yaml 头部两个 init 与 src/deploy/pod-template.ts。
+        # W13 本机 OrbStack 集群实证：非 clone 会话的 subPath 挂载与预创建文件正常；
+        # clone 由 repo-clone init 前置完成，agent 启动时保留保护挂载；clone 流形写保护探针已实证。生产集群/CNI 差异仍 external_blocked。
         - name: workspace
           mountPath: /workspace/.aws
           subPath: .aws

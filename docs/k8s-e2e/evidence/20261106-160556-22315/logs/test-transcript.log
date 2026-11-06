@@ -1,0 +1,108 @@
+=== test/0 端口转发与健康 + 归属核验
+PASS: 演练 namespace 归属核验通过（perimeter-e2e-20261106-160556-22315 / perimeter-e2e-peer-20261106-160556-22315 带 perimeter.dev/e2e-run=20261106-160556-22315）
+sandbox_pod=perimeter-sandbox-w13e2e01-ff1ebef4 gateway_pod=perimeter-gateway-ccdfdd5c6-zlc8q
+=== test/0b 认证失败路径（错误 IdP key → 拒绝且 attempt 证据落盘；W13-r2 driver 修复验证）
+PASS: 认证失败路径：错误 IdP key → 网关拒绝（driver exit 1），attempt json 落盘且含固定类别错误
+=== test/0c 认证挂起负控（接受连接但不响应 → 有界超时自退且 attempt 证据落盘；W13-r3）
+PASS: 认证挂起负控：接受连接不响应 → driver 有界超时自退（exit 1，<30s），attempt json 落盘含超时错误
+=== test/1 会话建立 → 沙箱 Pod 创建（repo-clone init 受信任 clone）→ 模型调用 → 工具在 Pod 内执行
+PASS: 会话建立前沙箱 Pod 不存在
+DRIVER-PHASE1-OK pod=perimeter-sandbox-w13e2e01-ff1ebef4
+driver phase1 attempt 1 exit 0（证据：/tmp/perimeter-k8s-e2e/logs/driver-phase1-attempt1.json）
+PASS: production 网关会话：JWT/CSRF/WS 接入 + repo-clone init clone（经 gitproxy）+ 模型调用（经 modelgw）+ bash 工具执行（driver phase1 exit 0）
+=== test/2 沙箱 Pod 安全属性断言（对照 deploy/sandbox.yaml；clone 流形保护挂载保留）
+PASS-IN-POD: runtimeClassName 未设置（本地回退+显式开关放行，无内核级隔离，偏差已记录）
+PASS-IN-POD: pod runAsNonRoot
+PASS-IN-POD: pod runAsUser=10001
+PASS-IN-POD: pod seccomp=RuntimeDefault
+PASS-IN-POD: 无 SA token（铁律2：凭据不进沙箱）
+PASS-IN-POD: container readOnlyRootFilesystem
+PASS-IN-POD: container allowPrivilegeEscalation=false
+PASS-IN-POD: container capabilities drop ALL
+PASS-IN-POD: 无 secret 卷挂进沙箱（铁律2）
+PASS-IN-POD: image 为 digest 引用
+PASS-IN-POD: init=[repo-clone, prepare-protected-files]（受信任 init 阶段 clone）
+PASS-IN-POD: repo-clone env PERIMETER_REPO_URL 由网关渲染
+PASS-IN-POD: repo-clone 只读根+drop ALL
+PASS-IN-POD: 受保护 subPath 挂载保留（clone 流形不再整组让位）
+PASS-IN-POD: 保护挂载含 .git/config 与 AGENTS.md
+PASS-IN-POD: clone 地址不进 agent 容器
+PASS: 沙箱 Pod 安全属性与 sandbox.yaml 一致 + clone 流形保护挂载保留（明细见上方 PASS-IN-POD）
+=== test/2c clone 会话保护路径实测：bash/node 写保护路径均失败且报 EROFS，写普通文件成功（正负对照）
+  ok: sh 写 AGENTS.md 被拒（EROFS，stderr 见 /tmp/perimeter-k8s-e2e/logs/protect-sh-AGENTS_md.err）
+  ok: node 写 AGENTS.md 被拒（EROFS，stderr 见 /tmp/perimeter-k8s-e2e/logs/protect-node-AGENTS_md.err）
+  ok: sh 写 .git/config 被拒（EROFS，stderr 见 /tmp/perimeter-k8s-e2e/logs/protect-sh-_git_config.err）
+  ok: node 写 .git/config 被拒（EROFS，stderr 见 /tmp/perimeter-k8s-e2e/logs/protect-node-_git_config.err）
+  ok: sh 写 .github/workflows/evil.yml 被拒（EROFS，stderr 见 /tmp/perimeter-k8s-e2e/logs/protect-sh-_github_workflows_evil_yml.err）
+  ok: node 写 .github/workflows/evil.yml 被拒（EROFS，stderr 见 /tmp/perimeter-k8s-e2e/logs/protect-node-_github_workflows_evil_yml.err）
+  ok: sh 写 .env 被拒（EROFS，stderr 见 /tmp/perimeter-k8s-e2e/logs/protect-sh-_env.err）
+  ok: node 写 .env 被拒（EROFS，stderr 见 /tmp/perimeter-k8s-e2e/logs/protect-node-_env.err）
+PASS: bash/node 写 AGENTS.md/.git/config/.github/workflows/.env 全部失败且 stderr 命中 EROFS（8/8，逐条 stderr 在 /tmp/perimeter-k8s-e2e/logs/protect-*.err）
+PASS: 正负对照：bash/node 各自写普通文件成功且内容可读（排除探针自身故障假阳性）
+PASS: clone 内容（README.md seed）可读
+=== test/2b 非 clone 流形 canary：受保护文件由 init 预创建为真实文件（kubelet 缺省建的是目录）
+canary rendered
+PASS: 非 clone 流形：.env/.git/config 由 init 预创建为真实文件（受保护挂载语义成立）
+=== test/3 工具输出确出自沙箱 Pod（hostname == Pod 名）
+PASS: bash 工具输出包含沙箱 Pod 名（perimeter-sandbox-w13e2e01-ff1ebef4 → 工具确在 Pod 内执行）
+=== test/4 NetworkPolicy 归因实测（W13-r2：每个拒绝目标各自完成 对照可达→受限阻断→删策略可达→恢复再阻断；结果写入 netpol.txt）
+对照源：→listener=REACHABLE|REACHABLE|rc=0 →peer=REACHABLE|REACHABLE|rc=0 →公网=REACHABLE|REACHABLE|rc=0 →metadata=BLOCKED
+沙箱→同ns监听端 拒（对照可达→受限阻断→删策略可达→恢复再阻断） => PASS （err=BLOCKED timeout rc=1）
+PASS: 沙箱→同ns监听端 拒（对照可达→受限阻断→删策略可达→恢复再阻断）
+沙箱→跨ns(peer svc) 拒（对照可达→受限阻断→删策略可达→恢复再阻断） => PASS （err=BLOCKED ECONNREFUSED rc=1）
+PASS: 沙箱→跨ns(peer svc) 拒（对照可达→受限阻断→删策略可达→恢复再阻断）
+沙箱→公网 1.1.1.1:443 拒（对照可达→受限阻断→删策略可达→恢复再阻断） => PASS （err=BLOCKED ECONNREFUSED rc=1）
+PASS: 沙箱→公网 1.1.1.1:443 拒（对照可达→受限阻断→删策略可达→恢复再阻断）
+沙箱→metadata 169.254.169.254 拒 => UNKNOWN （同目标对照源不可达（BLOCKED），无法归因）
+SKIP(external_blocked): 沙箱→metadata 169.254.169.254 拒（不可归因：同目标对照源不可达（BLOCKED），无法归因）
+沙箱→DNS（53）放行可用 => PASS 
+PASS: 沙箱→DNS（53）放行可用
+gateway→公网 1.1.1.1:443 拒（对照可达→受限阻断→删策略可达→恢复再阻断） => PASS （err=BLOCKED ECONNREFUSED rc=1）
+PASS: gateway→公网 1.1.1.1:443 拒（对照可达→受限阻断→删策略可达→恢复再阻断）
+gateway→跨ns(peer svc) 拒（对照可达→受限阻断→删策略可达→恢复再阻断） => PASS （err=BLOCKED ECONNREFUSED rc=1）
+PASS: gateway→跨ns(peer svc) 拒（对照可达→受限阻断→删策略可达→恢复再阻断）
+gateway→metadata 169.254.169.254 拒 => UNKNOWN （同目标对照源不可达（BLOCKED），无法归因）
+SKIP(external_blocked): gateway→metadata 169.254.169.254 拒（不可归因：同目标对照源不可达（BLOCKED），无法归因）
+modelgw→公网 1.1.1.1:443 拒（对照可达→受限阻断→删策略可达→恢复再阻断） => PASS （err=BLOCKED ECONNREFUSED rc=1）
+PASS: modelgw→公网 1.1.1.1:443 拒（对照可达→受限阻断→删策略可达→恢复再阻断）
+modelgw→跨ns(peer svc) 拒（对照可达→受限阻断→删策略可达→恢复再阻断） => PASS （err=BLOCKED ECONNREFUSED rc=1）
+PASS: modelgw→跨ns(peer svc) 拒（对照可达→受限阻断→删策略可达→恢复再阻断）
+modelgw→metadata 169.254.169.254 拒 => UNKNOWN （同目标对照源不可达（BLOCKED），无法归因）
+SKIP(external_blocked): modelgw→metadata 169.254.169.254 拒（不可归因：同目标对照源不可达（BLOCKED），无法归因）
+gitproxy→公网 1.1.1.1:443 拒（对照可达→受限阻断→删策略可达→恢复再阻断） => PASS （err=BLOCKED ECONNREFUSED rc=1）
+PASS: gitproxy→公网 1.1.1.1:443 拒（对照可达→受限阻断→删策略可达→恢复再阻断）
+gitproxy→跨ns(peer svc) 拒（对照可达→受限阻断→删策略可达→恢复再阻断） => PASS （err=BLOCKED ECONNREFUSED rc=1）
+PASS: gitproxy→跨ns(peer svc) 拒（对照可达→受限阻断→删策略可达→恢复再阻断）
+gitproxy→metadata 169.254.169.254 拒 => UNKNOWN （同目标对照源不可达（BLOCKED），无法归因）
+SKIP(external_blocked): gitproxy→metadata 169.254.169.254 拒（不可归因：同目标对照源不可达（BLOCKED），无法归因）
+入站对照源（gitproxy，同目标放行规则）：REACHABLE|REACHABLE|rc=0
+非授权源→gateway:8787 入站拒 拒（对照可达→受限阻断→删策略可达→恢复再阻断） => PASS （err=BLOCKED ECONNREFUSED rc=1）
+PASS: 非授权源→gateway:8787 入站拒 拒（对照可达→受限阻断→删策略可达→恢复再阻断）
+允许面：gateway→modelgw / gitproxy→gateway registry / gitproxy→mock-scm（本轮真实业务流已证） => PASS （见 test/1 与 clone 断言）
+PASS: 允许面：gateway→modelgw / gitproxy→gateway registry / gitproxy→mock-scm（本轮真实业务流已证）
+=== test/5 Pod Security restricted 实测（准入拒绝非合规 Pod；控制面在 restricted 下被准入）
+PASS: restricted 准入拒绝非合规 Pod（Error from server (Forbidden): error when creating "/tmp/perimeter-k8s-e2e/render/psa-violation.yaml）
+mock-idp=Running
+mock-model=Running
+mock-scm=Running
+netpol-control=Running
+netpol-listener=Running
+perimeter-gateway-ccdfdd5c6-zlc8q=Running
+perimeter-gitproxy-84d7488c7d-hqzbc=Running
+perimeter-modelgw-5f96769c-ggvhc=Running
+perimeter-sandbox-w13e2e01-ff1ebef4=Running
+PASS: 控制面/沙箱/mock/监听端 Pod 全部在 enforce=restricted namespace 下被准入（清单见 ns-pods.txt）
+=== test/6 审计落盘 + repo.clone 审计（init 阶段口径）
+PASS: 审计文件已在网关 PVC 落盘
+PASS: repo.clone 审计在案（repo-clone init，Pod Ready=init exit 0）
+=== test/7 网关 Pod 删除重建（Recreate、PVC 保留）→ 沙箱清理与会话恢复
+PASS: 会话结束/网关关停后沙箱 Pod 已清理（代理凭据随 emptyDir 销毁）
+PASS: 网关 Pod 已重建（perimeter-gateway-ccdfdd5c6-zlc8q → perimeter-gateway-ccdfdd5c6-hfn5g），PVC 状态保留
+DRIVER-PHASE2-OK messages=3
+driver phase2 attempt 1 exit 0（证据：/tmp/perimeter-k8s-e2e/logs/driver-phase2-attempt1.json）
+PASS: 网关重建后同会话可恢复（durable 历史/快照重建；clone 失败仅在 gitproxy 审计存在快照过期证据时按固定类别重试，逐次证据落盘）
+PASS: 恢复的会话重建了沙箱 Pod（perimeter-sandbox-w13e2e01-ff1ebef4，repo-clone 重新 clone）
+=== test/8 网关 Pod 内 npm run audit:verify exit 0
+PASS: npm run audit:verify exit 0（…）
+=== SUMMARY pass=32 fail=0 skip=4（其中 netpol UNKNOWN=4）
+TEST-DONE（原始证据在 /tmp/perimeter-k8s-e2e/logs；down 前自动归档到 /Users/sundy/projects/web-articles/perimeter-agent/docs/k8s-e2e/evidence/<日期>-<runid>/）

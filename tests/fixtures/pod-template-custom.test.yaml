@@ -1,0 +1,47 @@
+# 渲染器「只按名增删 repo-clone」的守卫夹具：自定义 init 与自定义 subPath 挂载
+# 在 clone/非 clone 两种流形下都必须原样保留（W13-r1）。
+apiVersion: v1
+kind: Pod
+metadata:
+  name: perimeter-sandbox-SESSION_ID
+  labels:
+    app.kubernetes.io/name: perimeter-sandbox
+spec:
+  runtimeClassName: gvisor
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: my-own-init
+      image: CUSTOMER_BUILD_IMAGE
+      command: ["sh", "-c", "true"]
+    - name: repo-clone
+      image: CUSTOMER_BUILD_IMAGE
+      command: ["sh", "-c", "true"]
+  containers:
+    - name: agent
+      image: CUSTOMER_BUILD_IMAGE
+      command: ["sh", "-c", "trap : TERM INT; sleep infinity & wait"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+        - name: workspace
+          mountPath: /workspace/custom-ro.txt
+          subPath: custom-ro.txt
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: workspace
+      emptyDir: {}
+    - name: tmp
+      emptyDir: {}

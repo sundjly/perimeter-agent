@@ -32,7 +32,8 @@
 ## 运维与证据
 
 - [operations/s6-runbook.md](operations/s6-runbook.md)：备份恢复、凭据轮换、发布回滚、SBOM 与漏洞扫描。
-- [operations/deployment.md](operations/deployment.md)：控制面容器化部署（W12）——镜像构建（含构建期 pi-env 补丁核验）/推送/digest 替换、Secret 清单、apply 顺序、公网出站白名单示例（`deploy/control-plane-egress.example.yaml`）、回滚与本机冒烟记录。
+- [operations/deployment.md](operations/deployment.md)：控制面容器化部署（W12）——镜像构建（含构建期 pi-env 补丁核验）/推送/digest 替换、Secret 清单、apply 顺序、公网出站白名单示例（`deploy/control-plane-egress.example.yaml`）、回滚与本机冒烟记录；§9 本地集群演练（W13，含 r1/r2 修复轮：资源归属与 state 生命周期、netpol 逐目标归因、runtimeClass 显式开关、证据归档与 down 收尾）。
+- [implementation/k8s-e2e.md](implementation/k8s-e2e.md)：本机 K8s（OrbStack）集群级端到端实测（W13，k8s-e2e）——生产清单真实集群跑通（网关/kubectl 沙箱/clone/模型/审计）、集群层安全属性实测（netpol 逐目标归因/Pod Security）与发现修复（crun 不可用、subPath 目录化、audit CLI 进镜像、CA 轮换须重启；r1：repo-clone init 受信任 clone、资源 owner 标签、runtimeClass fail-closed 门；r2：state 生命周期、日志先脱敏后截尾、down 收尾删 secrets/render、外部 Pod+repoUrl fail-closed、cloneVerified 审计口径、快照窗口重试的实例回收窗口）；可复跑脚本 `scripts/k8s-local-e2e.sh`；证据归档 `docs/k8s-e2e/evidence/`。
 - [s5/](s5/)：S5 原始基准报告、最终统计报告与证据（`evidence/metadata.json` 绑定源码哈希）。
 - [s6/evidence/](s6/evidence/)：SBOM、npm audit 原始报告、schema 校验与 metadata。
 - [reviews/handoff-coverage.json](reviews/handoff-coverage.json)：handoff 条目覆盖表（round-40 历史条目 + 2026-10-22 补充）。

@@ -1,0 +1,27 @@
+# 「clone 会话要求模板里有 repo-clone init」的守卫夹具：没有任何 init 容器的模板。
+apiVersion: v1
+kind: Pod
+metadata:
+  name: perimeter-sandbox-SESSION_ID
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: agent
+      image: CUSTOMER_BUILD_IMAGE
+      command: ["sh", "-c", "trap : TERM INT; sleep infinity & wait"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+  volumes:
+    - name: workspace
+      emptyDir: {}

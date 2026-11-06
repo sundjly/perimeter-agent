@@ -20,7 +20,23 @@ export interface PodVars {
 	runtimeClass?: string | null;
 	/** 网关实例标识，进 label。用于孤儿回收，也防止两个网关互删对方的 Pod */
 	gatewayId?: string;
+	/**
+	 * clone 流形（repoUrl 非空）。受信任 init 阶段 clone（W13-r1）：模板里的 repo-clone
+	 * init 在 agent 容器启动前完成「等网关投递的凭据 → 协议面锁死的 clone」，
+	 * 随后 prepare-protected-files 幂等补齐缺失的保护条目 —— agent 仍以只读 subPath
+	 * 启动，受保护路径在 OS 层全程在场。渲染器只按名启用/移除 repo-clone 并把它排到最前，
+	 * **不再**整组让位 subPath/其他 init（自定义模板的组件一律不动）。
+	 */
+	clonePending?: boolean;
+	/**
+	 * clone 流形的仓库地址。只写入 repo-clone init 的 env（PERIMETER_REPO_URL），
+	 * 不进 agent 容器 —— agent 不需要它，少一处可被工具环境读到的配置面。
+	 */
+	repoUrl?: string;
 }
+
+/** clone 型会话专用的 init 容器名。模板与渲染器/后端三处共用这一常量，改名必须同步 */
+export const REPO_CLONE_INIT = "repo-clone";
 
 /**
  * 从 deploy/sandbox.yaml 渲染出一个会话的 Pod manifest。
@@ -80,14 +96,42 @@ export function renderPodManifest(templatePath: string, vars: PodVars): string {
 
 	const spec = doc.spec ?? {};
 	doc.spec = spec;
+	// 镜像写入**全部**容器（含 initContainer）：漏掉 init 的话渲染产物里会残留
+	// CUSTOMER_BUILD_IMAGE 占位符，Pod create 直接被拒（占位符测试钉住）
+	for (const c of [...(spec.initContainers ?? []), ...(spec.containers ?? [])]) c.image = vars.image;
 	// runtimeClass 显式传 null 时删掉：集群没装 gVisor 的话，
 	// 留着这个字段会让 Pod 一直 pending 且原因不明显
 	if (vars.runtimeClass === null) delete spec.runtimeClassName;
 	else if (vars.runtimeClass) spec.runtimeClassName = vars.runtimeClass;
 
+	if (vars.clonePending) {
+		// 受信任 init 阶段 clone（W13-r1）：只按名增删 repo-clone，subPath 与其他 init
+		// 一律保留。repo-clone 必须排最前 —— clone 要求空目录，保护条目要等 clone 完成
+		// 后由 prepare-protected-files 幂等补齐；顺序反了 clone 直接 fatal。
+		const inits = spec.initContainers ?? [];
+		const clone = inits.find((c) => c.name === REPO_CLONE_INIT);
+		if (!clone) {
+			throw new Error(
+				`clone 型会话要求模板里有名为 ${REPO_CLONE_INIT} 的 init 容器（受信任 init 阶段 clone）；` +
+					"缺了它 agent 启动后无人 clone、无人等凭据。固定拒绝，不做删保护回退",
+			);
+		}
+		if (!vars.repoUrl) throw new Error("clone 型会话必须给 repoUrl（repo-clone init 的 clone 地址）");
+		clone.env = setEnv(clone.env ?? [], { PERIMETER_REPO_URL: vars.repoUrl });
+		spec.initContainers = [
+			clone,
+			...inits.filter((c) => c.name !== REPO_CLONE_INIT),
+		];
+	} else {
+		// 非 clone 会话只按名移除 repo-clone。自定义模板的其他 init/subPath 一律不碰 ——
+		// 旧实现「整组让位」会无差别剥掉客户的自定义组件，那是在替客户删配置。
+		const kept = (spec.initContainers ?? []).filter((c) => c.name !== REPO_CLONE_INIT);
+		if (kept.length === 0) delete spec.initContainers;
+		else spec.initContainers = kept;
+	}
+
 	const container = spec.containers?.[0];
 	if (!container) throw new Error("模板里没有容器定义");
-	container.image = vars.image;
 	container.env = setEnv(container.env ?? [], { PERIMETER_REPO: vars.repo, PERIMETER_TEAM: vars.team });
 
 	return stringifyYaml(doc);
@@ -112,8 +156,16 @@ interface PodSpec {
 	metadata?: { name?: string; namespace?: string; labels?: Record<string, string>; [k: string]: unknown };
 	spec?: {
 		runtimeClassName?: string;
-		containers?: { image?: string; env?: EnvVar[]; [k: string]: unknown }[];
+		initContainers?: { name?: string; image?: string; env?: EnvVar[]; volumeMounts?: VolumeMount[]; [k: string]: unknown }[];
+		containers?: { name?: string; image?: string; env?: EnvVar[]; volumeMounts?: VolumeMount[]; [k: string]: unknown }[];
 		[k: string]: unknown;
 	};
 	[k: string]: unknown;
+}
+
+interface VolumeMount {
+	name: string;
+	mountPath: string;
+	subPath?: string;
+	readOnly?: boolean;
 }

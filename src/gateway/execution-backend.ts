@@ -2,7 +2,8 @@ import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
-import { k8sNameFragment, renderPodManifest } from "../deploy/pod-template.ts";
+import { parse as parseYaml } from "yaml";
+import { REPO_CLONE_INIT, k8sNameFragment, renderPodManifest } from "../deploy/pod-template.ts";
 import { promisify } from "node:util";
 
 import { openEnvironment, type EnvironmentHandle, type EnvironmentPlan } from "../runtime/execution-env.ts";
@@ -33,9 +34,9 @@ export interface LaunchContext {
 	/** 要传进沙箱的环境变量（策略上下文等） */
 	env: NodeJS.ProcessEnv;
 	/**
-	 * 会话待克隆的仓库地址（Session 从 repoUrl 透传）。S2 gaps 收口后它只作为流形
-	 * 标记：docker/local 会话的克隆已在启动前由 Session 在宿主侧完成，launch 不再
-	 * 为它整体让位受保护挂载；kubectl 流形维持容器内 clone（真实集群 external_blocked）。
+	 * 会话待克隆的仓库地址（Session 从 repoUrl 透传）。S2 gaps 收口后 docker/local 只作为
+	 * 流形标记（克隆已在启动前由 Session 在宿主侧完成）；kubectl 流形同为标记 —— clone 由
+	 * repo-clone init 在受信任 init 阶段完成（W13-r1），agent 容器带着只读 subPath 启动。
 	 */
 	repoUrl?: string;
 }
@@ -527,7 +528,8 @@ export class DockerBackend implements ExecutionBackend {
 		// launch 派生挂载时 .git 与仓库内容已就位，clone 流形与预置仓库流形同一条派生路径。
 		// 策略文件损坏（解析失败）→ fail-closed 抛错拒绝会话启动；策略文件不存在（纯函数
 		// 测试用的假路径）→ 维持现状零挂载 —— 生产启动前 readyz 已强制策略在位，这条分支
-		// 只为测试存在。kubectl 流形（挂载面在 pod 模板）不变，真实集群 external_blocked。
+		// 只为测试存在。kubectl 流形的挂载面在 pod 模板（clone 流形由 repo-clone init
+		// 在受信任 init 阶段完成，保护挂载同样保留，见 pod-template.ts）。
 		let protectedMountArgs: string[] = [];
 		let policyText = "";
 		try {
@@ -736,6 +738,62 @@ export interface KubectlBackendOptions {
 	gatewayId?: string;
 }
 
+/**
+ * init 容器状态的分类（纯函数，可测）。
+ *
+ * clone 流形下网关要在 repo-clone **运行中**把凭据 cp 进去，等 Ready 再投就死锁了
+ * （Ready 需要全部 init 成功退出，而 init 在等凭据）。返回值四态：
+ * - running：可以投递
+ * - failed：init 已带非零码退出（clone 失败/等凭据超时），立即报错不白等
+ * - done：init 已带 0 退出（clone 链完成），可以直接等 Ready
+ * - waiting：还没起来（镜像拉取等），继续轮
+ */
+export function initStatus(statusesJson: string, name: string): "running" | "failed" | "done" | "waiting" {
+	let statuses: unknown;
+	try {
+		statuses = JSON.parse(statusesJson);
+	} catch {
+		// Pod 刚建出来时 initContainerStatuses 还是 null/空，jsonpath 返回空串
+		return "waiting";
+	}
+	if (!Array.isArray(statuses)) return "waiting";
+	const s = statuses.find((x) => (x as { name?: string })?.name === name) as
+		| { state?: { running?: unknown; terminated?: { exitCode?: number } } }
+		| undefined;
+	if (!s?.state) return "waiting";
+	if (s.state.running) return "running";
+	if (s.state.terminated) return s.state.terminated.exitCode === 0 ? "done" : "failed";
+	return "waiting";
+}
+
+
+/**
+ * clone 失败日志脱敏（W13-r2）：①抹掉 insteadOf 重写后的带凭据 URL 的 userinfo
+ * （`//user:pass@` → `//***@`）；②用投递进沙箱 HOME 的 .gitconfig 里的**已知**代理
+ * 凭据（`x-session:<encoded>` 及其解码原文）显式替换 —— 这两类是该路径唯一可出现在
+ * git 输出里的凭据形态。脱敏作用于完整日志，截尾在调用方、脱敏之后（先截后抹会被
+ * 截断边界破坏匹配，凭据残片会漏进错误审计与客户端事件）。纯函数，供测试钉边界。
+ */
+export function redactCloneLog(log: string, home?: string): string {
+	let out = log.replace(/\/\/[^/\s]+@/g, "//***@");
+	if (home) {
+		try {
+			const gitconfig = readFileSync(join(home, ".gitconfig"), "utf8");
+			for (const m of gitconfig.matchAll(/x-session:([^@\s"']+)/g)) {
+				const encoded = m[1]!;
+				// ① 先替换带 x-session: 前缀的 URL 形态（保留标记供诊断）；② 再全文替换
+				// token 本体（encodeURIComponent 对纯字母数字是恒等变换，raw 与 encoded
+				// 相同的情形也要替换 —— 这里漏掉就会让 raw token 直接留在日志里）。
+				out = out.split(`x-session:${encoded}`).join("x-session:***");
+				let raw = encoded;
+				try { raw = decodeURIComponent(encoded); } catch { /* 非 UTF-8 序列：按原串替换 */ }
+				// 太短的串不做全文替换（避免把普通日志词误伤成 ***）
+				if (raw.length >= 8) out = out.split(raw).join("***");
+			}
+		} catch { /* 无 .gitconfig（凭据未投递即失败）：无可替换的已知凭据 */ }
+	}
+	return out.trim();
+}
 
 /**
  * 生产形态：K8s Pod。
@@ -743,7 +801,8 @@ export interface KubectlBackendOptions {
  * 给了 templatePath 就由本后端按会话创建 Pod（从 deploy/sandbox.yaml 渲染）；
  * 不给则沿用「Pod 已由外部编排器建好」的假设。
  *
- * **未在真实集群验证过** —— 本地只验证了渲染产物与命令行形状。
+ * 本机 OrbStack 已在真实集群跑通（W13，见 docs/implementation/k8s-e2e.md）；
+ * 生产集群（gVisor/生产 CNI/多节点）仍 external_blocked。
  * 给了 templatePath 时，本后端负责 Pod 的创建（provision）、配置注入
  * （prepare）、销毁（cleanup）与孤儿回收（reapOrphans）；
  * 不给则只负责「在已存在的 Pod 里起 pi」。
@@ -817,7 +876,22 @@ export class KubectlBackend implements ExecutionBackend {
 			namespace: this.#opts.namespace,
 			runtimeClass: this.#opts.runtimeClass,
 			gatewayId: this.#gatewayId,
+			// repoUrl 流形：clone 由 repo-clone init 完成，subPath 保护挂载保留
+			clonePending: Boolean(ctx.repoUrl),
+			...(ctx.repoUrl ? { repoUrl: ctx.repoUrl } : {}),
 		});
+		// W13-r1：最终提交的 manifest 缺 runtimeClassName = 沙箱没有内核级隔离。
+		// 这是固定类别的配置错误，默认拒绝（fail-closed）；只有显式
+		// PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS=1 才放行（启动时已有醒目告警，
+		// readyz 不受影响 —— 它是「明知的偏差」而不是静默降级。本地演练用该开关）。
+		const rendered = parseYaml(manifest) as { spec?: { runtimeClassName?: string } };
+		if (!rendered.spec?.runtimeClassName && process.env.PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS !== "1") {
+			throw new Error(
+				"拒绝创建沙箱：最终 manifest 缺 runtimeClassName（沙箱将没有内核级隔离，固定类别 fail-closed）。" +
+					"修复模板或 PERIMETER_SANDBOX_RUNTIME_CLASS 配置；确要无隔离运行必须显式设置 " +
+					"PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS=1（启动日志有醒目告警），生产禁止",
+			);
+		}
 		// create 而非 apply：Pod 的 spec 大部分字段不可变，同名 Pod 存在时
 		// apply 要么报错要么是 no-op —— 后者会把上一个会话遗留的 Pod
 		// （emptyDir 里还有它的 HOME 与 workspace）交给这次会话用。
@@ -848,13 +922,84 @@ export class KubectlBackend implements ExecutionBackend {
 		}
 	}
 
+	/** 轮询 repo-clone init 状态的 argv（配合 initStatus() 分类，见其注释） */
+	cloneInitStatusArgs(sessionId: string): string[] {
+		const pod = this.#podName(sessionId);
+		const ns = this.#opts.namespace ? ["-n", this.#opts.namespace] : [];
+		return ["get", "pod", pod, "-o", "jsonpath={.status.initContainerStatuses}", ...ns];
+	}
+
+	/**
+	 * clone 流形（自建 Pod + repoUrl）的投递 argv，抽成纯函数可测：
+	 * 凭据必须投给还在等它的 repo-clone init（agent 容器尚未启动，kubectl cp
+	 * 没有默认容器可落）—— -c 显式指定。凭据只落在 sandbox-home emptyDir，
+	 * 生命周期同 Pod；agent 容器随后从同一卷读到 .gitconfig，运行中 grant
+	 * 续签投递路径不变（仍是既有 kubectl 流形已知限制，见实现记录）。
+	 */
+	cloneCpArgs(ctx: LaunchContext): string[] {
+		const pod = this.#podName(ctx.sessionId);
+		const ns = this.#opts.namespace ? ["-n", this.#opts.namespace] : [];
+		return ["cp", "--no-preserve", `${ctx.home}/.`, `${pod}:${CONTAINER_HOME}`, ...ns, "-c", REPO_CLONE_INIT];
+	}
+
 	async prepare(ctx: LaunchContext): Promise<void> {
+		// W13-r2：外部预建 Pod（无 templatePath）没有受信任 repo-clone init，clone 无处发生、
+		// 成败无法验证 —— 带 repoUrl 的这种组合固定拒绝（fail-closed），不做容器内 clone 回退。
+		if (ctx.repoUrl && !this.#opts.templatePath) {
+			throw new Error(
+				"外部预建 Pod（未配置 templatePath）不支持 repoUrl：没有受信任 init 阶段的 repo-clone，" +
+					"clone 无处发生也无法验证（固定类别 fail-closed）。改用带模板的自建 Pod，或不配置 repoUrl",
+			);
+		}
 		// 先把 Pod 建出来，再等它 Ready，最后送配置进去
 		await this.provision(ctx);
-		// 自建 Pod 时必须等 Ready：刚 create 出来还在 ContainerCreating，
-		// launch() 的 kubectl exec 会直接打空
 		const selfProvisioned = Boolean(this.#opts.templatePath);
 		if (!ctx.home && !selfProvisioned) return;
+		const cloneMode = selfProvisioned && Boolean(ctx.repoUrl);
+		if (cloneMode) {
+			if (!ctx.home) throw new Error("clone 型会话必须给沙箱 HOME（git 凭据要经 kubectl cp 投递给 repo-clone init）");
+			// 顺序不能反：repo-clone init 在等凭据文件，等 Ready 再投就死锁
+			// （Ready 需要全部 init 成功退出）。等 init Running → cp 凭据 → 等 Ready。
+			const readyMs = this.#opts.readyTimeoutMs ?? 60_000;
+			const deadline = Date.now() + readyMs;
+			for (;;) {
+				const r = await exec("kubectl", this.cloneInitStatusArgs(ctx.sessionId), { timeout: 10_000 })
+					.catch(() => ({ stdout: "" }));
+				const status = initStatus(r.stdout, REPO_CLONE_INIT);
+				if (status === "running") break;
+				if (status === "failed") {
+					throw new Error(`clone 会话启动失败：${REPO_CLONE_INIT} init 已非零退出 —— ${await this.#cloneFailureDetail(ctx)}`);
+				}
+				if (Date.now() > deadline) {
+					throw new Error(`clone 会话启动失败：等待 ${REPO_CLONE_INIT} init 进入 Running 超时（${readyMs}ms），凭据无法投递（fail-closed）`);
+				}
+				await new Promise((resolve) => setTimeout(resolve, 500));
+			}
+			await exec("kubectl", this.cloneCpArgs(ctx), { timeout: 60_000 });
+			// fail-fast：clone 失败（git 非零）时 init 几秒内就退出，不必等满 Ready 超时；
+			// 正常路径 init done 后再等 Ready（agent 容器就绪）。
+			const failFastDeadline = Date.now() + readyMs;
+			for (;;) {
+				const r = await exec("kubectl", this.cloneInitStatusArgs(ctx.sessionId), { timeout: 10_000 })
+					.catch(() => ({ stdout: "" }));
+				const status = initStatus(r.stdout, REPO_CLONE_INIT);
+				if (status === "failed") {
+					throw new Error(`clone 会话启动失败：${REPO_CLONE_INIT} init 非零退出 —— ${await this.#cloneFailureDetail(ctx)}`);
+				}
+				if (status === "done") break;
+				if (Date.now() > failFastDeadline) break; // 交给下方 Ready 等待收口（fail-closed）
+				await new Promise((resolve) => setTimeout(resolve, 1_000));
+			}
+			// Ready 需要全部 init exit 0：repo-clone（clone 完成）+ prepare-protected-files
+			// （补齐保护条目）。init 失败/凭据超时都会在这里报错 → 会话启动失败（fail-closed）。
+			const [waitArgs] = this.prepareArgs(ctx);
+			try {
+				await exec("kubectl", waitArgs, { timeout: readyMs + 10_000 });
+			} catch (err) {
+				throw new Error(`clone 会话 Pod 未就绪（${REPO_CLONE_INIT} 失败或投递后仍超时）：${await this.#cloneFailureDetail(ctx)}`, { cause: err });
+			}
+			return;
+		}
 		// 等 Pod 就绪：刚创建的 Pod 还在 ContainerCreating 时 cp 会失败
 		const [waitArgs, cpArgs] = this.prepareArgs(ctx);
 		const readyMs = this.#opts.readyTimeoutMs ?? 60_000;
@@ -864,6 +1009,32 @@ export class KubectlBackend implements ExecutionBackend {
 		if (ctx.home) await exec("kubectl", cpArgs, { timeout: 60_000 });
 	}
 
+	/**
+	 * clone 失败时尽最大努力取 repo-clone 的退出码与日志尾部，供审计与重试分类
+	 * （git 错误输出不含凭据 —— 凭据只在 HOME 的 .gitconfig，不在 clone 输出里）。
+	 * 取不到（Pod 已被删等）就返回占位，不让诊断自身变成新的失败点。
+	 */
+	async #cloneFailureDetail(ctx: LaunchContext): Promise<string> {
+		const sessionId = ctx.sessionId;
+		const ns = this.#opts.namespace ? ["-n", this.#opts.namespace] : [];
+		try {
+			const st = await exec("kubectl", this.cloneInitStatusArgs(sessionId), { timeout: 10_000 });
+			const statuses = JSON.parse(st.stdout) as
+				| { name?: string; state?: { terminated?: { exitCode?: number; reason?: string } } }[];
+			const s = Array.isArray(statuses) ? statuses.find((x) => x.name === REPO_CLONE_INIT) : undefined;
+			const term = s?.state?.terminated;
+			const code = term ? `exitCode=${term.exitCode} reason=${term.reason ?? "?"}` : "无 terminated 状态";
+			const log = await exec("kubectl", ["logs", this.#podName(sessionId), "-c", REPO_CLONE_INIT, "--tail=8", ...ns], { timeout: 10_000 });
+			// W13-r2：git 的错误输出可能含 insteadOf 重写后的带凭据 URL。旧实现先 slice(-300)
+			// 再抹 userinfo —— 截断边界落在协议前缀与 @ 之间时正则匹配不到，凭据残片会进
+			// 错误审计与客户端事件。改为先对完整日志脱敏（redactCloneLog，含已知代理凭据的
+			// 显式替换）再截尾。
+			return `${code}；init 日志尾部：${redactCloneLog(log.stdout, ctx.home).slice(-300) || "（空）"}`;
+		} catch {
+			return "（init 状态/日志不可得）";
+		}
+	}
+
 	environmentPlan(ctx: LaunchContext): EnvironmentPlan {
 		const launch = this.launch(ctx);
 		return { cwd: "/workspace", command: [launch.bin, ...launch.argsPrefix.slice(0, -1), "pi-env"] };
@@ -871,7 +1042,11 @@ export class KubectlBackend implements ExecutionBackend {
 
 	async environment(ctx: LaunchContext): Promise<EnvironmentHandle> {
 		await this.prepare(ctx);
-		return openEnvironment(this.environmentPlan(ctx));
+		const handle = await openEnvironment(this.environmentPlan(ctx));
+		// W13-r2：clone 成败的**已验证结论**由后端给出（上方 prepare 已等 repo-clone init
+		// exit 0），Session 只依据该标记写成功审计，不再按 backend.kind 推断。
+		if (this.#opts.templatePath && ctx.repoUrl) handle.cloneVerified = true;
+		return handle;
 	}
 
 	launch(ctx: LaunchContext): Launch {

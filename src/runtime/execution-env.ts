@@ -19,6 +19,12 @@ export interface EnvironmentHandle {
 	env: ExecutionEnv;
 	/** 守卫专用 pinned env（同一 Connection/sessionPin；仅远端）。缺省＝本地（守卫走 localEnvironment）。 */
 	guardEnv?: ExecutionEnv;
+	/**
+	 * W13-r2：clone 流形（repoUrl 非空）下，后端对 repo-clone init 退出 0 的**已验证**结论。
+	 * 只由 KubectlBackend 在自建 Pod 流形（prepare 已等 init exit 0）置 true；Session 只依据
+	 * 该标记写 repo.clone 成功审计，不再按 backend.kind 推断 —— 标记缺失即无可核对证据。
+	 */
+	cloneVerified?: boolean;
 	close(): Promise<void>;
 }
 

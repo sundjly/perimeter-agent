@@ -13,3 +13,4 @@
 !scripts/
 scripts/*
 !scripts/pi-env-patch.ts
+!scripts/audit-verify.ts

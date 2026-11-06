@@ -346,6 +346,9 @@ test("Dockerfile：基础镜像带 digest、非 root USER、npm ci --omit=dev、
 	assert.ok(/COPY vendor\//.test(DOCKERFILE.split("pi-env-patch.ts apply")[0]!), "必须先 COPY vendor 再 apply");
 	assert.match(DOCKERFILE, /node scripts\/pi-env-patch\.ts apply/);
 	assert.match(DOCKERFILE, /verifyPiEnvPatchInstalled/);
+	// W13：审计链校验 CLI 必须进镜像 —— 容器内只读根补不了文件，
+	// 缺它则 npm run audit:verify 直接 MODULE_NOT_FOUND（真集群实测）
+	assert.match(DOCKERFILE, /COPY scripts\/audit-verify\.ts scripts\//);
 	const dockerignore = readFileSync(join(REPO, ".dockerignore"), "utf8");
 	assert.ok(dockerignore.includes("!scripts/pi-env-patch.ts"), "构建上下文必须含补丁脚本");
 });
@@ -1047,6 +1050,12 @@ test("production 端到端：registry 快照驱动 gitproxy 授权差异；漏�
 			`  if [ \"$prev\" = \"-f\" ] && [ -f \"$a\" ]; then cp \"$a\" \"${recordDir}/pod-$$.yaml\"; fi`,
 			`  prev=\"$a\";`,
 			"done",
+			// W13-r1：clone 流形 prepare 会轮询 repo-clone init 状态；首轮回 running（可投递
+			// 凭据），之后回 done（clone 链完成）—— 让流程像真实集群一样快速推进，fail-fast
+			// 轮询不拖满预算（否则 SIGTERM 也无法在测试时限内有序退出）
+			`case "$*" in *"jsonpath={.status.initContainerStatuses}"*)`,
+			`  n=$(cat "${recordDir}/init-poll" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "${recordDir}/init-poll";`,
+			`  if [ "$n" -gt 1 ]; then echo '[{"name":"repo-clone","state":{"terminated":{"exitCode":0,"reason":"Completed"}}}]'; else echo '[{"name":"repo-clone","state":{"running":{"startedAt":"now"}}}]'; fi ;; esac`,
 			"exit 0",
 		].join("\n"));
 		chmodSync(join(fakeBin, "kubectl"), 0o755);
@@ -1196,6 +1205,144 @@ test("production 端到端：registry 快照驱动 gitproxy 授权差异；漏�
 	} finally {
 		for (const e of entries) { try { e.child.kill("SIGKILL"); } catch { /* 已退出 */ } }
 		scm.kill("SIGKILL");
+		jwksServer?.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// ── W13-r1：模板覆盖去掉 runtimeClass 的 fail-closed 门（进程级） ─────────
+
+test("runtimeClass 开关：模板覆盖去 runtimeClass 未设开关 → 会话拒绝且不建 Pod；设开关 → 放行且有醒目告警、readyz 不受影响", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "w13-rtcls-"));
+	const gwPort = await freePort();
+	let jwksServer: http.Server | undefined;
+	const entries: import("node:child_process").ChildProcess[] = [];
+	try {
+		// 模板覆盖：仓库模板去 runtimeClassName 行（生产上即 PERIMETER_SANDBOX_TEMPLATE 指向它）
+		const strippedTemplate = join(dir, "sandbox-stripped.yaml");
+		writeFileSync(strippedTemplate, readFileSync(join(REPO, "deploy", "sandbox.yaml"), "utf8").replace(/^\s*runtimeClassName: gvisor\n/m, ""));
+		assert.ok(!/^\s*runtimeClassName:/m.test(readFileSync(strippedTemplate, "utf8")), "夹具自身先自检：spec 已无 runtimeClassName 字段行");
+
+		// mock JWKS（https + 自签 CA，子进程 NODE_EXTRA_CA_CERTS 信任）
+		const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+		const kid = "w13-rtcls";
+		const jwk = { ...(publicKey.export({ format: "jwk" }) as Record<string, unknown>), kid, alg: "RS256", use: "sig" };
+		await exec("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"), "-days", "2", "-nodes", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"]);
+		jwksServer = https.createServer({ key: readFileSync(join(dir, "key.pem")), cert: readFileSync(join(dir, "cert.pem")) }, (_req, res) => { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ keys: [jwk] })); });
+		await new Promise<void>((r) => jwksServer!.listen(0, "127.0.0.1", r));
+		const jwksPort = (jwksServer.address() as net.AddressInfo).port;
+		const signJwt = (): string => {
+			const h = Buffer.from(JSON.stringify({ alg: "RS256", kid })).toString("base64url");
+			const c = Buffer.from(JSON.stringify({ iss: "https://idp.test", aud: "perimeter", sub: "alice_001", exp: Math.floor(Date.now() / 1000) + 600, groups: ["dep"] })).toString("base64url");
+			const signer = createSign("sha256");
+			signer.update(`${h}.${c}`);
+			return `${h}.${c}.${signer.sign(privateKey).toString("base64url")}`;
+		};
+
+		// 假 kubectl：记录 argv，create -f 的 manifest 落盘；全部 exit 0
+		const fakeBin = join(dir, "bin");
+		mkdirSync(fakeBin, { recursive: true });
+		const makeRecorder = (recordDir: string) => {
+			mkdirSync(recordDir, { recursive: true });
+			writeFileSync(join(fakeBin, "kubectl"), [
+				"#!/bin/sh",
+				`printf '%s\\n' "$*" >> "${recordDir}/argv.log"`,
+				`prev=""; for a in "$@"; do`,
+				`  if [ "$prev" = "-f" ] && [ -f "$a" ]; then cp "$a" "${recordDir}/pod-$$.yaml"; fi`,
+				`  prev="$a";`,
+				"done",
+				// W13-r1：同上，repo-clone 状态轮询回 running，流程才能像真实集群一样推进
+				`case "$*" in *"jsonpath={.status.initContainerStatuses}"*) echo '[{"name":"repo-clone","state":{"running":{"startedAt":"now"}}}]';; esac`,
+				"exit 0",
+			].join("\n"));
+			chmodSync(join(fakeBin, "kubectl"), 0o755);
+		};
+		const baseEnv = {
+			PERIMETER_MODE: "production",
+			HOST: "127.0.0.1",
+			PERIMETER_AUDIT_FILE: join(dir, "audit", "gateway.jsonl"),
+			PERIMETER_WORKSPACES: join(dir, "workspaces"),
+			PERIMETER_ALLOWED_HOSTS: `gw.test:${gwPort}`,
+			PERIMETER_ALLOWED_ORIGINS: "https://console.test",
+			PERIMETER_GROUP_SCOPES: '{"dep":{"repo":"team-app","team":"team"}}',
+			PERIMETER_OIDC_ISSUER: "https://idp.test",
+			PERIMETER_OIDC_AUDIENCE: "perimeter",
+			PERIMETER_OIDC_JWKS_URL: `https://127.0.0.1:${jwksPort}/jwks.json`,
+			NODE_EXTRA_CA_CERTS: join(dir, "cert.pem"),
+			PERIMETER_MODEL_GATEWAY_URL: "http://127.0.0.1:9/v1",
+			PERIMETER_MODEL: "default",
+			PERIMETER_MODEL_PROXY_TOKEN: "m".repeat(32),
+			PERIMETER_EXEC_BACKEND: "kubectl",
+			PERIMETER_EXEC_NAMESPACE: "w13-rtcls",
+			PERIMETER_SANDBOX_IMAGE: `registry.invalid/customer@sha256:${"0".repeat(64)}`,
+			PERIMETER_SANDBOX_TEMPLATE: strippedTemplate,
+		};
+		const driveSession = async (sessionId: string): Promise<string[]> => {
+			const jwt = signJwt();
+			const sess = await requestFull("POST", gwPort, "/auth/session", `gw.test:${gwPort}`, { origin: "https://console.test", authorization: `Bearer ${jwt}` });
+			assert.equal(sess.status, 204, `换 cookie 失败：${sess.body.slice(0, 120)}`);
+			const cookie = (sess.headers["set-cookie"]?.[0] ?? "").split(";")[0]!;
+			const { csrf } = JSON.parse((await requestFull("GET", gwPort, "/auth/csrf", `gw.test:${gwPort}`, { cookie })).body) as { csrf: string };
+			const ws = new WebSocket(`ws://127.0.0.1:${gwPort}/?session=${sessionId}`, [csrf], {
+				headers: { Host: `gw.test:${gwPort}`, Origin: "https://console.test", Cookie: cookie },
+			});
+			await new Promise((r, j) => { ws.once("open", r); ws.once("error", j); });
+			const errors: string[] = [];
+			const done = new Promise<string[]>((resolve) => {
+				ws.on("message", (raw) => {
+					const frame = JSON.parse(String(raw)) as { event?: { type?: string; message?: string } };
+					if (frame.event?.type === "error" && frame.event.message) errors.push(frame.event.message);
+					if (frame.event?.type === "session.ready") resolve([...errors, "__READY__"]);
+				});
+			});
+			const raced = await Promise.race([done, new Promise<string[]>((r) => setTimeout(() => r([...errors]), 20_000))]);
+			ws.close();
+			return raced.filter((m) => m !== "__READY__");
+		};
+		const firstManifest = (recordDir: string): string => {
+			const created = readdirSync(recordDir).filter((f) => f.startsWith("pod-"));
+			return created.length > 0 ? readFileSync(join(recordDir, created[0]!), "utf8") : "";
+		};
+
+		// ① 未设开关：拒绝创建沙箱（固定类别），且不产生任何 kubectl create
+		const recordA = join(dir, "record-a");
+		makeRecorder(recordA);
+		const gwA = startEntry("src/gateway/server.ts", { ...baseEnv, PORT: String(gwPort), PATH: `${fakeBin}:${process.env.PATH ?? ""}` });
+		entries.push(gwA.child);
+		await waitReady(gwPort, "/livez", `gw.test:${gwPort}`);
+		const errsA = await driveSession("w13rt-a");
+		assert.ok(errsA.some((m) => /拒绝创建沙箱.*runtimeClassName/.test(m)), `必须固定类别拒绝（实际：${JSON.stringify(errsA)}）`);
+		assert.equal(firstManifest(recordA), "", "拒绝路径不得产生任何 kubectl create 的 Pod manifest");
+		const sigA = await sigterm(gwA);
+		assert.equal(sigA.code, 0, `gateway A SIGTERM 应有序退出（stderr: ${gwA.stderr().slice(-400)}）`);
+
+		// ② 设开关：放行 + 启动期醒目告警 + 实际提交的 manifest 仍无 runtimeClassName + readyz 200
+		const recordB = join(dir, "record-b");
+		makeRecorder(recordB);
+		const gwB = startEntry("src/gateway/server.ts", {
+			...baseEnv, PORT: String(gwPort), PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS: "1",
+			PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+		});
+		entries.push(gwB.child);
+		await waitReady(gwPort, "/livez", `gw.test:${gwPort}`);
+		assert.match(gwB.stderr(), /PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS=1/, "启动告警必须点名开关");
+		assert.match(gwB.stderr(), /没有内核级隔离/, "告警必须写明后果（醒目）");
+		assert.equal((await requestRaw(gwPort, "/readyz", `gw.test:${gwPort}`)).status, 200, "readyz 不受开关影响");
+		const errsB = await driveSession("w13rt-b");
+		assert.ok(!errsB.some((m) => /拒绝创建沙箱/.test(m)), `开关放行后不得拒绝（实际：${JSON.stringify(errsB)}）`);
+		const deadline = Date.now() + 20_000;
+		let manifestB = "";
+		while (Date.now() < deadline) {
+			manifestB = firstManifest(recordB);
+			if (manifestB) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		assert.ok(manifestB, "开关放行必须实际提交 Pod manifest");
+		assert.ok(!/runtimeClassName/.test(manifestB), "放行产物仍无 runtimeClassName（本地演练的明知偏差）");
+		const sigB = await sigterm(gwB);
+		assert.equal(sigB.code, 0, `gateway B SIGTERM 应有序退出（stderr: ${gwB.stderr().slice(-400)}）`);
+	} finally {
+		for (const c of entries) { try { c.kill("SIGKILL"); } catch { /* 已退出 */ } }
 		jwksServer?.close();
 		rmSync(dir, { recursive: true, force: true });
 	}

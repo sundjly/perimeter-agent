@@ -57,6 +57,8 @@ npm run restore -- --backup <backup-<时间戳>> --state-root <新空目录> --w
 - 范围：模型 key（含 `PERIMETER_MODEL_SCOPED_KEY`，hex/base64 且 ≥32 字节）、git 代理 token、浏览器 token、CLI 凭证。配置都在部署/环境侧，本仓无密钥管理实现——【人工】在 Secrets Manager/KMS 或客户等效方案轮换，**不写仓库/产物/日志**。
 - 泄露处置（§9）：隔离入口与沙箱 → 吊销服务与客户端凭证 → 轮换 Git/模型 key → 定位日志/备份/产物暴露面 → 恢复前重跑出口/身份负面测试；**不把泄露的 secret 发给模型排查**。
 - 【已实现】scoped token 校验：归属只取自 HMAC 签名（aud/tenant/team/sessionId/exp/jti），静态 token 只归 `defaultTeam`；签名密钥不进沙箱、客户端事件与审计。
+- 【必须】轮换后滚动重启控制面进程（gateway/modelgw/gitproxy）：K8s 下 Secret/ConfigMap 更新不会重建未变更 spec 的 Pod，旧进程继续用旧凭据；且**进程级 TLS/CA 缓存使旧进程对新 CA 验签永久失败**（W13 实证：同 Pod 内新起进程一切正常、重启 Pod 立即恢复；根因推断为 Node 在首次 TLS 使用时缓存 CA bundle，未逐项证实）。处置：`kubectl rollout restart deploy/...` 后等 rollout 完成再恢复流量；不重启的轮换视同未完成。
+- 网关（Recreate）重建后的首次 clone 可能因 gitproxy registry 快照窗口 fail-closed 拒绝（快照轮询 3s、maxStale 30s）：表现为会话启动失败且 gitproxy 审计 deny 类别为「快照缺失或超过 maxStale」。人工处置（W13-r2 实测更新）：**先等失败会话实例回收（分钟级窗口）再重试同会话**——回收窗口内的同 id attach 不会触发重建（无新 session.start 审计、僵尸快照，实测 4s 后重试得到僵尸实例永不完成；回收后 attach 即触发完整重建链）；仍失败则新建会话。**仅该固定类别的失败可重试**，认证错误/WS 错误等其他失败不得盲试（e2e 脚本已同步 45s 重试间隔）。
 
 ## 6. 发布回滚【人工纪律 + 已实现生成物】
 

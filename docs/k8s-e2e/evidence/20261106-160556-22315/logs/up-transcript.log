@@ -1,0 +1,31 @@
+=== up/1 镜像：本地 registry 推送取得真实 digest（含 W13-r1 修复后的模板/后端/audit CLI）
+control-plane=localhost:5000/perimeter-control-plane@sha256:4a588fdd9f4d53756a076a635a440661d95a84ee84bf7a5fe9a68f4dddf39d67
+sandbox=localhost:5000/perimeter-sandbox@sha256:07107b255876d9090221939e95ca93d9bfb08cc9ca4b166a912660e2241b9dc5
+=== up/2 runtimeClass canary（crun handler 是否被节点运行时支持；probe ns 唯一且带 owner 标签）
+runtime_mode=fallback
+本地偏差（runtimeClass）：canary 实证节点运行时不支持 crun handler：
+  Failed to create pod sandbox: rpc error: code = Unknown desc = RuntimeHandler "crun" not supported
+沙箱以无 runtimeClassName 运行（W13-r1：经 PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS=1
+显式开关放行；无内核级隔离已如实记录；生产清单语义不变；生产集群验证 external_blocked）。
+=== up/3 清单渲染脚本 + 阶段 A（namespace/SA/RBAC/PVC/Service + 占位 netpol；唯一 ns + owner 标签）
+已归属渲染 /tmp/perimeter-k8s-e2e/render/control-plane.annotated.yaml（ns=perimeter-e2e-20261106-160556-22315, run=20261106-160556-22315）
+已归属渲染 /tmp/perimeter-k8s-e2e/render/policy-configmap.yaml（ns=perimeter-e2e-20261106-160556-22315, run=20261106-160556-22315）
+已归属渲染 /tmp/perimeter-k8s-e2e/render/networkpolicy.yaml（ns=perimeter-e2e-20261106-160556-22315, run=20261106-160556-22315）
+gw_ip=192.168.194.215 mgw_ip=192.168.194.228 gpx_ip=192.168.194.232
+=== up/4 mock/监听端服务 ClusterIP（peer ns 一并创建并打 owner 标签）
+idp_ip=192.168.194.168 model_ip=192.168.194.242 scm_ip=192.168.194.173 peer_ip=192.168.194.195
+=== up/5 测试 IdP 密钥/证书（https + SAN=ClusterIP）+ 随机 Secret
+=== up/6 mock 组件 + netpol 监听端/对照源（测试 IdP / mock 模型 / mock SCM）+ runtimeClass 模板
+mock-idp Running
+mock-model Running
+mock-scm Running
+netpol-listener Running
+netpol-listener Running
+netpol-control Running
+=== up/7 阶段 B：控制面三 Deployment（整份渲染后取 Deployment 部分；netpol 占位同步替换）
+已渲染 /tmp/perimeter-k8s-e2e/render/control-plane.rendered.yaml
+等待 NetworkPolicy 沉降（20s）...
+=== up/8 JWKS 就绪探（经网关 Pod 真实拉取；吸收 RemoteJwks 首拉竞态，否则首轮 auth 可能 401）
+JWKS=200（经网关 Pod）
+=== up/9 端口转发 + readyz（Host: gw.local.test:8787）
+UP-DONE（runtime_mode=fallback；下一步：scripts/k8s-local-e2e.sh test）

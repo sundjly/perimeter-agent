@@ -1,5 +1,7 @@
 node_modules/
 *.log
+# W13-r3：脱敏后的 e2e 证据 transcript 必须进版本库（必需证据缺失 = 归档失败），精确例外豁免 *.log
+!docs/k8s-e2e/evidence/**/*.log
 .env
 .env.*
 audit-data/

@@ -2855,6 +2855,12 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 		// env 接线不做 —— K8s 部署走 kubectl，其余形态走显式装配脚本（fail-closed）。
 		let backend: ExecutionBackend | undefined;
 		if (process.env.PERIMETER_EXEC_BACKEND === "kubectl") {
+			// W13-r1：显式无 runtimeClass 开关的启动期醒目告警（stderr；readyz 不受影响 ——
+			// 这是「明知的偏差」不是故障）。真正的强制点在 KubectlBackend.provisionPlan：
+			// 最终 manifest 缺 runtimeClassName 且本变量非 1 时固定类别拒绝创建沙箱。
+			if (process.env.PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS === "1") {
+				console.error("⚠️⚠️ PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS=1：沙箱将没有内核级隔离（runtimeClassName 缺失被显式放行）。仅限本地演练或明知的部署，生产禁止。");
+			}
 			backend = new KubectlBackend({
 				podTemplate: process.env.PERIMETER_POD_TEMPLATE ?? "perimeter-sandbox-{session}",
 				namespace: need("PERIMETER_EXEC_NAMESPACE"),

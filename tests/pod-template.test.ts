@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
-import { KubectlBackend } from "../src/gateway/execution-backend.ts";
+import { KubectlBackend, initStatus } from "../src/gateway/execution-backend.ts";
 import { k8sNameFragment, renderPodManifest } from "../src/deploy/pod-template.ts";
 
 /**
@@ -37,7 +37,7 @@ test("Pod 名由调用方给定 —— 两处各拼一次会建出 wait/cleanup 
 });
 
 test("产物里不残留任何占位符", () => {
-	assert.ok(!/SESSION_ID|CUSTOMER_BUILD_IMAGE|REPO_NAME|TEAM_NAME/.test(renderRaw()));
+	assert.ok(!/SESSION_ID|CUSTOMER_BUILD_IMAGE|REPO_NAME|TEAM_NAME|REPO_URL/.test(renderRaw()));
 });
 
 test("session label 必须渲染出来 —— NetworkPolicy 的 selector 靠它", () => {
@@ -82,6 +82,101 @@ test("模板里的安全设置原样保留 —— 渲染不该稀释它们", () 
 	assert.equal(sc.allowPrivilegeEscalation, false);
 	assert.deepEqual(sc.capabilities.drop, ["ALL"]);
 	assert.equal(render().spec.securityContext.runAsNonRoot, true);
+});
+
+function subPathMounts(pod: ReturnType<typeof render>): { mountPath: string; subPath: string }[] {
+	return (pod.spec.containers[0].volumeMounts as { name: string; mountPath: string; subPath?: string }[])
+		.filter((m) => m.subPath)
+		.map((m) => ({ mountPath: m.mountPath, subPath: m.subPath! }));
+}
+
+function initCommand(pod: ReturnType<typeof render>): string {
+	const init = (pod.spec.initContainers ?? []) as { name: string; command?: string[] }[];
+	assert.equal(init.length, 1, "预创建 init 恰好一个");
+	assert.equal(init[0]!.name, "prepare-protected-files");
+	return init[0]!.command!.join(" ");
+}
+
+test("文件型受保护 subPath 必须由 init 预创建 —— kubelet 自动建的是目录（W13 真实集群实测）", () => {
+	const pod = render();
+	const cmd = initCommand(pod);
+	const list = cmd.match(/for f in ([^;]+);/)?.[1]?.split(/\s+/) ?? [];
+	assert.ok(list.length > 0, "init 命令里必须有文件创建列表");
+	// 目录型条目集合与模板内注释一致：kubelet 自动建目录即可，不需要预创建。
+	const DIR_SUBPATHS = new Set([".aws", ".buildkite", ".clinerules", ".circleci", ".git/hooks", ".github/workflows", ".pi", ".ssh", "secrets"]);
+	const fileLike = subPathMounts(pod).filter((m) => !DIR_SUBPATHS.has(m.subPath));
+	assert.ok(fileLike.length > 0, "模板里必须存在文件型 subPath，否则本测试测的是空集");
+	assert.ok(fileLike.some((m) => m.subPath === ".git/config"), ".git/config 必须在列（容器内 clone 依赖它不是目录）");
+	for (const m of fileLike) {
+		assert.ok(list.includes(m.subPath), `init 预创建列表缺少 ${m.subPath}（挂载点 ${m.mountPath}）`);
+	}
+	// 目录型条目不在文件创建列表里，但 .git 父目录必须先建
+	assert.ok(cmd.includes("mkdir -p /workspace/.git"));
+});
+
+test("clone 型会话（clonePending）：repo-clone init 在列且排最前，subPath 保护挂载保留（W13-r1）", () => {
+	const pod = render({ clonePending: true, repoUrl: "https://git.internal/org/app.git" });
+	const inits = (pod.spec.initContainers ?? []) as { name: string; command?: string[]; env?: { name: string; value: string }[] }[];
+	assert.equal(inits[0]!.name, "repo-clone", "repo-clone 必须排最前：clone 要求空目录，保护条目在 clone 后补齐");
+	assert.ok(inits.some((c) => c.name === "prepare-protected-files"), "预创建 init 必须保留（clone 后幂等补齐缺失条目）");
+	// 受保护 subPath 挂载整组保留 —— 保护路径在 OS 层全程在场（round-1 P1 修复的核心）
+	const left = subPathMounts(pod);
+	assert.ok(left.some((m) => m.subPath === ".git/config"), ".git/config 的 RO subPath 必须在");
+	assert.ok(left.some((m) => m.subPath === "AGENTS.md"), "AGENTS.md 的 RO subPath 必须在");
+	// repo-clone 的命令：有界等待凭据 + 协议面锁死旗标（与 Session 容器内 clone 同款，P2-5 对称）
+	const cmd = inits[0]!.command!.join(" ");
+	assert.ok(cmd.includes("protocol.ext.allow=never") && cmd.includes("protocol.file.allow=never"), "clone 必须前置协议锁死旗标");
+	assert.ok(/\.gitconfig/.test(cmd), "必须等网关投递的 .gitconfig（凭据文件）出现");
+	assert.ok(/240/.test(cmd), "等待必须有界（240×0.5s=120s，超时非零退出）");
+	// clone 地址只进 repo-clone 的 env，不进 agent 容器
+	const rcEnv = Object.fromEntries(inits[0]!.env?.map((e) => [e.name, e.value]) ?? []);
+	assert.equal(rcEnv.PERIMETER_REPO_URL, "https://git.internal/org/app.git");
+	const agentEnv = Object.fromEntries(
+		(pod.spec.containers[0].env as { name: string; value: string }[]).map((e) => [e.name, e.value]),
+	);
+	assert.equal(agentEnv.PERIMETER_REPO_URL, undefined, "clone 地址不得进 agent 容器");
+	// 安全设置不受门控影响
+	assert.equal(pod.spec.containers[0].securityContext.readOnlyRootFilesystem, true);
+});
+
+test("clonePending 而 repoUrl 缺失 → 渲染拒绝（占位符会残留在产物里）", () => {
+	assert.throws(() => render({ clonePending: true }), /repoUrl/);
+});
+
+test("渲染器只按名增删 repo-clone：自定义模板的其他 init/subPath 不被无差别删除（W13-r1）", () => {
+	const customTemplate = join(REPO, "tests", "fixtures", "pod-template-custom.test.yaml");
+	const plain = parseYaml(renderPodManifest(customTemplate, {
+		name: "p1", sessionId: "s1", image: "i:1", repo: "r", team: "t",
+	})) as { spec: { initContainers?: { name: string }[]; containers: { volumeMounts: { subPath?: string }[] }[] } };
+	// 非 clone：只移除 repo-clone，自定义 init 与 subPath 原样保留
+	assert.deepEqual((plain.spec.initContainers ?? []).map((c) => c.name), ["my-own-init"]);
+	assert.ok(plain.spec.containers[0]!.volumeMounts.some((m) => m.subPath === "custom-ro.txt"));
+	// clone：repo-clone 排最前，自定义组件仍然保留
+	const cloning = parseYaml(renderPodManifest(customTemplate, {
+		name: "p2", sessionId: "s2", image: "i:1", repo: "r", team: "t",
+		clonePending: true, repoUrl: "https://git.internal/app.git",
+	})) as { spec: { initContainers?: { name: string }[]; containers: { volumeMounts: { subPath?: string }[] }[] } };
+	assert.deepEqual(cloning.spec.initContainers!.map((c) => c.name), ["repo-clone", "my-own-init"]);
+	assert.ok(cloning.spec.containers[0]!.volumeMounts.some((m) => m.subPath === "custom-ro.txt"));
+});
+
+test("clone 型会话要求模板里有 repo-clone init —— 缺了固定拒绝，不做删保护回退", () => {
+	const noCloneTemplate = join(REPO, "tests", "fixtures", "pod-template-nonclone.test.yaml");
+	assert.throws(() => renderPodManifest(noCloneTemplate, {
+		name: "p", sessionId: "s", image: "i", repo: "r", team: "t",
+		clonePending: true, repoUrl: "https://git.internal/app.git",
+	}), /repo-clone/);
+});
+
+test("clonePending 与 repoUrl 接线：provisionPlan 传入的 clonePending 取自 ctx.repoUrl，保护挂载保留", () => {
+	const b = new KubectlBackend({ podTemplate: "p-{session}", namespace: "ns", templatePath: TEMPLATE, image: "i:1" });
+	const base = { sessionId: "s1", workspace: "/w", extensionPath: "", policyFile: "/p", env: {} };
+	const plain = parseYaml(b.provisionPlan(base)!.manifest) as { spec: { initContainers?: { name: string }[] } };
+	assert.deepEqual((plain.spec.initContainers ?? []).map((c) => c.name), ["prepare-protected-files"], "非 clone 不渲染 repo-clone");
+	const cloning = parseYaml(b.provisionPlan({ ...base, repoUrl: "https://git.internal/app.git" })!.manifest) as {
+		spec: { initContainers?: { name: string }[] };
+	};
+	assert.deepEqual(cloning.spec.initContainers!.map((c) => c.name), ["repo-clone", "prepare-protected-files"], "clone 会话启用 repo-clone 且排最前");
 });
 
 test("gatewayId 进 label —— 两个网关共用一个集群时不会互删对方的 Pod", () => {
@@ -147,4 +242,57 @@ test("kubectl exec 的 argv：命名空间与容器都要带上，工作目录�
 	assert.ok(dashdash > 0 && args[dashdash + 1] === "/bin/sh");
 	// kubectl exec 没有 -w，工作目录只能 cd；路径要引起来，带空格的挂载点才不会拆成两个词
 	assert.equal(args.at(-1), 'cd "/workspace" && node --test');
+});
+
+// ── W13-r1：repo-clone init 投递与 runtimeClass fail-closed 门 ──────────────
+
+test("initStatus 三态分类：running 可投递 / failed 立即报错 / waiting 继续轮", () => {
+	// Pod 刚建出来时 initContainerStatuses 还是空/缺失
+	assert.equal(initStatus("", "repo-clone"), "waiting");
+	assert.equal(initStatus("null", "repo-clone"), "waiting");
+	assert.equal(initStatus("not-json", "repo-clone"), "waiting");
+	// running
+	const running = JSON.stringify([{ name: "repo-clone", state: { running: { startedAt: "t" } } }]);
+	assert.equal(initStatus(running, "repo-clone"), "running");
+	// 同名容器不在列表（模板里没有这个 init）→ waiting（等超时路径收口）
+	assert.equal(initStatus(JSON.stringify([{ name: "other", state: { running: {} } }]), "repo-clone"), "waiting");
+	// 非零退出 → failed（clone 失败/凭据超时，不白等）
+	const failed = JSON.stringify([{ name: "repo-clone", state: { terminated: { exitCode: 1, reason: "Error" } } }]);
+	assert.equal(initStatus(failed, "repo-clone"), "failed");
+	// exit 0 的 terminated → done（init 链完成，可直接等 Ready）
+	const done = JSON.stringify([{ name: "repo-clone", state: { terminated: { exitCode: 0, reason: "Completed" } } }]);
+	assert.equal(initStatus(done, "repo-clone"), "done");
+});
+
+test("clone 投递 argv：凭据必须 -c repo-clone 显式投给 init；init 状态轮询 argv 形状", () => {
+	const b = new KubectlBackend({ podTemplate: "sbx-{session}", namespace: "agents" });
+	const ctx = { sessionId: "s1", workspace: "/w", home: "/host/home", extensionPath: "", policyFile: "/p", env: {} };
+	const cp = b.cloneCpArgs(ctx);
+	assert.equal(cp[0], "cp");
+	assert.ok(cp.includes("/host/home/."), "尾部 /. 复制目录内容");
+	assert.match(cp[3] ?? "", /^sbx-s1-/, "目标 Pod 名要规范化");
+	assert.ok(cp.includes("-c") && cp.includes("repo-clone"), "凭据必须投给 repo-clone init（agent 未启动，无默认容器可落）");
+	assert.ok(cp.includes("-n") && cp.includes("agents"));
+	const poll = b.cloneInitStatusArgs("s1");
+	assert.equal(poll[0], "get");
+	assert.match(poll.join(" "), /jsonpath=\{\.status\.initContainerStatuses\}/);
+});
+
+test("provisionPlan：最终 manifest 缺 runtimeClassName 默认拒绝；显式开关才放行（W13-r1 fail-closed 门）", () => {
+	// 模板覆盖去掉了 runtimeClassName（生产上即 PERIMETER_SANDBOX_TEMPLATE 指向无字段的模板）
+	const noRcTemplate = join(REPO, "tests", "fixtures", "pod-template-nonclone.test.yaml");
+	const b = new KubectlBackend({ podTemplate: "p-{session}", namespace: "ns", templatePath: noRcTemplate, image: "i:1" });
+	const ctx = { sessionId: "s1", workspace: "/w", extensionPath: "", policyFile: "/p", env: {} };
+	const saved = process.env.PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS;
+	try {
+		delete process.env.PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS;
+		assert.throws(() => b.provisionPlan(ctx), /runtimeClassName/, "未设开关时必须固定类别拒绝");
+		process.env.PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS = "1";
+		const plan = b.provisionPlan(ctx);
+		assert.ok(plan, "显式开关放行");
+		assert.ok(!/runtimeClassName/.test(plan!.manifest), "放行产物仍无 runtimeClassName（本地演练的明知偏差）");
+	} finally {
+		if (saved === undefined) delete process.env.PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS;
+		else process.env.PERIMETER_SANDBOX_ALLOW_NO_RUNTIME_CLASS = saved;
+	}
 });
