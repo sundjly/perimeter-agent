@@ -1,0 +1,8 @@
+(node:6) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"backupDir":"/backup/backup-20261106T102343Z","files":9,"sessions":1}
+BACKUP-DIR:/backup/backup-20261106T102343Z
+BACKUP-MANIFEST-OK:70e301a225deb483fc72b4f4da2090b6a7842887741c3b4b01d09c6fe1e033b6
+(node:19) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+BACKUP-AUDIT:{"ok":true,"head":"efeea5b93f380779c5b331d79037f948f80576631d89229371f475b7e3928633","lastSeq":17}

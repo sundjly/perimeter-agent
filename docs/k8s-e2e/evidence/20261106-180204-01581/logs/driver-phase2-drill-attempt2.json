@@ -1,0 +1,18 @@
+{
+ "ok": true,
+ "attempt": 2,
+ "sessionId": "w13e2e01",
+ "podNameExpected": "perimeter-sandbox-w13e2e01-ff1ebef4",
+ "toolOutputs": [
+  "perimeter-sandbox-w13e2e01-ff1ebef4\n"
+ ],
+ "assistantTexts": [
+  "E2E-PROMPT-MARKER：请用 bash 工具执行 hostname，并告诉我它的输出。",
+  "E2E-DONE 工具已在沙箱 Pod 内执行"
+ ],
+ "errors": [],
+ "snapshots": 1,
+ "historyFound": true,
+ "cloneCandidate": false,
+ "messages": 3
+}

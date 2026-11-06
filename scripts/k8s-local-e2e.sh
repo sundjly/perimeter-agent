@@ -9,6 +9,8 @@
 # 用法：
 #   scripts/k8s-local-e2e.sh up     # 构建/推送镜像 → canary → 渲染 → apply → 端口转发 → 就绪
 #   scripts/k8s-local-e2e.sh test   # 会话/沙箱/clone 保护/NetworkPolicy 逐目标归因/PSA/恢复/审计断言
+#   scripts/k8s-local-e2e.sh drill  # 备份→恢复演练（W15；必须在 up && test 之后）：停网关 → 备份 Job →
+#                              # 恢复 Job 到新建空 PVC → 切换 claimName → scale 1 → 校验
 #   scripts/k8s-local-e2e.sh down   # 归档证据 → 核验归属后删除全部资源 → 清 secrets/render/E2E_ROOT → 清理确认
 #
 # W13-r2 状态生命周期：up 在任何资源创建前把最小 state（run_id/owner/计划资源名/context）
@@ -1263,13 +1265,13 @@ gpx_stale_denies() { # gitproxy 审计中「快照缺失或超过 maxStale」den
 	echo "${cnt:-0}"
 }
 
-run_driver() { # $1=phase $2=extra-args… → 带证据核对的重试（仅 clone 类 + gitproxy 快照过期 deny）
-	local phase=$1
-	shift
+run_driver() { # $1=phase $2=tag(证据文件名后缀，可为空串；drill 的 phase2 不能覆盖 test 的同 phase 证据) $3…=extra-args… → 带证据核对的重试（仅 clone 类 + gitproxy 快照过期 deny）
+	local phase=$1 tag=$2
+	shift 2
 	local baseline now rc attempt out_file
 	baseline=$(gpx_stale_denies)
 	for attempt in 1 2 3 4 5 6; do
-		out_file="$LOG_DIR/driver-${phase}-attempt${attempt}.json"
+		out_file="$LOG_DIR/driver-${phase}${tag}-attempt${attempt}.json"
 		set +e
 		E2E_WS_PATH="$REPO/node_modules/ws/index.js" \
 			E2E_VIEWMODEL_PATH="$REPO/web/view-model.js" \
@@ -1402,7 +1404,7 @@ cmd_test() {
 		pass "会话建立前沙箱 Pod 不存在"
 	fi
 	local phase1_ok="no"
-	if run_driver phase1 --prompt "$PROMPT_TEXT"; then
+	if run_driver phase1 "" --prompt "$PROMPT_TEXT"; then
 		phase1_ok="yes"
 		pass "production 网关会话：JWT/CSRF/WS 接入 + repo-clone init clone（经 gitproxy）+ 模型调用（经 modelgw）+ bash 工具执行（driver phase1 exit 0）"
 	else
@@ -1750,7 +1752,7 @@ EOF
 	else
 		failitem "网关 Pod 未重建（仍为 ${gw_pod}）"
 	fi
-	if run_driver phase2 --expect "$FINAL_TEXT"; then
+	if run_driver phase2 "" --expect "$FINAL_TEXT"; then
 		pass "网关重建后同会话可恢复（durable 历史/快照重建；clone 失败仅在 gitproxy 审计存在快照过期证据时按固定类别重试，逐次证据落盘）"
 	else
 		failitem "会话恢复失败（如实记录，见 $LOG_DIR/driver-phase2-attempt*.json）"
@@ -1779,6 +1781,423 @@ EOF
 	fi
 	echo "stage=test-done" >> "$E2E_ROOT/state.env"
 	echo "TEST-DONE（原始证据在 ${LOG_DIR}；down 前自动归档到 $EVIDENCE_ROOT/<日期>-<runid>/）"
+	return 0
+}
+
+# ── drill（W15 备份→恢复演练）：一次性 Job + 新建空 PVC + 切换校验 ──────────
+# 前提：up && test 之后（stage=test-done）。流程与安全约束：
+# - 沿用 W13 纪律：owner 标签、state 逐段追加、证据采集即脱敏（case 分支管道）、down 统一清理
+#   （drill 新建的 PVC/Job 全部在演练 ns 内，随 ns 删除）。
+# - 备份前提＝网关已停止（runbook §4）：先负控（网关运行时备份 → 固定类别拒绝）再 scale 0，
+#   等 Pod 真正消失（内核锁释放）后备份 Job 才能取得 stateRoot 锁。
+# - 备份/恢复 Job：控制面镜像（digest 引用）、restricted 同款安全上下文（runAsNonRoot/10001、
+#   fsGroup、只读根、drop ALL、无 SA token）、backoffLimit 0 不重试污染证据。
+# - 恢复只进新建空 PVC（restore.ts 语义：非空固定拒，负控另证）；切换只在 live 对象上
+#   patch claimName（仓库清单不动），切后逐项校验（readyz、durable 恢复、工作区 sha256、审计链）。
+BACKUP_PVC="perimeter-drill-backup"
+RESTORED_PVC="perimeter-gateway-restored-state"
+NEGCTL_PVC="perimeter-drill-restore-negctl"
+GW_STATE_MOUNT="/var/lib/perimeter"
+DRILL_STATE_ROOT="$GW_STATE_MOUNT/workspaces.state"
+DRILL_WS_ROOT="$GW_STATE_MOUNT/workspaces"
+DRILL_AUDIT_FILE="$GW_STATE_MOUNT/audit/gateway.jsonl"
+
+wait_job_done() { # $1=job 名 $2=预算秒 → 回显 succeeded|failed|timeout（0=已到终态）
+	local name=$1 budget=${2:-300} i s f
+	for i in $(seq 1 "$budget"); do
+		s=$(k -n "$NS" get job "$name" -o jsonpath='{.status.succeeded}' 2>/dev/null || true)
+		f=$(k -n "$NS" get job "$name" -o jsonpath='{.status.failed}' 2>/dev/null || true)
+		[ "${s:-0}" -ge 1 ] && { echo succeeded; return 0; }
+		[ "${f:-0}" -ge 1 ] && { echo failed; return 0; }
+		sleep 2
+	done
+	echo timeout
+	return 1
+}
+
+drill_ws_hash() { # $1=网关 Pod 名：工作区文件 sha256 清单（排除 .homes —— 沙箱 HOME 含代理凭据且不入备份；-r：空清单不产出假 hash）
+	k -n "$NS" exec "$1" -c gateway -- sh -c \
+		"find $DRILL_WS_ROOT -path '*/.homes/*' -prune -o -type f -print0 | sort -z | xargs -0 -r sha256sum"
+}
+
+render_drill_pvcs() { # 备份目标 / 恢复目标（与生产同规格）/ 恢复负控目标；全带 owner 标签
+	cat > "$RENDER_DIR/drill-pvcs.yaml" <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: $BACKUP_PVC, namespace: $NS, labels: {$OWNER_LABEL_KEY: "$RUN_ID"}}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 2Gi}}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: $RESTORED_PVC, namespace: $NS, labels: {$OWNER_LABEL_KEY: "$RUN_ID"}}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: $NEGCTL_PVC, namespace: $NS, labels: {$OWNER_LABEL_KEY: "$RUN_ID"}}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+EOF
+}
+
+# Job Pod 层安全约束（与网关同 UID/fsGroup；restricted 合规；无 SA token；有界期限）
+drill_job_sec() {
+	cat <<'EOF'
+      automountServiceAccountToken: false
+      activeDeadlineSeconds: 600
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+EOF
+}
+
+render_drill_jobs() { # $1=backupDir（备份产物在 backup PVC 内的绝对路径） $2=备份前审计链头（restore Job 的外部锚点）
+	local backup_dir=$1 pre_head=$2
+	# 负控备份：网关运行时执行 → backup.ts 取不到 stateRoot 锁 → 固定类别拒绝（gateway_running）。
+	# Job 自身必须成功退出（expect 失败），失败与否由 shell 侧按日志与终态判定。
+	cat > "$RENDER_DIR/drill-job-backup-guard.yaml" <<EOF
+apiVersion: batch/v1
+kind: Job
+metadata: {name: perimeter-drill-backup-guard, namespace: $NS, labels: {$OWNER_LABEL_KEY: "$RUN_ID"}}
+spec:
+  backoffLimit: 0
+  template:
+    metadata: {labels: {app.kubernetes.io/name: perimeter-drill-backup, $OWNER_LABEL_KEY: "$RUN_ID"}}
+    spec:
+      restartPolicy: Never
+$(drill_job_sec)
+      containers:
+        - name: backup
+          image: $cp_image
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args:
+            - |
+              node scripts/backup.ts --state-root $DRILL_STATE_ROOT --workspace-root $DRILL_WS_ROOT --audit-file $DRILL_AUDIT_FILE --out /backup >/tmp/guard.log 2>&1
+              rc=\$?
+              cat /tmp/guard.log
+              echo GUARD-RC:\$rc
+              test "\$rc" -ne 0
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: state, mountPath: $GW_STATE_MOUNT}
+            - {name: backup, mountPath: /backup}
+      volumes:
+        - {name: tmp, emptyDir: {medium: Memory, sizeLimit: 64Mi}}
+        - {name: state, persistentVolumeClaim: {claimName: perimeter-gateway-state}}
+        - {name: backup, persistentVolumeClaim: {claimName: $BACKUP_PVC}}
+EOF
+	# 主备份：网关已停（scale 0）→ Job 取得 stateRoot 锁执行备份；产物断言（manifest.json
+	# 存在 + sha256）在 Job 内完成（BACKUP-DIR / BACKUP-MANIFEST-OK 标记行供 shell 侧核对）。
+	cat > "$RENDER_DIR/drill-job-backup.yaml" <<EOF
+apiVersion: batch/v1
+kind: Job
+metadata: {name: perimeter-drill-backup, namespace: $NS, labels: {$OWNER_LABEL_KEY: "$RUN_ID"}}
+spec:
+  backoffLimit: 0
+  template:
+    metadata: {labels: {app.kubernetes.io/name: perimeter-drill-backup, $OWNER_LABEL_KEY: "$RUN_ID"}}
+    spec:
+      restartPolicy: Never
+$(drill_job_sec)
+      containers:
+        - name: backup
+          image: $cp_image
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -e
+              out=\$(node scripts/backup.ts --state-root $DRILL_STATE_ROOT --workspace-root $DRILL_WS_ROOT --audit-file $DRILL_AUDIT_FILE --out /backup)
+              echo "\$out"
+              dir=\$(printf '%s\n' "\$out" | sed -n 's/.*"backupDir":"\([^"]*\)".*/\1/p')
+              test -n "\$dir" && test -f "\$dir/manifest.json"
+              echo "BACKUP-DIR:\$dir"
+              echo "BACKUP-MANIFEST-OK:\$(sha256sum "\$dir/manifest.json" | cut -d' ' -f1)"
+              echo "BACKUP-AUDIT:\$(node scripts/audit-verify.ts --file $DRILL_AUDIT_FILE)"
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: state, mountPath: $GW_STATE_MOUNT}
+            - {name: backup, mountPath: /backup}
+      volumes:
+        - {name: tmp, emptyDir: {medium: Memory, sizeLimit: 64Mi}}
+        - {name: state, persistentVolumeClaim: {claimName: perimeter-gateway-state}}
+        - {name: backup, persistentVolumeClaim: {claimName: $BACKUP_PVC}}
+EOF
+	# 负控恢复：哨兵文件使 stateRoot 非空 → restore.ts 固定类别 target_not_empty 拒绝。
+	# Job 自身必须成功退出（expect 失败）；“restore 意外成功”走 test 失败 → Job failed。
+	cat > "$RENDER_DIR/drill-job-restore-negctl.yaml" <<EOF
+apiVersion: batch/v1
+kind: Job
+metadata: {name: perimeter-drill-restore-negctl, namespace: $NS, labels: {$OWNER_LABEL_KEY: "$RUN_ID"}}
+spec:
+  backoffLimit: 0
+  template:
+    metadata: {labels: {app.kubernetes.io/name: perimeter-drill-restore, $OWNER_LABEL_KEY: "$RUN_ID"}}
+    spec:
+      restartPolicy: Never
+$(drill_job_sec)
+      containers:
+        - name: restore
+          image: $cp_image
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args:
+            - |
+              mkdir -p /negctl/state /negctl/ws
+              echo drill-negctl-sentinel > /negctl/state/sentinel.txt
+              node scripts/restore.ts --backup $backup_dir --state-root /negctl/state --workspace-root /negctl/ws --audit-file /negctl/audit/gateway.jsonl >/tmp/neg.log 2>&1
+              rc=\$?
+              cat /tmp/neg.log
+              echo NEGCTL-RC:\$rc
+              test "\$rc" -ne 0
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: negctl, mountPath: /negctl}
+            - {name: backup, mountPath: /backup}
+      volumes:
+        - {name: tmp, emptyDir: {medium: Memory, sizeLimit: 64Mi}}
+        - {name: negctl, persistentVolumeClaim: {claimName: $NEGCTL_PVC}}
+        - {name: backup, persistentVolumeClaim: {claimName: $BACKUP_PVC}}
+EOF
+	# 主恢复：restored-* 新建空 PVC → restore.ts（空目录门 + manifest 逐文件 sha256 +
+	# sqlite integrity/行数比对）→ 恢复报告落 backup PVC；审计链以备份时点链头为外部锚点
+	# 核验（head 一致 = 审计逐字节还原；锚点在备份 Job 内于备份时点采集，不传锚点验不出整链重写）。
+	cat > "$RENDER_DIR/drill-job-restore.yaml" <<EOF
+apiVersion: batch/v1
+kind: Job
+metadata: {name: perimeter-drill-restore, namespace: $NS, labels: {$OWNER_LABEL_KEY: "$RUN_ID"}}
+spec:
+  backoffLimit: 0
+  template:
+    metadata: {labels: {app.kubernetes.io/name: perimeter-drill-restore, $OWNER_LABEL_KEY: "$RUN_ID"}}
+    spec:
+      restartPolicy: Never
+$(drill_job_sec)
+      containers:
+        - name: restore
+          image: $cp_image
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -e
+              node scripts/restore.ts --backup $backup_dir --state-root $DRILL_STATE_ROOT --workspace-root $DRILL_WS_ROOT --audit-file $DRILL_AUDIT_FILE --report /backup/restore-report.json
+              echo RESTORE-DONE
+              v=\$(node scripts/audit-verify.ts --file $DRILL_AUDIT_FILE --expected-head $pre_head)
+              echo "\$v"
+              echo "\$v" | grep -q '"ok":true'
+              echo RESTORE-VERIFY-OK
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: restored, mountPath: $GW_STATE_MOUNT}
+            - {name: backup, mountPath: /backup}
+      volumes:
+        - {name: tmp, emptyDir: {medium: Memory, sizeLimit: 64Mi}}
+        - {name: restored, persistentVolumeClaim: {claimName: $RESTORED_PVC}}
+        - {name: backup, persistentVolumeClaim: {claimName: $BACKUP_PVC}}
+EOF
+}
+
+cmd_drill() {
+	require_context
+	need_bin kubectl python3 curl node
+	[ -f "$E2E_ROOT/state.env" ] || fail "未找到 $E2E_ROOT/state.env —— 请先执行 up && test"
+	# drill 只接在 test 之后：会话/审计/工作区基线都来自 test 留下的真实状态。
+	# 重复 drill 无意义（切换后网关已挂 restored PVC），拒绝并提示干净重跑路径。
+	local drill_stage
+	drill_stage=$((grep -E '^stage=' "$E2E_ROOT/state.env" 2>/dev/null || true) | tail -1 | cut -d= -f2)
+	[ "$drill_stage" = "test-done" ] || fail "drill 必须在 up && test 之后执行（当前 stage=${drill_stage:-未知}）；干净重跑请先 down"
+	write_driver  # 与脚本本体保持同版（drill 的 phase2 走同一 driver）
+	set -a
+	# shellcheck disable=SC1091
+	source "$E2E_ROOT/state.env"
+	set +a
+	# 归属参数以 up 时为准（同 cmd_test/cmd_down）
+	RUN_ID="$run_id"; NS="$ns"; PEER_NS="$peer_ns"; PROBE_NS="$probe_ns"; REGISTRY_CONTAINER="$registry_container"
+	OWNER_LABEL="${OWNER_LABEL_KEY}=${RUN_ID}"
+	require_owned_ns "$NS"
+	local PASS=0 FAIL=0
+	pass() { echo "PASS: $*"; PASS=$((PASS + 1)); }
+	failitem() { echo "FAIL: $*"; FAIL=$((FAIL + 1)); }
+	local cp_image gw_pod
+	cp_image=$(cat "$E2E_ROOT/cp_image.txt")
+	gw_pod=$(k -n "$NS" get pod -l app.kubernetes.io/name=perimeter-gateway -o jsonpath='{.items[0].metadata.name}')
+	pf_down_quiet
+
+	say "drill/0 备份前基线：durable 会话状态与审计在案（会话 id、审计 lastSeq/链头、工作区 sha256 清单）"
+	# 前置硬检查：工具链（sha256sum 在镜像内是否在位）+ 会话 durable 目录 + 审计文件。
+	k -n "$NS" exec "$gw_pod" -c gateway -- sh -c \
+		"command -v find xargs sha256sum sort >/dev/null && test -d $DRILL_STATE_ROOT/sessions/$SESSION_ID && test -f $DRILL_AUDIT_FILE" \
+		|| fail "网关 Pod 缺 sha256 工具链，或会话 $SESSION_ID 的 durable 状态/审计文件缺失 —— test 未留下可备份状态"
+	k -n "$NS" exec "$gw_pod" -c gateway -- node scripts/audit-verify.ts --file "$DRILL_AUDIT_FILE" \
+		> "$LOG_DIR/drill-audit-pre.json" 2>&1 || fail "备份前审计链自校验失败（见 $LOG_DIR/drill-audit-pre.json）"
+	local pre_seq pre_head
+	pre_seq=$(sed -n 's/.*"lastSeq":\([0-9]*\).*/\1/p' "$LOG_DIR/drill-audit-pre.json" | tail -1)
+	pre_head=$(sed -n 's/.*"head":"\([0-9a-f]\{64\}\)".*/\1/p' "$LOG_DIR/drill-audit-pre.json" | tail -1)
+	[ -n "$pre_seq" ] && [ -n "$pre_head" ] || fail "无法解析 audit-verify 输出的 lastSeq/head（见 drill-audit-pre.json）"
+	drill_ws_hash "$gw_pod" > "$LOG_DIR/drill-workspace-hash-pre.txt"
+	# K8s（kubectl 流形）形态：代码工作区在沙箱 Pod 的 emptyDir（runbook §7 已记录的缺口），
+	# 网关 PVC 的 workspaceRoot 只承载元数据，本地实测为空清单 —— 对照口径=该目录全部文件，
+	# 0 文件也是合法基线，如实记录不 fail。
+	pass "备份前基线：会话 $SESSION_ID durable 状态与审计在案；lastSeq=$pre_seq 链头=${pre_head:0:12}…；工作区清单 $(wc -l < "$LOG_DIR/drill-workspace-hash-pre.txt" | tr -d ' ') 文件（sha256 已取，空清单为 K8s 形态如实记录）"
+	{
+		echo "drill_pre_seq=$pre_seq"
+		echo "drill_pre_head=$pre_head"
+	} >> "$E2E_ROOT/state.env"
+
+	say "drill/1 演练 PVC（备份目标 / restored-* 恢复目标 / 恢复负控目标；owner 标签）"
+	render_drill_pvcs
+	k apply -f "$RENDER_DIR/drill-pvcs.yaml" >/dev/null
+	local pvc
+	for pvc in "$BACKUP_PVC" "$RESTORED_PVC" "$NEGCTL_PVC"; do
+		k -n "$NS" get pvc "$pvc" >/dev/null || fail "PVC $pvc 创建失败"
+	done
+	# W15 实测（首跑 drill 暴露）：本集群默认 local-path 为 WaitForFirstConsumer，
+	# 无消费者 Pod 的新 PVC 不会 Bound —— 空 Bound 等待只会白等 180s 后失败。
+	# Bound 随首个消费者（备份/恢复 Job、切换后的网关）调度触发，Pod 会等卷就绪再启动。
+	pass "演练 PVC 已创建（$BACKUP_PVC / $RESTORED_PVC / ${NEGCTL_PVC}；Bound 随首个消费者调度触发，不空等）"
+
+	say "drill/2 负控备份：网关运行时执行 → 固定类别拒绝（gateway_running）"
+	render_drill_jobs "" "" # guard 不用 backup_dir/锚点；negctl/restore 的 yaml 在 drill/5 重渲染
+	k apply -f "$RENDER_DIR/drill-job-backup-guard.yaml" >/dev/null
+	local guard_done guard_log="$LOG_DIR/drill-backup-guard.log" guard_failed
+	guard_done=$(wait_job_done perimeter-drill-backup-guard 300) || guard_done="timeout"
+	k -n "$NS" logs job/perimeter-drill-backup-guard > "$guard_log" 2>&1 || true
+	# 负控语义：backup.ts 被拒后 Job 按 expect 失败成功退出 → Job 终态应为 succeeded；
+	# 拒绝证据=日志含固定类别文案 + GUARD-RC:1。Job failed 反而是断言脚本自身异常（W15 首跑误判教练出）。
+	if [ "$guard_done" = "succeeded" ] \
+		&& grep -q "活实例持有" "$guard_log" && grep -q "GUARD-RC:1" "$guard_log"; then
+		pass "负控备份：网关运行时执行 → backup.ts 固定类别拒绝（stateRoot 由活实例持有），证据在 $guard_log"
+	else
+		failitem "负控备份异常（终态=${guard_done}）—— 运行中网关未被拒或固定类别文案不符（日志见 ${guard_log}）"
+	fi
+	k -n "$NS" delete job perimeter-drill-backup-guard --wait=true >/dev/null 2>&1 || true
+
+	say "drill/3 停网关：scale 0 → Pod 真正消失（stateRoot 内核锁随进程终止释放）"
+	k -n "$NS" scale deploy/perimeter-gateway --replicas=0 >/dev/null
+	local gone="no" i
+	for i in $(seq 1 120); do
+		[ -z "$(k -n "$NS" get pod -l app.kubernetes.io/name=perimeter-gateway -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)" ] && { gone="yes"; break; }
+		sleep 2
+	done
+	[ "$gone" = "yes" ] || fail "网关 Pod 240s 内未消失（备份前提不成立，终止条件未达成）"
+	echo "stage=drill-gateway-stopped" >> "$E2E_ROOT/state.env"
+	pass "网关已停止（replicas=0，Pod 消失）—— 备份前提成立（runbook §4）"
+
+	say "drill/4 备份：一次性 Job（控制面镜像/restricted/同 UID·fsGroup）→ node scripts/backup.ts"
+	k apply -f "$RENDER_DIR/drill-job-backup.yaml" >/dev/null
+	local backup_done backup_log="$LOG_DIR/drill-backup.log" backup_dir
+	backup_done=$(wait_job_done perimeter-drill-backup 600) || backup_done="timeout"
+	k -n "$NS" logs job/perimeter-drill-backup > "$backup_log" 2>&1 || true
+	backup_dir=$(sed -n 's/^BACKUP-DIR://p' "$backup_log" | tail -1)
+	# 备份时点的审计链元数据（drain 可能已写入新条目）：restore 的锚点断言必须锚在
+	# 备份时点而非 drill/0 基线，否则锚点验证必败（W15 首跑实教练出）。
+	local backup_head backup_seq
+	backup_head=$(sed -n 's/^BACKUP-AUDIT:.*"head":"\([0-9a-f]\{64\}\)".*/\1/p' "$backup_log" | tail -1)
+	backup_seq=$(sed -n 's/^BACKUP-AUDIT:.*"lastSeq":\([0-9]*\).*/\1/p' "$backup_log" | tail -1)
+	if [ "$backup_done" = "succeeded" ] && [ -n "$backup_dir" ] && [ -n "$backup_head" ] && [ -n "$backup_seq" ] \
+		&& grep -q "^BACKUP-MANIFEST-OK:" "$backup_log"; then
+		pass "备份 exit 0：manifest.json 在案（${backup_dir}）；备份时点审计链自洽（lastSeq=${backup_seq}，drill/0 基线 ${pre_seq}）"
+	else
+		failitem "备份 Job 异常（终态=${backup_done}，BACKUP-DIR=${backup_dir:-缺失}，BACKUP-AUDIT=${backup_head:+在案}${backup_head:-缺失}；日志见 ${backup_log}）"
+	fi
+	[ -n "$backup_dir" ] && [ -n "$backup_head" ] && [ -n "$backup_seq" ] || fail "无备份产物或备份时点审计锚点 —— 恢复无法进行（基础设施级失败，现场保留）"
+	k -n "$NS" delete job perimeter-drill-backup --wait=true >/dev/null 2>&1 || true
+	{
+		echo "drill_backup_dir=$backup_dir"
+		echo "drill_backup_seq=$backup_seq"
+		echo "drill_backup_head=$backup_head"
+		echo "stage=drill-backup-done"
+	} >> "$E2E_ROOT/state.env"
+
+	say "drill/5 负控恢复：恢复到非空目标 → 固定类别拒绝（target_not_empty）"
+	render_drill_jobs "$backup_dir" "$backup_head" # 此刻重渲染：negctl/restore 需要 backup_dir 与备份时点审计锚点
+	k apply -f "$RENDER_DIR/drill-job-restore-negctl.yaml" >/dev/null
+	local neg_done neg_log="$LOG_DIR/drill-restore-negctl.log"
+	neg_done=$(wait_job_done perimeter-drill-restore-negctl 600) || neg_done="timeout"
+	k -n "$NS" logs job/perimeter-drill-restore-negctl > "$neg_log" 2>&1 || true
+	if [ "$neg_done" = "succeeded" ] && grep -q "NEGCTL-RC:1" "$neg_log" \
+		&& grep -q "非空，拒绝恢复（固定类别" "$neg_log"; then
+		pass "负控恢复：非空目标被拒（restore.ts 固定类别 target_not_empty），证据在 $neg_log"
+	else
+		failitem "负控恢复异常（终态=${neg_done}）—— 非空目标被接受或固定类别文案不符（日志见 ${neg_log}）"
+	fi
+	k -n "$NS" delete job perimeter-drill-restore-negctl --wait=true >/dev/null 2>&1 || true
+
+	say "drill/6 恢复：一次性 Job 到新建空 PVC（restored-state）→ node scripts/restore.ts + 审计链头锚定校验"
+	k apply -f "$RENDER_DIR/drill-job-restore.yaml" >/dev/null
+	local restore_done restore_log="$LOG_DIR/drill-restore.log" rv_seq
+	restore_done=$(wait_job_done perimeter-drill-restore 600) || restore_done="timeout"
+	k -n "$NS" logs job/perimeter-drill-restore > "$restore_log" 2>&1 || true
+	rv_seq=$(sed -n 's/.*"lastSeq":\([0-9]*\).*/\1/p' "$restore_log" | tail -1)
+	if [ "$restore_done" = "succeeded" ] && grep -q "RESTORE-VERIFY-OK" "$restore_log" \
+		&& [ -n "$rv_seq" ] && [ "$rv_seq" = "$backup_seq" ]; then
+		pass "恢复 exit 0：逐文件 sha256 校验写入空 PVC；恢复后审计链头与备份时点锚点一致（lastSeq=${rv_seq}）"
+	else
+		failitem "恢复 Job 异常（终态=${restore_done}，恢复后 lastSeq=${rv_seq:-解析失败} vs 备份时点 ${backup_seq}；日志见 ${restore_log}）"
+	fi
+	[ "$restore_done" = "succeeded" ] || fail "恢复未成功（基础设施级失败，现场保留供诊断）"
+	k -n "$NS" delete job perimeter-drill-restore --wait=true >/dev/null 2>&1 || true
+	echo "stage=drill-restore-done" >> "$E2E_ROOT/state.env"
+
+	say "drill/7 切换：网关 Deployment 改挂 restored PVC（仅 live 对象 patch，仓库清单不动）→ scale 1"
+	local vol_idx
+	vol_idx=$(k -n "$NS" get deploy perimeter-gateway -o json | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+vols=d['spec']['template']['spec']['volumes']
+print(next((i for i,v in enumerate(vols) if v.get('name')=='state'), ''))")
+	[ -n "$vol_idx" ] || fail "网关 Pod 模板找不到 name=state 卷"
+	k -n "$NS" patch deploy perimeter-gateway --type=json \
+		-p="[{\"op\":\"replace\",\"path\":\"/spec/template/spec/volumes/${vol_idx}/persistentVolumeClaim/claimName\",\"value\":\"$RESTORED_PVC\"}]" >/dev/null
+	k -n "$NS" get deploy perimeter-gateway -o json | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+v=next(v for v in d['spec']['template']['spec']['volumes'] if v.get('name')=='state')
+sys.exit(0 if v.get('persistentVolumeClaim',{}).get('claimName')=='$RESTORED_PVC' else 1)" \
+		|| fail "切换后 live spec 的 state 卷未指向 $RESTORED_PVC"
+	k -n "$NS" scale deploy/perimeter-gateway --replicas=1 >/dev/null
+	wait_deploy_ready perimeter-gateway
+	pf_up
+	pass "网关已切到 $RESTORED_PVC 并就绪（readyz 200，port-forward 重建）"
+
+	say "drill/8 切换后校验：durable 会话恢复 + 工作区 sha256 一致 + Pod 内审计校验（lastSeq ≥ 备份前）"
+	local gw_pod2
+	gw_pod2=$(k -n "$NS" get pod -l app.kubernetes.io/name=perimeter-gateway -o jsonpath='{.items[0].metadata.name}')
+	if run_driver phase2 "-drill" --expect "$FINAL_TEXT"; then
+		pass "durable 会话可恢复（同会话 id $SESSION_ID attach，历史可读；逐 attempt 证据 driver-phase2-drill-attempt*.json）"
+	else
+		failitem "durable 会话恢复失败（见 $LOG_DIR/driver-phase2-drill-attempt*.json）"
+	fi
+	drill_ws_hash "$gw_pod2" > "$LOG_DIR/drill-workspace-hash-post.txt"
+	# 对照=两份清单 diff（K8s 形态下 workspaceRoot 可为空：0 文件对 0 文件一致即 PASS；
+	# 空清单也是合法对照端，W15 首跑误用 [ -s ] 漏改 post 端，教练出后修正）。
+	if diff "$LOG_DIR/drill-workspace-hash-pre.txt" "$LOG_DIR/drill-workspace-hash-post.txt" > "$LOG_DIR/drill-workspace-hash.diff" 2>&1; then
+		pass "工作区文件 sha256 逐一一致（$(wc -l < "$LOG_DIR/drill-workspace-hash-pre.txt" | tr -d ' ') 文件，diff 空，清单在档）"
+	else
+		failitem "工作区 sha256 对照不一致（diff 见 $LOG_DIR/drill-workspace-hash.diff）"
+	fi
+	if k -n "$NS" exec "$gw_pod2" -c gateway -- node scripts/audit-verify.ts --file "$DRILL_AUDIT_FILE" \
+		> "$LOG_DIR/drill-audit-post.json" 2>&1; then
+		local post_seq
+		post_seq=$(sed -n 's/.*"lastSeq":\([0-9]*\).*/\1/p' "$LOG_DIR/drill-audit-post.json" | tail -1)
+		if [ -n "$post_seq" ] && [ "$post_seq" -ge "$backup_seq" ]; then
+			pass "Pod 内 node scripts/audit-verify.ts exit 0 且 lastSeq=$post_seq ≥ 备份时点 ${backup_seq}（恢复链已续写）"
+		else
+			failitem "切换后审计 lastSeq=${post_seq:-解析失败} < 备份时点 ${backup_seq}（恢复不完整，见 drill-audit-post.json）"
+		fi
+	else
+		failitem "Pod 内 node scripts/audit-verify.ts 非零退出（见 $LOG_DIR/drill-audit-post.json）"
+	fi
+
+	say "drill/9 SUMMARY"
+	echo "stage=drill-done" >> "$E2E_ROOT/state.env"
+	echo "DRILL-SUMMARY pass=$PASS fail=${FAIL}（证据在 ${LOG_DIR}；down 归档时随 logs/ 全量拷贝）"
+	if [ "$FAIL" -gt 0 ]; then
+		echo "存在 FAIL 项：已逐条如实记录（脚本 exit 0，失败项不隐瞒）"
+	fi
 	return 0
 }
 
@@ -1826,11 +2245,13 @@ PYEOF
 	else
 		echo "归档脱敏核验：按 values.txt 全部值扫描归档目录，无残留"
 	fi
-	# 必需文件核对：缺失时归档失败（不宣称齐全）。test 产物只在 test 真实跑完后才必需。
-	local stage_now="unknown" need_test="no" missing="" listed=""
+	# 必需文件核对：缺失时归档失败（不宣称齐全）。test 产物只在 test 真实跑完后才必需；
+	# drill 产物只在 drill 真实跑完后（stage=drill-done）才必需。
+	local stage_now="unknown" need_test="no" need_drill="no" missing="" listed=""
 	# W13-r3②：同 cmd_test 的容错（缺失按 unknown 继续清理，不因 grep rc=1 崩在删除之前）
 	stage_now=$((grep -E '^stage=' "$E2E_ROOT/state.env" 2>/dev/null || true) | tail -1 | cut -d= -f2)
-	[ "$stage_now" = "test-done" ] && need_test="yes"
+	{ [ "$stage_now" = "test-done" ] || [ "$stage_now" = "drill-done" ]; } && need_test="yes"
+	[ "$stage_now" = "drill-done" ] && need_drill="yes"
 	req() { # $1=文件名 $2=必需(yes/no)
 		if [ -f "$ev_dir/logs/$1" ]; then
 			listed="$listed logs/$1"
@@ -1847,6 +2268,17 @@ PYEOF
 	req audit-verify.out "$need_test"
 	req sandbox-pod.json "$need_test"
 	req ns-pods.txt "$need_test"
+	req drill-transcript.log "$need_drill"
+	req drill-audit-pre.json "$need_drill"
+	req drill-audit-post.json "$need_drill"
+	req drill-workspace-hash-pre.txt "$need_drill"
+	req drill-workspace-hash-post.txt "$need_drill"
+	req drill-workspace-hash.diff "$need_drill"
+	req drill-backup.log "$need_drill"
+	req drill-backup-guard.log "$need_drill"
+	req drill-restore.log "$need_drill"
+	req drill-restore-negctl.log "$need_drill"
+	req driver-phase2-drill-attempt1.json "$need_drill"
 	local kctl_ver node_ver archive_ok="yes"
 	[ -n "$missing" ] && archive_ok="no"
 	kctl_ver=$(kubectl version --client 2>/dev/null | head -1 || true)
@@ -1866,6 +2298,9 @@ PYEOF
 			echo "- **缺失（必需）：${missing} —— 归档不齐全，不得据此宣称验收通过**"
 		fi
 		echo "- 命令与退出码：logs/up-transcript.log、logs/test-transcript.log（采集时已按 values.txt 脱敏；含每条断言 PASS/FAIL、protect-*.err 写探针 stderr、driver 逐 attempt json）"
+		if [ "$need_drill" = "yes" ]; then
+			echo "- 备份→恢复演练（W15 drill）：logs/drill-*.log（备份/恢复/两个负控 Job 日志）、drill-workspace-hash-pre/post.txt（切换前后逐文件 sha256，diff 空=逐一一致）、drill-audit-pre/post.json（备份前/切换后 audit-verify 输出，含 lastSeq/链头）、driver-phase2-drill-attempt*.json（切换后 durable 会话恢复）"
+		fi
 		echo "- 脱敏：采集时流式替换（redact-stream.py）+ 归档后全目录替换，终检结果见 down 输出；secrets/ 与 render/ 不归档"
 		echo "- 断言明细引用：docs/implementation/k8s-e2e.md 修复轮 r1/r2/r3 节"
 	} > "$ev_dir/MANIFEST.md"
@@ -2036,6 +2471,12 @@ case "${1:-}" in
 		write_redact_python
 		cmd_test 2>&1 | python3 "$E2E_ROOT/redact-stream.py" "$SECRET_DIR/values.txt" | tee "$LOG_DIR/test-transcript.log"
 		;;
+	drill)
+		mkdir -p "$E2E_ROOT" "$LOG_DIR" "$SECRET_DIR"
+		write_redact_python
+		# 同 up/test：采集时即脱敏（backup/restore/负控 Job 日志会进入 transcript）
+		cmd_drill 2>&1 | python3 "$E2E_ROOT/redact-stream.py" "$SECRET_DIR/values.txt" | tee "$LOG_DIR/drill-transcript.log"
+		;;
 	down) cmd_down ;;
-	*) echo "用法: scripts/k8s-local-e2e.sh up|test|down" >&2; exit 2 ;;
+	*) echo "用法: scripts/k8s-local-e2e.sh up|test|drill|down" >&2; exit 2 ;;
 esac

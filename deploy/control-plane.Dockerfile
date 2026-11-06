@@ -41,6 +41,11 @@ COPY scripts/pi-env-patch.ts scripts/
 # 审计链校验 CLI：runbook §1 的核对入口（npm run audit:verify）。容器内只读根、
 # 无法临时补文件 —— 缺了它，网关 Pod 里 npm run audit:verify 直接 MODULE_NOT_FOUND（W13 实测）。
 COPY scripts/audit-verify.ts scripts/
+# 备份/恢复 CLI（runbook §4；W15 起在 K8s 上以一次性 Job 于控制面镜像内运行）：缺了它们，
+# 备份 Job 直接 Cannot find module —— 与 audit-verify 同一“容器内补不了文件”约束。
+COPY scripts/backup.ts scripts/
+COPY scripts/backup-common.ts scripts/
+COPY scripts/restore.ts scripts/
 # kubectl 后端按会话渲染 Pod 的模板（PERIMETER_SANDBOX_TEMPLATE 默认指这里）
 COPY deploy/sandbox.yaml deploy/sandbox.yaml
 COPY deploy/entrypoint.sh /usr/local/bin/perimeter-entrypoint

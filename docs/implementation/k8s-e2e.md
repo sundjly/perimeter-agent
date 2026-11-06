@@ -1,5 +1,14 @@
 # W13：本机 K8s（OrbStack）集群级端到端实测（k8s-e2e）
 
+> **W15（2026-11-06，K8s 备份→恢复演练 k8s-backup-drill）已更新本文口径**：新增 `scripts/k8s-local-e2e.sh drill`
+> 子命令（§11），闭合 W14-r1 遗留缺口“新审计入口未在集群重跑”——本轮以 W14-r1 新镜像完整重跑
+> `up && test && drill`（test 32 PASS / 0 FAIL / 4 SKIP 与 r3 基线一致；drill 11 PASS / 0 FAIL），
+> `node scripts/audit-verify.ts` 在网关 Pod 内 exit 0（test/8）。备份→恢复全链路实证：停网关 →
+> 备份 Job（固定类别负控 gateway_running 在案）→ 恢复 Job 到新建空 PVC（负控 target_not_empty 在案）→
+> 切换 claimName → durable 会话恢复 + 工作区 sha256 对照 + 审计链以备份时点锚点校验、lastSeq 续写。
+> 证据归档 `docs/k8s-e2e/evidence/20261106-180204-01581/`（旧归档 20261106-160556-22315 已替换删除）。
+> 生产存储介质/生产集群演练仍 external_blocked（§11.4）。
+
 > **W13-r3（2026-11-06，闭合 docs/reviews/codex-k8s-e2e-round-3 五条）已更新本文口径**：
 > down 的 context 三方校验前置到任何变更之前（§10.1）；初始 state 写 stage=init、全部 stage
 > 读取容错（§10.2，并更正 §9.1 中与当时文件不符的记录）；secrets/ 与 render/（含 IdP 私钥）
@@ -406,3 +415,89 @@ supplement-retry-window-observation.md 随迁）。本轮零产品代码改动�
   变异 RED down（错误 context 下完成全量删除，即 round-3 指认场景复现）→ cmp 恢复守卫 →
   current-context 切回 orbstack、删除临时 context → 终态核验：集群无演练 ns/PV、无演练容器、
   /tmp 下 E2E_ROOT 与全部演练目录删除、归档齐全且敏感扫描无命中。
+
+## 11. W15：K8s 备份→恢复演练（k8s-backup-drill，2026-11-06）
+
+### 11.1 目标与流程（`scripts/k8s-local-e2e.sh drill`，必须在 up && test 之后）
+
+实证生产等价的备份恢复流程（runbook §4 的 K8s 落地形态），并顺带以 W14-r1 新镜像重跑 W13 主流程
+（闭合“新审计入口未在集群重跑”缺口）。drill 沿用 W13 纪律：owner 标签、state 逐段追加、证据采集即
+脱敏（case 分支管道同 up/test）、down 统一清理（drill 资源全部在演练 ns 内随 ns 删除）。
+
+1. **drill/0 基线**：确认会话 durable 目录与审计文件在案；网关 Pod 内 `node scripts/audit-verify.ts`
+   取审计链 lastSeq/链头（本轮 lastSeq=17，链头 `efeea5b9…`）；工作区文件 sha256 清单（排除 `.homes`）。
+2. **drill/1 演练 PVC**：备份目标（2Gi）/ `restored-state`（10Gi，与生产同规格）/ 恢复负控目标（1Gi）。
+3. **drill/2 负控备份**：网关运行中跑备份 Job → backup.ts 取不到 stateRoot 锁 → 固定类别拒绝
+   `stateRoot 由活实例持有（网关未停止）`（Job 按 expect 失败成功退出，日志在档）。
+4. **drill/3 停网关**：`scale --replicas=0` → 等 Pod 真正消失（stateRoot 内核锁随进程终止释放）。
+5. **drill/4 备份**：一次性 Job（控制面镜像 digest 引用、restricted 同款安全上下文、与网关同
+   UID/fsGroup=10001、只读根、drop ALL、无 SA token、backoffLimit 0）运行
+   `node scripts/backup.ts`（state/workspace/audit 同一 PVC，备份出另有目标 PVC）；Job 内断言
+   manifest.json 存在（BACKUP-DIR/BACKUP-MANIFEST-OK 标记行）并采集**备份时点**审计链元数据
+   （BACKUP-AUDIT 行，作为恢复校验的锚点）。
+6. **drill/5 负控恢复**：哨兵文件使目标 stateRoot 非空 → restore.ts 固定类别拒绝
+   `非空，拒绝恢复（固定类别`（target_not_empty）。
+7. **drill/6 恢复**：一次性 Job 运行 `node scripts/restore.ts` 到新建空 PVC（restored-state，布局与
+   生产 PVC 一致：workspaces.state/workspaces/audit 同根），exit 0；随后 Job 内以**备份时点链头**为
+   外部锚点跑 audit-verify（`--expected-head`），锚点一致 = 审计逐字节还原（本轮 lastSeq=17）。
+8. **drill/7 切换**：JSON patch 只替换 live Deployment 里 name=state 卷的 claimName（仓库清单不动），
+   scale 1 → rollout 就绪 → readyz 200（port-forward 重建）。
+9. **drill/8 校验**：同会话 id attach durable 恢复（driver phase2，历史可读，逐 attempt json 在档）；
+   工作区文件 sha256 逐一对照（diff 空）；Pod 内 audit-verify exit 0 且 lastSeq=20 ≥ 备份时点 17
+   （恢复链已被 attach 续写）。
+
+**最终验收实跑（本轮收尾基线）**：`up && test && drill` 脚本 exit 0 —— test **32 PASS / 0 FAIL / 4 SKIP**
+（metadata 不可归因，既定口径；镜像为当前工作区 HEAD 构建：control-plane `sha256:57d35e26…`、sandbox
+`sha256:f10a7040…`），drill **11 PASS / 0 FAIL**；`down` 归档齐全（MANIFEST「证据齐全: yes」）→
+ns ×3 删除确认 → PV 归零 → secrets/render/E2E_ROOT 删除，current-context 仍为 orbstack。
+
+### 11.2 发现的真实缺陷（含最小修复与前后证据；全部为演练脚本/镜像装配层，无产品安全语义变更）
+
+| # | 发现（真实集群实证） | 最小修复 | 修复前证据 → 修复后证据 |
+|---|---|---|---|
+| 1 | **backup/restore CLI 不在控制面镜像**（.dockerignore 白名单只含 pi-env-patch/audit-verify；容器只读根补不了文件，备份 Job 直接 Cannot find module——W13 发现 4 的同型缺口） | `.dockerignore` 增 `!scripts/backup.ts`、`!scripts/backup-common.ts`、`!scripts/restore.ts`；Dockerfile 增三行 COPY（附注释）；tests/deploy-manifests.test.ts 钉住（Dockerfile COPY + dockerignore 白名单） | 修复前：镜像内 `node scripts/backup.ts` → 用法报错路径都走不到（文件不存在，docker run 实证）；修复后：usage 正常输出（见 §11.3 负面验证 N1/N2 守卫红） |
+| 2 | **local-path 为 WaitForFirstConsumer，无消费者的新 PVC 不会 Bound**：drill 首版在 apply 后空等 `phase=Bound` 180s 必然超时失败 | 不空等 Bound；PVC 创建后仅核验资源存在，Bound 随首个消费者 Pod（备份/恢复 Job、切换后的网关）调度触发（Pod 会等卷就绪再启动） | 修复前：`E2E-FAIL: PVC perimeter-drill-backup 未 Bound`（首跑 drill 中断）；修复后：PVC 创建即过，Job/网关消费时正常 Bound |
+| 3 | **恢复校验锚点取错时点**：restore 的审计锚点断言首版锚在 drill/0 基线链头，而 scale 0 的 drain 会向审计链写入新条目，备份时点链头已前进 → 锚点验证必败（restore Job failed：RESTORE-DONE 后 audit-verify `--expected-head` 不匹配非零退出） | 备份 Job 内采集备份时点审计链元数据（BACKUP-AUDIT 行），restore/切换后断言统一改锚到备份时点（lastSeq=17 与 drill/0 基线一致属本轮巧合——drain 恰未产生新条目，锚点机制不依赖该巧合） | 修复前：drill/6 `恢复 Job 异常（终态=failed，恢复后 lastSeq=解析失败 vs 备份前 16）`；修复后：恢复后审计链头与备份时点锚点一致（lastSeq=17） |
+| 4 | **演练脚本两处断言自身缺陷**（负控与空清单形态误判，均为 drill 脚本非产品）：①负控备份断言要求 Job 终态 failed，而负控语义是“expect 失败后 Job 成功退出”→ 实际 succeeded 被误判 FAIL；②工作区空清单（见 §11.3 偏差 2）的对照断言只在 pre 端允许空、post 端残留 `[ -s ]` 恒失败且 diff 未落盘 | ①改为 succeeded + 固定类别文案 + GUARD-RC:1 三重核对；②对照改为纯 diff（0 文件对 0 文件一致即 PASS，diff 文件无条件落盘） | 修复前：drill/2 误报 FAIL、drill/8 误报 FAIL 且 diff 文件缺失；修复后：drill/2、drill/8 全 PASS，对照 diff 空在档 |
+| 5 | **`$var` 紧跟全角字符在非 UTF-8 locale 下吃进变量名**（W13-r1/r2 已知坑，W15 新增代码复现：`$NEGCTL_PVC；` → `unbound variable` 中断 drill） | drill 新增段 12 处 `$var`+全角相邻统一加花括号；python 全文扫描确认 drill 段零残留 | 修复前：`line 2057: NEGCTL_PVC\ufffd: unbound variable`（drill 两次中断）；修复后：扫描零残留，drill 完整跑通 |
+
+### 11.3 演练暴露的本地形态偏差（如实记录，不修产品）
+
+1. **镜像无 git CLI**：backup/restore 的 manifest git 事实（gitHead/unpushed/dirty）在控制面镜像内
+   优雅降级（spawnSync ENOENT → gitHead=null、unpushed=null、headMatches=true；restore 报告在档）。
+   不阻塞备份/恢复与安全性；为补齐 git 事实而给控制面镜像装 git 会扩大供应链面（需重跑 W14 扫描
+   门禁），不做为默认。若生产需要 git 事实，属部署决策（在恢复报告里如实为 unknown/null）。
+2. **网关 PVC 的 workspaceRoot 实际为空清单**：kubectl 流形的代码工作区在沙箱 Pod 的 emptyDir
+   （runbook §7 与 handoff 缺口表早已记录的“Pod 工作区未上 PVC”缺口），网关 PVC 侧只有 `.homes`
+   （沙箱 HOME，凭据目录，**不入备份**由设计排除）。因此“工作区文件 sha256 一致”的对照对象是
+   workspaceRoot 全部文件（本轮 0 文件，对照空对空一致）。**备份保护的是 durable state + 审计链 +
+   workspaceRoot 元数据；沙箱 emptyDir 内的未推送改动不在本演练保护范围内**——这正是既有缺口表
+   条目的实证，生产等价保护需先落 Pod 工作区上 PVC（范围外，维持 external_blocked 口径）。
+3. **manifest 里会话的 workspacePresent=false**：与偏差 2 同源（备份里无 workspace 文件条目），
+   restore 报告如实呈现，不虚构。
+
+### 11.4 负面验证与测试门禁
+
+负面验证（改坏→红→手工改回，未用 git checkout/restore/stash；恢复后 cmp 逐字节一致）：
+
+| # | 改坏点 | 变红证据 | 恢复 |
+|---|---|---|---|
+| N1 | `.dockerignore` 删 `!scripts/backup.ts` 行 | deploy-manifests 35/36：`AssertionError: 构建上下文必须含备份 CLI` | cp 备份恢复，cmp 一致 |
+| N2 | Dockerfile 删 `COPY scripts/backup.ts scripts/` | deploy-manifests 0/1（test-name-pattern Dockerfile）：COPY 断言失败 | 同上 |
+| N3 | drill 脚本语法/字节坑修复后 `bash -n` 全程通过；三处实跑失败（§11.2 #2/#3/#4）都是真实集群暴露后按最小修复闭环，非注入 | 见 §11.2 各行“修复前证据” | — |
+
+门禁：`npm run typecheck` 退出 0；改动测试单跑 `timeout 300 node --test --test-timeout=60000
+tests/deploy-manifests.test.ts` → 36/36；`npm test` 全量 **1096 pass / 0 fail / 0 skip**（与 W14-r1
+基线一致，断言加在既有 test 内净增 0）；新镜像 `scripts/container-smoke.sh` exit 0（SMOKE-PASS）；
+`docker run --entrypoint node <镜像> scripts/backup.ts|restore.ts` usage 正常（CLI 在位）。
+
+### 11.5 未解决风险与 external_blocked（增量）
+
+1. **生产存储介质演练**：本演练在 OrbStack local-path（Delete 回收、单节点、WaitForFirstConsumer）
+   上实证；生产 storageClass（加密/快照/备份介质要求）仍 external_blocked（对照 runbook §4 与
+   control-plane.yaml 的【人工】注释）。
+2. **沙箱 Pod 工作区在 emptyDir**（§11.3 偏差 2）：本演练不覆盖“沙箱内未推送改动的备份”，该缺口
+   的修复（Pod 工作区上 PVC/快照）范围外，维持 handoff 缺口表口径。
+3. **git 事实降级**（§11.3 偏差 1）：镜像内无 git CLI，备份 manifest 的会话 git 事实为 null；
+   生产若依赖恢复报告的 unpushed/dirty 做放行决策，需先决策镜像是否携带 git。
+4. 其余生产集群项（gVisor/生产 CNI/多节点/DNS）同 §6.1，维持不变。

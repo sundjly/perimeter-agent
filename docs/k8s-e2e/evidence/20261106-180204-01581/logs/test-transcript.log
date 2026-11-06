@@ -1,6 +1,6 @@
 === test/0 端口转发与健康 + 归属核验
-PASS: 演练 namespace 归属核验通过（perimeter-e2e-20261106-160556-22315 / perimeter-e2e-peer-20261106-160556-22315 带 perimeter.dev/e2e-run=20261106-160556-22315）
-sandbox_pod=perimeter-sandbox-w13e2e01-ff1ebef4 gateway_pod=perimeter-gateway-ccdfdd5c6-zlc8q
+PASS: 演练 namespace 归属核验通过（perimeter-e2e-20261106-180204-01581 / perimeter-e2e-peer-20261106-180204-01581 带 perimeter.dev/e2e-run=20261106-180204-01581）
+sandbox_pod=perimeter-sandbox-w13e2e01-ff1ebef4 gateway_pod=perimeter-gateway-7cdf664d4c-bz7zg
 === test/0b 认证失败路径（错误 IdP key → 拒绝且 attempt 证据落盘；W13-r2 driver 修复验证）
 PASS: 认证失败路径：错误 IdP key → 网关拒绝（driver exit 1），attempt json 落盘且含固定类别错误
 === test/0c 认证挂起负控（接受连接但不响应 → 有界超时自退且 attempt 证据落盘；W13-r3）
@@ -87,9 +87,9 @@ mock-model=Running
 mock-scm=Running
 netpol-control=Running
 netpol-listener=Running
-perimeter-gateway-ccdfdd5c6-zlc8q=Running
-perimeter-gitproxy-84d7488c7d-hqzbc=Running
-perimeter-modelgw-5f96769c-ggvhc=Running
+perimeter-gateway-7cdf664d4c-bz7zg=Running
+perimeter-gitproxy-7bd5bc7cfc-jrptd=Running
+perimeter-modelgw-77495f49f7-jk98f=Running
 perimeter-sandbox-w13e2e01-ff1ebef4=Running
 PASS: 控制面/沙箱/mock/监听端 Pod 全部在 enforce=restricted namespace 下被准入（清单见 ns-pods.txt）
 === test/6 审计落盘 + repo.clone 审计（init 阶段口径）
@@ -97,12 +97,12 @@ PASS: 审计文件已在网关 PVC 落盘
 PASS: repo.clone 审计在案（repo-clone init，Pod Ready=init exit 0）
 === test/7 网关 Pod 删除重建（Recreate、PVC 保留）→ 沙箱清理与会话恢复
 PASS: 会话结束/网关关停后沙箱 Pod 已清理（代理凭据随 emptyDir 销毁）
-PASS: 网关 Pod 已重建（perimeter-gateway-ccdfdd5c6-zlc8q → perimeter-gateway-ccdfdd5c6-hfn5g），PVC 状态保留
+PASS: 网关 Pod 已重建（perimeter-gateway-7cdf664d4c-bz7zg → perimeter-gateway-7cdf664d4c-zqf4h），PVC 状态保留
 DRIVER-PHASE2-OK messages=3
 driver phase2 attempt 1 exit 0（证据：/tmp/perimeter-k8s-e2e/logs/driver-phase2-attempt1.json）
 PASS: 网关重建后同会话可恢复（durable 历史/快照重建；clone 失败仅在 gitproxy 审计存在快照过期证据时按固定类别重试，逐次证据落盘）
 PASS: 恢复的会话重建了沙箱 Pod（perimeter-sandbox-w13e2e01-ff1ebef4，repo-clone 重新 clone）
-=== test/8 网关 Pod 内 npm run audit:verify exit 0
-PASS: npm run audit:verify exit 0（…）
+=== test/8 网关 Pod 内 node scripts/audit-verify.ts exit 0（W14-r1：镜像已删 npm 工具链）
+PASS: node scripts/audit-verify.ts exit 0（(node:74) ExperimentalWarning: SQLite is an experimental feature and might change at any t…）
 === SUMMARY pass=32 fail=0 skip=4（其中 netpol UNKNOWN=4）
 TEST-DONE（原始证据在 /tmp/perimeter-k8s-e2e/logs；down 前自动归档到 /Users/sundy/projects/web-articles/perimeter-agent/docs/k8s-e2e/evidence/<日期>-<runid>/）

@@ -52,6 +52,13 @@ npm run restore -- --backup <backup-<时间戳>> --state-root <新空目录> --w
 - 产物：`state/`（SQLite 经 `VACUUM INTO` 单文件自洽，双侧 integrity_check+行数比对）、`workspaces/`、`audit/<文件>`（给了 `--audit-file` 才有）、`manifest.json`（sha256+大小+每会话 git HEAD/未提交改动/收据数，最后写）。锁文件（新旧两代：`*.lock` 旧 JSON、`*.lock.sqlite` 及残留 `-journal`）与 `.homes`（沙箱 HOME，内含 git 代理凭据）**不入备份**，也**绝不自动删除**；凭据由网关在会话启动时重写。
 - 恢复报告解读：`unpushed`（未推送提交数）、dirty（未提交改动，**原样保留，绝不 reset/checkout**）、`outcome_unknown`/非终态收据、`pendingApprovals`——审计未随备份时审批状态如实标 `unknown`（不虚构）。
 - 【人工】恢复后先在隔离目录核对报告与抽查文件，再切流量；不得把 metadata 空缺当新 owner（corrupt/quarantined 交运维处理）。
+- 【已实现，W15 集群实测（OrbStack，见 docs/implementation/k8s-e2e.md §11 与 docs/implementation/k8s-backup-drill.md）】K8s 下的具体操作步骤（脚本化入口 `scripts/k8s-local-e2e.sh drill`；本地 local-path 实证，生产 storageClass/备份介质仍 external_blocked）：
+  1. `kubectl scale deploy/perimeter-gateway --replicas=0` 并等 Pod 真正消失（stateRoot 内核锁随进程终止释放，即备份前提）；
+  2. 备份：一次性 Job（控制面镜像、restricted 同款安全上下文、与网关同 UID/fsGroup=10001、只读根、drop ALL、无 SA token、backoffLimit 0）挂 state PVC（stateRoot/workspace/审计同卷）与备份目标 PVC，运行 `node scripts/backup.ts --state-root /var/lib/perimeter/workspaces.state --workspace-root /var/lib/perimeter/workspaces --audit-file /var/lib/perimeter/audit/gateway.jsonl --out /backup`；断言 exit 0 + manifest.json 存在，并在同一 Job 里对源审计跑 `node scripts/audit-verify.ts` 取**备份时点链头**（drain 可能已写入新条目，锚点必须取备份时点而非更早基线）；
+  3. 恢复：新建一组空 PVC（布局与生产一致：state/workspace/审计同根），一次性 Job 运行 `node scripts/restore.ts` 到空 PVC（`--report` 落备份 PVC）；随后以备份时点链头为 `--expected-head` 校验恢复后的审计链（锚点一致=逐字节还原）；负控：目标非空（哨兵文件）固定拒 target_not_empty；
+  4. 切换：JSON patch 只替换 live Deployment 中 name=state 卷的 claimName 指向 restored PVC（仓库清单不动）→ `scale --replicas=1` → rollout 就绪 + readyz 200；
+  5. 校验：同会话 id attach（durable 历史/快照重建）、工作区文件 sha256 逐一对照、Pod 内 `node scripts/audit-verify.ts` exit 0 且 lastSeq ≥ 备份时点值（恢复链续写）。
+  - 本地形态偏差（实测，如实记录）：①控制面镜像无 git CLI，备份 manifest 的会话 git 事实优雅降级为 null（不阻塞；生产需要时是携带 git 的部署决策）；②kubectl 流形下沙箱工作区在 Pod emptyDir，网关 PVC 的 workspaceRoot 仅承载元数据（本地实测空清单），**沙箱内未推送改动不在备份保护范围**（既有缺口，Pod 工作区上 PVC 范围外）；③local-path 为 WaitForFirstConsumer，新建 PVC 无消费者不 Bound，属正常（随首个消费者调度触发）。
 
 ## 5. 凭据轮换【人工为主】
 

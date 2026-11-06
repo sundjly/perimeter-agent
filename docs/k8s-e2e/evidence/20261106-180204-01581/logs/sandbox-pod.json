@@ -2,17 +2,17 @@
     "apiVersion": "v1",
     "kind": "Pod",
     "metadata": {
-        "creationTimestamp": "2026-11-06T08:06:44Z",
+        "creationTimestamp": "2026-11-06T10:02:51Z",
         "generation": 1,
         "labels": {
             "app.kubernetes.io/name": "perimeter-sandbox",
-            "perimeter.dev/gateway": "perimeter-gateway-ccdfdd5c6-zlc8q-1",
+            "perimeter.dev/gateway": "perimeter-gateway-7cdf664d4c-bz7zg-1",
             "perimeter.dev/session": "w13e2e01-ff1ebef4"
         },
         "name": "perimeter-sandbox-w13e2e01-ff1ebef4",
-        "namespace": "perimeter-e2e-20261106-160556-22315",
-        "resourceVersion": "24100",
-        "uid": "308f577f-edf3-485b-a2ab-5ffb4386a66f"
+        "namespace": "perimeter-e2e-20261106-180204-01581",
+        "resourceVersion": "27723",
+        "uid": "a9857dd6-26ca-46b8-a8ce-792b079fb71c"
     },
     "spec": {
         "activeDeadlineSeconds": 14400,
@@ -42,7 +42,7 @@
                         "value": "/home/agent"
                     }
                 ],
-                "image": "localhost:5000/perimeter-sandbox@sha256:07107b255876d9090221939e95ca93d9bfb08cc9ca4b166a912660e2241b9dc5",
+                "image": "localhost:5000/perimeter-sandbox@sha256:f10a7040595f0d7fb08632f6f7a0bf5b29bc3c7d1506011ba091a488ab3f4f01",
                 "imagePullPolicy": "IfNotPresent",
                 "name": "agent",
                 "resources": {
@@ -233,7 +233,7 @@
                         "value": "https://git.internal/org/app.git"
                     }
                 ],
-                "image": "localhost:5000/perimeter-sandbox@sha256:07107b255876d9090221939e95ca93d9bfb08cc9ca4b166a912660e2241b9dc5",
+                "image": "localhost:5000/perimeter-sandbox@sha256:f10a7040595f0d7fb08632f6f7a0bf5b29bc3c7d1506011ba091a488ab3f4f01",
                 "imagePullPolicy": "IfNotPresent",
                 "name": "repo-clone",
                 "resources": {},
@@ -265,7 +265,7 @@
                     "-c",
                     "mkdir -p /workspace/.git \u0026\u0026 for f in .cursorrules .env .git/config .gitconfig .gitlab-ci.yml .npmrc AGENTS.md AGENTS.override.md CLAUDE.md Dockerfile Jenkinsfile azure-pipelines.yml; do [ -f \"/workspace/$f\" ] || : \u003e \"/workspace/$f\"; done"
                 ],
-                "image": "localhost:5000/perimeter-sandbox@sha256:07107b255876d9090221939e95ca93d9bfb08cc9ca4b166a912660e2241b9dc5",
+                "image": "localhost:5000/perimeter-sandbox@sha256:f10a7040595f0d7fb08632f6f7a0bf5b29bc3c7d1506011ba091a488ab3f4f01",
                 "imagePullPolicy": "IfNotPresent",
                 "name": "prepare-protected-files",
                 "resources": {},
@@ -354,35 +354,35 @@
         "conditions": [
             {
                 "lastProbeTime": null,
-                "lastTransitionTime": "2026-11-06T08:06:45Z",
+                "lastTransitionTime": "2026-11-06T10:02:51Z",
                 "observedGeneration": 1,
                 "status": "True",
                 "type": "PodReadyToStartContainers"
             },
             {
                 "lastProbeTime": null,
-                "lastTransitionTime": "2026-11-06T08:06:46Z",
+                "lastTransitionTime": "2026-11-06T10:02:53Z",
                 "observedGeneration": 1,
                 "status": "True",
                 "type": "Initialized"
             },
             {
                 "lastProbeTime": null,
-                "lastTransitionTime": "2026-11-06T08:06:46Z",
+                "lastTransitionTime": "2026-11-06T10:02:53Z",
                 "observedGeneration": 1,
                 "status": "True",
                 "type": "Ready"
             },
             {
                 "lastProbeTime": null,
-                "lastTransitionTime": "2026-11-06T08:06:46Z",
+                "lastTransitionTime": "2026-11-06T10:02:53Z",
                 "observedGeneration": 1,
                 "status": "True",
                 "type": "ContainersReady"
             },
             {
                 "lastProbeTime": null,
-                "lastTransitionTime": "2026-11-06T08:06:44Z",
+                "lastTransitionTime": "2026-11-06T10:02:51Z",
                 "observedGeneration": 1,
                 "status": "True",
                 "type": "PodScheduled"
@@ -394,9 +394,9 @@
                     "cpu": "500m",
                     "memory": "1Gi"
                 },
-                "containerID": "docker://8590be521d3606c155c549f434146ef9d449bb45751954e3256f2fcea73f2346",
+                "containerID": "docker://984e25ad2bb3191a2623d37348031525af565215d9e9dff04c83c96f93d9b940",
                 "image": "perimeter-sandbox:build",
-                "imageID": "docker-pullable://localhost:5000/perimeter-sandbox@sha256:07107b255876d9090221939e95ca93d9bfb08cc9ca4b166a912660e2241b9dc5",
+                "imageID": "docker-pullable://localhost:5000/perimeter-sandbox@sha256:f10a7040595f0d7fb08632f6f7a0bf5b29bc3c7d1506011ba091a488ab3f4f01",
                 "lastState": {},
                 "name": "agent",
                 "ready": true,
@@ -414,7 +414,7 @@
                 "started": true,
                 "state": {
                     "running": {
-                        "startedAt": "2026-11-06T08:06:46Z"
+                        "startedAt": "2026-11-06T10:02:53Z"
                     }
                 },
                 "volumeMounts": [
@@ -576,9 +576,9 @@
         ],
         "initContainerStatuses": [
             {
-                "containerID": "docker://cac7d75f36a8c05595f668b0e1e73a0c7f64f7c1e09931f97c94eb24243c2a9d",
+                "containerID": "docker://7a048cc2ae849b7eaaf492850b4b607e2a9efb31199f71183324671ccb0db5b0",
                 "image": "perimeter-sandbox:build",
-                "imageID": "docker-pullable://localhost:5000/perimeter-sandbox@sha256:07107b255876d9090221939e95ca93d9bfb08cc9ca4b166a912660e2241b9dc5",
+                "imageID": "docker-pullable://localhost:5000/perimeter-sandbox@sha256:f10a7040595f0d7fb08632f6f7a0bf5b29bc3c7d1506011ba091a488ab3f4f01",
                 "lastState": {},
                 "name": "repo-clone",
                 "ready": true,
@@ -587,11 +587,11 @@
                 "started": false,
                 "state": {
                     "terminated": {
-                        "containerID": "docker://cac7d75f36a8c05595f668b0e1e73a0c7f64f7c1e09931f97c94eb24243c2a9d",
+                        "containerID": "docker://7a048cc2ae849b7eaaf492850b4b607e2a9efb31199f71183324671ccb0db5b0",
                         "exitCode": 0,
-                        "finishedAt": "2026-11-06T08:06:45Z",
+                        "finishedAt": "2026-11-06T10:02:52Z",
                         "reason": "Completed",
-                        "startedAt": "2026-11-06T08:06:45Z"
+                        "startedAt": "2026-11-06T10:02:51Z"
                     }
                 },
                 "volumeMounts": [
@@ -606,9 +606,9 @@
                 ]
             },
             {
-                "containerID": "docker://55cfb4259723e513682f9a0b0c77fd3a9a28614f9f63feb2afdec44ebf0e585a",
+                "containerID": "docker://303d56c7b3d6e139f53be9ef7d64590800936fa1b8d16c6e84cad037f6ba911a",
                 "image": "perimeter-sandbox:build",
-                "imageID": "docker-pullable://localhost:5000/perimeter-sandbox@sha256:07107b255876d9090221939e95ca93d9bfb08cc9ca4b166a912660e2241b9dc5",
+                "imageID": "docker-pullable://localhost:5000/perimeter-sandbox@sha256:f10a7040595f0d7fb08632f6f7a0bf5b29bc3c7d1506011ba091a488ab3f4f01",
                 "lastState": {},
                 "name": "prepare-protected-files",
                 "ready": true,
@@ -617,11 +617,11 @@
                 "started": false,
                 "state": {
                     "terminated": {
-                        "containerID": "docker://55cfb4259723e513682f9a0b0c77fd3a9a28614f9f63feb2afdec44ebf0e585a",
+                        "containerID": "docker://303d56c7b3d6e139f53be9ef7d64590800936fa1b8d16c6e84cad037f6ba911a",
                         "exitCode": 0,
-                        "finishedAt": "2026-11-06T08:06:46Z",
+                        "finishedAt": "2026-11-06T10:02:53Z",
                         "reason": "Completed",
-                        "startedAt": "2026-11-06T08:06:46Z"
+                        "startedAt": "2026-11-06T10:02:53Z"
                     }
                 },
                 "volumeMounts": [
@@ -634,10 +634,10 @@
         ],
         "observedGeneration": 1,
         "phase": "Running",
-        "podIP": "192.168.194.107",
+        "podIP": "192.168.194.9",
         "podIPs": [
             {
-                "ip": "192.168.194.107"
+                "ip": "192.168.194.9"
             }
         ],
         "qosClass": "Burstable",
@@ -651,6 +651,6 @@
                 "memory": "1Gi"
             }
         },
-        "startTime": "2026-11-06T08:06:44Z"
+        "startTime": "2026-11-06T10:02:51Z"
     }
 }

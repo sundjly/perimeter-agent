@@ -16,18 +16,18 @@
 - 扫描目标镜像经 `docker save` 导出 tar 后以只读挂载扫描——扫描容器不挂 docker.sock，零特权（比官方 socket 方式保守）。
 - trivy 漏洞 DB 在扫描时联网下载，缓存目录 `TRIVY_CACHE`（默认 `/tmp/trivy-cache`）；DB 版本/更新时间从缓存 `trivy/db/metadata.json` 拷入产物 `trivy-db-metadata.json`（本次实跑：UpdatedAt 2026-11-06T06:50:38Z）。**离线/DB 下载失败 = 脚本非零退出**（`set -euo pipefail` + ERR trap 提示行号），不跳过、不写"无漏洞"。
 
-## 2. 扫描目标与结果（2026-11-06 W14-r1 重扫，`docs/supply-chain/2026-11-06/`；首扫数字见 §4 与 r1 节）
+## 2. 扫描目标与结果（2026-11-06 W15 复扫，`docs/supply-chain/2026-11-06/`；首扫与 W14-r1 数字见 §4、§9 与 §10）
 
 复跑：`scripts/image-supply-chain.sh`（同日产物目录覆盖；可用 `CONTROL_PLANE_IMAGE`/`SANDBOX_IMAGE` 覆盖目标镜像）。
 
 | 目标 | 对象 | image id | SBOM 组件（syft / vendor 生成器） | 包证据（trivy） | CRITICAL | HIGH | MEDIUM | LOW | UNKNOWN |
 |---|---|---|---|---|---|---|---|---|---|
-| control-plane | `perimeter-control-plane:smoke`（W14-r1 重建，删 npm 工具链） | `sha256:aba3b1fea821…` | 3373 | 271 | 1 | 36 | 102 | 82 | 2 |
+| control-plane | `perimeter-control-plane:smoke`（W15 重建：+backup/restore CLI） | `sha256:80ba5159a5af…` | 3373 | 271 | 1 | 36 | 102 | 82 | 2 |
 | sandbox | `perimeter-sandbox:build`（W14-r1 重建，删 npm 工具链） | `sha256:548c1d216851…`（260.9MB） | 186 | 31 | 0 | 0 | 0 | 0 | 0 |
 | vendor | `vendor/pi-env` 组件 SBOM（manifest 生成）+ 目录扫描 | — | 5（1 library + 4 file） | 1 | 0 | 0 | 0 | 0 | 0 |
 
 - **vendor 口径（W14-r1，partial）**：目录直扫（syft，`sbom-vendor-dir.cdx.json`）仍 0 组件——目录无包布局，这是直接证据；新增 `scripts/vendor-sbom.ts` 从 `vendor/pi-env/manifest.json` 生成可核对的组件 SBOM（`sbom-vendor.cdx.json`：目标组件 purl `pkg:npm/%40earendil-works/pi-env@1.1.0` + 4 个补丁产物 file 组件带 patched/original sha256，生成时逐一重算磁盘哈希核对，漂移即失败），并以 `trivy sbom` 做注册表漏洞匹配（信封 `ArtifactType=cyclonedx`，实测报告：包证据 1、漏洞 0）。**注册表匹配只覆盖 manifest 声明的目标包已发布版本；本地补丁差异、编译产物与 pi-env 二进制不在注册表匹配范围内**——vendor 覆盖是具名 partial，不是闭环。
-- control-plane 镜像本轮（W14-r1 重建）无 registry digest（run-metadata.json 记 `digest=local-build`），以完整 image id 关联扫描产物；首扫时的 W13 本地 registry 遗留 RepoDigests 属历史状态。
+- control-plane 镜像 W14-r1 重建时无 registry digest（记 `digest=local-build`）；W15 复扫时已随 k8s 演练 push 到本地演练 registry，run-metadata.json 记 `digest=localhost:5000/perimeter-control-plane@sha256:57d35e265644…`，与 k8s 演练归档 MANIFEST 逐一对应（见 §10）。
 - 产物共 10 文件，单文件最大 1.3MB（< 2MB 阈值），全部入库；超 2MB 时脚本自动移 `/tmp/image-supply-chain/<日期>/` 并记入 run-metadata.json `oversizedMovedToTmp`。
 
 ## 3. 门禁规则与例外清单
@@ -110,3 +110,10 @@ allowlist 共 **3 条**（kubectl 2 + zlib1g 1），expiry 统一 2027-02-06（3
 | R6 Dockerfile 注释 | alpine 版本按重扫 `Metadata.OS` 统一为 3.24.4 | sandbox 重扫报告 Metadata.OS = `alpine 3.24.4`，Dockerfile 注释已同步并注明以 Metadata.OS 为准 |
 
 范围外说明：scripts/k8s-local-e2e.sh 已改用 `node scripts/audit-verify.ts` 并通过 `bash -n`；未重跑集群演练（up/test/down），集群级验证状态以 W13-r3 归档证据为准，不因本次文档改动宣称已复验。生产侧签名（cosign/KMS）与镜像仓库准入维持 external_blocked。
+
+## 10. W15 复扫（k8s-backup-drill 镜像重建后，codex round-1 修复轮，只写实测）
+
+W15 把 backup/restore CLI 加入控制面镜像并重建（id `sha256:aba3b1fea821…` → `sha256:80ba5159a5af…`），W14-r1 的扫描产物（09:22:23Z）不再代表演练镜像。复跑 `scripts/image-supply-chain.sh`（同日目录覆盖，脚本既有行为），exit **0**（PASS，豁免命中 3），generatedAt 2026-11-06T10:37:20Z：
+
+- **身份对应**：run-metadata `imageIdentities` —— control-plane `id=sha256:80ba5159a5af… digest=localhost:5000/perimeter-control-plane@sha256:57d35e265644…`、sandbox `id=sha256:548c1d216851… digest=localhost:5000/perimeter-sandbox@sha256:f10a7040595f…`；与 k8s 演练归档 `docs/k8s-e2e/evidence/20261106-180204-01581/MANIFEST.md` 记录的两条镜像 digest 逐一对应（control-plane 为 W15 重建后的新 id；sandbox 与 W14-r1 同 id 未变）。
+- **结果与 W14-r1 一致**：门禁简表 `summary.md` 逐字节一致（git diff 为空）；vuln 报告 diff 仅元数据（镜像 id/层 digest/时间戳/大小），漏洞结果本体不变；control-plane 组件 3373、包证据 271/CRITICAL 1/HIGH 36 不变（新增 3 个 .ts 文件不构成 syft 组件），allowlist 3 条仍覆盖。

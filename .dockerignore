@@ -14,3 +14,6 @@
 scripts/*
 !scripts/pi-env-patch.ts
 !scripts/audit-verify.ts
+!scripts/backup.ts
+!scripts/backup-common.ts
+!scripts/restore.ts

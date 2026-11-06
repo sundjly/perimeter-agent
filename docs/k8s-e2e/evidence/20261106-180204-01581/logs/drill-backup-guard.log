@@ -1,0 +1,4 @@
+stateRoot 由活实例持有（网关未停止），拒绝备份（固定类别；先停止网关再备份）
+(node:6) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+GUARD-RC:1

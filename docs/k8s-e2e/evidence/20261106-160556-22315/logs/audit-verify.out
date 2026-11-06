@@ -1,7 +1,0 @@
-
-> perimeter-agent@0.1.0 audit:verify
-> node scripts/audit-verify.ts --file /var/lib/perimeter/audit/gateway.jsonl
-
-(node:87) ExperimentalWarning: SQLite is an experimental feature and might change at any time
-(Use `node --trace-warnings ...` to show where the warning was created)
-{"ok":true,"head":"63cb73f17ee30487231565cc1a70c6b14f27c360dc51bdf14b3de8104ed92b28","lastSeq":16}

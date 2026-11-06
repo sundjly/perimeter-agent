@@ -349,10 +349,18 @@ test("Dockerfile：基础镜像带 digest、非 root USER、npm ci --omit=dev、
 	// W13：审计链校验 CLI 必须进镜像 —— 容器内只读根补不了文件；W14-r1 起镜像删除 npm
 	// 工具链，核对入口为 node scripts/audit-verify.ts（真集群实测口径同步 k8s-e2e）
 	assert.match(DOCKERFILE, /COPY scripts\/audit-verify\.ts scripts\//);
+	// W15：备份/恢复 CLI 必须进镜像（K8s 下以一次性 Job 在控制面镜像内运行，
+	// 容器内只读根补不了文件，缺了备份 Job 直接 Cannot find module）
+	assert.match(DOCKERFILE, /COPY scripts\/backup\.ts scripts\//);
+	assert.match(DOCKERFILE, /COPY scripts\/backup-common\.ts scripts\//);
+	assert.match(DOCKERFILE, /COPY scripts\/restore\.ts scripts\//);
 	// W14-r1：最终镜像删除 npm 工具链（运行期入口全是 node，npm 仅构建期使用）
 	assert.match(DOCKERFILE, /rm -rf .*\/usr\/local\/lib\/node_modules\/npm/);
 	const dockerignore = readFileSync(join(REPO, ".dockerignore"), "utf8");
 	assert.ok(dockerignore.includes("!scripts/pi-env-patch.ts"), "构建上下文必须含补丁脚本");
+	assert.ok(dockerignore.includes("!scripts/backup.ts"), "构建上下文必须含备份 CLI");
+	assert.ok(dockerignore.includes("!scripts/backup-common.ts"), "构建上下文必须含备份共用工具");
+	assert.ok(dockerignore.includes("!scripts/restore.ts"), "构建上下文必须含恢复 CLI");
 });
 
 test("entrypoint 只认三个角色，gateway 引导 kubeconfig 走 tokenFile 引用（不落凭据副本）", () => {

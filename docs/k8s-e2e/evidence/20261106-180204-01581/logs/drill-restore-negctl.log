@@ -1,0 +1,4 @@
+目标 stateRoot 非空，拒绝恢复（固定类别；绝不覆盖既有状态）：/negctl/state
+(node:7) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+NEGCTL-RC:1
