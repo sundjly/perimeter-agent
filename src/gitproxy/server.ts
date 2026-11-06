@@ -1,7 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Readable, type Transform } from "node:stream";
 import { createGunzip } from "node:zlib";
-import type { AuditLog } from "../audit/log.ts";
+import { AuditLog } from "../audit/log.ts";
 import {
 	GrantError,
 	assertMasterKey,
@@ -413,12 +415,12 @@ export class GitCredentialProxy {
 	 * 仅 session 未登记（冷启动 miss：登记未及轮询）与 claims.aclVersion 高于快照（网关已 bump
 	 * 未及轮询）成立；epoch 不一致/jti 已吊销/aclVersion 低于快照/五 scope 不一致均不可能。 */
 	#checkGrantAgainstSnapshot(claims: GrantClaims, snap: RegistrySnapshot): { ok: true } | { ok: false; reason: string; mayFlip: boolean } {
+		if (snap.revokedJtis.includes(claims.jti)) {
+			return { ok: false, reason: "拒绝：grant 已吊销（jti）", mayFlip: false };
+		}
 		// epoch 比对（A6 补项）：签发方重启换 epoch 后，旧 epoch grant 一律拒（新快照 epoch 只会更新）
 		if (claims.epoch !== snap.epoch) {
 			return { ok: false, reason: "拒绝：grant epoch 与 registry 快照不一致（签发方重启/轮换）", mayFlip: false };
-		}
-		if (snap.revokedJtis.includes(claims.jti)) {
-			return { ok: false, reason: "拒绝：grant 已吊销（jti）", mayFlip: false };
 		}
 		const registered = snap.activeSessions[claims.session];
 		if (!registered) {
@@ -445,7 +447,10 @@ export class GitCredentialProxy {
 		}
 		const url = new URL(rawUrl, "http://localhost");
 		if (url.pathname === "/healthz") {
-			res.writeHead(200).end("ok");
+			// W12-r3：健康位必须反映审计通道 —— 审计失锁/写失败后 503（K8s 摘流；
+			// 审计不可用的代理不该继续接流量）。无响应体细节，不泄露内部状态。
+			const ok = this.#cfg.audit?.healthy ?? true;
+			res.writeHead(ok ? 200 : 503).end(ok ? "ok" : "audit unhealthy");
 			return;
 		}
 
@@ -1100,3 +1105,54 @@ function redactUrl(u: string): string {
 }
 
 void ZERO_SHA;
+
+// 直接运行时按环境变量启动（与 gateway 同一口径：生产不存在默认模式）。
+// 此前本文件只有类库导出，`npm run gitproxy` 会静默立即退出 —— 控制面容器化
+// （deploy/control-plane.Dockerfile）要求三个入口都能用环境变量拉起，这是
+// 启动路径的最小补齐；代理业务逻辑未动。
+if (process.argv[1] && import.meta.filename === process.argv[1]) {
+	const envMode = process.env.PERIMETER_MODE;
+	if (envMode !== "demo" && envMode !== "production") throw new Error("必须显式设置 PERIMETER_MODE=demo|production（生产不存在默认模式）");
+	const need = (name: string) => process.env[name] || (() => { throw new Error(`缺少环境变量 ${name}`); })();
+	// W12-r2：先校验全部必需配置（fail-closed 不占锁），后取审计锁 —— 配置错误不得先
+	// 造出「锁被持有」的第二现场。
+	const registry = envMode === "production" ? {
+		url: need("PERIMETER_GITPROXY_REGISTRY_URL"),
+		internalToken: need("PERIMETER_GITPROXY_REGISTRY_TOKEN"),
+		pollMs: Number(need("PERIMETER_GITPROXY_REGISTRY_POLL_MS")),
+	} : undefined;
+	const masterKey = need("PERIMETER_GITPROXY_MASTER_KEY");
+	const repos = JSON.parse(need("PERIMETER_GITPROXY_REPOS")) as RepoMapping[];
+	const auditFile = process.env.PERIMETER_GITPROXY_AUDIT_FILE ?? join(import.meta.dirname, "..", "..", "audit-data", "gitproxy.jsonl");
+	mkdirSync(dirname(auditFile), { recursive: true });
+	// 入口持有 audit 实例：GitCredentialProxy.close 不关它；SIGTERM 后服务 close 完显式关
+	// 审计（释放内核锁）。正常停止必释放；崩溃由内核释放，同卷重启无需人工。
+	const audit = AuditLog.open(auditFile);
+	const proxy = new GitCredentialProxy({
+		port: Number(process.env.PORT ?? 8080),
+		host: process.env.HOST ?? "127.0.0.1",
+		mode: envMode === "production" ? "production" : "dev",
+		masterKey,
+		...(registry ? { registry } : {}),
+		...(envMode !== "production" && process.env.PERIMETER_GITPROXY_LEGACY_TOKEN ? { legacySessionToken: process.env.PERIMETER_GITPROXY_LEGACY_TOKEN } : {}),
+		repos,
+		audit,
+	});
+	const port = await proxy.listen();
+	// SIGTERM/SIGINT → 有界退出：close() 收 HTTP；硬上限兜底防悬挂
+	const shutdownGitProxy = async () => {
+		const hard = setTimeout(() => process.exit(1), 10_000);
+		hard.unref();
+		try {
+			await proxy.close();
+			audit.close(); // 服务停后显式关审计：.lock 只在 AuditLog.close 里释放
+			process.exit(0);
+		} catch (err) {
+			console.error("有序关闭失败:", err instanceof Error ? err.message : err);
+			process.exit(1);
+		}
+	};
+	process.once("SIGTERM", () => { void shutdownGitProxy(); });
+	process.once("SIGINT", () => { void shutdownGitProxy(); });
+	console.log(`git 代理已启动（${envMode === "production" ? "production" : "dev"}） 端口 ${port}`);
+}

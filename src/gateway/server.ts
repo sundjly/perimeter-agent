@@ -9,7 +9,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rea
 import { type ChildProcess, spawn } from "node:child_process";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
 import type { Duplex } from "node:stream";
-import { basename, extname, join, normalize, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { type WebSocket, WebSocketServer } from "ws";
 import { AuditLog } from "../audit/log.ts";
 import { assertScopedTokenKey } from "../modelgw/scoped-token.ts";
@@ -114,6 +114,11 @@ export interface GatewayConfig {
 	};
 	/** 每个会话启动时 clone 的仓库（上游真实地址，经 insteadOf 重写到凭据代理） */
 	repoUrl?: string;
+	/**
+	 * W12-r1：仅 /internal/ 路径额外接受的精确 host:port（集群内 service 名等）。
+	 * 外部路由不认这份名单：内部 Host 访问 /internal/ 以外路径一律 421。
+	 */
+	internalHosts?: string[];
 	/** clone 超时。验收目标是「冷启动（含 clone）< 5s」，默认给 30s 留足余量 */
 	cloneTimeoutMs?: number;
 	/** pi 进程在哪儿跑。不给则直接在宿主机 spawn（无隔离） */
@@ -313,6 +318,7 @@ export class Gateway {
 	/** W4：CSRF HMAC 密钥（32B 随机，仅进程内存，重启轮换）——见 #csrfRoute 与 WS cookie 握手 */
 	#csrfSecret: Buffer;
 	#hosts: ReadonlySet<string> | undefined;
+	#internalHosts: ReadonlySet<string> | undefined;
 	#origins: ReadonlySet<string> | undefined;
 	#demoToken?: Buffer;
 	/** S4c：模型 scoped 凭证签发密钥（构造期已归一为 Buffer；undefined = 未配置，行为不变） */
@@ -412,6 +418,13 @@ export class Gateway {
 			if (cfg.allowedOrigins) this.#origins = new Set(cfg.allowedOrigins.map((o) => o.toLowerCase()));
 			this.#demoToken = createHash("sha256").update(cfg.token).digest();
 		} else throw new Error("mode 必须显式指定为 demo 或 production");
+
+		// W12-r1：内部 Host 名单与外部名单同一形状校验（精确 host[:port]，无通配），
+		// 但只在 /internal/ 路径生效（见 #onRequest）—— 外部路由永远不认它。
+		if (cfg.internalHosts) {
+			for (const h of cfg.internalHosts) if (!h || /[*/\s]/.test(h)) throw new Error(`internalHosts 必须是精确 host[:port]：${h}`);
+			this.#internalHosts = new Set(cfg.internalHosts.map((h) => h.toLowerCase()));
+		}
 
 		// 凭据域必须分开；沙箱的 git token 不能访问模型或会话网关。
 		const modelToken = cfg.model?.token ?? cfg.wiring?.proxyToken;
@@ -1580,6 +1593,11 @@ export class Gateway {
 		return !!host && this.#loopbackHost(host);
 	}
 
+	/** W12-r1：/internal/ 路径额外接受的集群内 Host（精确匹配；与外部路由名单分开） */
+	#internalHostOk(req: IncomingMessage): boolean {
+		return !!this.#internalHosts && hostAllowed(req.headers.host, this.#internalHosts);
+	}
+
 	/** 浏览器发的 Origin 必须精确命中；demo 默认只认同源回环；production 只准 https */
 	#originOk(origin: string): boolean {
 		if (this.#cfg.mode === "production" && !origin.toLowerCase().startsWith("https://")) return false;
@@ -1602,7 +1620,9 @@ export class Gateway {
 	async #onRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		let url: URL;
 		try { url = new URL(req.url ?? "/", "http://localhost"); } catch { res.writeHead(400).end("bad request"); return; }
-		if (!this.#hostOk(req)) { res.writeHead(421).end("misdirected request"); return; }
+		// W12-r1：内部 Host（PERIMETER_INTERNAL_HOSTS）仅对 /internal/ 路径额外接受；
+		// 外部路由仍只认 PERIMETER_ALLOWED_HOSTS —— 用内部 Host 打非 internal 路径一律 421。
+		if (!this.#hostOk(req) && !(url.pathname.startsWith("/internal/") && this.#internalHostOk(req))) { res.writeHead(421).end("misdirected request"); return; }
 		// S3a：liveness 与 readiness 分离（handoff §3.3）。与既有静态路由同一入口规则：
 		// Host 校验必须过；无鉴权、不读 Cookie、不返回任何会话数据，响应只有固定类别短文本。
 		if (url.pathname === "/livez" || url.pathname === "/readyz") {
@@ -2788,7 +2808,6 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 		modelScopedKey = /^[0-9a-fA-F]+$/.test(raw) && raw.length % 2 === 0 ? Buffer.from(raw, "hex") : Buffer.from(raw, "base64url");
 		if (modelScopedKey.length < 32) throw new Error("PERIMETER_MODEL_SCOPED_KEY 解码后不足 32 字节（接受 hex 或 base64url）");
 	}
-	mkdirSync(join(root, "audit-data"), { recursive: true });
 	const base = {
 		port: Number(process.env.PORT ?? 8787),
 		host: process.env.HOST ?? "127.0.0.1",
@@ -2802,6 +2821,8 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 		},
 		...(modelScopedKey ? { modelScopedKey } : {}),
 	};
+	// W12：审计父目录跟随显式 PERIMETER_AUDIT_FILE（容器里落在挂载卷内），不再写死仓库 audit-data/
+	mkdirSync(dirname(base.auditFile), { recursive: true });
 	// S3a：SIGTERM/SIGINT → 有界有序关闭（readiness 翻红 → 拒新 → drain → 逐项收尾 → 释放锁）。
 	// 硬上限兜底：即使某个收尾步骤卡死，进程也以非零码退出，不悬挂。
 	const DRAIN_MS = 30_000;
@@ -2828,6 +2849,52 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 		console.log(`网关已启动（demo，仅限本机） http://127.0.0.1:${port}/`);
 	} else {
 		const scopes = JSON.parse(need("PERIMETER_GROUP_SCOPES")) as Record<string, { repo: string; team: string }>;
+		// W12（控制面容器化）最小补齐：此前生产启动没有任何隔离后端/沙箱接线，
+		// production 在这里必然撞上构造期守卫「必须显式配置受支持的隔离执行后端」。
+		// 只补启动装配（kubectl 后端 + git 接线），业务逻辑零改动；docker 后端的
+		// env 接线不做 —— K8s 部署走 kubectl，其余形态走显式装配脚本（fail-closed）。
+		let backend: ExecutionBackend | undefined;
+		if (process.env.PERIMETER_EXEC_BACKEND === "kubectl") {
+			backend = new KubectlBackend({
+				podTemplate: process.env.PERIMETER_POD_TEMPLATE ?? "perimeter-sandbox-{session}",
+				namespace: need("PERIMETER_EXEC_NAMESPACE"),
+				templatePath: process.env.PERIMETER_SANDBOX_TEMPLATE ?? join(root, "deploy", "sandbox.yaml"),
+				image: need("PERIMETER_SANDBOX_IMAGE"),
+				// W12-r1：未设置/空 → 保留模板默认（gvisor），不再转 null（原写法会把「漏配」
+				// 静默降级成「显式去掉 gVisor」）；仅非空值显式覆盖。production 不提供去掉
+				// runtimeClass 的途径。
+				runtimeClass: process.env.PERIMETER_SANDBOX_RUNTIME_CLASS || undefined,
+			});
+		} else if (process.env.PERIMETER_EXEC_BACKEND === "docker") {
+			throw new Error("docker 后端没有 env 接线（control-plane 部署走 kubectl）；本地联调请写显式装配脚本");
+		} else if (process.env.PERIMETER_EXEC_BACKEND) {
+			throw new Error(`PERIMETER_EXEC_BACKEND 只支持 kubectl：${process.env.PERIMETER_EXEC_BACKEND}`);
+		}
+		// 未设置 PERIMETER_EXEC_BACKEND → 保持既有守卫：production 无隔离后端拒绝启动
+		// B2 scoped git grants 三件套必须一起给（gitproxy production 侧要轮询 registry 端点）
+		const grantMasterKey = process.env.PERIMETER_GIT_GRANT_MASTER_KEY;
+		const registryInternalToken = process.env.PERIMETER_GIT_REGISTRY_INTERNAL_TOKEN;
+		const grantWriteRefs = process.env.PERIMETER_GIT_WRITE_REFS ? JSON.parse(process.env.PERIMETER_GIT_WRITE_REFS) as string[] : undefined;
+		const grantRepos = process.env.PERIMETER_GIT_REPOS ? JSON.parse(process.env.PERIMETER_GIT_REPOS) as { name: string; allowPush?: boolean; writeRefs?: string[] }[] : undefined;
+		if (!!grantMasterKey !== !!registryInternalToken || !!registryInternalToken !== !!grantWriteRefs?.length) {
+			throw new Error("PERIMETER_GIT_GRANT_MASTER_KEY / PERIMETER_GIT_REGISTRY_INTERNAL_TOKEN / PERIMETER_GIT_WRITE_REFS 必须三件一起配置");
+		}
+		const gitProxyUrl = process.env.PERIMETER_GIT_PROXY_URL;
+		const scmHosts = list("PERIMETER_SCM_HOSTS");
+		if (!!gitProxyUrl !== !!scmHosts.length) throw new Error("PERIMETER_GIT_PROXY_URL 与 PERIMETER_SCM_HOSTS 必须一起配置");
+		// W12-r1：repoUrl 是服务端可信配置（PERIMETER_REPO_URL）。配 gitGrants 时必须同时
+		// 配置 repoUrl 且已在 PERIMETER_GIT_REPOS 登记，启动期校验组合，不满足 fail-closed ——
+		// 否则每个会话创建都会在签发端 scmGrantRepo 撞 null（运行期才爆）。
+		const repoUrl = process.env.PERIMETER_REPO_URL;
+		if (grantMasterKey) {
+			if (!repoUrl) throw new Error("配置 gitGrants 时必须同时配置 PERIMETER_REPO_URL（签发端按它推导 repo 并校验登记）");
+			if (!scmGrantRepo(repoUrl, grantRepos)) throw new Error(`PERIMETER_REPO_URL 必须已在 PERIMETER_GIT_REPOS 登记（host/path 全等）：${repoUrl}`);
+		}
+		if (repoUrl && !gitProxyUrl) throw new Error("PERIMETER_REPO_URL 必须搭配 PERIMETER_GIT_PROXY_URL（repoUrl 会话经 git 代理 clone）");
+		const staticGitProxyToken = process.env.PERIMETER_GIT_PROXY_TOKEN;
+		if (gitProxyUrl && !grantMasterKey && !staticGitProxyToken) {
+			throw new Error("未配置 gitGrants 时，PERIMETER_GIT_PROXY_URL 必须搭配 PERIMETER_GIT_PROXY_TOKEN（沙箱侧凭据域独立）");
+		}
 		const gw = new Gateway({
 			...base, mode,
 			auth: new JwtAuthenticator({
@@ -2837,7 +2904,23 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 				groupsClaim: process.env.PERIMETER_OIDC_GROUPS_CLAIM,
 			}),
 			allowedHosts: list("PERIMETER_ALLOWED_HOSTS"), allowedOrigins: list("PERIMETER_ALLOWED_ORIGINS"),
+			// W12-r1：集群内 service Host（gitproxy 轮询 registry 用），仅 /internal/ 路径额外接受
+			...(list("PERIMETER_INTERNAL_HOSTS").length ? { internalHosts: list("PERIMETER_INTERNAL_HOSTS") } : {}),
 			resolveScope: (_actor, principal) => principal ? scopeFromGroups(scopes)(principal) : undefined,
+			...(repoUrl ? { repoUrl } : {}),
+			...(backend ? { backend } : {}),
+			...(grantMasterKey && registryInternalToken && grantWriteRefs ? { gitGrants: {
+				masterKey: grantMasterKey, internalToken: registryInternalToken, writeRefs: grantWriteRefs,
+				...(grantRepos?.length ? { repos: grantRepos } : {}),
+			} } : {}),
+			...(gitProxyUrl ? { wiring: {
+				proxyToken: base.model.token, modelGatewayUrl: base.model.baseUrl, model: base.model.model,
+				gitProxyUrl, scmHosts,
+				...(staticGitProxyToken ? { gitProxyToken: staticGitProxyToken } : {}),
+				// 沙箱 HOME 是空目录，git 提交身份必须显式给（见 SandboxWiring 注释）
+				...(process.env.PERIMETER_GIT_AUTHOR_NAME ? { authorName: process.env.PERIMETER_GIT_AUTHOR_NAME } : {}),
+				...(process.env.PERIMETER_GIT_AUTHOR_EMAIL ? { authorEmail: process.env.PERIMETER_GIT_AUTHOR_EMAIL } : {}),
+			} } : {}),
 		});
 		const port = await gw.listen();
 		wireShutdownSignals(gw);

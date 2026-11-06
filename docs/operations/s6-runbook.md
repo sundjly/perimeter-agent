@@ -14,19 +14,24 @@
 | 策略生成物再生成（含漂移守卫） | `npm run gen:deploy` |
 | 备份 / 恢复 | `npm run backup` / `npm run restore`（见 §4） |
 | SIEM 导出 | `npm run export:siem` |
+| 审计链校验（W12） | `npm run audit:verify -- --file <audit.jsonl> [--expected-head <sha256>]`（见 §1） |
 | SBOM 生成（S6） | `node scripts/s6-supply-chain.ts --lock package-lock.json --out <file>`（见 §8） |
 
 ## 1. 审计或磁盘故障【已实现边界 + 人工处置】
 
 - 【已实现】网关侧行为：清理失败不中断后续清理；审计唯一写入者是网关；SIEM 导出走 `npm run export:siem`（白名单字段）。
-- 【人工】按 §9 纪律：停止新任务与高风险批准（保留 abort/deny/清理）；**不删审计文件腾磁盘**；扩容/清理由运维执行；恢复写入后核对链头再放流量。核对入口：`AuditLog.verify(path, expectedHead)` 已留 API（`src/audit/log.ts`），无现成 CLI——【人工】写一次性脚本或由协调者补验证入口。
+- 【人工】按 §9 纪律：停止新任务与高风险批准（保留 abort/deny/清理）；**不删审计文件腾磁盘**；扩容/清理由运维执行；恢复写入后核对链头再放流量。核对入口（【已实现，W12】）：`npm run audit:verify -- --file <audit.jsonl> [--expected-head <sha256>]`（`scripts/audit-verify.ts` 调既有 `AuditLog.verify`；退出码 0=通过 / 1=篡改截尾损坏缺失 / 2=参数错误；输出只有链元数据无条目内容）。定期核对**必须带外部锚点的链头**（`--expected-head`），否则验不出整链重写与尾部截断。
 - 【人工】磁盘判满：`df -h <stateRoot>`；审计文件路径以部署配置为准（backup 时经 `--audit-file` 显式给出）。
+- 【已实现，W12-r2/r3】审计锁为内核级独占锁（`<审计文件>.lock.sqlite`，node:sqlite；判定与 state-lock 同一原语 `src/kernel-lock.ts`）：互斥由内核持有、进程死亡自动释放——**正常崩溃（SIGKILL/OOM）无需人工解锁**，同 Pod 容器重启（hostname/PID 1 不变）与 Pod 重建都直接可取锁（容器冒烟实测：容器外 `docker kill --signal=KILL`（State=exited/ExitCode=137）后 `docker start` 即就绪；两容器同卷同时启动恰一个就绪）。活实例在位时第二实例固定类别拒绝启动（fail-closed），**活锁永远拒绝，不得删锁强拉**。锁文件里 holder 表的 pid/hostname/nonce/startedAt 只是诊断元数据，不参与判定。
+- 【已实现，W12-r3】**失锁检测接入写入与健康判定**：AuditLog 在每次 append 前、healthy、checkWritable 都做 stillHeld()（锁文件 inode 比对）——锁文件被外力删除/替换后，本实例粘滞标记不健康并拒绝后续写入（固定类别 AuditLockLostError，唯一恢复=重启）；gateway readyz 据此翻红并拒新工具调用，modelgw/gitproxy 的 /healthz 同样反映审计健康（失锁 503，K8s 摘流）。进程级实测：A 持锁 → 删 A 的锁文件 → B 在新锁文件上取得锁写入 → A 的 append 被拒、healthy=false，链不分叉（verify 通过）。这不豁免「不得删除活实例锁文件」的纪律：删除/替换后的新实例可写、旧实例必拒，但锁文件被删的窗口本身是运维事故，要按事件处理。
+- 【已实现，W12-r3】**旧版锁文件升级口径（准确表述）**：旧版 JSON 锁（`gateway.lock`、`<审计>.lock`）对新版**无效**——新版只读 `*.lock.sqlite` 锁库，不读旧文件，旧文件残留**不阻塞**新版启动；backup 已排除新旧两代锁文件（`*.lock`、`*.lock.sqlite` 及 `-journal`）且**绝不自动删除任何锁文件**。升级前提是旧实例已全部停机：**新旧两代锁协议互不互斥**（旧版锁不是内核锁库，新版也不读旧文件），必须从进程/容器/Pod 层确认旧实例全部停止，新版启动成功**不能**证明旧实例已停（W12-r5 勘误）；确认无活实例后旧文件可人工删除，不删也不影响运行（进程级实测：真实旧名残留 → 新版启动成功 → 停机 backup 成功 → restore 成功）。仍需人工的场景只有两类：①新版锁库 `*.lock.sqlite` 本身不是有效 SQLite 锁库（损坏，错误类别 corrupt）——核对无活实例后人工删除；②**存储层不支持 POSIX 锁**（NFS 等，部署约束见 deployment.md §7）——表现为互斥失效或误 BUSY。崩溃重启后仍必须用 `npm run audit:verify -- --file <审计文件>` 核链完整（崩溃可能留下半行，尾部损坏会拒绝启动，见 AuditLog.readLastEntry 注释）。
+- 【已实现边界】并发的存活与互斥要分开说：互斥=至多一个实例取得锁（内核保证，实测两容器同时启动恰一个就绪）；瞬时竞争下两方都 BUSY 失败在本地开发机出现过（SQLite 并发怪癖，fail-closed 方向）——此后再次启动必成功有测试覆盖，K8s 对 CrashLoop 的重启会自愈；**真实集群上的表现未验证（external_blocked）**，未加自动重试掩盖。
 
 ## 2. 服务就绪与独占锁【已实现】
 
-- 【已实现】stateRoot 单实例独占：第二实例启动失败是**预期行为**，不是故障。锁判读原语 `src/gateway/state-lock.ts`（backup/restore 复用同一判定）：`live`（本机活进程）/`foreign-host`（他机锁）/`unparseable`（不可解析）→ 一律拒绝；仅 `stale`（持有进程已死的崩溃残留）放行并在 manifest 注明。
+- 【已实现，W12-r2/r3】stateRoot 单实例独占：第二实例启动失败是**预期行为**，不是故障。锁原语为内核级独占锁（`src/kernel-lock.ts`，锁文件 `<stateRoot>/gateway.lock.sqlite`；backup 复用同一原语——判定=能否取得该锁，取不到=有活实例固定拒，取得后持有到备份结束；**restore 不做取锁判定**，它只接受「新的空目录」并逐文件校验，不与活实例互斥）：活实例在位一律拒绝（无 pid/hostname 推断；锁文件 holder 表只作诊断），进程死亡内核释放锁——崩溃后同卷重启无需人工（容器冒烟：容器外 `docker kill --signal=KILL` 后 `docker start` 即就绪；两容器同卷同时启动恰一个就绪，失败方固定类别 `stateRoot 独占锁由其他活实例持有…拒绝启动`）。锁文件被外力删除/替换时 `/readyz` 翻红（fail-closed）。新版锁库 `*.lock.sqlite` 损坏 → 固定拒，核对无活实例后人工删除；**旧版 JSON `gateway.lock` 对新版无效（不读取、不阻塞启动、不自动删除）**，升级口径见 §1。**正常停止（SIGTERM）释放 stateRoot 锁与审计锁**：同卷重启成功是验收过的行为（进程级测试 + 容器冒烟）。modelgw 预算账本无跨进程锁（SQLite WAL，单写者由部署面 replicas:1+Recreate 保证）；崩溃残留 reserved 在启动时标 `usage_unknown`（§3）。
 - 【已实现】ready 前网关自检策略/凭据/模型目录/stateRoot 可写（stateRoot 下的 `.readyz-probe-*` 瞬态探针文件；backup 已排除）。liveness 不依赖模型厂商。
-- 【人工】双实例疑议时：先确认持锁进程是否存活（进程身份在锁文件内），再决定停哪台；**不得按心跳过期抢活锁**。
+- 【人工】双实例疑议时：先确认同卷上哪些 Pod/容器仍在挂载（`kubectl get pods -o wide`、`crictl ps`），停掉多余实例——**锁由内核判定，不读锁文件内容猜身份，也不得删锁强拉**。锁库 holder 表的 pid/hostname 仅作事后对账参考。
 
 ## 3. 未知副作用与预算【已实现接口 + 人工对账】
 
@@ -37,13 +42,13 @@
 ## 4. 备份与恢复【已实现，前提＝网关已停止】
 
 ```bash
-# 备份（活锁/他机锁/不可解析锁固定拒；陈旧锁放行并注明）
+# 备份（能取得 stateRoot 内核锁=网关已停才继续；取不到固定拒；锁库损坏固定拒）
 npm run backup -- --state-root <dir> --workspace-root <dir> --out <备份根> [--audit-file <审计文件>]
 # 恢复（只进"新的、空的隔离目录"，绝不覆盖既有状态）
 npm run restore -- --backup <backup-<时间戳>> --state-root <新空目录> --workspace-root <新空目录> [--audit-file <out>] [--report <file>]
 ```
 
-- 产物：`state/`（SQLite 经 `VACUUM INTO` 单文件自洽，双侧 integrity_check+行数比对）、`workspaces/`、`audit/<文件>`（给了 `--audit-file` 才有）、`manifest.json`（sha256+大小+每会话 git HEAD/未提交改动/收据数，最后写）。`gateway.lock` 与 `.homes`（沙箱 HOME，内含 git 代理凭据）**不入备份**；凭据由网关在会话启动时重写。
+- 产物：`state/`（SQLite 经 `VACUUM INTO` 单文件自洽，双侧 integrity_check+行数比对）、`workspaces/`、`audit/<文件>`（给了 `--audit-file` 才有）、`manifest.json`（sha256+大小+每会话 git HEAD/未提交改动/收据数，最后写）。锁文件（新旧两代：`*.lock` 旧 JSON、`*.lock.sqlite` 及残留 `-journal`）与 `.homes`（沙箱 HOME，内含 git 代理凭据）**不入备份**，也**绝不自动删除**；凭据由网关在会话启动时重写。
 - 恢复报告解读：`unpushed`（未推送提交数）、dirty（未提交改动，**原样保留，绝不 reset/checkout**）、`outcome_unknown`/非终态收据、`pendingApprovals`——审计未随备份时审批状态如实标 `unknown`（不虚构）。
 - 【人工】恢复后先在隔离目录核对报告与抽查文件，再切流量；不得把 metadata 空缺当新 owner（corrupt/quarantined 交运维处理）。
 

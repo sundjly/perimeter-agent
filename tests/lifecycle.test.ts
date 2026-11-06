@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { AuditLog } from "../src/audit/log.ts";
 import { Gateway } from "../src/gateway/server.ts";
-import { GatewayLockError, LOCK_FILE_NAME } from "../src/gateway/state-lock.ts";
+import { acquireGatewayLock, GatewayLockError, LOCK_FILE_NAME } from "../src/gateway/state-lock.ts";
 import type { ClientEvent } from "../src/protocol/types.ts";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
@@ -124,61 +124,48 @@ function assertGroupDead(pid: number): void {
 test("S3a-a: 同 stateRoot 第二实例构造失败（固定类别），失败不留资源；close 后可重建", async () => {
 	const env = await startGateway();
 	const lockPath = join(env.stateRoot, LOCK_FILE_NAME);
-	// 锁在位，内容含 pid/主机名/nonce/启动时间
-	const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { pid: number; hostname: string; nonce: string; startedAt: string };
-	assert.equal(lock.pid, process.pid);
-	assert.equal(lock.hostname, hostname());
-	assert.equal(typeof lock.nonce, "string");
-	assert.ok(lock.nonce.length > 0);
-	assert.equal(typeof lock.startedAt, "string");
+	// W12-r2：锁是 node:sqlite 锁库；持有中的证明不再是文件内容，而是「第二实例取不到锁」
+	assert.ok(existsSync(lockPath), "持有中锁文件必须在位");
 	// 第二实例（同 auditFile）：锁失败先于审计打开
 	assert.throws(() => newGateway(env.stateRoot), GatewayLockError);
 	// 第二实例（不同 auditFile）：锁失败，且不留任何已打开资源（审计锁文件不存在）
 	const audit2 = join(env.stateRoot, "audit2.jsonl");
 	assert.throws(() => newGateway(env.stateRoot, { auditFile: audit2 }), GatewayLockError);
-	assert.equal(existsSync(`${audit2}.lock`), false, "锁失败不得留下审计锁文件");
+	assert.equal(existsSync(`${audit2}.lock.sqlite`), false, "锁失败不得留下审计锁文件");
 	// 第一个实例不受影响
 	const res = await fetch(`${env.url}/readyz`);
 	assert.equal(res.status, 200);
-	// close 释放锁后，第三实例可成功启动
+	// close 释放内核锁后，第三实例可成功启动（锁文件保留，但锁已由内核释放）
 	await env.gateway.close();
-	assert.equal(existsSync(lockPath), false, "close 必须删除锁文件");
 	const g3 = newGateway(env.stateRoot);
 	const port = await g3.listen();
 	assert.ok(port > 0);
 	await g3.close();
-	assert.equal(existsSync(lockPath), false);
 });
 
-test("S3a-b: 陈旧锁（同主机死 pid）原子接管；他机锁与损坏锁拒绝启动", async () => {
-	// 制造一个确定的死 pid
-	const dead = spawn(process.execPath, ["-e", "process.exit(0)"]);
-	await new Promise((r) => dead.once("exit", r));
-	const deadPid = dead.pid!;
-
-	// 陈旧锁接管：同主机、pid 已不存在 → rename 隔离 + 独占重建
-	const dir1 = mkdtempSync(join(tmpdir(), "s3a-stale-"));
+test("S3a-b: 崩溃残留锁由内核释放，同 stateRoot 重启无需人工；损坏锁文件拒绝启动", async () => {
+	// 崩溃模拟：子进程持 stateRoot 锁后 kill -9（模拟 OOM/SIGKILL；容器里同 Pod 重启
+	// hostname/PID 不变也不再误判 —— 内核已释放锁，判定与推断无关）
+	const dir1 = mkdtempSync(join(tmpdir(), "s3a-crash-"));
 	const lockPath = join(dir1, LOCK_FILE_NAME);
-	const staleNonce = `stale-${Math.random().toString(36).slice(2)}`;
-	writeFileSync(lockPath, JSON.stringify({ pid: deadPid, hostname: hostname(), nonce: staleNonce, startedAt: new Date().toISOString() }), { mode: 0o600 });
+	const holder = spawn(process.execPath, [
+		"--input-type=module", "-e",
+		`import { acquireGatewayLock } from ${JSON.stringify(join(REPO, "src/gateway/state-lock.ts"))};
+		 acquireGatewayLock(${JSON.stringify(dir1)});
+		 console.log("HELD");
+		 setInterval(() => {}, 1e9);`,
+	], { stdio: ["ignore", "pipe", "inherit"] });
+	await new Promise((r) => holder.stdout.once("data", r));
+	assert.ok(existsSync(lockPath));
+	holder.kill("SIGKILL");
+	await new Promise((r) => holder.once("exit", r));
+	// 锁文件仍在（release 才会复用；崩溃不删文件），但锁已被内核释放 → 直接启动成功
 	const g1 = newGateway(dir1);
 	cleanups.push(() => g1.close());
 	await g1.listen();
-	const current = JSON.parse(readFileSync(lockPath, "utf8")) as { pid: number; nonce: string };
-	assert.equal(current.pid, process.pid);
-	assert.notEqual(current.nonce, staleNonce);
-	assert.equal(existsSync(`${lockPath}.${staleNonce}.quarantine`), true, "旧锁必须被 rename 到带 nonce 的隔离名");
 	await g1.close();
-	assert.equal(existsSync(lockPath), false);
 
-	// 他机锁：无法验证 pid 是否存活 → 拒绝启动，不自动接管
-	const dir2 = mkdtempSync(join(tmpdir(), "s3a-host-"));
-	const foreign = join(dir2, LOCK_FILE_NAME);
-	writeFileSync(foreign, JSON.stringify({ pid: process.pid, hostname: "other-host.invalid", nonce: "x", startedAt: new Date().toISOString() }));
-	assert.throws(() => newGateway(dir2), GatewayLockError);
-	assert.equal(readFileSync(foreign, "utf8").includes("other-host.invalid"), true, "拒绝时不得改动他机锁");
-
-	// 损坏锁：内容无法解析 → 拒绝启动，交运维处理
+	// 损坏锁：锁文件不是有效锁库（旧格式/损坏）→ 拒绝启动，交运维处理
 	const dir3 = mkdtempSync(join(tmpdir(), "s3a-corrupt-"));
 	writeFileSync(join(dir3, LOCK_FILE_NAME), "not-json{");
 	assert.throws(() => newGateway(dir3), GatewayLockError);
@@ -225,7 +212,10 @@ test("S3a-cd: 运行中关闭 —— readyz 立即 503、livez 仍 200、新 WS 
 	await c.waitFor(() => c.events.some((e) => e.type === "error" && e.code === "command_failed" && String(e.message).includes("网关正在关闭")));
 
 	await done; // 任务在 drain 窗口内自然完成 → 干净关闭
-	assert.equal(existsSync(join(env.stateRoot, LOCK_FILE_NAME)), false, "关闭后锁已释放");
+	assert.equal(existsSync(join(env.stateRoot, LOCK_FILE_NAME)), true, "锁文件保留（W12-r2：close 释放内核锁，不删文件）");
+	// 关闭后锁可再取（即内核锁已释放；同卷重启的前提）
+	const relock = acquireGatewayLock(env.stateRoot);
+	relock.kernel.release();
 	const entries = await auditEntries(env.auditFile);
 	assert.ok(!entries.some((e) => e.summary.includes("关闭时未确定操作")), "drain 成功不得记未确定操作");
 });
@@ -244,7 +234,9 @@ test("S3a-d: drain 超时 → 审计「关闭时未确定操作」并中止，�
 	assert.ok(undetermined.length >= 1, "drain 超时必须留下「未确定操作」审计");
 	const verify = await AuditLog.verify(env.auditFile);
 	assert.equal(verify.ok, true, "关闭过程的审计写入不得破坏哈希链");
-	assert.equal(existsSync(join(env.stateRoot, LOCK_FILE_NAME)), false);
+	// 关闭后内核锁已释放：锁可再取（锁文件保留不删）
+	const relock = acquireGatewayLock(env.stateRoot);
+	relock.kernel.release();
 });
 
 test("S3a-e: 子进程级 —— 网关主入口收到 SIGTERM 有界退出、锁清理、无残留进程", async () => {
@@ -278,6 +270,8 @@ test("S3a-e: 子进程级 —— 网关主入口收到 SIGTERM 有界退出、�
 	child.kill("SIGTERM");
 	const code = await waitExit(child, 20_000);
 	assert.equal(code, 0, "SIGTERM 有序关闭必须以 0 退出");
-	assert.equal(existsSync(lockPath), false, "退出后锁文件必须被清理");
+	// W12-r2：退出释放内核锁（锁文件保留不删）；「已释放」由新实例可直接取锁证明
+	const relock = acquireGatewayLock(`${dir}/ws.state`);
+	relock.kernel.release();
 	assertGroupDead(child.pid!);
 });

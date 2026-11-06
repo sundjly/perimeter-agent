@@ -128,7 +128,9 @@ export async function runRestore(opts: { backup: string; stateRoot: string; work
 	// 1-2. manifest + 布局防御（在任何目标目录被触碰之前完成）
 	const manifest = loadManifest(backupDir);
 	validateLayout(manifest);
-	if (manifest.source?.lockFound === "stale") warnings.push("备份来源存在陈旧锁（崩溃残留），已随 manifest 注明");
+	if (manifest.source?.lockFound !== undefined && manifest.source.lockFound !== "acquired") {
+		warnings.push(`备份来源的锁状态字段非当前格式（${String(manifest.source.lockFound)}，W12-r2 前旧格式），按备注处理`);
+	}
 	warnings.push(...(manifest.source?.notes ?? []));
 	for (const q of (manifest.sessions ?? []).filter((s) => s.quarantined)) {
 		warnings.push(`会话已隔离（quarantined），恢复后仍将拒绝接入，仅运维可处理：${q.sessionId}`);

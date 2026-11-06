@@ -2,9 +2,10 @@
 /**
  * S3d：stateRoot + workspaceRoot 的一致备份（handoff §3.3 第 4-5 条）。
  *
- * 前提与固定类别：要求网关已停止 —— 检测 stateRoot 独占锁（复用 src/gateway/state-lock.ts
- * 的同一判定原语）：活锁（本机活进程）/ 他机锁 / 锁不可解析 → 一律拒绝备份，不猜、不降级；
- * 仅「陈旧锁」（同主机持有进程已死，崩溃残留）放行并在 manifest 注明。
+ * 前提与固定类别：要求网关已停止 —— 判定唯一依据是「能否取得 stateRoot 的内核级独占
+ * 锁」（W12-r2，复用 src/kernel-lock.ts 同一原语）：取不到（BUSY）= 有活实例，一律拒绝
+ * 备份，不猜、不降级；锁库损坏（旧格式/损坏）固定拒；取得后持有到备份结束释放，备份
+ * 窗口内新网关启动会被同一把锁拒绝 —— 备份与网关互斥由内核保证，不再推断持有者死活。
  *
  * SQLite 处理选型 —— VACUUM INTO，依据：
  * - 备份前提是网关已停止（无写者），本进程逐库打开后 `VACUUM INTO` 产出单一自洽文件；
@@ -15,7 +16,7 @@
  * - 附带收益：清碎片、恢复侧无需处理 WAL/SHM 配对顺序。
  *
  * 产物布局：<out>/backup-<UTC 时间戳>/
- *   state/…        镜像 stateRoot（排除 gateway.lock 与瞬态文件；sqlite 走 VACUUM INTO 通道）
+ *   state/…        镜像 stateRoot（排除新旧两代锁文件与瞬态文件；sqlite 走 VACUUM INTO 通道）
  *   workspaces/…   镜像 workspaceRoot（排除 .homes —— 内含 git 代理凭据，恢复后由网关重签）
  *   audit/<basename>  --audit-file 给出且存在时；否则仅在 manifest 注明
  *   manifest.json  最后写：相对路径、大小、sha256、每会话 git HEAD/未提交改动、receipt 数、来源 epoch
@@ -26,7 +27,8 @@ import { DatabaseSync } from "node:sqlite";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { BackupError, copyTreeSync, countTables, gitFacts, sha256File, walkFiles } from "./backup-common.ts";
-import { inspectGatewayLock } from "../src/gateway/state-lock.ts";
+import { acquireKernelLock, KernelLockError, type KernelLock } from "../src/kernel-lock.ts";
+import { LOCK_FILE_NAME } from "../src/gateway/state-lock.ts";
 
 export interface BackupManifest {
 	version: 1;
@@ -36,8 +38,8 @@ export interface BackupManifest {
 		workspaceRoot: string;
 		/** 来源网关的 git grants epoch（每次网关启动换新，作为启动标识）；无 gitGrants 配置/损坏时为 null */
 		epoch: string | null;
-		/** stateRoot 锁状态：none=无锁；stale=陈旧锁（崩溃残留，已放行） */
-		lockFound: "none" | "stale";
+		/** stateRoot 锁状态：acquired=备份已取得并全程持有内核级独占锁（取不到即拒绝备份） */
+		lockFound: "acquired";
 		notes: string[];
 	};
 	files: { path: string; size: number; sha256: string; /** sqlite 专有：关键表行数快照（非 sqlite 文件无此字段）；恢复时逐表比对，不一致即拒 */ rows?: Record<string, number | null> }[];
@@ -99,7 +101,7 @@ function vacuumSqliteInto(src: string, dest: string): Record<string, number | nu
 	return copyRows;
 }
 
-function buildManifest(input: { stateRoot: string; workspaceRoot: string; backupDir: string; createdAt: string; lockFound: "none" | "stale"; notes: string[]; sqliteRows: Map<string, Record<string, number | null>> }): BackupManifest {
+function buildManifest(input: { stateRoot: string; workspaceRoot: string; backupDir: string; createdAt: string; lockFound: "acquired"; notes: string[]; sqliteRows: Map<string, Record<string, number | null>> }): BackupManifest {
 	const { stateRoot, workspaceRoot, backupDir, notes } = input;
 	// epoch：git grants 登记文件的 epoch；无登记或损坏 → null（不虚构启动标识）
 	let epoch: string | null = null;
@@ -177,14 +179,27 @@ export function runBackup(opts: { stateRoot: string; workspaceRoot: string; out:
 	if (!existsSync(stateRoot)) throw new BackupError("state_root_missing", "stateRoot 不存在，拒绝备份（固定类别）");
 	if (!existsSync(workspaceRoot)) throw new BackupError("workspace_root_missing", "workspaceRoot 不存在，拒绝备份（固定类别）");
 
-	// 前提：网关已停止。活锁/他机锁/不可解析锁一律拒绝；仅陈旧锁（崩溃残留）放行并注明
-	const lock = inspectGatewayLock(stateRoot);
-	if (lock.state === "live") throw new BackupError("gateway_running", "stateRoot 由本机活实例持有（网关未停止），拒绝备份（固定类别；先停止网关再备份）");
-	if (lock.state === "foreign-host") throw new BackupError("lock_foreign_host", "stateRoot 锁由其他主机持有，拒绝备份（固定类别；交运维处理）");
-	if (lock.state === "unparseable") throw new BackupError("lock_unparseable", "stateRoot 锁不可解析，拒绝备份（固定类别；交运维处理）");
-	const lockFound: "none" | "stale" = lock.state === "stale" ? "stale" : "none";
-	if (lockFound === "stale") notes.push("发现陈旧锁（持有进程已死亡的崩溃残留），已放行备份");
+	// 前提：网关已停止。判定唯一依据=能否取得 stateRoot 的内核级独占锁（W12-r2）：
+	// 取不到=有活实例；锁库损坏固定拒；取得后持有到备份结束（finally 释放），
+	// 备份窗口内新网关启动会被同一把锁拒绝。
+	let stateLock: KernelLock;
+	try {
+		stateLock = acquireKernelLock(join(stateRoot, LOCK_FILE_NAME), "stateRoot");
+	} catch (err) {
+		const reason = err instanceof KernelLockError ? err.reason : "unavailable";
+		if (reason === "held") throw new BackupError("gateway_running", "stateRoot 由活实例持有（网关未停止），拒绝备份（固定类别；先停止网关再备份）");
+		if (reason === "corrupt") throw new BackupError("lock_unparseable", "stateRoot 锁文件不是有效锁库（旧格式或损坏），拒绝备份（固定类别；交运维处理）");
+		throw new BackupError("lock_unavailable", `stateRoot 锁不可取得，拒绝备份（固定类别）：${err instanceof Error ? err.message : String(err)}`);
+	}
+	try {
+		return runBackupLocked(opts, stateRoot, workspaceRoot, notes);
+	} finally {
+		stateLock.release(); // 备份结束（含失败路径）释放内核锁：同卷重启/新网关立即可取
+	}
+}
 
+/** 锁已持有的备份主体（runBackup 负责锁的取得与释放） */
+function runBackupLocked(opts: { stateRoot: string; workspaceRoot: string; out: string; auditFile?: string }, stateRoot: string, workspaceRoot: string, notes: string[]): { backupDir: string; manifest: BackupManifest } {
 	const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 	const outRoot = resolve(opts.out);
 	try { mkdirSync(outRoot, { recursive: true, mode: 0o700 }); } catch { /* 已存在 */ }
@@ -197,14 +212,19 @@ export function runBackup(opts: { stateRoot: string; workspaceRoot: string; out:
 	}
 	try { chmodSync(backupDir, 0o700); } catch { /* umask 兜底 */ }
 
-	// stateRoot 镜像：gateway.lock 绝不进备份；瞬态文件（tmp 半成品 / readyz 探针）与
-	// sqlite 的 -wal/-shm 不走普通拷贝 —— sqlite 统一走下方 VACUUM INTO 单文件通道
+	// stateRoot 镜像：锁文件（新旧两代）与瞬态文件绝不进备份 —— 新版不读旧 JSON 锁
+	// （`gateway.lock`、旧审计 `<日志>.lock`），恢复器也拒绝任何含 gateway.lock 的条目；
+	// 新锁库（`*.lock.sqlite` 及残留 -journal）是活互斥面。**不自动删除任何锁文件**
+	// （可能仍由旧实例持有，处置见 runbook §1/§2）。sqlite 的 -wal/-shm 不走普通拷贝 ——
+	// sqlite 统一走下方 VACUUM INTO 单文件通道
 	const sqliteFiles: string[] = [];
 	const sqliteRows = new Map<string, Record<string, number | null>>();
 	copyTreeSync(stateRoot, join(backupDir, "state"), {
 		excludeFile: (rel) => {
 			const base = basename(rel);
-			if (base === "gateway.lock" || base.startsWith(".readyz-probe-") || /^\..+\.tmp$/.test(base)) return true;
+			if (/\.lock$/.test(base)) return true; // 旧版锁：gateway.lock、<审计>.lock
+			if (/\.lock\.sqlite(-journal)?$/.test(base)) return true; // 新版锁库：*.lock.sqlite 与其 -journal
+			if (base.startsWith(".readyz-probe-") || /^\..+\.tmp$/.test(base)) return true;
 			if (rel.endsWith(".sqlite-wal") || rel.endsWith(".sqlite-shm")) return true;
 			if (rel.endsWith(".sqlite")) { sqliteFiles.push(rel); return true; }
 			return false;
@@ -231,7 +251,7 @@ export function runBackup(opts: { stateRoot: string; workspaceRoot: string; out:
 		notes.push("未提供审计文件路径（--audit-file），审计未随备份；恢复报告中的审批状态将为 unknown");
 	}
 
-	const manifest = buildManifest({ stateRoot, workspaceRoot, backupDir, createdAt: new Date().toISOString(), lockFound, notes, sqliteRows });
+	const manifest = buildManifest({ stateRoot, workspaceRoot, backupDir, createdAt: new Date().toISOString(), lockFound: "acquired", notes, sqliteRows });
 	const manifestFile = join(backupDir, "manifest.json");
 	const tmp = `${manifestFile}.tmp`;
 	writeFileSync(tmp, JSON.stringify(manifest, null, 2), { mode: 0o600 });

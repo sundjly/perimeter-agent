@@ -1,6 +1,8 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AuditLog } from "../audit/log.ts";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { AuditLog } from "../audit/log.ts";
 import { BudgetLedger } from "./budget-ledger.ts";
 import { BodyScanError, decodeStrictUtf8, scanJsonDecoded, scanSecrets, validateFindings, type SecretFinding } from "./secrets.ts";
 import { assertScopedTokenKey, verifyScopedToken, type ScopedTokenRejectReason } from "./scoped-token.ts";
@@ -288,7 +290,10 @@ export class ModelGateway {
 	async #route(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const url = new URL(req.url ?? "/", "http://localhost");
 		if (url.pathname === "/healthz") {
-			res.writeHead(200).end("ok");
+			// W12-r3：健康位必须反映审计通道 —— 审计失锁/写失败后 503（K8s 摘流；
+			// 审计不可用的网关不该继续接流量）。无响应体细节，不泄露内部状态。
+			const ok = this.#cfg.audit?.healthy ?? true;
+			res.writeHead(ok ? 200 : 503).end(ok ? "ok" : "audit unhealthy");
 			return;
 		}
 		if (!url.pathname.endsWith("/chat/completions")) {
@@ -953,4 +958,62 @@ function parseMaxOutputTokens(body: string): number | undefined {
 		// body 不是 JSON：走配置缺省
 	}
 	return undefined;
+}
+
+// 直接运行时按环境变量启动（与 gateway 同一口径：生产不存在默认模式）。
+// 此前本文件只有类库导出，`npm run modelgw` 会静默立即退出 —— 控制面容器化
+// （deploy/control-plane.Dockerfile）要求三个入口都能用环境变量拉起，这是
+// 启动路径的最小补齐；网关业务逻辑未动。
+if (process.argv[1] && import.meta.filename === process.argv[1]) {
+	const mode = process.env.PERIMETER_MODE;
+	if (mode !== "demo" && mode !== "production") throw new Error("必须显式设置 PERIMETER_MODE=demo|production（生产不存在默认模式）");
+	const list = (name: string) => (process.env[name] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+	const need = (name: string) => process.env[name] || (() => { throw new Error(`缺少环境变量 ${name}`); })();
+	// W12-r2：先校验全部必需配置（fail-closed 不占锁），后取审计锁 —— 配置错误不得先
+	// 造出「锁被持有」的第二现场。
+	const modelToken = need("PERIMETER_MODELGW_TOKEN");
+	const upstreams = JSON.parse(need("PERIMETER_MODELGW_UPSTREAMS")) as UpstreamConfig[];
+	const ledgerFile = mode === "production" ? need("PERIMETER_MODELGW_LEDGER_FILE") : undefined;
+	if (ledgerFile) mkdirSync(dirname(ledgerFile), { recursive: true }); // 与审计目录同口径：跟随显式路径
+	const auditFile = process.env.PERIMETER_MODELGW_AUDIT_FILE ?? join(import.meta.dirname, "..", "..", "audit-data", "modelgw.jsonl");
+	mkdirSync(dirname(auditFile), { recursive: true });
+	// S4c 同一口径：纯 hex（偶数长度）或 base64url，解码后 ≥32 字节
+	const keyEnv = process.env.PERIMETER_MODELGW_SCOPED_KEY;
+	let scopedKey: Buffer | undefined;
+	if (keyEnv) {
+		const raw = keyEnv.trim();
+		scopedKey = /^[0-9a-fA-F]+$/.test(raw) && raw.length % 2 === 0 ? Buffer.from(raw, "hex") : Buffer.from(raw, "base64url");
+		if (scopedKey.length < 32) throw new Error("PERIMETER_MODELGW_SCOPED_KEY 解码后不足 32 字节（接受 hex 或 base64url）");
+	}
+	// 入口持有 audit 实例：ModelGateway.close 不关它；SIGTERM 后服务 close 完显式关
+	// 审计（释放内核锁）。正常停止必释放；崩溃由内核释放，同卷重启无需人工。
+	const audit = AuditLog.open(auditFile);
+	const gw = new ModelGateway({
+		port: Number(process.env.PORT ?? 8080),
+		host: process.env.HOST ?? "127.0.0.1",
+		token: modelToken,
+		upstreams,
+		egressAllowlist: list("PERIMETER_MODELGW_EGRESS_ALLOWLIST"),
+		...(scopedKey ? { scopedTokenKey: scopedKey } : {}),
+		audit,
+		// 生产强制严格预算口径：没有持久账本的「严格」是假的（构造期会炸）
+		...(mode === "production" && ledgerFile ? { strictBudget: true, ledgerFile } : {}),
+	});
+	const port = await gw.listen();
+	// SIGTERM/SIGINT → 有界退出：close() 收 HTTP 与账本；硬上限兜底防悬挂
+	const shutdownModelGw = async () => {
+		const hard = setTimeout(() => process.exit(1), 10_000);
+		hard.unref();
+		try {
+			await gw.close();
+			audit.close(); // 服务停后显式关审计：释放内核锁
+			process.exit(0);
+		} catch (err) {
+			console.error("有序关闭失败:", err instanceof Error ? err.message : err);
+			process.exit(1);
+		}
+	};
+	process.once("SIGTERM", () => { void shutdownModelGw(); });
+	process.once("SIGINT", () => { void shutdownModelGw(); });
+	console.log(`模型网关已启动（${mode}） 端口 ${port}`);
 }

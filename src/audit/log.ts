@@ -9,10 +9,9 @@ import {
 	readFileSync,
 	readSync,
 	statSync,
-	unlinkSync,
-	writeFileSync,
 } from "node:fs";
 import { createInterface } from "node:readline";
+import { acquireKernelLock, KernelLockError, type KernelLock } from "../kernel-lock.ts";
 
 export type AuditKind =
 	| "session.start"
@@ -153,16 +152,18 @@ const TEXT_KEYS = new Set(["summary", "command", "path", "rule", "verdict"]);
 export class AuditLog {
 	#fd: number;
 	#path: string;
-	#lockPath: string;
+	#lockKernel: KernelLock;
 	#seq: number;
 	#prevHash: string;
 	#closed = false;
 	/** S3c：审计通道健康位——append/checkWritable 一旦失败即置假（粘滞）；执行面据此 fail-closed */
 	#healthy = true;
+	/** W12-r4：失锁粘滞位——一经失锁不可恢复（原 inode 回到路径也不复活），唯一恢复=重启 */
+	#lockLost = false;
 
-	private constructor(path: string, lockPath: string, fd: number, seq: number, prevHash: string) {
+	private constructor(path: string, lockKernel: KernelLock, fd: number, seq: number, prevHash: string) {
 		this.#path = path;
-		this.#lockPath = lockPath;
+		this.#lockKernel = lockKernel;
 		this.#fd = fd;
 		this.#seq = seq;
 		this.#prevHash = prevHash;
@@ -174,14 +175,13 @@ export class AuditLog {
 	 * 两个 writer 会各自从 N+1 编号，把链写成不可恢复的分叉。
 	 */
 	static open(path: string): AuditLog {
-		const lockPath = `${path}.lock`;
-		acquireLock(lockPath);
+		const lock = acquireKernelLock(`${path}.lock.sqlite`, "审计日志");
 		try {
 			const tail = existsSync(path) ? readLastEntry(path) : null;
 			const fd = openSync(path, "a");
-			return new AuditLog(path, lockPath, fd, tail?.seq ?? 0, tail?.hash ?? GENESIS);
+			return new AuditLog(path, lock, fd, tail?.seq ?? 0, tail?.hash ?? GENESIS);
 		} catch (err) {
-			releaseLock(lockPath);
+			lock.release();
 			throw err;
 		}
 	}
@@ -199,7 +199,22 @@ export class AuditLog {
 		return this.#prevHash;
 	}
 
+	/** W12-r3/r4：审计锁是否仍由本实例持有；失锁即粘滞置不健康（唯一恢复=重启）。append/healthy/checkWritable 共用 */
+	#checkLockHeld(): boolean {
+		if (this.#lockLost) return false; // 已失锁：不再复查 stillHeld，杜绝「原锁文件回到路径后旧实例复活」
+		if (this.#lockKernel.stillHeld()) return true;
+		// 一经失锁永久粘滞：新实例可能已在原路径取得新锁并续写，本实例若随原 inode 复活，
+		// 会按内存里的旧链头再写出一条 seq —— 即便对方已退出，链也分叉。绝不再调 stillHeld 复活。
+		this.#lockLost = true;
+		this.#healthy = false; // 粘滞：失锁后本实例不再是路径上的唯一写者，绝不自行恢复
+		return false;
+	}
+
 	append(input: AuditInput): AuditEntry {
+		// W12-r3：写前先验证锁仍由本实例持有。锁文件被外力删除/替换后，新实例会在新锁
+		// 文件上取得锁并继续写同一日志 —— 本实例若不检查，fdatasync 照样成功，两条链
+		// 各自从内存里的 seq/prevHash 续接，链分叉。失锁即拒写（固定类别）。
+		if (!this.#checkLockHeld()) throw new AuditLockLostError();
 		const entry: AuditEntry = {
 			...pickInput(input),
 			schemaVersion: SCHEMA_VERSION,
@@ -222,14 +237,18 @@ export class AuditLog {
 		return entry;
 	}
 
-	/** S3c：审计通道是否仍可写入（close/任一次写失败后为假；只降不升，重启恢复唯一） */
+	/** S3c：审计通道是否仍可写入（close/任一次写失败/失锁后为假；只降不升，重启恢复唯一） */
 	get healthy(): boolean {
+		// W12-r3：健康位必须能发现失锁 —— 不写也可能已被顶替（新实例在同一日志上取得新锁）。
+		// 查询本身带粘滞副作用：失锁即永久翻红。
+		if (!this.#checkLockHeld()) return false;
 		return this.#healthy;
 	}
 
-	/** S3a 就绪探测：审计通道仍可同步刷盘（fd 已关 / IO 故障即抛）。不写链、不产生新条目 */
+	/** S3a 就绪探测：审计锁仍由本实例持有且通道可同步刷盘（失锁/IO 故障即抛）。不写链、不产生新条目 */
 	checkWritable(): void {
 		if (this.#closed) throw new Error("审计已关闭");
+		if (!this.#checkLockHeld()) throw new AuditLockLostError();
 		try {
 			fdatasyncSync(this.#fd);
 		} catch (err) {
@@ -243,7 +262,7 @@ export class AuditLog {
 		this.#closed = true;
 		this.#healthy = false; // 已关闭即不可写：执行面的 fail-closed 门据此立即生效
 		closeSync(this.#fd);
-		releaseLock(this.#lockPath);
+		this.#lockKernel.release(); // 内核锁随连接关闭释放；崩溃时由内核释放，无需人工解锁
 	}
 
 	/** 按 seq 顺序回放全部记录，可按会话过滤。损坏行抛出带行号的错误。 */
@@ -312,6 +331,14 @@ export class CorruptLineError extends Error {
 	}
 }
 
+/** W12-r4 固定类别：审计锁已失锁且不可恢复（粘滞），拒绝后续写入；唯一恢复=重启进程 */
+export class AuditLockLostError extends Error {
+	constructor() {
+		super("审计锁已失锁（粘滞，不可恢复：锁文件被删除/替换，本实例不再代表路径上的互斥），拒绝后续写入（固定类别；唯一恢复=重启进程）");
+		this.name = "AuditLockLostError";
+	}
+}
+
 /** 内容的 sha256 —— 用于参数与 diff：只留证据，不留原文 */
 export function contentHash(value: unknown): string {
 	return sha256(canonicalize(value));
@@ -354,37 +381,22 @@ function truncate(s: string): string {
 	return s.length <= MAX_TEXT ? s : `${s.slice(0, MAX_TEXT)}…[截断 ${s.length - MAX_TEXT} 字符]`;
 }
 
-function acquireLock(lockPath: string): void {
-	try {
-		writeFileSync(lockPath, String(process.pid), { flag: "wx" });
-		return;
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-	}
-	// 进程崩溃会留下锁文件。持有者已死则接管，否则拒绝启动。
-	const holder = Number(readFileSync(lockPath, "utf8").trim());
-	if (Number.isInteger(holder) && holder > 0 && isAlive(holder)) {
-		throw new Error(`审计日志已被 pid ${holder} 持有；同一文件不允许两个写入者，否则哈希链会分叉`);
-	}
-	writeFileSync(lockPath, String(process.pid));
-}
-
-function releaseLock(lockPath: string): void {
-	try {
-		unlinkSync(lockPath);
-	} catch {
-		// 已被清理，无需处理
-	}
-}
-
-function isAlive(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (err) {
-		return (err as NodeJS.ErrnoException).code === "EPERM";
-	}
-}
+/**
+ * 锁原语统一走 src/kernel-lock.ts（W12-r2）：内核持有、进程死亡自动释放的独占锁，
+ * 判定唯一依据是「能否取得锁」。锁文件为 `<审计文件>.lock.sqlite`（node:sqlite 库），
+ * holder 表里的 pid/hostname/nonce/startedAt 只作诊断元数据。
+ *
+ * W12-r3/r4：失锁检测接入写入与健康判定 —— append 前、healthy、checkWritable 均调用
+ * stillHeld()（stat inode 比对）；**一经失锁永久粘滞**：#lockLost 置位后不再复查
+ * stillHeld，append/checkWritable 恒抛 AuditLockLostError、healthy 恒 false —— 即使
+ * 原锁文件（同 inode 同 nonce）被放回原路径也不复活，否则旧实例会按内存里的旧链头
+ * 写出分叉链（round-4 评审指出的复活洞）。依赖审计的操作随之 fail-closed：网关
+ * readyz/工具门、modelgw/gitproxy healthz。这不豁免运维纪律：不得删除活实例的锁文件。
+ *
+ * 旧版锁文件（`gateway.lock`、`<审计文件>.lock`）对新版无效：新版**不读取**它们，
+ * 也不会被它们阻塞；升级前提是旧实例已全部停机，确认后可人工删除。只有当非 SQLite
+ * 内容被放到新锁路径 `*.lock.sqlite` 上时，取锁才会按 corrupt 固定类别拒绝。
+ */
 
 /**
  * 只读文件尾部，避免重启时把整份审计日志读进内存。

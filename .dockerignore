@@ -1,0 +1,15 @@
+# 控制面镜像构建上下文走白名单：运行状态与文档一律不进镜像层
+# （workspaces/、audit-data/、*.state、.b1-canary* 这些状态/试验残留即使出现
+# 也进不了上下文；vendor/ 必须包含 —— pi-env session-pin 补丁核验读
+# vendor/pi-env/manifest.json，见 src/runtime/pi-env-patch.ts）。
+*
+!package.json
+!package-lock.json
+!src/
+!web/
+!config/
+!vendor/
+!deploy/
+!scripts/
+scripts/*
+!scripts/pi-env-patch.ts

@@ -1,0 +1,72 @@
+# 【示例清单 —— 不默认 apply】控制面公网出站白名单（W12-r1）。
+#
+# deploy/control-plane.yaml 的主策略只放集群内流向（modelgw / kube-apiserver / DNS /
+# 内部互访），不含任何公网出站。需要外联时把本文件中的占位 CIDR 替换为客户批准的
+# 真实端点（精确 /32 或最窄前缀），再由人工 apply：
+#
+#   kubectl apply -f deploy/control-plane-egress.example.yaml
+#
+# 叠加语义：K8s NetworkPolicy 是可加性的 —— 同批 Pod 命中多份策略时规则取并集，
+# 本文件用独立策略名（*-egress-external），apply/删除都不影响主策略的最小放行面。
+# 未 apply 本文件时外联默认拒绝（fail-closed）；应用层 hostname allowlist
+# （PERIMETER_OIDC_JWKS_URL / PERIMETER_MODELGW_EGRESS_ALLOWLIST / SCM 主机名单）
+# 与网络层目的 CIDR 是两道独立边界，都要配置、都要走变更审批。
+#
+# ⚠️ 所有 ipBlock CIDR 都是 TEST-NET 文档段占位（RFC 3849/5737），直接 apply 等于没放通，
+# 必须逐个替换并在变更记录里注明端点来源与批准人。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  # 网关 → IdP/JWKS（PERIMETER_OIDC_JWKS_URL 的真实主机）
+  name: perimeter-gateway-egress-external
+  namespace: perimeter
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: perimeter-gateway
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.10/32 # 【人工】占位：替换为 IdP/JWKS 的精确 CIDR
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  # 模型网关 → 已批准模型上游（Secret modelgw-upstreams-json 的 baseUrl 主机）
+  name: perimeter-modelgw-egress-external
+  namespace: perimeter
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: model-gateway
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 198.51.100.20/32 # 【人工】占位：替换为模型上游的精确 CIDR
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  # git 代理 → SCM 上游（Secret gitproxy-repos-json 的上游主机）
+  name: perimeter-gitproxy-egress-external
+  namespace: perimeter
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: git-proxy
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.20/32 # 【人工】占位：替换为 SCM 上游的精确 CIDR
+      ports:
+        - protocol: TCP
+          port: 443

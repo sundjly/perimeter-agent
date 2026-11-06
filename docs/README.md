@@ -32,6 +32,7 @@
 ## 运维与证据
 
 - [operations/s6-runbook.md](operations/s6-runbook.md)：备份恢复、凭据轮换、发布回滚、SBOM 与漏洞扫描。
+- [operations/deployment.md](operations/deployment.md)：控制面容器化部署（W12）——镜像构建（含构建期 pi-env 补丁核验）/推送/digest 替换、Secret 清单、apply 顺序、公网出站白名单示例（`deploy/control-plane-egress.example.yaml`）、回滚与本机冒烟记录。
 - [s5/](s5/)：S5 原始基准报告、最终统计报告与证据（`evidence/metadata.json` 绑定源码哈希）。
 - [s6/evidence/](s6/evidence/)：SBOM、npm audit 原始报告、schema 校验与 metadata。
 - [reviews/handoff-coverage.json](reviews/handoff-coverage.json)：handoff 条目覆盖表（round-40 历史条目 + 2026-10-22 补充）。

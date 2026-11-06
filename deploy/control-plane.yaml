@@ -1,0 +1,707 @@
+# 控制面部署清单：namespace + ServiceAccount ×3 + RBAC + PVC ×3 + Deployment/Service ×3 + NetworkPolicy ×3。
+#
+# 标记约定（同 docs/operations/s6-runbook.md）：
+# - 【已实现】＝本清单 + 仓库内代码可直接执行；
+# - 【人工】＝运维侧决策/步骤（Secret 内容、storageClass、入口层 TLS、真实 SCM/模型上游地址）；
+# - external_blocked＝需要真实集群/CNI/IdP/上游通道验证，本清单只承诺形状。
+#
+# 镜像占位符：REGISTRY/perimeter-control-plane@sha256:DIGEST —— 构建/推送/替换方式见
+# docs/operations/deployment.md §2。Secret 只引用名字，绝不写值（§3 有名称与用途清单）。
+#
+# 网络边界（W12-r1）：本清单不含任何公网出站。IdP/JWKS、模型上游、SCM 上游的外出
+# 规则在 deploy/control-plane-egress.example.yaml（TEST-NET 占位 CIDR，必须先替换
+# 为客户批准端点并由人工 apply；NetworkPolicy 可加性=多份策略取并集）。
+#
+# 与既有生成物的关系：namespace perimeter 复用 sandbox 的既有口径（deploy/networkpolicy.yaml、
+# deploy/policy-configmap.yaml 都在这个 ns）；git-proxy Pod 标签与端口（8080）必须保持，
+# 否则生成的沙箱出口策略选不中它。策略 ConfigMap 由 `npm run gen:deploy` 生成，本文件不复制。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: perimeter
+  labels:
+    # Pod Security（restricted 档）在 namespace 级强制；下面每个 Pod 的 securityContext
+    # 都按 restricted 档配置（runAsNonRoot / seccomp RuntimeDefault / drop ALL / 无提权）。
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.31
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: perimeter-gateway
+  namespace: perimeter
+# SA 级默认不自动挂 token；只有 gateway Deployment 显式打开（kubectl 后端需要）
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: perimeter-modelgw
+  namespace: perimeter
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: perimeter-gitproxy
+  namespace: perimeter
+automountServiceAccountToken: false
+---
+# 网关跑 kubectl 后端（src/gateway/execution-backend.ts KubectlBackend）所需的最小权限，
+# 逐项依据（全部在同一 namespace，即沙箱所在 ns）：
+# - provision(): kubectl create -f pod.yaml / delete pod --ignore-not-found → create/delete
+# - prepare(): kubectl wait --for=create --for=condition=Ready → get/watch
+# - reapOrphans(): kubectl get pods -l ... -o name → get/list
+# - launch()/exec()/prepare(): kubectl exec / cp（cp 走 exec+tar）→ pods/exec create
+# 不给任何 secrets/configmaps 读权限（策略经 configMap 卷由 kubelet 挂载，不走 API 读取）。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: perimeter-sandbox-pods
+  namespace: perimeter
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "delete", "get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: perimeter-gateway-sandbox-pods
+  namespace: perimeter
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: perimeter-sandbox-pods
+subjects:
+  - kind: ServiceAccount
+    name: perimeter-gateway
+    namespace: perimeter
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: perimeter-gateway-state
+  namespace: perimeter
+spec:
+  accessModes: ["ReadWriteOnce"]
+  # 【人工】确认集群默认 StorageClass 满足加密/备份要求（KMS/备份介质是 S6 外部条件）；
+  # 需要指定时加 storageClassName。
+  resources:
+    requests:
+      storage: 10Gi
+---
+# 模型网关的持久预算账本（S4b：strictBudget 生产必须持久，重启恢复未结账操作）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: perimeter-modelgw-ledger
+  namespace: perimeter
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+# git 代理审计（push 决策记录；与网关审计相互独立文件，哈希链各自独立）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: perimeter-gitproxy-audit
+  namespace: perimeter
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: perimeter-gateway
+  namespace: perimeter
+  labels:
+    app.kubernetes.io/name: perimeter-gateway
+spec:
+  # stateRoot 单实例独占锁（src/gateway/state-lock.ts；backup/restore 同一判定）：
+  # 多实例会脑裂双写 SQLite/审计链。replicas 恒为 1。
+  replicas: 1
+  # Recreate：旧 Pod 完全退出（锁释放）再起新 Pod，滚动更新会在锁上互相顶
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: perimeter-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: perimeter-gateway
+    spec:
+      serviceAccountName: perimeter-gateway
+      # kubectl 后端需要 in-cluster 凭据（kubeconfig 由 entrypoint 从 SA 文件引导）。
+      # 这是全清单唯一一处显式打开 token 挂载的 Pod；RBAC 见上方 Role。
+      automountServiceAccountToken: true
+      # 覆盖 drain 时长：SIGTERM → drain 30s，硬上限 45s（server.ts DRAIN_MS+15s），60s 留余量
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          # 【人工】构建并 push 后替换为真实 REGISTRY 与 digest（deployment.md §2）
+          image: REGISTRY/perimeter-control-plane@sha256:DIGEST
+          imagePullPolicy: IfNotPresent
+          args: ["gateway"]
+          ports:
+            - containerPort: 8787
+          env:
+            - name: PERIMETER_MODE
+              value: production
+            - name: PORT
+              value: "8787"
+            - name: HOST
+              value: 0.0.0.0
+            - name: PERIMETER_POLICY_FILE
+              value: /etc/perimeter/policy.yaml
+            # PVC 单卷承载 stateRoot（默认由 workspaces 派生 workspaces.state）/工作区/审计
+            - name: PERIMETER_AUDIT_FILE
+              value: /var/lib/perimeter/audit/gateway.jsonl
+            - name: PERIMETER_WORKSPACES
+              value: /var/lib/perimeter/workspaces
+            - name: PERIMETER_MODEL_GATEWAY_URL
+              value: http://model-gateway:8080/v1
+            # 以下【人工】：占位值按真实部署替换；Host 与探针/入口域名必须一致
+            - name: PERIMETER_ALLOWED_HOSTS
+              value: gw.example.invalid:8443
+            - name: PERIMETER_ALLOWED_ORIGINS
+              value: https://gw.example.invalid:8443
+            # 集群内 service Host（gitproxy 轮询 registry 端点用，合同 A6）：仅对 /internal/
+            # 路径额外接受；外部路由仍只认 PERIMETER_ALLOWED_HOSTS，内部 Host 打其它路径 421
+            - name: PERIMETER_INTERNAL_HOSTS
+              value: perimeter-gateway:8787
+            - name: PERIMETER_OIDC_ISSUER
+              value: https://idp.example.invalid
+            - name: PERIMETER_OIDC_AUDIENCE
+              value: perimeter
+            - name: PERIMETER_OIDC_JWKS_URL
+              value: https://idp.example.invalid/jwks.json
+            # 组→repo/team 映射（JSON，非密钥；真实值随 IdP 组结构定）
+            - name: PERIMETER_GROUP_SCOPES
+              value: '{}'
+            # 模型目录名（非密钥）；上游地址/凭据在模型网关侧配置
+            - name: PERIMETER_MODEL
+              value: default
+            # kubectl 后端装配（W12 新增 env 接线；缺后端 production 拒绝启动）
+            - name: PERIMETER_EXEC_BACKEND
+              value: kubectl
+            - name: PERIMETER_EXEC_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # 【人工】客户自带构建镜像（distroless 不行：kubectl cp 需要容器里有 tar）
+            - name: PERIMETER_SANDBOX_IMAGE
+              value: REGISTRY/customer-build-image@sha256:DIGEST
+            # 沙箱 Pod 的 runtimeClassName：未设置=保留模板默认（gvisor）；仅非空值显式覆盖。
+            # production 不提供去掉 runtimeClass 的途径（漏配保留 gvisor，不会静默裸跑）
+            - name: PERIMETER_SANDBOX_RUNTIME_CLASS
+              value: gvisor
+            # 沙箱 git 接线；SCM 主机与上游凭据经代理仓库清单（gitproxy Secret）配置
+            - name: PERIMETER_GIT_PROXY_URL
+              value: http://git-proxy:8080
+            - name: PERIMETER_SCM_HOSTS
+              value: git.internal
+            # 沙箱提交身份（容器里必须显式给，见 SandboxWiring 注释）
+            - name: PERIMETER_GIT_AUTHOR_NAME
+              value: perimeter-agent
+            - name: PERIMETER_GIT_AUTHOR_EMAIL
+              value: agent@customers.example.invalid
+            # scoped git grants 三件套（gitproxy production 轮询网关 registry 端点所必需）
+            - name: PERIMETER_GIT_GRANT_MASTER_KEY
+              valueFrom:
+                secretKeyRef: {name: perimeter-gateway-secrets, key: git-grant-master-key}
+            - name: PERIMETER_GIT_REGISTRY_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef: {name: perimeter-gateway-secrets, key: git-registry-internal-token}
+            # 【人工】ref 写面白名单；形状见 src/gitproxy/grants.ts isValidRefGlob（refs/ 开头、不含 **）
+            - name: PERIMETER_GIT_WRITE_REFS
+              value: '["refs/heads/*"]'
+            # 【人工】会话 clone 的上游仓库 + 仓库登记（服务端可信配置，非密钥）。
+            # 启动期校验：配 gitGrants 必须同时给 PERIMETER_REPO_URL，且其 host/path 已在
+            # PERIMETER_GIT_REPOS 登记，不满足拒绝启动（fail-closed，见 gateway 启动块）
+            - name: PERIMETER_REPO_URL
+              value: https://git.internal/org/app.git
+            - name: PERIMETER_GIT_REPOS
+              value: '[{"name":"git.internal/org/app.git"}]'
+            # 凭据类 env 全部走 Secret 引用（不写值）
+            - name: PERIMETER_MODEL_PROXY_TOKEN
+              valueFrom:
+                secretKeyRef: {name: perimeter-gateway-secrets, key: model-proxy-token}
+            - name: PERIMETER_MODEL_SCOPED_KEY
+              valueFrom:
+                secretKeyRef: {name: perimeter-gateway-secrets, key: model-scoped-key}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "500m"
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          # Host 校验是入口边界的一部分（S1），探针必须带真实 Host 才能过 ——
+          # K8s 探针支持 httpHeaders，可用它显式设 Host 头（覆盖默认的 Pod IP Host）。
+          # ⚠️ httpHeaders 的 Host 值必须与 PERIMETER_ALLOWED_HOSTS/入口域名一致（两处人工保持同步，测试钉住）。
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8787
+              httpHeaders:
+                - name: Host
+                  value: gw.example.invalid:8443
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: 8787
+              httpHeaders:
+                - name: Host
+                  value: gw.example.invalid:8443
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: 8787
+              httpHeaders:
+                - name: Host
+                  value: gw.example.invalid:8443
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 30
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/perimeter
+            - name: policy
+              mountPath: /etc/perimeter
+              readOnly: true
+            # entrypoint 引导 kubeconfig 写这里（tokenFile 引用，无凭据副本）
+            - name: home
+              mountPath: /home/perimeter
+            # kubectl provision 写临时 manifest（mkdtemp）；readOnlyRootFilesystem 下必须有 /tmp
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: perimeter-gateway-state
+        - name: policy
+          configMap:
+            name: perimeter-policy
+        - name: home
+          emptyDir: {}
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: perimeter-gateway
+  namespace: perimeter
+  labels:
+    app.kubernetes.io/name: perimeter-gateway
+spec:
+  selector:
+    app.kubernetes.io/name: perimeter-gateway
+  ports:
+    - port: 8787
+      targetPort: 8787
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: perimeter-modelgw
+  namespace: perimeter
+  labels:
+    app.kubernetes.io/name: model-gateway
+spec:
+  # 持久单写（审计链 + 预算账本各自单文件单写者）：更新时旧 Pod 完全退出再起新 Pod。
+  # 滚动更新会让新实例撞旧实例的审计锁，更新停滞 —— 三个控制面服务一律 Recreate。
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: model-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: model-gateway
+    spec:
+      serviceAccountName: perimeter-modelgw
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: modelgw
+          image: REGISTRY/perimeter-control-plane@sha256:DIGEST
+          imagePullPolicy: IfNotPresent
+          args: ["modelgw"]
+          ports:
+            - containerPort: 8080
+          env:
+            - name: PERIMETER_MODE
+              value: production
+            - name: PORT
+              value: "8080"
+            - name: HOST
+              value: 0.0.0.0
+            # 【人工】出站 allowlist（主机名）：与 Secret 里的 upstreams baseUrl 同源维护
+            - name: PERIMETER_MODELGW_EGRESS_ALLOWLIST
+              value: REPLACE-UPSTREAM-HOST
+            # 生产强制 strictBudget（缺持久账本启动即炸）
+            - name: PERIMETER_MODELGW_LEDGER_FILE
+              value: /var/lib/perimeter/budget.sqlite
+            - name: PERIMETER_MODELGW_AUDIT_FILE
+              value: /var/lib/perimeter/audit/modelgw.jsonl
+            - name: PERIMETER_MODELGW_TOKEN
+              valueFrom:
+                secretKeyRef: {name: perimeter-modelgw-secrets, key: modelgw-token}
+            # upstreams 配置（含上游凭据）整体放 Secret，JSON 数组形态同 UpstreamConfig
+            - name: PERIMETER_MODELGW_UPSTREAMS
+              valueFrom:
+                secretKeyRef: {name: perimeter-modelgw-secrets, key: modelgw-upstreams-json}
+            # 与网关签发侧同一把（跨 Secret 引用，避免两处存值漂移）
+            - name: PERIMETER_MODELGW_SCOPED_KEY
+              valueFrom:
+                secretKeyRef: {name: perimeter-gateway-secrets, key: model-scoped-key}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "100m"
+              memory: 128Mi
+            limits:
+              cpu: "500m"
+              memory: 512Mi
+          # /healthz 无 Host 校验，httpGet 探针即可
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 6
+          volumeMounts:
+            - name: ledger
+              mountPath: /var/lib/perimeter
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: ledger
+          persistentVolumeClaim:
+            claimName: perimeter-modelgw-ledger
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  # 名字固定 model-gateway：沙箱策略口径 model-gateway.internal 的 serviceName 映射（src/deploy/netpol.ts）
+  name: model-gateway
+  namespace: perimeter
+  labels:
+    app.kubernetes.io/name: model-gateway
+spec:
+  selector:
+    app.kubernetes.io/name: model-gateway
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: perimeter-gitproxy
+  namespace: perimeter
+  labels:
+    app.kubernetes.io/name: git-proxy
+spec:
+  # 持久单写（审计链单文件单写者）：同上，Recreate 防滚动更新期审计锁互相顶
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: git-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: git-proxy
+    spec:
+      serviceAccountName: perimeter-gitproxy
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gitproxy
+          image: REGISTRY/perimeter-control-plane@sha256:DIGEST
+          imagePullPolicy: IfNotPresent
+          args: ["gitproxy"]
+          ports:
+            - containerPort: 8080
+          env:
+            - name: PERIMETER_MODE
+              value: production
+            - name: PORT
+              value: "8080"
+            - name: HOST
+              value: 0.0.0.0
+            # 轮询网关活会话登记端点（合同 A6；pollMs 必须 1..5000）
+            - name: PERIMETER_GITPROXY_REGISTRY_URL
+              value: http://perimeter-gateway:8787/internal/git/registry
+            - name: PERIMETER_GITPROXY_REGISTRY_POLL_MS
+              value: "3000"
+            - name: PERIMETER_GITPROXY_AUDIT_FILE
+              value: /var/lib/perimeter/audit/gitproxy.jsonl
+            # masterKey 与网关签发侧同一把（跨 Secret 引用，避免漂移）
+            - name: PERIMETER_GITPROXY_MASTER_KEY
+              valueFrom:
+                secretKeyRef: {name: perimeter-gateway-secrets, key: git-grant-master-key}
+            - name: PERIMETER_GITPROXY_REGISTRY_TOKEN
+              valueFrom:
+                secretKeyRef: {name: perimeter-gateway-secrets, key: git-registry-internal-token}
+            # 仓库映射（含上游凭据）整体放 Secret，JSON 数组形态同 RepoMapping
+            - name: PERIMETER_GITPROXY_REPOS
+              valueFrom:
+                secretKeyRef: {name: perimeter-gitproxy-secrets, key: gitproxy-repos-json}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "100m"
+              memory: 128Mi
+            limits:
+              cpu: "500m"
+              memory: 512Mi
+          # /healthz 无 Host 校验，httpGet 探针即可
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 6
+          volumeMounts:
+            - name: audit
+              mountPath: /var/lib/perimeter
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: audit
+          persistentVolumeClaim:
+            claimName: perimeter-gitproxy-audit
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  # 名字固定 git-proxy：生成的沙箱出口策略（deploy/networkpolicy.yaml）按此标签+8080 放通
+  name: git-proxy
+  namespace: perimeter
+  labels:
+    app.kubernetes.io/name: git-proxy
+spec:
+  selector:
+    app.kubernetes.io/name: git-proxy
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+# 网关：入站只放 8787，来源仅入口层（【人工】占位标签，未替换前外部流量进不来，
+# fail-closed）与同 namespace 的 gitproxy（registry 轮询，合同 A6）；出站只放模型网关、
+# kube-apiserver（kubectl 后端，占位 CIDR【人工】替换）与 DNS。gateway→gitproxy 无需放通：
+# kubectl 后端的 repoUrl clone 在沙箱 Pod 内执行（session.ts #clone 走 wiring），宿主侧
+# runHostGit 仅 docker/local 后端使用。公网出站（IdP/JWKS）不在本清单，见
+# deploy/control-plane-egress.example.yaml。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: perimeter-gateway-netpol
+  namespace: perimeter
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: perimeter-gateway
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        # 【人工】占位：替换为真实 ingress controller 的 namespace 与 Pod 标签。
+        # 不替换则集群内其它 Pod 一律进不来（fail-closed），不会误放行；入口层 TLS 终结同理。
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: replace-ingress-namespace
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: replace-ingress-controller
+        # gitproxy → /internal/git/registry 轮询（仅 8787；/internal/ 只认集群内 Host 名单）
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: git-proxy
+      ports:
+        - protocol: TCP
+          port: 8787
+  egress:
+    # 模型网关（网关进程内 pi-ai 直连 modelgw，见 src/runtime/models.ts）
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: model-gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+    # kubectl 后端：in-cluster 访问 kube-apiserver（kubectl exec/cp 也走 apiserver，
+    # 不直连沙箱 Pod 网络）。占位 CIDR【人工】替换为真实 apiserver 地址 ——
+    # kubeadm 可用 `kubectl get endpoints kubernetes` 取值；托管集群是其 API 地址。
+    - to:
+        - ipBlock:
+            cidr: 198.51.100.10/32
+      ports:
+        - protocol: TCP
+          port: 443
+    # DNS：只放 kube-dns（kube-system 内 k8s-app: kube-dns），53 UDP+TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# 模型网关：入站只放网关；出站只放 DNS。上游 443 出站（hostname allowlist 在
+# ModelGateway.assertAllowed 应用层强制）不在本清单，见 control-plane-egress.example.yaml。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: perimeter-modelgw-netpol
+  namespace: perimeter
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: model-gateway
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: perimeter-gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# git 代理：入站只放沙箱（git 读写都来自沙箱）；出站只放网关 registry 端点（合同 A6
+# 轮询）与 DNS。SCM 上游 443 出站不在本清单，见 control-plane-egress.example.yaml。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: perimeter-gitproxy-netpol
+  namespace: perimeter
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: git-proxy
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: perimeter-sandbox
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    # registry 活会话登记轮询（gitproxy → 网关）
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: perimeter-gateway
+      ports:
+        - protocol: TCP
+          port: 8787
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

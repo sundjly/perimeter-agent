@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { appendFileSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { AuditLog, contentHash } from "../src/audit/log.ts";
+import { fileURLToPath } from "node:url";
+import { AuditLockLostError, AuditLog, contentHash } from "../src/audit/log.ts";
 
 function tempLog(): string {
 	return join(mkdtempSync(join(tmpdir(), "audit-")), "audit.jsonl");
@@ -236,22 +238,127 @@ test("给出外部锚点后，整链重写与尾部截断都能被发现", async
 
 // ── 并发 ────────────────────────────────────────────────────
 
+// W12-r2 锁语义：互斥原语是内核持有、进程死亡自动释放的独占锁（src/kernel-lock.ts）。
+// 判定唯一依据是「能否取得锁」；崩溃遗留锁由内核释放，重启无需人工清理。
+
 test("同一文件不允许两个写入者，否则哈希链会分叉", () => {
 	const p = tempLog();
 	const first = AuditLog.open(p);
-	assert.throws(() => AuditLog.open(p), /已被 pid \d+ 持有/);
+	assert.throws(() => AuditLog.open(p), /由其他活实例持有|重复打开/);
 	first.close();
-	// 释放后可正常接管
+	// 释放后可正常重新打开
 	const second = AuditLog.open(p);
 	second.close();
 });
 
-test("持有者进程已死时可接管锁，不需要人工清理", () => {
+test("持有者被 SIGKILL 后锁由内核释放，重启无需人工清理（容器 OOM 同理）", async () => {
 	const p = tempLog();
-	writeFileSync(`${p}.lock`, "2147483646");
+	// 子进程持锁后 kill -9（模拟 OOM/SIGKILL；fd 由内核关闭，锁随即释放）
+	const holder = spawn(process.execPath, [
+		"--input-type=module", "-e",
+		`import { AuditLog } from ${JSON.stringify(fileURLToPath(new URL("../src/audit/log.ts", import.meta.url)))};
+		 AuditLog.open(${JSON.stringify(p)});
+		 console.log("HELD");
+		 setInterval(() => {}, 1e9);`,
+	], { stdio: ["ignore", "pipe", "inherit"] });
+	await new Promise((r) => holder.stdout.once("data", r));
+	holder.kill("SIGKILL");
+	await new Promise((r) => holder.once("exit", r));
 	const log = AuditLog.open(p);
 	assert.equal(log.append(base()).seq, 1);
 	log.close();
+});
+
+test("旧格式 JSON 锁文件不是有效锁库，固定类别拒绝（升级边界：人工核对后删除）", () => {
+	const p = tempLog();
+	writeFileSync(`${p}.lock.sqlite`, JSON.stringify({ pid: 1, hostname: "other", nonce: "n", startedAt: "t" }));
+	assert.throws(() => AuditLog.open(p), /不是有效的锁库/);
+});
+
+// W12-r3 失锁检测：锁文件被外力删除/替换后，本实例已不代表路径上的互斥 —— 新实例会在
+// 新锁文件上取得锁并继续写同一日志。append 前、healthy、checkWritable 均查 stillHeld，
+// 失锁即粘滞不健康并拒写，链不分叉。
+test("失锁检测：锁文件被删后本实例粘滞不健康、拒绝写入；B 取新锁写入后链不分叉", async () => {
+	const p = tempLog();
+	const a = AuditLog.open(p);
+	a.append(base()); // seq 1
+	rmSync(`${p}.lock.sqlite`); // 外力删除 A 的锁文件（模拟误操作）
+	// B（真实子进程；同进程重开会被 heldTargets Set 拒，那是另一层防御）在新锁文件上
+	// 取得锁、续接同一日志写入 —— 这正是 A 必须拒写的双写者场景
+	const b = spawn(process.execPath, [
+		"--input-type=module", "-e",
+		`import { AuditLog } from ${JSON.stringify(fileURLToPath(new URL("../src/audit/log.ts", import.meta.url)))};
+		 const log = AuditLog.open(${JSON.stringify(p)});
+		 const e = log.append({ kind: "prompt", sessionId: "s1", actor: "alice@corp", summary: "B 子进程写入" });
+		 console.log("BSEQ", e.seq);
+		 log.close();`,
+	], { stdio: ["ignore", "pipe", "inherit"] });
+	const bOut = await new Promise<string>((resolve, reject) => {
+		let out = "";
+		b.stdout!.on("data", (d) => (out += d));
+		b.once("exit", (code) => code === 0 ? resolve(out) : reject(new Error(`B 子进程失败 exit=${code}`)));
+	});
+	assert.equal(bOut.trim().split(" ")[1], "2", "B 必须从链尾续接 seq=2");
+	// A 失锁：append 固定类别拒绝、healthy 粘滞翻红，再试仍拒
+	assert.throws(() => a.append(base()), AuditLockLostError);
+	assert.equal(a.healthy, false);
+	assert.throws(() => a.append(base()), AuditLockLostError);
+	// 链不分叉：seq 1=A、seq 2=B，verify 通过且没有 A 的新条目
+	const v = await AuditLog.verify(p);
+	assert.equal(v.ok, true);
+	assert.equal(v.lastSeq, 2);
+	a.close();
+});
+
+test("失锁检测：锁文件被替换（inode 变化）同样粘滞不健康并拒绝写入", () => {
+	const p = tempLog();
+	const a = AuditLog.open(p);
+	// rename 原子替换：新 inode 出现在锁路径上（原地覆写不换 inode，检测不到）
+	const other = `${p}.other`;
+	writeFileSync(other, Buffer.alloc(64, 7));
+	renameSync(other, `${p}.lock.sqlite`);
+	assert.throws(() => a.append(base()), AuditLockLostError);
+	assert.equal(a.healthy, false);
+	a.close();
+});
+
+// W12-r4 粘滞不可恢复：一旦失锁，#lockLost 永久置位、不再复查 stillHeld —— 即使原锁文件
+// （同 inode 同 nonce）被放回原路径，旧实例也不得复活写出分叉链（round-4 评审指出的复活洞）。
+test("失锁粘滞不可恢复：原锁文件回到路径后旧实例仍拒写、checkWritable 仍抛、healthy 恒 false", async () => {
+	const p = tempLog();
+	const a = AuditLog.open(p);
+	a.append(base()); // seq 1（A 的链头）
+	// rename 走 A 的锁文件旁路保存：A 的 sqlite 连接仍持有旧 inode 上的锁
+	const saved = `${p}.lock.sqlite.saved`;
+	renameSync(`${p}.lock.sqlite`, saved);
+	assert.equal(a.healthy, false); // 触发失锁检测：粘滞置位
+	// B（真实子进程）在原路径新建锁、续接同一日志写入 seq 2 后关闭 —— 这正是旧实例若
+	// 随原 inode 复活就会与之分叉的双写者
+	const b = spawn(process.execPath, [
+		"--input-type=module", "-e",
+		`import { AuditLog } from ${JSON.stringify(fileURLToPath(new URL("../src/audit/log.ts", import.meta.url)))};
+		 const log = AuditLog.open(${JSON.stringify(p)});
+		 const e = log.append({ kind: "prompt", sessionId: "s1", actor: "bob@corp", summary: "B 子进程写入" });
+		 console.log("BSEQ", e.seq);
+		 log.close();`,
+	], { stdio: ["ignore", "pipe", "inherit"] });
+	const bOut = await new Promise<string>((resolve, reject) => {
+		let out = "";
+		b.stdout!.on("data", (d) => (out += d));
+		b.once("exit", (code) => code === 0 ? resolve(out) : reject(new Error(`B 子进程失败 exit=${code}`)));
+	});
+	assert.equal(bOut.trim().split(" ")[1], "2", "B 必须从链尾续接 seq=2");
+	// 把 A 原锁文件 rename 回原路径：inode 与 nonce 均匹配 —— 若无粘滞位，stillHeld 会
+	// 重新变 true，A 就会按内存里的旧链头写出另一个 seq=2（分叉链）
+	renameSync(saved, `${p}.lock.sqlite`);
+	assert.throws(() => a.append(base()), AuditLockLostError);
+	assert.throws(() => a.checkWritable(), AuditLockLostError);
+	assert.equal(a.healthy, false);
+	// 链不分叉：seq 1=A、seq 2=B，verify 通过且没有 A 的新条目
+	const v = await AuditLog.verify(p);
+	assert.equal(v.ok, true);
+	assert.equal(v.lastSeq, 2);
+	a.close();
 });
 
 // ── 内容边界 ────────────────────────────────────────────────
