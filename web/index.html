@@ -76,6 +76,8 @@
 						<!-- W8-r2：直接按输入 actor 撤销（离线成员不在参与者列表）；type=button 防止触发表单提交的 share --><button type="button" id="share-unshare" class="ghost">取消共享</button>
 					</div>
 				</form>
+				<!-- W17：session.end 入口（owner 专属；app.js 按角色显隐 + 二次确认，发送协议面 W16 已有的 session.end） -->
+				<button type="button" id="session-end" class="ghost small" hidden>结束会话</button>
 			</section>
 		</main>
 

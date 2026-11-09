@@ -6,4 +6,8 @@ export const labels = { send: "发送", queue: "排队", steer: "插话", abort:
 	// S11：服务端已受理、排队等待运行的输入（受理即可见，不等当前任务链跑完）
 	queuedMessage: "已受理 · 排队中", queuedTruncated: "（已截断", queuedMore: "另有 {n} 条排队",
 	// W10：PWA 离线外壳（浏览器断网 navigator.onLine === false 且 WS 连不上时状态栏显示）
-	offline: "离线" };
+	offline: "离线",
+	// W17：session.end 入口（owner 专属）——二次确认语必须点名不可逆后果（停止执行并删除
+	// 工作区 PVC）；终止横幅带服务端关闭原因串（区分「已终止」与「意图未落盘」）
+	sessionEndConfirm: "确定结束会话？将停止执行并删除该会话的工作区 PVC，未推送改动不可恢复。此操作不可撤销。",
+	sessionEnded: "会话已终止" };

@@ -63,6 +63,20 @@ let attachTargetSeq = null;
 // 显示悬浮「↓ 新消息」按钮
 let stickToBottom = true;
 let streamSignature = "";
+// W17-r1/r2：服务端 4003 关闭原因串的稳定类别（server.ts #handleSessionEndCommand 既有口径，
+// 客户端只读、不改服务端行为）：终止失败 =「会话终止未完成…」（终止意图未落盘、工作区
+// PVC 保留，重启后按未终止一致态恢复）；终止完成 = 精确「会话已终止」（server.ts 成功收尾
+// 唯一原因；终止闸拒绝串「会话已终止（终止中/已终止），拒绝命令…」以其开头但未确认释放，
+// r2 起精确匹配、不算完成）；撤权/共享撤销等其余 4003 非终止语义
+const SESSION_END_FAILED_PREFIX = "会话终止未完成";
+const SESSION_END_OK_REASON = "会话已终止";
+// W17：session.end 入口状态。endingSession = 本页已确认发送终止（等待 4003 关闭）；
+// sessionEndedReason ≠ "" = 已收到终止结果关闭（横幅常驻）；sessionEndFailed = 该
+// 结果是失败（原因串原样展示，非完成态）。r1：区分「已请求终止」与「终止完成」——
+// 只有服务端明确成功（4003 +「会话已终止」）才算终止完成，失败原因如实透传不冠成功语
+let endingSession = false;
+let sessionEndedReason = "";
+let sessionEndFailed = false;
 
 function node(tag, text, className = "") {
 	const element = document.createElement(tag);
@@ -200,6 +214,9 @@ function render(state) {
 	// S11 r1：出口预算——服务端只随队列前 8 条下发文本预览，其余只带计数，用一条灰提示卡说明
 	const queuedBare = state.inbox.filter((item) => !item.text).length;
 	if (queuedBare) children.push({ order: Number.MAX_SAFE_INTEGER, element: node("div", labels.queuedMore.replace("{n}", String(queuedBare)), "msg queued") });
+	// W17-r1：终止结果横幅（textContent 渲染，常驻）：成功 =「会话已终止」（服务端
+	// 已确认完成）；失败 = 服务端原因串原样（以「会话终止未完成」开头，PVC 保留、非完成态）
+	if (sessionEndedReason) children.push({ order: -Infinity, element: node("div", sessionEndFailed ? sessionEndedReason : labels.sessionEnded, "deny") });
 	// W9：断线待发队列灰卡（仅内存；可单条取消；只可能是 prompt/steer）
 	if (pending.length) {
 		children.push({ order: Number.MAX_SAFE_INTEGER, element: node("div", labels.pendingHint, "pending-hint") });
@@ -241,6 +258,9 @@ function render(state) {
 	}));
 	// W8：协作面板——参与者列表；share/unshare 操作面只对 owner 显示（发既有 share/unshare 命令）
 	$("share-form").hidden = !canManage(state.role);
+	// W17：结束会话入口——owner 专属（canManage 同款判定，显隐只是 UX，服务端仍唯一裁决），断连即禁用
+	$("session-end").hidden = !canManage(state.role) || !state.sessionId;
+	$("session-end").disabled = !connected;
 	$("participants").replaceChildren(...state.participants.map((person) => {
 		const row = node("div", `${person.actor} · ${person.role} · ${person.clients} ${labels.clientsSuffix}`, "participant");
 		if (canManage(state.role) && person.role !== "owner") {
@@ -389,15 +409,35 @@ async function connect() {
 				navigator.vibrate?.(150);
 			}
 		} else if (frame.control === "error") {
+			// W17-r1：服务端错误帧（如终止释放失败回执）= 本页终止请求已得到答复，清等待标记
+			//（否则后续无关 4003 关闭会被旧标记误判为终止结果）
+			endingSession = false;
 			state = reduce(state, { type: "error", message: frame.message });
 			render(state);
 		}
 	};
-	ws.onclose = ({ code }) => {
+	ws.onclose = ({ code, reason }) => {
 		connected = false;
 		synced = false;
 		attachTargetSeq = null;
 		flusher.cancel();
+		// W17-r1/r2：区分「已请求终止」与「终止完成」，类别取 server.ts 既有 4003 原因串：
+		//「会话终止未完成…」= 意图写失败（PVC 保留，如实显示失败原因）；「会话已终止」=
+		// 服务端确认完成的精确收尾原因（r2：精确匹配 —— 终止闸拒绝串以其开头但释放未确认，
+		// 不得当完成，按既有「已断开」语义）；其余 4003（撤权/共享撤销）与其余关闭码保持
+		// 既有「已断开」语义。等待标记随任何关闭一并清除 —— 只对紧随其后的终止结果关闭有效
+		sessionEndedReason = "";
+		sessionEndFailed = false;
+		if (code === 4003 && endingSession) {
+			const reasonText = String(reason ?? "");
+			if (reasonText.startsWith(SESSION_END_FAILED_PREFIX)) {
+				sessionEndedReason = reasonText;
+				sessionEndFailed = true;
+			} else if (reasonText === SESSION_END_OK_REASON) {
+				sessionEndedReason = reasonText;
+			}
+		}
+		endingSession = false;
 		// W8：先推进重连计数再渲染，「重连中 第N次」才与计划中的下一次一致；
 		// 4001/4003 不再重连，保持「已断开」（延迟基数同旧版 = 断开前已尝试次数）
 		if (code !== 4001 && code !== 4003) reconnectAttempts++;
@@ -451,6 +491,14 @@ $("share-unshare").onclick = () => {
 	if (!actor) return;
 	send({ type: "unshare", actor });
 	$("share-actor").value = "";
+};
+	// W17：session.end 入口（owner 专属，协议面 W16 已交付）。二次确认必须说明不可逆后果
+//（停止执行并删除工作区 PVC）；发送后服务端以 4003 关闭该会话全部连接（onclose 里凭
+// endingSession 与关闭原因串类别识别终止结果并展示横幅），释放失败走既有 error 帧渲染（重发可重试）
+$("session-end").onclick = () => {
+	if (!connected || !window.confirm(labels.sessionEndConfirm)) return;
+	endingSession = true;
+	send({ type: "session.end" });
 };
 // W8：会话链接复制（只含 ?session=，凭据在 Cookie/WS 子协议里，不进 URL）
 $("session-chip").onclick = () => {

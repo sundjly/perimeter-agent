@@ -3,8 +3,8 @@
   "Trivy": {
     "Version": "0.76.2"
   },
-  "ReportID": "01a1c078-02bd-7812-ab48-7bcd99e9d1ad",
-  "CreatedAt": "2026-11-09T13:20:52.925529748Z",
+  "ReportID": "01a1c0f1-39c0-78bf-ad12-b885043903af",
+  "CreatedAt": "2026-11-09T15:33:16.864574226Z",
   "ArtifactID": "sha256:31ee7e376426119903b834096dec7d0814eb0f968c6f685545efeeb766d26b41",
   "ArtifactName": "/scan/target.tar",
   "ArtifactType": "container_image",

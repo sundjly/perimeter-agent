@@ -1260,9 +1260,9 @@ export class Gateway {
 	/**
 	 * W16-r2：写 durable 终止状态（0600 tmp+rename，与 quarantined 同纪律）。
 	 * state=terminating（意图先行）与 state=terminated（收尾完成）两态共用本文件。
-	 * 返回 false = 写失败（磁盘满/权限等）：调用方**不得**继续删任何资源，
-	 * 会话保持在终止闸内拒绝接入（至少本进程内；重启后无标记 → 按"未终止"
-	 * 一致态恢复 —— 资源未删，状态自洽）。
+	 * 返回 false = 写失败（磁盘满/权限等）：调用方不得摘表、不得释放工作区 PVC
+	 * （仍会停执行并清理 Pod），会话保持在终止闸内拒绝接入（至少本进程内；重启后
+	 * 无标记 → 按"未终止"一致态恢复 —— 工作区 PVC 与 durable 元数据仍在，状态自洽）。
 	 */
 	#writeTerminationState(sessionId: string, state: "terminating" | "terminated", actor: string): boolean {
 		const sessionDir = join(this.#stateRoot, "sessions", sessionId);
@@ -1285,10 +1285,10 @@ export class Gateway {
 	 *   （旧连接的逐命令拒绝在 attach 分派闸 opts.isTerminated），摘表按 Session 实例
 	 *   比较（表中已是别的实例 → 本命令作废，不动作不误伤）；
 	 * ② **先可靠持久化终止意图**（terminated.json state=terminating）—— 写失败则
-	 *   不删任何资源、**不摘表**（会话仍在 sessions 表中受空闲回收与 Gateway.close
-	 *   管理，不脱管）：停执行（不带释放意图，PVC 保留）、关闭会话全部连接（4003）、
+	 *   停止执行并清理 Pod、工作区 PVC 保留、**不摘表**（会话仍在 sessions 表中受
+	 *   空闲回收与 Gateway.close 管理，不脱管）：关闭会话全部连接（4003）、
 	 *   返回失败（调用方不发成功关闭码），闸保持拒绝接入（重启后无标记 → 按「未终止」
-	 *   一致态恢复，资源未删状态自洽）；
+	 *   一致态恢复，工作区 PVC 与 durable 元数据仍在，状态自洽）；
 	 * ③ 按实例摘表 → 停执行/删 Pod/删 PVC（Session.stop({releaseWorkspace:true})）；
 	 * ④ 更新为 terminated，关会话全部连接（4003）。
 	 * 幂等：闸已命中（终止中/已终止）时重复 session.end 无新增动作返回；释放已失败
@@ -1316,7 +1316,7 @@ export class Gateway {
 			return "ok";
 		}
 		if (!this.#writeTerminationState(sessionId, "terminating", actor)) {
-			this.#tryAudit({ kind: "error", sessionId, actor, summary: "终止意图写入失败（terminated.json state=terminating）：资源未释放、未摘表；已停执行并关闭全部连接，闸保持拒绝接入（重启后按未终止一致态恢复）（固定类别）", verdict: "deny" });
+			this.#tryAudit({ kind: "error", sessionId, actor, summary: "终止意图写入失败（terminated.json state=terminating）：工作区 PVC 未释放、未摘表；已停执行并清理 Pod、关闭全部连接，闸保持拒绝接入（重启后按未终止一致态恢复，工作区 PVC 与 durable 元数据仍在）（固定类别）", verdict: "deny" });
 			try {
 				await session.stop("终止意图写入失败，停止执行（工作区 PVC 保留）");
 			} catch (err) {
@@ -2692,7 +2692,7 @@ interface AttachOpts {
 	handleCreate?: (conn: Conn, cmd: Extract<ClientCommand, { type: "create" }>, actor: string) => void;
 	/** W16-r3：显式终止是网关级操作（先持久化终止意图，再释放 workspace PVC + durable
 	 * 标记终止 + 从会话表摘除）。已过 owner 角色校验，这里做终止与收尾。返回 "ok"=完成
-	 * 或幂等（闸命中/实例过期）；"intent-write-failed"=终止意图未落盘（资源未动，连接已
+	 * 或幂等（闸命中/实例过期）；"intent-write-failed"=终止意图未落盘（已停执行并清理 Pod，工作区 PVC 保留、不摘表、保持终止闸，连接已
 	 * 按 4003 关闭）；"release-failed"=意图已落盘但释放未确认完成（连接保持，可重试，
 	 * attach/重复 end 触发后台重试释放） */
 	handleSessionEnd?: (session: Session, actor: string) => Promise<"ok" | "intent-write-failed" | "release-failed">;
@@ -2819,7 +2819,7 @@ function attach(ws: WebSocket, session: Session, actor: string, opts: AttachOpts
 				// W16-r1：显式终止是 owner 专属的破坏性操作（释放工作区 PVC，不可逆）——
 				// editor 也不行（发起任务/中止 ≠ 终止会话）。终止是收尾操作（同 abort/approve），
 				// 不受 drain 门限制。审计已由上方 session.auditCommand 留痕。
-				// W16-r3：终止未完成时两类失败如实区分 —— 意图写失败（资源未动）：连接已由
+				// W16-r3：终止未完成时两类失败如实区分 —— 意图写失败（已停执行并清理 Pod，工作区 PVC 保留、不摘表、保持终止闸）：连接已由
 				// 收尾按 4003 关闭（原因串说明），错误无处可投；释放失败（意图已在案、可能
 				// 部分删除）：连接保持，向发起者回错误，可重试或交运维处理（attach/重复 end
 				// 会触发后台重试释放）。幂等/接管场景返回 "ok"，静默。
