@@ -160,6 +160,12 @@ test("RBAC 不含通配符，不读 secrets；沙箱 Pod 权限逐项对应 Kube
 		role.rules.find((r: any) => r.resources.includes("pods/exec")),
 		{ apiGroups: [""], resources: ["pods/exec"], verbs: ["create"] },
 	);
+	// W16：workspace PVC 的 ensure（get -o json / create -f）与显式释放（delete --ignore-not-found）；
+	// 逐动词逐资源，无 list/watch —— PVC 名由会话 id 确定性派生，逐个 get 即可
+	assert.deepEqual(
+		role.rules.find((r: any) => r.resources.includes("persistentvolumeclaims")),
+		{ apiGroups: [""], resources: ["persistentvolumeclaims"], verbs: ["create", "delete", "get"] },
+	);
 });
 
 test("凭据 env 只走 Secret 引用（含 initContainers）：名称含 TOKEN/KEY/SECRET/PASSWORD 的 env 禁止明文 value", () => {
@@ -1057,9 +1063,12 @@ test("production 端到端：registry 快照驱动 gitproxy 授权差异；漏�
 			"#!/bin/sh",
 			`printf '%s\\n' \"$*\" >> \"${recordDir}/argv.log\"`,
 			`prev=\"\"; for a in \"$@\"; do`,
-			`  if [ \"$prev\" = \"-f\" ] && [ -f \"$a\" ]; then cp \"$a\" \"${recordDir}/pod-$$.yaml\"; fi`,
+			`  if [ \"$prev\" = \"-f\" ] && [ -f \"$a\" ] && grep -q '^kind: Pod' \"$a\"; then cp \"$a\" \"${recordDir}/pod-$$.yaml\"; fi`,
 			`  prev=\"$a\";`,
 			"done",
+			// W16：workspace PVC ensure 会先 get pvc —— 假集群里按 NotFound 响应（走新建路径）；
+			// create -f 的落盘只收 Pod manifest（W16 起会先 create PVC）
+			`case "$*" in *"get pvc"*) echo 'Error from server (NotFound): persistentvolumeclaims "fake" not found' >&2; exit 1 ;; esac`,
 			// W13-r1：clone 流形 prepare 会轮询 repo-clone init 状态；首轮回 running（可投递
 			// 凭据），之后回 done（clone 链完成）—— 让流程像真实集群一样快速推进，fail-fast
 			// 轮询不拖满预算（否则 SIGTERM 也无法在测试时限内有序退出）
@@ -1258,9 +1267,12 @@ test("runtimeClass 开关：模板覆盖去 runtimeClass 未设开关 → 会话
 				"#!/bin/sh",
 				`printf '%s\\n' "$*" >> "${recordDir}/argv.log"`,
 				`prev=""; for a in "$@"; do`,
-				`  if [ "$prev" = "-f" ] && [ -f "$a" ]; then cp "$a" "${recordDir}/pod-$$.yaml"; fi`,
+				`  if [ "$prev" = "-f" ] && [ -f "$a" ] && grep -q '^kind: Pod' "$a"; then cp "$a" "${recordDir}/pod-$$.yaml"; fi`,
 				`  prev="$a";`,
 				"done",
+				// W16：workspace PVC ensure 会先 get pvc —— 假集群里按 NotFound 响应（走新建路径）；
+				// create -f 的落盘只收 Pod manifest（W16 起会先 create PVC）
+				`case "$*" in *"get pvc"*) echo 'Error from server (NotFound): persistentvolumeclaims "fake" not found' >&2; exit 1 ;; esac`,
 				// W13-r1：同上，repo-clone 状态轮询回 running，流程才能像真实集群一样推进
 				`case "$*" in *"jsonpath={.status.initContainerStatuses}"*) echo '[{"name":"repo-clone","state":{"running":{"startedAt":"now"}}}]';; esac`,
 				"exit 0",

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { parse as parseYaml } from "yaml";
 import { generateNetworkPolicy } from "../src/deploy/netpol.ts";
-import { renderPodManifest } from "../src/deploy/pod-template.ts";
+import { renderPodManifest, renderWorkspacePvcManifest } from "../src/deploy/pod-template.ts";
 
 /**
  * 用 Kubernetes 官方 JSON schema 离线校验生成的清单。
@@ -56,6 +56,7 @@ test("渲染出的每会话 Pod 通过官方 schema 校验", () => {
 		team: "platform",
 		namespace: "perimeter",
 		gatewayId: "gw-1",
+		workspacePvc: "perimeter-ws-abc123-hash",
 	});
 	const validate = validator("pod.json");
 	assert.ok(validate(parseYaml(manifest)), `Pod 不符合 K8s schema：\n${describeErrors(validate.errors)}`);
@@ -70,9 +71,18 @@ test("去掉 runtimeClass 的变体同样合法 —— 集群没装 gVisor 时�
 		team: "t",
 		namespace: "perimeter",
 		runtimeClass: null,
+		workspacePvc: "perimeter-ws-s-hash",
 	});
 	const validate = validator("pod.json");
 	assert.ok(validate(parseYaml(manifest)), describeErrors(validate.errors));
+});
+
+test("W16：渲染出的每会话 workspace PVC 通过官方 schema 校验", () => {
+	const validate = validator("persistentvolumeclaim.json");
+	const doc = parseYaml(renderWorkspacePvcManifest({ sessionId: "abc123", namespace: "perimeter", size: "10Gi" }));
+	assert.ok(validate(doc), `PVC 不符合 K8s schema：\n${describeErrors(validate.errors)}`);
+	const withSc = parseYaml(renderWorkspacePvcManifest({ sessionId: "abc123", namespace: "perimeter", size: "10Gi", storageClass: "fast" }));
+	assert.ok(validate(withSc), describeErrors(validate.errors));
 });
 
 test("模板本身（未渲染）就是合法的 Pod —— 占位符不能破坏结构", () => {

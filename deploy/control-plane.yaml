@@ -53,6 +53,9 @@ automountServiceAccountToken: false
 # - prepare(): kubectl wait --for=create --for=condition=Ready → get/watch
 # - reapOrphans(): kubectl get pods -l ... -o name → get/list
 # - launch()/exec()/prepare(): kubectl exec / cp（cp 走 exec+tar）→ pods/exec create
+# - ensureWorkspacePvc/releaseWorkspace()（W16）: kubectl get pvc -o json /
+#   create -f pvc.yaml / delete pvc --ignore-not-found → get/create/delete
+#   （无 list/watch：PVC 名由会话 id 确定性派生，逐个 get 即可）
 # 不给任何 secrets/configmaps 读权限（策略经 configMap 卷由 kubelet 挂载，不走 API 读取）。
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -66,6 +69,9 @@ rules:
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["create", "delete", "get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

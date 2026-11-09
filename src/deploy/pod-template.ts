@@ -33,6 +33,12 @@ export interface PodVars {
 	 * 不进 agent 容器 —— agent 不需要它，少一处可被工具环境读到的配置面。
 	 */
 	repoUrl?: string;
+	/**
+	 * W16：workspace 卷由 emptyDir 换成该 PVC（claimName，经 workspacePvcName 派生）。
+	 * 同会话重新 prepare（Pod 被删后重建、网关重建后 attach）复用既有 PVC，未推送
+	 * 改动不再随 Pod 消失。sandbox-home 仍是 emptyDir：凭据不落持久卷。
+	 */
+	workspacePvc?: string;
 }
 
 /** clone 型会话专用的 init 容器名。模板与渲染器/后端三处共用这一常量，改名必须同步 */
@@ -75,6 +81,81 @@ export function k8sNameFragment(sessionId: string): string {
 	// 留出 hash 与连接符的位置；总长控制在 label value 的 63 上限内
 	const body = lowered.slice(0, 40).replace(/^-+|-+$/g, "");
 	return body ? `${body}-${hash}` : hash;
+}
+
+/**
+ * 每会话 workspace PVC 的名字（W16，W16-r1 加长摘要）：由 sessionId 确定性派生。
+ *
+ * 规范化主体 + **16 hex** sha256 摘要（W16 首版 8 hex 的碰撞余量被 round-1 审查推翻：
+ * 客户端可指定 64 字符 sessionId，两个仅尾缀不同的 id 前 40 字符相同、短摘要碰撞时
+ * 后者 ensure 会复用前者的卷。加长到 64 位只是降低概率——真正的归属判定不靠名字，
+ * 靠 ensure/releaseWorkspace 对 session-id 注解的严格核验，名字碰撞时必然拒绝）。
+ * 同会话重建（Pod 被删/网关重建后 attach）算出同一个 PVC 名，是「复用既有工作区」的前提。
+ */
+export function workspacePvcName(sessionId: string): string {
+	const hash = createHash("sha256").update(sessionId).digest("hex").slice(0, 16);
+	const lowered = sessionId.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+	// "perimeter-ws-"(13) + body(≤32) + "-" + hash(16) ≤ 63
+	const body = lowered.slice(0, 32).replace(/^-+|-+$/g, "");
+	return body ? `perimeter-ws-${body}-${hash}` : `perimeter-ws-${hash}`;
+}
+
+/** PVC 元数据里「完整原始 sessionId」注解键（W16-r1 复用/释放核验的信任锚） */
+export const WORKSPACE_PVC_SESSION_ANNOTATION = "perimeter.dev/session-id";
+/** PVC 元数据里 repoUrl 摘要注解键（不写明文 URL；无 repoUrl 时为空串 = 按「无 repo」核验） */
+export const WORKSPACE_PVC_REPO_SHA_ANNOTATION = "perimeter.dev/repo-url-sha256";
+
+/** repoUrl 的 sha256 hex（W16-r1 PVC 注解用）。无 repoUrl（含空串）→ 空串 */
+export function workspaceRepoUrlSha(repoUrl?: string): string {
+	return repoUrl ? createHash("sha256").update(repoUrl).digest("hex") : "";
+}
+
+/**
+ * 渲染每会话 workspace PVC manifest（W16，W16-r1 改注解绑定）。纯函数产物，可单测、可 kubectl diff。
+ *
+ * annotations 是「PVC↔会话」绑定的**信任锚**：session-id 注解存完整原始 sessionId，
+ * repo-url-sha256 存 repoUrl 摘要（不写明文 URL，无 repoUrl 写空串）。agent 无 K8s API
+ * 权限、workspace 里的任何文件都改不到 API 对象注解，因此该绑定不可被沙箱篡改；
+ * ensure 复用与 releaseWorkspace 删除前都严格核验，不匹配固定拒绝（不复用/不删除）。
+ * labels 退为运维抓手：session label（有损 fragment）仅供人读，app name 标签是运维
+ * 按标签列出/清理 workspace PVC 的入口（孤儿清理由人工执行，绝不自动删除可能含
+ * 未推送改动的卷）。刻意不带 gateway label：PVC 的生命周期跨网关实例（网关重建后
+ * 复用），gatewayId 会随实例更替而过期成误导。
+ */
+export function renderWorkspacePvcManifest(vars: {
+	sessionId: string;
+	/** clone 流形的仓库地址；缺省/空 = 无 repo（repo-url-sha256 注解写空串） */
+	repoUrl?: string;
+	namespace?: string;
+	/** 存储大小（K8s quantity），如 "10Gi" */
+	size: string;
+	/** 缺省 = 集群默认 StorageClass（生产需确认默认 SC 满足加密/备份要求） */
+	storageClass?: string;
+}): string {
+	const frag = k8sNameFragment(vars.sessionId);
+	const spec: Record<string, unknown> = {
+		accessModes: ["ReadWriteOnce"],
+		resources: { requests: { storage: vars.size } },
+	};
+	if (vars.storageClass) spec.storageClassName = vars.storageClass;
+	const doc = {
+		apiVersion: "v1",
+		kind: "PersistentVolumeClaim",
+		metadata: {
+			name: workspacePvcName(vars.sessionId),
+			...(vars.namespace ? { namespace: vars.namespace } : {}),
+			labels: {
+				"app.kubernetes.io/name": "perimeter-sandbox-workspace",
+				"perimeter.dev/session": frag,
+			},
+			annotations: {
+				[WORKSPACE_PVC_SESSION_ANNOTATION]: vars.sessionId,
+				[WORKSPACE_PVC_REPO_SHA_ANNOTATION]: workspaceRepoUrlSha(vars.repoUrl),
+			},
+		},
+		spec,
+	};
+	return stringifyYaml(doc);
 }
 
 export function renderPodManifest(templatePath: string, vars: PodVars): string {
@@ -130,6 +211,15 @@ export function renderPodManifest(templatePath: string, vars: PodVars): string {
 		else spec.initContainers = kept;
 	}
 
+	if (vars.workspacePvc) {
+		// workspace 卷换成 PVC。模板里的占位 claimName 必须存在 —— 漏了说明模板与
+		// 渲染器漂移，带着占位符 create 会被 K8s 直接拒（占位符测试钉住）。
+		const vol = spec.volumes?.find((v) => v.name === "workspace");
+		if (!vol) throw new Error("模板里没有 workspace 卷，无法换成会话 PVC");
+		delete vol.emptyDir;
+		vol.persistentVolumeClaim = { claimName: vars.workspacePvc };
+	}
+
 	const container = spec.containers?.[0];
 	if (!container) throw new Error("模板里没有容器定义");
 	container.env = setEnv(container.env ?? [], { PERIMETER_REPO: vars.repo, PERIMETER_TEAM: vars.team });
@@ -158,6 +248,7 @@ interface PodSpec {
 		runtimeClassName?: string;
 		initContainers?: { name?: string; image?: string; env?: EnvVar[]; volumeMounts?: VolumeMount[]; [k: string]: unknown }[];
 		containers?: { name?: string; image?: string; env?: EnvVar[]; volumeMounts?: VolumeMount[]; [k: string]: unknown }[];
+		volumes?: { name?: string; [k: string]: unknown }[];
 		[k: string]: unknown;
 	};
 	[k: string]: unknown;

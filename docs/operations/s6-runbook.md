@@ -58,7 +58,7 @@ npm run restore -- --backup <backup-<时间戳>> --state-root <新空目录> --w
   3. 恢复：新建一组空 PVC（布局与生产一致：state/workspace/审计同根），一次性 Job 运行 `node scripts/restore.ts` 到空 PVC（`--report` 落备份 PVC）；随后以备份时点链头为 `--expected-head` 校验恢复后的审计链（锚点一致=逐字节还原）；负控：目标非空（哨兵文件）固定拒 target_not_empty；
   4. 切换：JSON patch 只替换 live Deployment 中 name=state 卷的 claimName 指向 restored PVC（仓库清单不动）→ `scale --replicas=1` → rollout 就绪 + readyz 200；
   5. 校验：同会话 id attach（durable 历史/快照重建）、工作区文件 sha256 逐一对照、Pod 内 `node scripts/audit-verify.ts` exit 0 且 lastSeq ≥ 备份时点值（恢复链续写）。
-  - 本地形态偏差（实测，如实记录）：①控制面镜像无 git CLI，备份 manifest 的会话 git 事实优雅降级为 null（不阻塞；生产需要时是携带 git 的部署决策）；②kubectl 流形下沙箱工作区在 Pod emptyDir，网关 PVC 的 workspaceRoot 仅承载元数据（本地实测空清单），**沙箱内未推送改动不在备份保护范围**（既有缺口，Pod 工作区上 PVC 范围外）；③local-path 为 WaitForFirstConsumer，新建 PVC 无消费者不 Bound，属正常（随首个消费者调度触发）。
+  - 本地形态偏差（实测，如实记录）：①控制面镜像无 git CLI，备份 manifest 的会话 git 事实优雅降级为 null（不阻塞；生产需要时是携带 git 的部署决策）；②kubectl 流形下沙箱工作区在每会话 workspace PVC 上（W16），网关 PVC 的 workspaceRoot 仅承载元数据（本地实测空清单）；**沙箱内未推送改动仍不在 backup.ts 备份保护范围**——W16 解决的是「删 Pod 不丢改动」（卷随会话持久），卷本身的备份需要**存储层快照**（VolumeSnapshot 等，属部署侧能力，backup.ts 范围不变；生产 storageClass/快照介质 external_blocked）；③local-path 为 WaitForFirstConsumer，新建 PVC 无消费者不 Bound，属正常（随首个消费者调度触发）；④W16-r1：显式终止（session.end）只删沙箱 workspace PVC 并写 durable 终止标记，durable 目录/审计链仍在备份范围——还原后该会话 attach 仍被拒（标记随备份还原）；W16-r1 的 e2e 在 drill 恢复校验**之后**才终止（drill/8.5），备份时点的会话未被终止。
 
 ## 5. 凭据轮换【人工为主】
 
@@ -77,7 +77,9 @@ npm run restore -- --backup <backup-<时间戳>> --state-root <新空目录> --w
 ## 7. 资源回收边界【已实现语义 + 人工红线】
 
 - 【人工红线】只按稳定 deployment/session label 回收；**不得按模糊名称删除其他租户资源**。
-- 【已实现】沙箱容器 `--rm` 收尾、临时目录 finally 清理；会话空闲关闭时关闭 attachment（网页自动重连）；Pod 工作区是 emptyDir——删 Pod 丢未推送改动（PVC 未做），回收前先查备份报告里的 unpushed/dirty。
+- 【已实现，W16（r2 更新）】沙箱工作区在每会话 workspace PVC 上（名字 `perimeter-ws-<规范化片段>-<16位hex摘要>`，标签 `perimeter.dev/session` + `app.kubernetes.io/name=perimeter-sandbox-workspace`；**归属注解** `perimeter.dev/session-id`（完整原始 sessionId）与 `perimeter.dev/repo-url-sha256` 是复用/释放核验的信任锚）。回收边界：**空闲关闭/网关关停只删沙箱 Pod、保留 PVC**（durable 会话再次 attach 时复用卷，未推送改动不丢）；**owner 发协议命令 `session.end` 显式终止即释放卷**（顺序：先持久化终止意图 terminated.json state=terminating → 核验 session-id 注解后删 Pod/PVC → 转 terminated；r3：意图写失败不删任何资源、**不摘表**——停执行并关闭该会话全部连接（连接关闭原因串「终止意图未落盘、工作区 PVC 未释放」；r4 收窄：停执行仍删 Pod，只有 PVC 未释放），会话仍受空闲回收管理（回收对闸内会话不带释放意图）；**释放失败（意图已在案）时连接保持并向发起者回「释放未确认完成」错误，闸内 attach/重发 end 会自动触发同进程后台重试释放（单飞），成功转 terminated 并关闭残留连接；该会话 durable 标记终止，之后 attach 一律拒绝）；释放用 `kubectl delete pvc --wait=false` + get 轮询确认消失（kubectl delete 默认 --wait 需要无授权的 PVC list/watch 权限，集群实测阻塞，RBAC 不放宽）（r4：确认循环严格墙钟——循环开头查剩余预算，get timeout 与轮询间隔都截到剩余时间，慢 API 不把确认窗口顶穿；前置归属 get 与 delete 受理在本窗口之外另计）；启动失败的会话永不自动删卷（复用场景可能含上一生命周期数据）；新建空卷在启动失败时由后端自行回滚。**遗留 terminating 意图自愈**：attach/重发 end/网关重启发现 state=terminating 时拒绝接入并后台重试释放（删 PVC 前核验 session-id 注解；单飞防并发叠加），成功转 terminated；agent 容器内 git 可用（HOME .gitconfig 含 `[safe] directory = /workspace`，仅此固定挂载点，集群已实测 status/add/commit）。
+- 【人工】孤儿/启动失败守卫保留的 workspace PVC **不自动删除**（可能含未推送改动；「会话显式结束即删卷」已由 session.end 产品路径覆盖）。列出：`kubectl --context <CTX> -n <ns> get pvc -l app.kubernetes.io/name=perimeter-sandbox-workspace`（读 `.metadata.annotations["perimeter.dev/session-id"]` 可核完整归属）；按会话核对后删除：`kubectl --context <CTX> -n <ns> delete pvc perimeter-ws-<…>`。删除前先查备份报告/工作区 unpushed 状态（卷不在 backup.ts 范围，删卷即丢未推送改动）。已显式终止会话（sessions/<sid>/terminated.json 在案：state=terminating 表示上次终止未完成——网关会在 attach/重启时自动重试释放并转 terminated，人工无需介入；state=terminated 表示已完成）attach 一律被拒，处置=核对后人工删卷；session.end 只删卷不删 durable 目录与审计链（SIEM 口径），目录清理属运维人工决策。**终止意图写失败**（审计含「终止意图写入失败」）：工作区 PVC 未释放（停执行已删沙箱 Pod）、会话已停执行、该会话连接已按 4003 关闭、本进程内拒绝接入且重发 end 幂等（不重试写）——处置=重启网关（无标记按未终止一致态恢复，资源未删状态自洽）后重新终止，或人工核对后按上法删卷（r3 起该会话仍受空闲回收收束，不脱管）。**释放失败**（审计含「重试释放失败」）：无需人工——attach/重发 end 自动触发重试（核验 session-id 注解不变），恢复后收口转 terminated。
+- 【已实现】沙箱容器 `--rm` 收尾、临时目录 finally 清理；会话空闲关闭时关闭 attachment（网页自动重连）。
 - 【人工】备份产物按保留策略清理；活跃 stateRoot 内的 sqlite/审计文件一律不手删，停机后走 backup/restore 通道。
 
 ## 8. SBOM 与漏洞扫描（S6）

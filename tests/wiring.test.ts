@@ -87,6 +87,10 @@ test("git 重写带上主机名 —— 否则两个上游的同名仓库会塌�
 	// https 与 ssh 两种写法都要覆盖，否则换个协议就绕过代理
 	assert.match(cfg, /insteadOf = https:\/\/gitlab\.internal\//);
 	assert.match(cfg, /insteadOf = git@gitlab\.internal:/);
+	// W16-r1：workspace 固定挂载点显式豁免 dubious ownership（卷根属主 root，沙箱 uid 10001）。
+	// 没有它 agent 容器内 git status/add/commit 全部被拒；只限这一个固定路径，不用 *
+	assert.match(cfg, /\[safe\]\n\tdirectory = \/workspace\n/);
+	assert.ok(!cfg.includes("directory = *"), "safe.directory 不得用 *（只豁免固定挂载点）");
 	// 沙箱里不该有本地凭据存储
 	assert.match(cfg, /\[credential\]\n\thelper =/);
 });

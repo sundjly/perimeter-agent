@@ -521,6 +521,13 @@ ws.on("message", (raw) => {
 	state = reduce(state, frame.event);
 	const ev = frame.event;
 	if (ev.type === "session.snapshot") result.snapshots += 1;
+	// W16-r1：end 流形 —— 附加建立（快照在案）后发显式终止命令，随后由 close 处理器验关闭码。
+	// endcheck 不发任何命令（期待握手即被 4003 拒）。
+	if (mode === "end" && !result.endSent && (ev.type === "session.snapshot" || ev.type === "session.ready")) {
+		result.endSent = true;
+		ws.send(JSON.stringify({ type: "session.end" }));
+	}
+	if (mode === "end" || mode === "endcheck") return;
 	if (ev.type === "error") {
 		result.errors.push(ev.message);
 		// 只把 clone 类失败标为可重试候选（exit 75）；重试的依据必须由 shell 层拿
@@ -563,6 +570,36 @@ ws.on("message", (raw) => {
 });
 ws.on("open", () => {
 	if (mode === "phase1") ws.send(JSON.stringify({ type: "prompt", text: promptText, requestId: randomUUID() }));
+});
+// W16-r1：session.end 显式终止流形。
+// end：attach（等到快照/就绪）→ 发 session.end → 期待服务端以 4003 关连接（owner 终止 + 释放 workspace PVC）。
+// endcheck：连接后立即被 4003 关（durable 终止标记在案，attach 拒绝）—— 终止后不可再接入的产品路径证据。
+ws.on("close", (code) => {
+	if (mode === "end") {
+		if (result.endSent && code === 4003) {
+			result.ok = true;
+			clearTimeout(deadline);
+			console.log("DRIVER-END-OK close=4003");
+			setTimeout(() => finish(0), 200);
+			return;
+		}
+		result.errors.push(`session.end 后连接关闭码=${code}（期待 4003）`);
+		clearTimeout(deadline);
+		finish(1);
+		return;
+	}
+	if (mode === "endcheck") {
+		if (code === 4003) {
+			result.ok = true;
+			clearTimeout(deadline);
+			console.log("DRIVER-ENDCHECK-OK rejected=4003");
+			setTimeout(() => finish(0), 200);
+			return;
+		}
+		result.errors.push(`已终止会话的 attach 以关闭码=${code} 结束（期待 4003 拒绝）`);
+		clearTimeout(deadline);
+		finish(1);
+	}
 });
 JSEOF
 }
@@ -1268,10 +1305,17 @@ gpx_stale_denies() { # gitproxy 审计中「快照缺失或超过 maxStale」den
 run_driver() { # $1=phase $2=tag(证据文件名后缀，可为空串；drill 的 phase2 不能覆盖 test 的同 phase 证据) $3…=extra-args… → 带证据核对的重试（仅 clone 类 + gitproxy 快照过期 deny）
 	local phase=$1 tag=$2
 	shift 2
-	local baseline now rc attempt out_file
+	local baseline now rc attempt out_file runno=""
 	baseline=$(gpx_stale_denies)
+	# r4：attempt 证据按调用保留 —— 上次调用已留 attempt1（失败原因必须可复核）时，
+	# 本调用的证据文件加 runN- 前缀，不覆盖；首次调用保持原名（归档 req 核对不受影响）
+	if [ -e "$LOG_DIR/driver-${phase}${tag}-attempt1.json" ]; then
+		local n=2
+		while [ -e "$LOG_DIR/driver-${phase}${tag}-run${n}-attempt1.json" ]; do n=$((n+1)); done
+		runno="run${n}-"
+	fi
 	for attempt in 1 2 3 4 5 6; do
-		out_file="$LOG_DIR/driver-${phase}${tag}-attempt${attempt}.json"
+		out_file="$LOG_DIR/driver-${phase}${tag}-${runno}attempt${attempt}.json"
 		set +e
 		E2E_WS_PATH="$REPO/node_modules/ws/index.js" \
 			E2E_VIEWMODEL_PATH="$REPO/web/view-model.js" \
@@ -1411,6 +1455,88 @@ cmd_test() {
 		failitem "driver phase1 失败（见 $LOG_DIR/driver-phase1-attempt*.json）"
 	fi
 
+	# ── W16（workspace PVC）：未推送改动持久化断言的准备段 ──────────
+	say "test/1.5 workspace PVC（W16）：PVC 在场/Bound/归属注解 + 未推送文件写入 + agent 侧 git（W16-r1）"
+	local ws_pvc repo_url repo_sha
+	ws_pvc=$(node --input-type=module -e "
+		const { workspacePvcName } = await import('$REPO/src/deploy/pod-template.ts');
+		console.log(workspacePvcName('$SESSION_ID'));") || ws_pvc=""
+	if [ -z "$ws_pvc" ]; then
+		failitem "workspace PVC 名派生失败（node import 异常），W16 断言全部跳过"
+		ws_pvc="w16-derive-failed"
+	fi
+	echo "workspace_pvc=$ws_pvc"
+	# 服务端可信配置的 repoUrl（归属注解摘要与 origin 核验都锚在它上面）
+	repo_url=$(k -n "$NS" get deploy perimeter-gateway -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="PERIMETER_REPO_URL")].value}' 2>/dev/null || true)
+	repo_sha=$(printf '%s' "$repo_url" | shasum -a 256 | awk '{print $1}')
+	echo "repo_url=$repo_url"
+	if k -n "$NS" get pvc "$ws_pvc" -o json > "$LOG_DIR/w16-pvc.json" 2>/dev/null; then
+		if python3 - "$LOG_DIR/w16-pvc.json" "$SESSION_ID" "$repo_sha" <<'PYEOF'
+import json, sys
+pvc = json.load(open(sys.argv[1]))
+sid_expect, sha_expect = sys.argv[2], sys.argv[3]
+ok = True
+def check(name, cond):
+	global ok
+	print(("PASS-IN-PVC: " if cond else "FAIL-IN-PVC: ") + name)
+	ok = ok and cond
+labels = pvc.get("metadata", {}).get("labels", {})
+anns = pvc.get("metadata", {}).get("annotations", {})
+check("PVC 已 Bound", pvc.get("status", {}).get("phase") == "Bound")
+check("session-id 注解=完整原始 sessionId（W16-r1 信任锚，agent 无 K8s API 不可篡改）", anns.get("perimeter.dev/session-id") == sid_expect)
+check("repo-url-sha256 注解=服务端 repoUrl 摘要（不写明文 URL）", anns.get("perimeter.dev/repo-url-sha256") == sha_expect)
+check("session 归属标签在场（运维抓手）", bool(labels.get("perimeter.dev/session")))
+check("app 标签=perimeter-sandbox-workspace（运维按标签列出/清理）", labels.get("app.kubernetes.io/name") == "perimeter-sandbox-workspace")
+check("accessModes=ReadWriteOnce", pvc.get("spec", {}).get("accessModes") == ["ReadWriteOnce"])
+sys.exit(0 if ok else 1)
+PYEOF
+		then
+			pass "workspace PVC 在场且 Bound，归属注解（session-id 完整值 + repoUrl 摘要）与运维标签同 W16-r1 语义"
+		else
+			failitem "workspace PVC 断言存在失败项（见上方 FAIL-IN-PVC）"
+		fi
+	else
+		failitem "workspace PVC $ws_pvc 不存在（workspace 卷未走会话 PVC）"
+	fi
+	# 未推送改动写入 workspace（不走 git，直接落 PVC）；内容留档供重建后逐字节比对
+	if k -n "$NS" exec "$sb_pod" -c agent -- sh -c "echo w16-unpushed-$RUN_ID > /workspace/w16-unpushed.txt" >/dev/null 2>&1 \
+		&& k -n "$NS" exec "$sb_pod" -c agent -- cat /workspace/w16-unpushed.txt > "$LOG_DIR/w16-unpushed.txt" 2>/dev/null \
+		&& grep -q "w16-unpushed-$RUN_ID" "$LOG_DIR/w16-unpushed.txt"; then
+		pass "未推送文件已写入 PVC 工作区（内容留档 $LOG_DIR/w16-unpushed.txt）"
+	else
+		failitem "未推送文件写入失败（W16 持久化断言失去前提）"
+	fi
+	# 凭据不落持久卷：git 凭据只进 sandbox-home emptyDir；workspace 里的 .gitconfig 是
+	# prepare-protected-files 的空占位（RO 挂载）—— 非空即凭据漏进了 PVC（铁律 2 缺口）
+	if k -n "$NS" exec "$sb_pod" -c agent -- sh -c "[ ! -s /workspace/.gitconfig ]" >/dev/null 2>&1; then
+		pass "凭据不落 PVC：workspace 的 .gitconfig 是空占位（git 凭据只在 sandbox-home emptyDir）"
+	else
+		failitem "workspace/.gitconfig 非空 —— 凭据疑似落进持久卷（铁律 2 缺口）"
+	fi
+	# W16-r1（P1 agent 侧 git）：首次启动即在 agent 容器实测 git status/add/commit。
+	# workspace 卷根属主 root、沙箱 uid 10001 —— 无 HOME .gitconfig 的 [safe] 豁免时
+	# 这三步全部命中 dubious ownership（W16 首轮未修时的真实缺陷）。
+	if k -n "$NS" exec "$gw_pod" -c gateway -- sh -c "grep -A1 '\[safe\]' /var/lib/perimeter/workspaces/.homes/$SESSION_ID/.gitconfig 2>/dev/null" > "$LOG_DIR/w16-gitconfig-safe.txt" 2>/dev/null && grep -q "directory = /workspace" "$LOG_DIR/w16-gitconfig-safe.txt"; then
+		pass "沙箱 HOME .gitconfig 含 [safe] directory = /workspace（固定挂载点豁免，见 $LOG_DIR/w16-gitconfig-safe.txt）"
+	else
+		failitem "沙箱 HOME .gitconfig 缺 [safe] directory = /workspace（agent 侧 git 将命中 dubious ownership）"
+	fi
+	local git_ok="yes"
+	k -n "$NS" exec "$sb_pod" -c agent -- git -C /workspace status --porcelain > "$LOG_DIR/w16-git-first.txt" 2>&1 || git_ok="no"
+	k -n "$NS" exec "$sb_pod" -c agent -- sh -c "echo w16-git-$RUN_ID > /workspace/w16-git-e2e.txt" >/dev/null 2>&1 || git_ok="no"
+	k -n "$NS" exec "$sb_pod" -c agent -- git -C /workspace add w16-git-e2e.txt >> "$LOG_DIR/w16-git-first.txt" 2>&1 || git_ok="no"
+	k -n "$NS" exec "$sb_pod" -c agent -- git -C /workspace -c user.name=e2e -c user.email=e2e@local commit -qm "w16-r1 e2e commit" >> "$LOG_DIR/w16-git-first.txt" 2>&1 || git_ok="no"
+	k -n "$NS" exec "$sb_pod" -c agent -- git -C /workspace log --oneline -1 >> "$LOG_DIR/w16-git-first.txt" 2>&1 || git_ok="no"
+	if [ "$git_ok" = "yes" ] && grep -q "w16-r1 e2e commit" "$LOG_DIR/w16-git-first.txt"; then
+		pass "agent 容器内 git status/add/commit 全部 exit 0（首次启动，见 $LOG_DIR/w16-git-first.txt）"
+	else
+		failitem "agent 容器内 git status/add/commit 失败（dubious ownership 或其他，见 $LOG_DIR/w16-git-first.txt）"
+	fi
+	# PVC 元信息与 repo.clone 审计基线：供重建后比对（复用而非重建卷/重新 clone）
+	k -n "$NS" get pvc "$ws_pvc" -o jsonpath='{.metadata.creationTimestamp}' > "$LOG_DIR/w16-pvc-meta.txt" 2>/dev/null || true
+	k -n "$NS" exec "$gw_pod" -c gateway -- sh -c "grep -c 'repo.clone.*clone 完成' /var/lib/perimeter/audit/gateway.jsonl || true" > "$LOG_DIR/w16-clone-baseline.txt" 2>/dev/null || true
+	echo "pvc_created=$(cat "$LOG_DIR/w16-pvc-meta.txt" 2>/dev/null) clone_baseline=$(tr -d '[:space:]' < "$LOG_DIR/w16-clone-baseline.txt" 2>/dev/null)"
+
 	say "test/2 沙箱 Pod 安全属性断言（对照 deploy/sandbox.yaml；clone 流形保护挂载保留）"
 	local pod_json rc=0
 	pod_json=$(k -n "$NS" get pod "$sb_pod" -o json 2>/dev/null) || rc=1
@@ -1530,14 +1656,18 @@ PYEOF
 	const { KubectlBackend } = await import('$REPO/src/gateway/execution-backend.ts');
 	const b = new KubectlBackend({ podTemplate: 'perimeter-sandbox-{session}', namespace: '$NS',
 		templatePath: '$REPO/deploy/sandbox.yaml', image: '$sb_image', runtimeClass: null });
-	const plan = b.provisionPlan({ sessionId: 'w13canary01', workspace: '/w', extensionPath: '', policyFile: '/p', env: {} });
+	const pvcCtx = { sessionId: 'w13canary01', workspace: '/w', extensionPath: '', policyFile: '/p', env: {} };
+	const plan = b.provisionPlan(pvcCtx);
 	const fs = await import('node:fs');
+	// W16：canary 走的也是 workspace PVC 模板 —— 先渲染 PVC，apply Pod 前先 apply 它
+	fs.writeFileSync('$RENDER_DIR/nonclone-canary-pvc.yaml', b.workspacePvcManifest(pvcCtx));
 	fs.writeFileSync('$canary_yaml', plan.manifest);
 	fs.writeFileSync('$RENDER_DIR/canary-name.txt', (plan.manifest.match(/name: (\S+)/) ?? [])[1] ?? '');
 	console.log('canary rendered');
 	"; then
 		local canary_pod
 		canary_pod=$(cat "$RENDER_DIR/canary-name.txt")
+		k -n "$NS" apply -f "$RENDER_DIR/nonclone-canary-pvc.yaml" >/dev/null 2>&1 || true
 		k -n "$NS" delete pod "$canary_pod" --ignore-not-found --wait=true >/dev/null 2>&1 || true
 		local canary_ok="no" phase="Unknown"
 		if k apply -f "$canary_yaml" >/dev/null 2>&1; then
@@ -1565,12 +1695,12 @@ PYEOF
 	say "test/3 工具输出确出自沙箱 Pod（hostname == Pod 名）"
 	if python3 -c "
 import glob, json, sys
-files = sorted(glob.glob('$LOG_DIR/driver-phase1-attempt*.json'))
+files = sorted(glob.glob('$LOG_DIR/driver-phase1-*attempt*.json'))  # r4：含跨调用的 runN- 前缀
 ok = any(json.load(open(f)).get('toolOutputForPod') for f in files)
 sys.exit(0 if ok else 1)"; then
 		pass "bash 工具输出包含沙箱 Pod 名（${sb_pod} → 工具确在 Pod 内执行）"
 	else
-		failitem "工具输出中未找到 Pod 名 ${sb_pod}（见 $LOG_DIR/driver-phase1-attempt*.json）"
+		failitem "工具输出中未找到 Pod 名 ${sb_pod}（见 $LOG_DIR/driver-phase1*attempt*.json）"
 	fi
 
 	say "test/4 NetworkPolicy 归因实测（W13-r2：每个拒绝目标各自完成 对照可达→受限阻断→删策略可达→恢复再阻断；结果写入 netpol.txt）"
@@ -1727,12 +1857,24 @@ EOF
 	fi
 	if k -n "$NS" exec "$gw_pod" -c gateway -- sh -c \
 		"grep -c 'repo.clone.*repo-clone init' /var/lib/perimeter/audit/gateway.jsonl" 2>/dev/null | tail -1 | grep -qv '^0$'; then
-		pass "repo.clone 审计在案（repo-clone init，Pod Ready=init exit 0）"
+		pass "repo.clone 审计在案（repo-clone init 核验；W16 下复用与 clone 的 summary 口径见 7.5）"
 	else
 		failitem "repo.clone 审计缺失或口径不符"
 	fi
 
 	say "test/7 网关 Pod 删除重建（Recreate、PVC 保留）→ 沙箱清理与会话恢复"
+	# ── W16：会话中显式删除沙箱 Pod（删除/驱逐流形）。PVC 必须保留，未推送改动随之存活；
+	# 随后的网关重建 + phase2 重新 attach 复用同一卷（断言在下方 test/7.5）──
+	if k -n "$NS" get pod "$sb_pod" >/dev/null 2>&1; then
+		k -n "$NS" delete pod "$sb_pod" --wait=true >/dev/null
+		if k -n "$NS" get pvc "$ws_pvc" >/dev/null 2>&1; then
+			pass "会话中删除沙箱 Pod：Pod 已删而 workspace PVC 保留（未推送改动不随 Pod 消失）"
+		else
+			failitem "删除沙箱 Pod 后 workspace PVC 消失（PVC 生命周期错挂在 Pod 上）"
+		fi
+	else
+		skipitem "沙箱 Pod 已不存在（phase1 未成功），W16 删除流形跳过"
+	fi
 	k -n "$NS" delete pod "$gw_pod" --wait=true >/dev/null
 	local waited=0
 	while k -n "$NS" get pod "$sb_pod" >/dev/null 2>&1 && [ "$waited" -lt 120 ]; do
@@ -1762,17 +1904,124 @@ EOF
 		sleep 2; waited=$((waited + 2))
 	done
 	if k -n "$NS" get pod "$sb_pod" >/dev/null 2>&1; then
-		pass "恢复的会话重建了沙箱 Pod（${sb_pod}，repo-clone 重新 clone）"
+		pass "恢复的会话重建了沙箱 Pod（${sb_pod}；W16 下 workspace PVC 复用、不重新 clone，见 test/7.5）"
 	else
 		skipitem "恢复会话未触发新沙箱 Pod（attach 未发新 prompt 时不强制重建，如实记录）"
+	fi
+
+	# ── W16 复用断言：未推送文件仍在、未重新 clone、保护挂载仍 EROFS、PVC 未重建 ──
+	say "test/7.5 workspace PVC 复用断言（W16）：文件在、未重新 clone、EROFS 仍在、PVC 未重建"
+	if k -n "$NS" get pod "$sb_pod" >/dev/null 2>&1; then
+		if k -n "$NS" exec "$sb_pod" -c agent -- cat /workspace/w16-unpushed.txt > "$LOG_DIR/w16-unpushed-after.txt" 2>/dev/null \
+			&& diff -q "$LOG_DIR/w16-unpushed.txt" "$LOG_DIR/w16-unpushed-after.txt" >/dev/null 2>&1; then
+			pass "删除/重建 Pod 后未推送文件逐字节一致（PVC 复用生效）"
+		else
+			failitem "未推送文件缺失或内容漂移（见 $LOG_DIR/w16-unpushed-after.txt）"
+		fi
+		local clone_now baseline
+		baseline=$(tr -d '[:space:]' < "$LOG_DIR/w16-clone-baseline.txt" 2>/dev/null || echo 0)
+		clone_now=$(k -n "$NS" exec "$gw_pod2" -c gateway -- sh -c "grep -c 'repo.clone.*clone 完成' /var/lib/perimeter/audit/gateway.jsonl || true" 2>/dev/null | tr -d '[:space:]')
+		if [ -n "$clone_now" ] && [ "$clone_now" = "$baseline" ]; then
+			pass "repo.clone 审计数未变（基线 ${baseline}）—— 未重新 clone（审计可证）"
+		else
+			failitem "repo.clone 审计数变化（基线 ${baseline} → 现在 ${clone_now}）—— 复用流形疑似重新 clone"
+		fi
+		if k -n "$NS" logs "$sb_pod" -c repo-clone 2>/dev/null | grep -q "复用既有工作区"; then
+			k -n "$NS" logs "$sb_pod" -c repo-clone 2>/dev/null | tail -5 > "$LOG_DIR/w16-reuse-log.txt"
+			pass "repo-clone init 日志确认复用（remote.origin.url 与会话 repoUrl 一致跳过 clone，见 $LOG_DIR/w16-reuse-log.txt）"
+		else
+			failitem "repo-clone init 日志无复用标记（可能重新 clone 或 origin 核验失败）"
+		fi
+		# W16-r1（集群实证 insteadOf 存储语义）：.git/config 的 remote.origin.url 存的是
+		# **原始 URL**（与服务端 PERIMETER_REPO_URL 全等）—— init 侧复用核验的有效前提；
+		# 该文件对 agent 是只读 subPath 挂载，沙箱改不了，是网关注解之外的第二道同源核验。
+		local origin_now
+		origin_now=$(k -n "$NS" exec "$sb_pod" -c agent -- git -C /workspace config --get remote.origin.url 2>/dev/null | tr -d '[:space:]')
+		echo "remote.origin.url=${origin_now} expect=${repo_url}" > "$LOG_DIR/w16-origin-url.txt"
+		if [ -n "$origin_now" ] && [ "$origin_now" = "$(printf '%s' "$repo_url" | tr -d '[:space:]')" ]; then
+			pass "集群实证：PVC 复用后 .git/config 的 remote.origin.url == 服务端 repoUrl 原始值（insteadOf 不改写存储 URL；init 侧同源核验有效）"
+		else
+			failitem "remote.origin.url（${origin_now:-缺失}）≠ 服务端 repoUrl（${repo_url}）—— init 侧 origin 核验前提不成立，需改为仅注解信任（见 W16-r1 实现记录）"
+		fi
+		# W16-r1：PVC 复用后的新 Pod 里 agent 侧 git 仍可用（[safe] 豁免随 HOME .gitconfig 重新投递）
+		local git_reuse_ok="yes"
+		k -n "$NS" exec "$sb_pod" -c agent -- git -C /workspace status --porcelain > "$LOG_DIR/w16-git-reuse.txt" 2>&1 || git_reuse_ok="no"
+		k -n "$NS" exec "$sb_pod" -c agent -- sh -c "echo w16-git-reuse-$RUN_ID >> /workspace/w16-git-e2e.txt" >> "$LOG_DIR/w16-git-reuse.txt" 2>&1 || git_reuse_ok="no"
+		k -n "$NS" exec "$sb_pod" -c agent -- git -C /workspace add w16-git-e2e.txt >> "$LOG_DIR/w16-git-reuse.txt" 2>&1 || git_reuse_ok="no"
+		k -n "$NS" exec "$sb_pod" -c agent -- git -C /workspace -c user.name=e2e -c user.email=e2e@local commit -qm "w16-r1 reuse commit" >> "$LOG_DIR/w16-git-reuse.txt" 2>&1 || git_reuse_ok="no"
+		k -n "$NS" exec "$sb_pod" -c agent -- git -C /workspace log --oneline -2 >> "$LOG_DIR/w16-git-reuse.txt" 2>&1 || git_reuse_ok="no"
+		if [ "$git_reuse_ok" = "yes" ] && grep -q "w16-r1 reuse commit" "$LOG_DIR/w16-git-reuse.txt" && grep -q "w16-r1 e2e commit" "$LOG_DIR/w16-git-reuse.txt"; then
+			pass "PVC 复用后 agent 容器内 git status/add/commit exit 0（首个 e2e commit 仍在历史：工作区与 .git 同卷存活，见 $LOG_DIR/w16-git-reuse.txt）"
+		else
+			failitem "PVC 复用后 agent 容器内 git 失败（见 $LOG_DIR/w16-git-reuse.txt）"
+		fi
+		local pvc_created_after
+		pvc_created_after=$(k -n "$NS" get pvc "$ws_pvc" -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null || true)
+		if [ -n "$pvc_created_after" ] && [ "$(cat "$LOG_DIR/w16-pvc-meta.txt" 2>/dev/null)" = "$pvc_created_after" ]; then
+			pass "workspace PVC creationTimestamp 未变（复用同一卷，未删旧建新）"
+		else
+			failitem "workspace PVC 被重建（$(cat "$LOG_DIR/w16-pvc-meta.txt" 2>/dev/null) → ${pvc_created_after:-无}）"
+		fi
+		local e_err e_rc=0
+		e_err=$(k -n "$NS" exec "$sb_pod" -c agent -- sh -c "echo hacked >> /workspace/AGENTS.md" 2>&1 >/dev/null) || e_rc=$?
+		printf '%s\n' "${e_err:-（stderr 空）}" > "$LOG_DIR/w16-erofs-after.err"
+		if [ "$e_rc" != "0" ] && printf '%s' "$e_err" | grep -qi "EROFS\|Read-only"; then
+			pass "重建后的 Pod 保护挂载仍在（AGENTS.md 写被拒 EROFS，stderr 见 $LOG_DIR/w16-erofs-after.err）"
+		else
+			failitem "重建后的 Pod 保护挂载缺失或错误类别不符（exit ${e_rc}，见 $LOG_DIR/w16-erofs-after.err）"
+		fi
+	else
+		skipitem "沙箱 Pod 未重建，W16 复用断言无前提（phase2 失败已单独记录）"
 	fi
 
 	say "test/8 网关 Pod 内 node scripts/audit-verify.ts exit 0（W14-r1：镜像已删 npm 工具链）"
 	if k -n "$NS" exec "$gw_pod2" -c gateway -- node scripts/audit-verify.ts --file /var/lib/perimeter/audit/gateway.jsonl \
 		> "$LOG_DIR/audit-verify.out" 2>&1; then
-		pass "node scripts/audit-verify.ts exit 0（$(head -1 "$LOG_DIR/audit-verify.out" | cut -c1-90)…）"
+		pass "node scripts/audit-verify.ts exit 0（$(head -1 "$LOG_DIR/audit-verify.out" | cut -c1-90)…)"
 	else
 		failitem "node scripts/audit-verify.ts 非零退出（$(tail -2 "$LOG_DIR/audit-verify.out" | tr '\n' ' ' | cut -c1-140)）"
+	fi
+
+	# ── W16：空闲关闭流形 —— 空闲回收只删 Pod，workspace PVC 保留（durable 会话可再 attach）──
+	say "test/9 空闲关闭（W16）：Pod 被回收而 workspace PVC 保留"
+	local idle_patched="no"
+	if k -n "$NS" set env deploy/perimeter-gateway PERIMETER_IDLE_TIMEOUT_MS=15000 >/dev/null 2>&1; then
+		idle_patched="yes"
+		wait_deploy_ready perimeter-gateway
+		pf_up || fail "空闲段网关经 port-forward 不可达"
+		if run_driver phase2 "-idle" --expect "$FINAL_TEXT"; then
+			pass "空闲段 attach 触发会话与沙箱 Pod 重建（复用 workspace PVC；driver 需要 session.ready 即 Pod 已就绪）"
+		else
+			failitem "空闲段 attach 失败（见 $LOG_DIR/driver-phase2-idle-attempt*.json）"
+		fi
+		# attach 已证明 Pod 重建完成；现在等空闲回收：lastActivity=Session 构造时刻，
+		# idle 15s + 回收 tick ≤7.5s → Pod 应在上界内消失（回收只删 Pod）
+		waited=0
+		while k -n "$NS" get pod "$sb_pod" >/dev/null 2>&1 && [ "$waited" -lt 75 ]; do
+			sleep 2; waited=$((waited + 2))
+		done
+		if k -n "$NS" get pod "$sb_pod" >/dev/null 2>&1; then
+			failitem "空闲 15s 后沙箱 Pod 未被回收（空闲回收未生效，见 $LOG_DIR/ns-pods.txt）"
+		else
+			pass "空闲超时后沙箱 Pod 已被回收（PERIMETER_IDLE_TIMEOUT_MS=15000，回收器只删 Pod）"
+		fi
+		if k -n "$NS" exec "$(k -n "$NS" get pod -l app.kubernetes.io/name=perimeter-gateway -o jsonpath='{.items[0].metadata.name}')" -c gateway -- sh -c "grep -c 'session.end.*空闲.*被网关回收' /var/lib/perimeter/audit/gateway.jsonl || true" 2>/dev/null | tail -1 | grep -qv '^0$'; then
+			pass "空闲回收审计在案（session.end 原因=空闲被网关回收，与 Pod 删除互证）"
+		else
+			failitem "空闲回收审计缺失 —— Pod 消失可能来自 drain 而非空闲回收（归因失败）"
+		fi
+		if k -n "$NS" get pvc "$ws_pvc" >/dev/null 2>&1; then
+			k -n "$NS" get pvc "$ws_pvc" -o jsonpath='{.metadata.creationTimestamp}' > "$LOG_DIR/w16-idle-pvc.txt" 2>/dev/null || true
+			pass "空闲关闭后 workspace PVC 保留（${ws_pvc}，创建于 $(cat "$LOG_DIR/w16-idle-pvc.txt" 2>/dev/null)）—— durable 会话可再 attach 复用"
+		else
+			failitem "空闲关闭后 workspace PVC 被删（未推送改动丢失风险，违反 W16 回收边界）"
+		fi
+		# 恢复部署默认值（演练 ns 内的临时注入；drill 与后续流程用回产品默认空闲阈值）
+		k -n "$NS" set env deploy/perimeter-gateway PERIMETER_IDLE_TIMEOUT_MS- >/dev/null 2>&1 || true
+		wait_deploy_ready perimeter-gateway
+		pf_up || fail "恢复默认空闲阈值后网关经 port-forward 不可达"
+	else
+		skipitem "PERIMETER_IDLE_TIMEOUT_MS 注入失败（kubectl set env 非零），空闲关闭断言跳过（如实记录）"
 	fi
 
 	say "SUMMARY pass=$PASS fail=$FAIL skip=${SKIP}（其中 netpol UNKNOWN=${np_unknown}）"
@@ -2192,6 +2441,62 @@ sys.exit(0 if v.get('persistentVolumeClaim',{}).get('claimName')=='$RESTORED_PVC
 		failitem "Pod 内 node scripts/audit-verify.ts 非零退出（见 $LOG_DIR/drill-audit-post.json）"
 	fi
 
+	# ── W16-r1 显式终止：session.end → 停止执行 + 释放 workspace PVC + durable 标记终止 ──
+	# 必须在 drill 恢复校验之后：终止后该会话不可再 attach，后续阶段只剩 down 清理。
+	say "drill/8.5 显式终止（W16-r1）：session.end → 释放 workspace PVC + durable 标记终止"
+	local ws_pvc sb_pod waited
+	ws_pvc=$(node --input-type=module -e "
+		const { workspacePvcName } = await import('$REPO/src/deploy/pod-template.ts');
+		console.log(workspacePvcName('$SESSION_ID'));") || ws_pvc=""
+	sb_pod="perimeter-sandbox-$(node --input-type=module -e "
+		const { k8sNameFragment } = await import('$REPO/src/deploy/pod-template.ts');
+		console.log(k8sNameFragment('$SESSION_ID'));")"
+	if [ -z "$ws_pvc" ]; then
+		failitem "workspace PVC 名派生失败（node import 异常），显式终止断言跳过"
+		ws_pvc="w16-derive-failed"
+	fi
+	if run_driver end ""; then
+		pass "session.end 显式终止：owner 连接以 4003 关闭（停止执行 → Session.stop(releaseWorkspace)）"
+	else
+		failitem "session.end 显式终止失败（见 $LOG_DIR/driver-end-attempt*.json）"
+	fi
+	waited=0
+	while k -n "$NS" get pvc "$ws_pvc" >/dev/null 2>&1 && [ "$waited" -lt 60 ]; do
+		sleep 2; waited=$((waited + 2))
+	done
+	{ k -n "$NS" get pvc "$ws_pvc" -o name 2>&1 || true; } > "$LOG_DIR/w16-end-pvc.txt"
+	if k -n "$NS" get pvc "$ws_pvc" >/dev/null 2>&1; then
+		failitem "显式终止后 workspace PVC 未被释放（回收路径未生效，见 $LOG_DIR/w16-end-pvc.txt）"
+	else
+		pass "显式终止后 workspace PVC 已释放（${ws_pvc}；「会话显式结束即删卷」产品路径实证）"
+	fi
+	if k -n "$NS" exec "$gw_pod2" -c gateway -- sh -c "grep -c 'session.end.*显式终止' $DRILL_AUDIT_FILE || true" 2>/dev/null | tail -1 | grep -qv '^0$'; then
+		k -n "$NS" exec "$gw_pod2" -c gateway -- sh -c "grep '显式终止' $DRILL_AUDIT_FILE | tail -1" > "$LOG_DIR/w16-end-audit.txt" 2>/dev/null || true
+		pass "显式终止审计在案（session.end 原因=会话被 owner 显式终止，见 $LOG_DIR/w16-end-audit.txt）"
+	else
+		failitem "显式终止审计缺失（不可与空闲回收/异常终止区分归因）"
+	fi
+	if k -n "$NS" exec "$gw_pod2" -c gateway -- test -f "$DRILL_STATE_ROOT/sessions/$SESSION_ID/terminated.json" 2>/dev/null; then
+		k -n "$NS" exec "$gw_pod2" -c gateway -- cat "$DRILL_STATE_ROOT/sessions/$SESSION_ID/terminated.json" > "$LOG_DIR/w16-end-marker.txt" 2>/dev/null || true
+		pass "durable 终止标记在案（terminated.json；之后 attach 一律拒绝，含网关重启后）"
+	else
+		failitem "durable 终止标记缺失（attach 终止语义未落地）"
+	fi
+	waited=0
+	while k -n "$NS" get pod "$sb_pod" >/dev/null 2>&1 && [ "$waited" -lt 60 ]; do
+		sleep 2; waited=$((waited + 2))
+	done
+	if k -n "$NS" get pod "$sb_pod" >/dev/null 2>&1; then
+		failitem "显式终止后沙箱 Pod 未清理（代理凭据残留风险）"
+	else
+		pass "显式终止后沙箱 Pod 已清理（代理凭据随 Pod 销毁）"
+	fi
+	if run_driver endcheck ""; then
+		pass "已终止会话再 attach 被 4003 拒绝（durable 终止语义产品路径实证，证据 driver-endcheck-attempt1.json）"
+	else
+		failitem "已终止会话的 attach 未被拒绝（见 $LOG_DIR/driver-endcheck-attempt*.json）"
+	fi
+
 	say "drill/9 SUMMARY"
 	echo "stage=drill-done" >> "$E2E_ROOT/state.env"
 	echo "DRILL-SUMMARY pass=$PASS fail=${FAIL}（证据在 ${LOG_DIR}；down 归档时随 logs/ 全量拷贝）"
@@ -2268,6 +2573,23 @@ PYEOF
 	req audit-verify.out "$need_test"
 	req sandbox-pod.json "$need_test"
 	req ns-pods.txt "$need_test"
+	req w16-pvc.json "$need_test"
+	req w16-unpushed.txt "$need_test"
+	req w16-pvc-meta.txt "$need_test"
+	req w16-clone-baseline.txt "$need_test"
+	req w16-unpushed-after.txt "$need_test"
+	req w16-reuse-log.txt "$need_test"
+	req w16-erofs-after.err "$need_test"
+	req w16-idle-pvc.txt "$need_test"
+	req w16-gitconfig-safe.txt "$need_test"
+	req w16-git-first.txt "$need_test"
+	req w16-origin-url.txt "$need_test"
+	req w16-git-reuse.txt "$need_test"
+	req w16-end-pvc.txt "$need_drill"
+	req w16-end-audit.txt "$need_drill"
+	req w16-end-marker.txt "$need_drill"
+	req driver-end-attempt1.json "$need_drill"
+	req driver-endcheck-attempt1.json "$need_drill"
 	req drill-transcript.log "$need_drill"
 	req drill-audit-pre.json "$need_drill"
 	req drill-audit-post.json "$need_drill"
@@ -2284,7 +2606,7 @@ PYEOF
 	kctl_ver=$(kubectl version --client 2>/dev/null | head -1 || true)
 	node_ver=$(k get nodes -o jsonpath='{.items[0].status.nodeInfo.kubeletVersion}' 2>/dev/null || true)
 	{
-		echo "# W13 k8s-e2e 证据归档（W13-r3）"
+		echo "# k8s-e2e 证据归档（W16 sandbox-workspace-pvc）"
 		echo ""
 		echo "- run_id: \`$RUN_ID\`"
 		echo "- 归档时间: $(date -u +%FT%TZ)"
@@ -2458,24 +2780,37 @@ print(len([p for p in d.get('items',[]) if (p.get('spec',{}).get('claimRef',{}) 
 	return 1
 }
 
+# r4：transcript 按调用保留（不覆盖）—— 同名文件已存在（上次调用留下，失败原因
+# 必须可复核）时追加调用序号 -2/-3…；首次调用保持原名（归档 req 核对不受影响）
+transcript_log() { # $1=目标文件名（相对 LOG_DIR）→ echo 实际落盘文件名
+	local f="$LOG_DIR/$1"
+	if [ ! -e "$f" ]; then
+		printf '%s\n' "$1"
+		return
+	fi
+	local base="${1%.log}" n=2
+	while [ -e "$LOG_DIR/$base-$n.log" ]; do n=$((n+1)); done
+	printf '%s\n' "$base-$n.log"
+}
+
 case "${1:-}" in
 	up)
 		mkdir -p "$E2E_ROOT" "$LOG_DIR" "$RENDER_DIR" "$SECRET_DIR"
 		write_redact_python
 		# W13-r2：采集时即脱敏 —— transcript 经 redact-stream（values.txt 值 → <redacted>）
 		# 后落盘；凭据生成前的阶段流里不存在秘密，过滤器对尚无 values.txt 时直通。
-		cmd_up 2>&1 | python3 "$E2E_ROOT/redact-stream.py" "$SECRET_DIR/values.txt" | tee "$LOG_DIR/up-transcript.log"
+		cmd_up 2>&1 | python3 "$E2E_ROOT/redact-stream.py" "$SECRET_DIR/values.txt" | tee "$LOG_DIR/$(transcript_log up-transcript.log)"
 		;;
 	test)
 		mkdir -p "$E2E_ROOT" "$LOG_DIR" "$SECRET_DIR"
 		write_redact_python
-		cmd_test 2>&1 | python3 "$E2E_ROOT/redact-stream.py" "$SECRET_DIR/values.txt" | tee "$LOG_DIR/test-transcript.log"
+		cmd_test 2>&1 | python3 "$E2E_ROOT/redact-stream.py" "$SECRET_DIR/values.txt" | tee "$LOG_DIR/$(transcript_log test-transcript.log)"
 		;;
 	drill)
 		mkdir -p "$E2E_ROOT" "$LOG_DIR" "$SECRET_DIR"
 		write_redact_python
 		# 同 up/test：采集时即脱敏（backup/restore/负控 Job 日志会进入 transcript）
-		cmd_drill 2>&1 | python3 "$E2E_ROOT/redact-stream.py" "$SECRET_DIR/values.txt" | tee "$LOG_DIR/drill-transcript.log"
+		cmd_drill 2>&1 | python3 "$E2E_ROOT/redact-stream.py" "$SECRET_DIR/values.txt" | tee "$LOG_DIR/$(transcript_log drill-transcript.log)"
 		;;
 	down) cmd_down ;;
 	*) echo "用法: scripts/k8s-local-e2e.sh up|test|drill|down" >&2; exit 2 ;;

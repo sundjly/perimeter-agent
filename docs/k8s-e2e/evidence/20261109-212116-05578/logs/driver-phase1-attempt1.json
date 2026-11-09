@@ -1,0 +1,15 @@
+{
+ "ok": false,
+ "attempt": 1,
+ "sessionId": "w13e2e01",
+ "podNameExpected": "perimeter-sandbox-w13e2e01-ff1ebef4",
+ "toolOutputs": [],
+ "assistantTexts": [],
+ "errors": [
+  "会话启动失败：Error: clone 会话启动失败：repo-clone init 非零退出 —— （init 状态/日志不可得）",
+  "clone 类失败候选（attempt 1），交由 shell 核对 gitproxy 审计证据"
+ ],
+ "snapshots": 0,
+ "historyFound": false,
+ "cloneCandidate": true
+}

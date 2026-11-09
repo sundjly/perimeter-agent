@@ -25,6 +25,11 @@ export interface EnvironmentHandle {
 	 * 该标记写 repo.clone 成功审计，不再按 backend.kind 推断 —— 标记缺失即无可核对证据。
 	 */
 	cloneVerified?: boolean;
+	/**
+	 * W16：上述 init exit 0 来自「复用既有工作区」（origin 标记一致跳过 clone）而非真 clone。
+	 * Session 据此区分审计口径（复用不得写「clone 完成」），e2e 也据此断言未重新 clone。
+	 */
+	workspaceReused?: boolean;
 	close(): Promise<void>;
 }
 

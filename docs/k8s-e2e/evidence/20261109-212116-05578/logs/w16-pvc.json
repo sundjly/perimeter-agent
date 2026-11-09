@@ -1,0 +1,49 @@
+{
+    "apiVersion": "v1",
+    "kind": "PersistentVolumeClaim",
+    "metadata": {
+        "annotations": {
+            "perimeter.dev/repo-url-sha256": "5c0c8e36fa7e3ae4b1015885b61b1e597d4fb5b99e2c724de66784cf816a8621",
+            "perimeter.dev/session-id": "w13e2e01",
+            "pv.kubernetes.io/bind-completed": "yes",
+            "pv.kubernetes.io/bound-by-controller": "yes",
+            "volume.beta.kubernetes.io/storage-provisioner": "rancher.io/local-path",
+            "volume.kubernetes.io/selected-node": "orbstack",
+            "volume.kubernetes.io/storage-provisioner": "rancher.io/local-path"
+        },
+        "creationTimestamp": "2026-11-09T13:27:11Z",
+        "finalizers": [
+            "kubernetes.io/pvc-protection"
+        ],
+        "labels": {
+            "app.kubernetes.io/name": "perimeter-sandbox-workspace",
+            "perimeter.dev/session": "w13e2e01-ff1ebef4"
+        },
+        "name": "perimeter-ws-w13e2e01-ff1ebef456ba3c8c",
+        "namespace": "perimeter-e2e-20261109-212116-05578",
+        "resourceVersion": "65137",
+        "uid": "d0dee0ff-303c-4329-abfd-3b7774fc6fb0"
+    },
+    "spec": {
+        "accessModes": [
+            "ReadWriteOnce"
+        ],
+        "resources": {
+            "requests": {
+                "storage": "10Gi"
+            }
+        },
+        "storageClassName": "local-path",
+        "volumeMode": "Filesystem",
+        "volumeName": "pvc-d0dee0ff-303c-4329-abfd-3b7774fc6fb0"
+    },
+    "status": {
+        "accessModes": [
+            "ReadWriteOnce"
+        ],
+        "capacity": {
+            "storage": "10Gi"
+        },
+        "phase": "Bound"
+    }
+}

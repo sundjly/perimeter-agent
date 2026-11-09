@@ -1,0 +1,9 @@
+mock-idp=Running
+mock-model=Running
+mock-scm=Running
+netpol-control=Running
+netpol-listener=Running
+perimeter-gateway-6f447b669-vcpsb=Running
+perimeter-gitproxy-78d664b5bd-4qgmp=Running
+perimeter-modelgw-5bf76f48c6-bxw27=Running
+perimeter-sandbox-w13e2e01-ff1ebef4=Running

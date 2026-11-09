@@ -15,6 +15,10 @@ entries:
     target: control-plane
     reason: kubectl v1.37.2（当前 stable 最新）内置 golang.org/x/net v0.57.0，修复 0.60.0 未随任何已发布 kubectl；仅网关最小 RBAC 调用，租户不触达；新版发布后升级 ARG+sha256
     expiry: 2027-02-06
+  - id: CVE-2026-78661
+    target: control-plane
+    reason: kubectl v1.37.2 内置 golang.org/x/net v0.57.0（W16-r2 重扫新报，trivy DB 更新），修复 0.62.0 未随任何已发布 kubectl v1.37.2 提供（本轮 dl.k8s.io/stable.txt 在线核对不可达，依据 Dockerfile ARG 未变更 + 2026-11-06 stable 核对）；仅网关最小 RBAC 调用，租户不触达；新版发布后升级 ARG+sha256
+    expiry: 2027-02-06
   - id: CVE-2026-56851
     target: control-plane
     reason: kubectl v1.37.2（当前 stable 最新）内置 golang.org/x/text v0.40.0，修复 0.41.0 未随任何已发布 kubectl；仅网关最小 RBAC 调用，租户不触达；新版发布后升级 ARG+sha256

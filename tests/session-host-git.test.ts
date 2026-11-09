@@ -207,6 +207,7 @@ for a in "$@"; do
   if [ "$a" = "--tail=8" ]; then cat "${logFile}"; exit 0; fi
 done
 case "$*" in
+  *"get pvc"*) echo 'Error from server (NotFound): persistentvolumeclaims "fake" not found' >&2; exit 1 ;;
   *"--ignore-not-found"*) exit 0 ;;
   *"create"*"-f"*) exit 0 ;;
   *"jsonpath={.status.initContainerStatuses}"*)

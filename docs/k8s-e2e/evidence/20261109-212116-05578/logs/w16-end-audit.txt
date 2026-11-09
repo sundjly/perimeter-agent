@@ -1,0 +1,1 @@
+{"kind":"session.end","sessionId":"w13e2e01","actor":"https://mock-idp.local|alice_001","summary":"会话被 owner https://mock-idp.local|alice_001 显式终止","schemaVersion":1,"seq":44,"at":"2026-11-09T13:31:21.861Z","prevHash":"1e03ef372138a76b4836b1a5bbe893872611a8dce85f3f55d9e1f95b1d62a0eb","hash":"04db5093264d2049cca35158f6c1cbee420d3b8073d25e0f934595d50a865b77"}

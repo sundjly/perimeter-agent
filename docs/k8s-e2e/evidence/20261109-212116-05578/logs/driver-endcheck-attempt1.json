@@ -1,0 +1,12 @@
+{
+ "ok": true,
+ "attempt": 1,
+ "sessionId": "w13e2e01",
+ "podNameExpected": "perimeter-sandbox-w13e2e01-ff1ebef4",
+ "toolOutputs": [],
+ "assistantTexts": [],
+ "errors": [],
+ "snapshots": 0,
+ "historyFound": false,
+ "cloneCandidate": false
+}

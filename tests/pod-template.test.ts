@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { KubectlBackend, initStatus } from "../src/gateway/execution-backend.ts";
-import { k8sNameFragment, renderPodManifest } from "../src/deploy/pod-template.ts";
+import { k8sNameFragment, renderPodManifest, renderWorkspacePvcManifest, workspacePvcName } from "../src/deploy/pod-template.ts";
 
 /**
  * 每会话 Pod 的渲染。纯函数，所以这些断言测的是真实内容而不是「没抛错」。
@@ -22,6 +23,8 @@ function renderRaw(overrides: Partial<Parameters<typeof renderPodManifest>[1]> =
 		repo: "payments",
 		team: "platform",
 		namespace: "perimeter",
+		// W16：自建 Pod 流形恒带 workspace PVC —— 与 provisionPlan 的传参同源
+		workspacePvc: workspacePvcName("abc123"),
 		...overrides,
 	});
 }
@@ -37,7 +40,72 @@ test("Pod 名由调用方给定 —— 两处各拼一次会建出 wait/cleanup 
 });
 
 test("产物里不残留任何占位符", () => {
-	assert.ok(!/SESSION_ID|CUSTOMER_BUILD_IMAGE|REPO_NAME|TEAM_NAME|REPO_URL/.test(renderRaw()));
+	assert.ok(!/SESSION_ID|CUSTOMER_BUILD_IMAGE|REPO_NAME|TEAM_NAME|REPO_URL|WORKSPACE_PVC_CLAIMNAME/.test(renderRaw()));
+});
+
+test("W16：workspace 卷是会话 PVC（claimName 由会话派生），home/tmp 仍是 emptyDir", () => {
+	const pod = render();
+	const vols = pod.spec.volumes as { name: string; emptyDir?: unknown; persistentVolumeClaim?: { claimName: string } }[];
+	const ws = vols.find((v) => v.name === "workspace");
+	assert.ok(ws?.persistentVolumeClaim, "workspace 卷必须是 PVC（删除 Pod 不再丢未推送改动）");
+	assert.equal(ws.persistentVolumeClaim.claimName, workspacePvcName("abc123"));
+	assert.equal(ws.emptyDir, undefined, "workspace 不得再是 emptyDir");
+	// 凭据面必须留在 emptyDir：.gitconfig 等只进 sandbox-home，绝不落持久卷
+	const home = vols.find((v) => v.name === "sandbox-home");
+	assert.ok(home?.emptyDir, "sandbox-home 必须仍是 emptyDir（凭据不落持久卷）");
+	assert.ok(vols.find((v) => v.name === "tmp")?.emptyDir, "tmp 卷不受影响");
+	// 给了 workspacePvc 而模板没有 workspace 卷 → 固定拒绝（模板/渲染器漂移）
+	const noVol = join(REPO, "tests", "fixtures", "pod-template-novolume.test.yaml");
+	assert.throws(() => renderPodManifest(noVol, {
+		name: "p", sessionId: "s", image: "i", repo: "r", team: "t", workspacePvc: "perimeter-ws-x",
+	}), /workspace 卷/);
+});
+
+test("W16：workspacePvcName 确定性派生且满足 DNS-1123/长度限制（W16-r1 加长摘要）", () => {
+	const DNS1123 = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
+	for (const id of ["abc123", "Fix_Bug", "x".repeat(64), "___", "9startswithdigit"]) {
+		const name = workspacePvcName(id);
+		assert.ok(DNS1123.test(name), `PVC 名非法：${id} → ${name}`);
+		assert.ok(name.length <= 63, `PVC 名超长：${name}（${name.length}）`);
+	}
+	// 同会话稳定（重建 Pod 复用同一卷的前提），不同会话不撞名（不跨会话共享卷）
+	assert.equal(workspacePvcName("Fix_Bug"), workspacePvcName("Fix_Bug"));
+	assert.notEqual(workspacePvcName("Fix_Bug"), workspacePvcName("fix-bug"));
+	assert.notEqual(workspacePvcName("a"), workspacePvcName("b"));
+	// W16-r1：名字里的摘要必须 ≥16 hex（round-1 审查：8 位短摘要下客户端可控 sessionId
+	// 的碰撞余量不足）。真正的归属判定靠 session-id 注解，这里只断言降碰撞性。
+	const digest = workspacePvcName("Fix_Bug").match(/[0-9a-f]{16}$/)?.[0];
+	assert.ok(digest, "PVC 名尾部必须有 ≥16 位 hex 摘要");
+	// 归属判定不靠名字：完整原始 sessionId 由注解携带（见下一条测试）
+});
+
+test("W16-r1：renderWorkspacePvcManifest 的形状、标签与归属注解", () => {
+	const pvc = parseYaml(renderWorkspacePvcManifest({ sessionId: "abc123", repoUrl: "https://git.internal/org/app.git", namespace: "perimeter", size: "10Gi" })) as {
+		kind?: string; metadata?: { name?: string; namespace?: string; labels?: Record<string, string>; annotations?: Record<string, string> };
+		spec?: { accessModes?: string[]; storageClassName?: string; resources?: { requests?: { storage?: string } } };
+	};
+	assert.equal(pvc.kind, "PersistentVolumeClaim");
+	assert.equal(pvc.metadata?.name, workspacePvcName("abc123"));
+	assert.equal(pvc.metadata?.namespace, "perimeter");
+	// session 标签是有损 fragment（运维抓手）；app name 标签是运维按标签列出/清理的抓手
+	assert.equal(pvc.metadata?.labels?.["perimeter.dev/session"], k8sNameFragment("abc123"));
+	assert.equal(pvc.metadata?.labels?.["app.kubernetes.io/name"], "perimeter-sandbox-workspace");
+	// W16-r1：信任锚是注解 —— 完整原始 sessionId + repoUrl 摘要（不写明文 URL）
+	assert.equal(pvc.metadata?.annotations?.["perimeter.dev/session-id"], "abc123", "session-id 注解必须是完整原始 sessionId（碰撞时严格核验的依据）");
+	const sha = createHash("sha256").update("https://git.internal/org/app.git").digest("hex");
+	assert.equal(pvc.metadata?.annotations?.["perimeter.dev/repo-url-sha256"], sha, "repoUrl 以 sha256 摘要在案");
+	assert.ok(!JSON.stringify(pvc).includes("git.internal"), "PVC manifest 不得写明文 repoUrl");
+	assert.deepEqual(pvc.spec?.accessModes, ["ReadWriteOnce"]);
+	assert.equal(pvc.spec?.resources?.requests?.storage, "10Gi");
+	// storageClass 未给时不写字段（用集群默认）；给了才出现
+	assert.equal(pvc.spec?.storageClassName, undefined);
+	const withSc = parseYaml(renderWorkspacePvcManifest({ sessionId: "abc123", size: "5Gi", storageClass: "fast" })) as { spec?: { storageClassName?: string; resources?: { requests?: { storage?: string } } } };
+	assert.equal(withSc.spec?.storageClassName, "fast");
+	assert.equal(withSc.spec?.resources?.requests?.storage, "5Gi");
+	// 无 repoUrl 流形：repo-url-sha256 注解写空串（按「无 repo」核验），session-id 照写
+	const noRepo = parseYaml(renderWorkspacePvcManifest({ sessionId: "abc123", size: "10Gi" })) as { metadata?: { annotations?: Record<string, string> } };
+	assert.equal(noRepo.metadata?.annotations?.["perimeter.dev/session-id"], "abc123");
+	assert.equal(noRepo.metadata?.annotations?.["perimeter.dev/repo-url-sha256"], "");
 });
 
 test("session label 必须渲染出来 —— NetworkPolicy 的 selector 靠它", () => {
@@ -123,11 +191,21 @@ test("clone 型会话（clonePending）：repo-clone init 在列且排最前，s
 	const left = subPathMounts(pod);
 	assert.ok(left.some((m) => m.subPath === ".git/config"), ".git/config 的 RO subPath 必须在");
 	assert.ok(left.some((m) => m.subPath === "AGENTS.md"), "AGENTS.md 的 RO subPath 必须在");
-	// repo-clone 的命令：有界等待凭据 + 协议面锁死旗标（与 Session 容器内 clone 同款，P2-5 对称）
+	// repo-clone 的命令：有界等待凭据 + 协议面锁死旗标（与 Session 容器内 clone 同款，P2-5 对称）；
+	// W16-r1：复用快路（.git 存在 → 核验 remote.origin.url 后跳过 clone；信任锚是网关侧
+	 // PVC 注解，agent 可写的标记文件已废弃 —— 行为级验证见 sandbox-workspace-pvc.test.ts）
 	const cmd = inits[0]!.command!.join(" ");
 	assert.ok(cmd.includes("protocol.ext.allow=never") && cmd.includes("protocol.file.allow=never"), "clone 必须前置协议锁死旗标");
 	assert.ok(/\.gitconfig/.test(cmd), "必须等网关投递的 .gitconfig（凭据文件）出现");
 	assert.ok(/240/.test(cmd), "等待必须有界（240×0.5s=120s，超时非零退出）");
+	assert.ok(!/perimeter-origin/.test(cmd), "不得再读写 agent 可写的 perimeter-origin 标记（round-1 P1：不能作信任依据）");
+	assert.ok(/config --get remote\.origin\.url/.test(cmd), "复用前必须比对 .git/config 的 remote.origin.url（agent 只读 subPath，不可篡改）");
+	assert.ok(/rev-parse --git-dir/.test(cmd), "复用前必须确认 .git 完整");
+	assert.ok(cmd.includes("exit 1"), "origin 不一致/缺失必须非零退出（fail-closed，不覆盖）");
+	// W16-r2：clone/复用结果必须写入 terminationMessagePath（reused/cloned）—— 网关
+	// 复用判定的唯一来源（state.terminated.message），不得依赖轮询时序/cp 成败推断
+	assert.ok(/echo reused > \/dev\/termination-log/.test(cmd), "复用分支必须写 terminationMessage=reused");
+	assert.ok(/clone -q -- "\$PERIMETER_REPO_URL" [^;]+ && echo cloned > \/dev\/termination-log/.test(cmd), "clone 成功分支必须写 terminationMessage=cloned（失败不写）");
 	// clone 地址只进 repo-clone 的 env，不进 agent 容器
 	const rcEnv = Object.fromEntries(inits[0]!.env?.map((e) => [e.name, e.value]) ?? []);
 	assert.equal(rcEnv.PERIMETER_REPO_URL, "https://git.internal/org/app.git");

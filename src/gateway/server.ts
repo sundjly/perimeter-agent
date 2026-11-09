@@ -283,6 +283,22 @@ export class Gateway {
 	#gitGrantFile: string;
 	/** sessionId → 创建它的身份。别人拿到 id 也接不进来 */
 	#owners = new Map<string, string>();
+	/**
+	 * W16-r2：显式终止闸（按 sessionId，进程内）。在 #handleSessionEndCommand 的
+	 * 第一个 await 前同步建立 —— 清理窗口（stop/删 Pod/删 PVC 都要 await）内，
+	 * 同 ID attach 与旧连接命令命中闸即按终止语义拒绝（4003），不得重建实例。
+	 * 闸保留到进程结束（持久标记 terminated.json 在案后同样拒绝，双保险）。
+	 */
+	#terminating = new Set<string>();
+	/** W16-r2：terminating 意图的后台重试在途标记（防同会话并发重试叠加） */
+	#terminationRetryInFlight = new Set<string>();
+	/** W16-r3：最近一次释放尝试失败的会话 —— 区分「清理在途」与「清理已失败」：
+	 * 失败后命中内存闸的 attach/重复 end 仍拒绝接入，但触发受单飞保护的后台重试
+	 * 释放（重试开始即清除、再失败再置位；成功收口转 terminated 后不再需要） */
+	#terminationFailed = new Set<string>();
+	/** W16-r3：释放失败后等待后台重试收口的会话实例（重试成功后按终止语义关闭其残留连接；
+	 * transports 是 WeakMap 不可按 id 迭代，这里只记闸内等待收口的少数实例） */
+	#terminatingSessions = new Map<string, Session>();
 	#reaper: NodeJS.Timeout;
 	/** S3b：创建收据存储（按 principal 哈希目录隔离；构造期启动恢复 + TTL 周期清理） */
 	#receipts!: ReceiptStore;
@@ -651,6 +667,9 @@ export class Gateway {
 				summary: `启动时回收了 ${reaped.length} 个遗留容器`,
 			});
 		}
+		// W16-r2：上次终止在写意图后、转 terminated 前崩溃/重启留下的 terminating
+		// 意图 → 后台重试释放（删 Pod/PVC，删 PVC 前核验 session-id 注解）并转 terminated。
+		this.#resumePendingTerminations();
 		await new Promise<void>((resolve, reject) => {
 			const onError = (err: Error) => {
 				this.#http.removeListener("listening", onListen);
@@ -1125,9 +1144,15 @@ export class Gateway {
 
 			// session.end 只由 session.stop() 写一条，原因从这里传进去。
 			// 两处各写一条会让 SIEM 按 event.type:"end" 统计的会话数翻倍
+			// W16：非空闲终止（会话已终结，非空闲回收）带显式工作区释放意图 ——
+			// 停前已死的会话（启动失败）由 Session 的「停前存活」守卫保守跳过，
+			// 空闲回收必须保留工作区 PVC（durable 会话 attach 时复用）。
 			try {
-				await session.stop(idle ? `空闲 ${Math.round(session.idleMs / 1000)}s 被网关回收` : "会话已终止");
-			} catch (err) {
+			// W16-r3：终止闸内的会话（意图写失败路径：不摘表、不删 PVC）随回收只停执行 ——
+			// 不带释放意图（终止意图未落盘，重启后按「未终止」一致态恢复），闸继续拒绝接入；
+			// 其余语义（空闲保留 PVC / 非空闲终结带释放）不变
+			const gated = this.#terminating.has(id);
+				await session.stop(idle ? `空闲 ${Math.round(session.idleMs / 1000)}s 被网关回收` : gated ? "终止闸内的会话被网关回收（终止意图未落盘，工作区 PVC 保留）" : "会话已终止", idle || gated ? undefined : { releaseWorkspace: true });			} catch (err) {
 				this.#auditLeak(id, owner, err);
 			}
 			for (const conn of transports.get(session) ?? []) conn.ws.close(idle ? 1012 : 4003, idle ? "空闲会话请重连" : "会话已终止");
@@ -1216,6 +1241,160 @@ export class Gateway {
 		return true;
 	}
 
+	/**
+	 * W16-r1：显式终止过的会话目录里有 terminated 标记。返回终止状态：
+	 * "terminated" = 已完成（attach 一律拒绝，durable：含网关重启后）；
+	 * "terminating" = 意图在案但资源释放未确认完成 —— 同样拒绝接入，并由调用方
+	 * 触发后台重试释放（删 Pod/PVC，删 PVC 前核验 session-id 注解）；成功后转
+	 * terminated。文件缺失/不可读 = undefined（未终止）。
+	 */
+	#terminationStateOf(sessionId: string): "terminated" | "terminating" | undefined {
+		try {
+			const parsed = JSON.parse(readFileSync(join(this.#stateRoot, "sessions", sessionId, "terminated.json"), "utf8")) as { state?: string };
+			return parsed.state === "terminating" ? "terminating" : "terminated";
+		} catch {
+			return undefined;
+		}
+	}
+
+	/**
+	 * W16-r2：写 durable 终止状态（0600 tmp+rename，与 quarantined 同纪律）。
+	 * state=terminating（意图先行）与 state=terminated（收尾完成）两态共用本文件。
+	 * 返回 false = 写失败（磁盘满/权限等）：调用方**不得**继续删任何资源，
+	 * 会话保持在终止闸内拒绝接入（至少本进程内；重启后无标记 → 按"未终止"
+	 * 一致态恢复 —— 资源未删，状态自洽）。
+	 */
+	#writeTerminationState(sessionId: string, state: "terminating" | "terminated", actor: string): boolean {
+		const sessionDir = join(this.#stateRoot, "sessions", sessionId);
+		const markerFile = join(sessionDir, "terminated.json");
+		try {
+			mkdirSync(sessionDir, { recursive: true });
+			const tmp = `${markerFile}.${process.pid}.${randomUUID()}.tmp`;
+			writeFileSync(tmp, JSON.stringify({ sessionId, state, terminatedBy: actor, terminatedAt: new Date().toISOString() }), { mode: 0o600 });
+			renameSync(tmp, markerFile);
+			try { chmodSync(markerFile, 0o600); } catch { /* 刚以 0600 写入；chmod 兑底失败不影响语义 */ }
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * W16-r3：session.end（owner 显式终止）的网关侧收尾。顺序不可换：
+	 * ① 同步终止闸（第一个 await 前）—— 清理窗口内同 ID attach/旧连接命令一律拒绝
+	 *   （旧连接的逐命令拒绝在 attach 分派闸 opts.isTerminated），摘表按 Session 实例
+	 *   比较（表中已是别的实例 → 本命令作废，不动作不误伤）；
+	 * ② **先可靠持久化终止意图**（terminated.json state=terminating）—— 写失败则
+	 *   不删任何资源、**不摘表**（会话仍在 sessions 表中受空闲回收与 Gateway.close
+	 *   管理，不脱管）：停执行（不带释放意图，PVC 保留）、关闭会话全部连接（4003）、
+	 *   返回失败（调用方不发成功关闭码），闸保持拒绝接入（重启后无标记 → 按「未终止」
+	 *   一致态恢复，资源未删状态自洽）；
+	 * ③ 按实例摘表 → 停执行/删 Pod/删 PVC（Session.stop({releaseWorkspace:true})）；
+	 * ④ 更新为 terminated，关会话全部连接（4003）。
+	 * 幂等：闸已命中（终止中/已终止）时重复 session.end 无新增动作返回；释放已失败
+	 * 过的（#terminationFailed）同时触发受单飞保护的后台重试释放（W16-r3 P2：同进程
+	 * 内故障恢复后可收口，不再只能等重启扫描）。stop 失败时意图停留在 terminating、
+	 * 置入 #terminationFailed（attach/重复 end/重启遇之重试释放并转 terminated，见
+	 * #retryPendingTermination），返回失败不回滚终止语义。
+	 */
+	async #handleSessionEndCommand(session: Session, actor: string): Promise<"ok" | "intent-write-failed" | "release-failed"> {
+		const sessionId = session.sessionId;
+		if (this.#terminating.has(sessionId)) {
+			// 终止中/已终止：幂等返回（无新增动作）。释放已失败过的：触发后台重试释放
+			//（单飞在途时不叠加）—— 与 attach 入口同款（W16-r3 P2）
+			if (this.#terminationFailed.has(sessionId)) this.#retryPendingTermination(sessionId);
+			return "ok";
+		}
+		this.#terminating.add(sessionId);
+		const current = this.#sessions.get(sessionId);
+		if (current !== session) {
+			// 表中实例已非本实例（同 ID 被接管/已收走的极端竞态）：本 end 视为过期
+			// 命令 —— 摘除闸（闸是本实例终止的产物，不得误伤接管者）、不动表、
+			// 不做任何资源操作（旧实例的 stop/cleanup 不得作用于别的实例）。
+			this.#terminating.delete(sessionId);
+			this.#tryAudit({ kind: "error", sessionId, actor, summary: "session.end 到达时会话已由其他实例接管，本终止命令作废（固定类别）", verdict: "deny" });
+			return "ok";
+		}
+		if (!this.#writeTerminationState(sessionId, "terminating", actor)) {
+			this.#tryAudit({ kind: "error", sessionId, actor, summary: "终止意图写入失败（terminated.json state=terminating）：资源未释放、未摘表；已停执行并关闭全部连接，闸保持拒绝接入（重启后按未终止一致态恢复）（固定类别）", verdict: "deny" });
+			try {
+				await session.stop("终止意图写入失败，停止执行（工作区 PVC 保留）");
+			} catch (err) {
+				this.#tryAudit({ kind: "error", sessionId, actor, summary: `意图写失败后的停执行失败：${err instanceof Error ? err.message : String(err)}（会话仍在表中，由空闲回收/Gateway.close 收束）（固定类别）`, verdict: "deny" });
+			}
+			for (const conn of transports.get(session) ?? []) conn.ws.close(4003, "会话终止未完成：终止意图未落盘、工作区 PVC 未释放");
+			return "intent-write-failed";
+		}
+		// W16-r3：意图已可靠落盘才摘表（round-3 P1：写失败不摘表 —— 会话仍在 sessions
+		// 表中受空闲回收与 Gateway.close 管理，不脱管；闸保持拒绝接入）。摘表后本实例
+		// 的收尾无人再管，释放失败由 #retryPendingTermination 接手。
+		this.#sessions.delete(sessionId);
+		this.#owners.delete(sessionId);
+		try {
+			await session.stop(`会话被 owner ${actor} 显式终止`, { releaseWorkspace: true });
+		} catch (err) {
+			// stop/释放失败：意图已在案（terminating），attach/重启会重试释放并转 terminated；
+			// 此处不转 terminated、不放宽（卷可能仍在，属泄漏候选，审计留痕）
+			this.#terminatingSessions.set(sessionId, session); // 供重试收口后关闭连接
+			this.#terminationFailed.add(sessionId); // W16-r3：闸内的 attach/重复 end 触发同进程后台重试释放
+			this.#auditLeak(sessionId, actor, err);
+			return "release-failed";
+		}
+		this.#writeTerminationState(sessionId, "terminated", actor);
+		for (const conn of transports.get(session) ?? []) conn.ws.close(4003, "会话已终止");
+		return "ok";
+	}
+
+	/**
+	 * W16-r2：terminating 意图的重试释放（attach/启动时发现上次终止未完成）。
+	 * 删 Pod（同 cleanup 语义）→ 删 PVC（releaseWorkspace 内核验 session-id 注解，
+	 * 不匹配固定拒绝）→ 成功转 terminated；失败保持 terminating（下次再试），
+	 * 审计留痕。拒绝接入在两个入口同步发生（不等待本重试）。
+	 */
+	#retryPendingTermination(sessionId: string): void {
+		if (this.#terminationRetryInFlight.has(sessionId)) return;
+		this.#terminationRetryInFlight.add(sessionId);
+		this.#terminationFailed.delete(sessionId); // 重试开始即清除失败标记（再失败由 catch 置回）
+		void (async () => {
+			try {
+				await this.#cfg.backend?.cleanup?.(sessionId);
+				await this.#cfg.backend?.releaseWorkspace?.(sessionId);
+			} catch (err) {
+				this.#terminationFailed.add(sessionId); // 保持失败标记：下次 attach/重复 end 继续触发重试
+				this.#tryAudit({ kind: "error", sessionId, actor: "system", summary: `terminating 意图重试释放失败，保持拒绝接入待下次重试（固定类别）：${err instanceof Error ? err.message : String(err)}`, verdict: "deny" });
+				return;
+			}
+			this.#writeTerminationState(sessionId, "terminated", "system");
+			this.#tryAudit({ kind: "session.end", sessionId, actor: "system", summary: "terminating 意图的释放重试完成（Pod/PVC 已清理），终止标记转 terminated" });
+
+			// 重试收口后关闭该会话残留连接：初始 end 释放失败时连接保持（r2 语义），
+			// durable 已转 terminated，旧连接不得继续驻留（按终止语义 4003 关闭）
+			const sess = this.#terminatingSessions.get(sessionId);
+			this.#terminatingSessions.delete(sessionId);
+			if (sess) for (const conn of transports.get(sess) ?? []) conn.ws.close(4003, "会话已终止");		})().finally(() => this.#terminationRetryInFlight.delete(sessionId));
+	}
+
+	/**
+	 * W16-r2：启动时扫描遗留的 terminating 意图（上次终止在写意图后、转 terminated
+	 * 前崩溃/重启）：后台重试释放并转 terminated。接入拒绝由 attach 的持久标记检查
+	 * 承担，无需在此逐会话建闸。
+	 */
+	#resumePendingTerminations(): void {
+		const sessionsDir = join(this.#stateRoot, "sessions");
+		let ids: string[];
+		try {
+			ids = readdirSync(sessionsDir);
+		} catch {
+			return; // 目录不存在：无会话历史
+		}
+		for (const id of ids) {
+			if (this.#terminationStateOf(id) === "terminating") {
+				this.#tryAudit({ kind: "error", sessionId: id, actor: "system", summary: "启动时发现未完成的 terminating 终止意图，后台重试释放（固定类别）" });
+				this.#retryPendingTermination(id);
+			}
+		}
+	}
+
 	#acceptConnection(ws: WebSocket, req: IncomingMessage, identity: { actor: string; principal?: Principal; expiresAt: number; sid?: string }): void {
 		const url = new URL(req.url ?? "/", "http://localhost");
 		// actor 来自服务端认证结果；demo 下是客户端自报，production 下是 issuer|sub
@@ -1240,6 +1419,9 @@ export class Gateway {
 			isPrincipalId: this.#cfg.auth?.isPrincipalId?.bind(this.#cfg.auth),
 			gatewayDraining: () => this.#draining || this.#closed,
 			handleCreate: (conn, cmd, actor) => this.#handleCreateCommand(conn, cmd, actor),
+			handleSessionEnd: (session, actor) => this.#handleSessionEndCommand(session, actor),
+			// W16-r3：旧连接命令分派闸的终止判据（内存闸命中或 durable terminating/terminated）
+			isTerminated: (sid) => this.#terminating.has(sid) || this.#terminationStateOf(sid) !== undefined,
 			...(resume ? { resume } : {}),
 		};
 
@@ -1251,6 +1433,22 @@ export class Gateway {
 		}
 
 		if (requested) {
+			// W16-r2 终止闸：终止中（清理在途）的会话不可重接 —— 清理窗口内同 ID
+			// attach 命中闸即拒绝（4003），不得重建实例（否则旧实例的清理会误删新实例同名资源）。
+			if (this.#terminating.has(requested)) {
+				// W16-r3：清理已失败（非在途）→ 触发单飞后台重试释放；拒绝接入不变
+				if (this.#terminationFailed.has(requested)) this.#retryPendingTermination(requested);
+				closeWith(ws, "会话已被 owner 显式终止（终止中），拒绝接入（固定类别）", this.#limits);
+				return;
+			}
+			// W16-r1/r2：显式终止过的会话一律拒绝接入（durable 标记在案，含网关重启后）；
+			// 意图停在 terminating（上次终止未完成）时同时触发后台重试释放。
+			const termination = this.#terminationStateOf(requested);
+			if (termination) {
+				if (termination === "terminating") this.#retryPendingTermination(requested);
+				closeWith(ws, "会话已被 owner 显式终止（durable 标记在案），拒绝接入（固定类别）", this.#limits);
+				return;
+			}
 			// S3d：既有会话目录 meta.json 缺失/损坏 → quarantined，拒绝接入（不得成为新 owner）
 			if (this.#quarantineIfBroken(requested)) {
 				closeWith(ws, "会话元数据缺失或损坏，会话已隔离（quarantined），拒绝接入（固定类别；交运维处理）", this.#limits);
@@ -2492,6 +2690,16 @@ interface AttachOpts {
 	gatewayDraining?: () => boolean;
 	/** S3b：显式 create 是网关级操作（收据幂等），不属于当前会话；由网关判定并定向应答 */
 	handleCreate?: (conn: Conn, cmd: Extract<ClientCommand, { type: "create" }>, actor: string) => void;
+	/** W16-r3：显式终止是网关级操作（先持久化终止意图，再释放 workspace PVC + durable
+	 * 标记终止 + 从会话表摘除）。已过 owner 角色校验，这里做终止与收尾。返回 "ok"=完成
+	 * 或幂等（闸命中/实例过期）；"intent-write-failed"=终止意图未落盘（资源未动，连接已
+	 * 按 4003 关闭）；"release-failed"=意图已落盘但释放未确认完成（连接保持，可重试，
+	 * attach/重复 end 触发后台重试释放） */
+	handleSessionEnd?: (session: Session, actor: string) => Promise<"ok" | "intent-write-failed" | "release-failed">;
+	/** W16-r3：网关终止判据（内存闸命中或 durable terminating/terminated 在案）。已附着
+	 * 连接的消息分派在分派与副作用前逐条检查 —— 除幂等的 session.end 外一律按终止语义
+	 * 拒绝（4003），覆盖 create/share/unshare/history/tools/prompt 等全部命令 */
+	isTerminated?: (sessionId: string) => boolean;
 	/** S5e：游标化轻量重连 —— 客户端最后确认的 lastSeq 与上次 attach 时的 Session 实例
 	 * 标识（epoch）。可选；旧客户端不携带则行为不变（始终全量快照） */
 	resume?: { lastSeq: number; epoch: string };
@@ -2543,6 +2751,18 @@ function attach(ws: WebSocket, session: Session, actor: string, opts: AttachOpts
 		// 审批人是实际点下按钮的那条连接，不是会话创建者
 		try {
 			const meta = metas.get(session)!;
+			// W16-r3 终止闸：已终止/终止中的会话，旧连接的一切命令在分派与副作用前一律
+			// 按终止语义拒绝（4003）—— Session.alive 只挡 Session 命令，挡不住网关直接
+			// 处理的 share/unshare/create/history 等；意图写失败后的活实例尤其如此。
+			// session.end 例外：交下方分支幂等处理（闸命中 → 无新增动作返回）。
+			if (cmd.type !== "session.end" && opts.isTerminated?.(session.sessionId)) {
+				set.delete(conn);
+				opts.conns.delete(conn);
+				conn.closed = true;
+				conn.outbox.clear();
+				ws.close(4003, "会话已终止（终止中/已终止），拒绝命令（固定类别）");
+				return;
+			}
 			if (!opts.isAuthorized(actor, meta.data)) {
 				sendError("资源权限已撤销");
 				set.delete(conn);
@@ -2594,6 +2814,19 @@ function attach(ws: WebSocket, session: Session, actor: string, opts: AttachOpts
 				}
 				session.publish({ type: "session.presence", participants: participants(session) });
 				return;
+			}
+			if (cmd.type === "session.end") {
+				// W16-r1：显式终止是 owner 专属的破坏性操作（释放工作区 PVC，不可逆）——
+				// editor 也不行（发起任务/中止 ≠ 终止会话）。终止是收尾操作（同 abort/approve），
+				// 不受 drain 门限制。审计已由上方 session.auditCommand 留痕。
+				// W16-r3：终止未完成时两类失败如实区分 —— 意图写失败（资源未动）：连接已由
+				// 收尾按 4003 关闭（原因串说明），错误无处可投；释放失败（意图已在案、可能
+				// 部分删除）：连接保持，向发起者回错误，可重试或交运维处理（attach/重复 end
+				// 会触发后台重试释放）。幂等/接管场景返回 "ok"，静默。
+				if (role !== "owner") { sendError("无权终止会话：只有 owner 可显式终止"); return; }
+				opts.handleSessionEnd?.(session, actor).then((result) => {
+					if (result === "release-failed") sendError("会话终止未完成：释放未确认完成（Pod/PVC 可能已部分删除，终止意图已在案，attach 会续释放）；可重试或交运维处理");
+				}, () => sendError("会话终止失败（固定类别）"));				return;
 			}
 			if (cmd.type === "prompt" || cmd.type === "steer" || cmd.type === "abort") {
 				if (role !== "owner" && role !== "editor") {
@@ -2870,6 +3103,13 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 				// 静默降级成「显式去掉 gVisor」）；仅非空值显式覆盖。production 不提供去掉
 				// runtimeClass 的途径。
 				runtimeClass: process.env.PERIMETER_SANDBOX_RUNTIME_CLASS || undefined,
+				// W16：每会话 workspace PVC 的存储配置。size 缺省 10Gi（与旧 emptyDir 同尺）；
+				// storageClass 缺省集群默认 —— 生产部署必须确认默认 SC 满足加密/备份要求
+				// （或显式配置，见 deployment.md §env）。
+				workspacePvc: {
+					...(process.env.PERIMETER_SANDBOX_WORKSPACE_SIZE ? { size: process.env.PERIMETER_SANDBOX_WORKSPACE_SIZE } : {}),
+					...(process.env.PERIMETER_SANDBOX_WORKSPACE_STORAGE_CLASS ? { storageClass: process.env.PERIMETER_SANDBOX_WORKSPACE_STORAGE_CLASS } : {}),
+				},
 			});
 		} else if (process.env.PERIMETER_EXEC_BACKEND === "docker") {
 			throw new Error("docker 后端没有 env 接线（control-plane 部署走 kubectl）；本地联调请写显式装配脚本");
@@ -2897,12 +3137,22 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 			if (!scmGrantRepo(repoUrl, grantRepos)) throw new Error(`PERIMETER_REPO_URL 必须已在 PERIMETER_GIT_REPOS 登记（host/path 全等）：${repoUrl}`);
 		}
 		if (repoUrl && !gitProxyUrl) throw new Error("PERIMETER_REPO_URL 必须搭配 PERIMETER_GIT_PROXY_URL（repoUrl 会话经 git 代理 clone）");
+		// W16：空闲回收阈值可在部署侧显式配置（网关内部默认仍是 30min）。用于演练/
+			// 验证空闲关闭行为；非正整数在启动期固定拒绝，不做静默回退。
+		let idleTimeoutMs: number | undefined;
+		if (process.env.PERIMETER_IDLE_TIMEOUT_MS) {
+			idleTimeoutMs = Number(process.env.PERIMETER_IDLE_TIMEOUT_MS);
+			if (!Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs <= 0) {
+				throw new Error(`PERIMETER_IDLE_TIMEOUT_MS 必须为正整数：${process.env.PERIMETER_IDLE_TIMEOUT_MS}`);
+			}
+		}
 		const staticGitProxyToken = process.env.PERIMETER_GIT_PROXY_TOKEN;
 		if (gitProxyUrl && !grantMasterKey && !staticGitProxyToken) {
 			throw new Error("未配置 gitGrants 时，PERIMETER_GIT_PROXY_URL 必须搭配 PERIMETER_GIT_PROXY_TOKEN（沙箱侧凭据域独立）");
 		}
 		const gw = new Gateway({
 			...base, mode,
+			...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
 			auth: new JwtAuthenticator({
 				issuer: need("PERIMETER_OIDC_ISSUER"), audience: need("PERIMETER_OIDC_AUDIENCE"),
 				jwks: new RemoteJwks({ url: need("PERIMETER_OIDC_JWKS_URL") }),

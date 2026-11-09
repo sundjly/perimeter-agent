@@ -105,6 +105,9 @@ export type ClientCommand =
 	| { type: "share"; actor: string; role: "editor" | "approver" | "viewer" }
 	| { type: "unshare"; actor: string }
 	| { type: "abort" }
+	/** W16-r1：会话显式终止（owner 专属）：停止执行 → 释放 workspace PVC → durable
+	 * 标记终止（之后 attach 一律拒绝）。网关在 attach 层处理，Session.handle 不经手 */
+	| { type: "session.end" }
 	| { type: "approve"; approvalId: string; decision: Decision }
 	/** S3b：显式创建会话。operationId 是幂等键（按 principal 作用域隔离）；requestHash
 	 * 是客户端对创建内容的指纹（缺省按空内容记账），同键不同内容固定拒绝 */

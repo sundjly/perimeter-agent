@@ -1,0 +1,22 @@
+# W16 守卫夹具：没有 volumes 定义的模板 —— workspacePvc 给出时渲染必须固定拒绝
+#（模板/渲染器漂移：带着占位 claimName 的产物会被 K8s 直接拒）。
+apiVersion: v1
+kind: Pod
+metadata:
+  name: perimeter-sandbox-SESSION_ID
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: agent
+      image: CUSTOMER_BUILD_IMAGE
+      command: ["sh", "-c", "trap : TERM INT; sleep infinity & wait"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]

@@ -1,0 +1,35 @@
+=== drill/0 备份前基线：durable 会话状态与审计在案（会话 id、审计 lastSeq/链头、工作区 sha256 清单）
+PASS: 备份前基线：会话 w13e2e01 durable 状态与审计在案；lastSeq=39 链头=28d067a2e911…；工作区清单 0 文件（sha256 已取，空清单为 K8s 形态如实记录）
+=== drill/1 演练 PVC（备份目标 / restored-* 恢复目标 / 恢复负控目标；owner 标签）
+PASS: 演练 PVC 已创建（perimeter-drill-backup / perimeter-gateway-restored-state / perimeter-drill-restore-negctl；Bound 随首个消费者调度触发，不空等）
+=== drill/2 负控备份：网关运行时执行 → 固定类别拒绝（gateway_running）
+PASS: 负控备份：网关运行时执行 → backup.ts 固定类别拒绝（stateRoot 由活实例持有），证据在 /tmp/perimeter-k8s-e2e/logs/drill-backup-guard.log
+=== drill/3 停网关：scale 0 → Pod 真正消失（stateRoot 内核锁随进程终止释放）
+PASS: 网关已停止（replicas=0，Pod 消失）—— 备份前提成立（runbook §4）
+=== drill/4 备份：一次性 Job（控制面镜像/restricted/同 UID·fsGroup）→ node scripts/backup.ts
+PASS: 备份 exit 0：manifest.json 在案（/backup/backup-20261109T133047Z）；备份时点审计链自洽（lastSeq=39，drill/0 基线 39）
+=== drill/5 负控恢复：恢复到非空目标 → 固定类别拒绝（target_not_empty）
+PASS: 负控恢复：非空目标被拒（restore.ts 固定类别 target_not_empty），证据在 /tmp/perimeter-k8s-e2e/logs/drill-restore-negctl.log
+=== drill/6 恢复：一次性 Job 到新建空 PVC（restored-state）→ node scripts/restore.ts + 审计链头锚定校验
+PASS: 恢复 exit 0：逐文件 sha256 校验写入空 PVC；恢复后审计链头与备份时点锚点一致（lastSeq=39）
+=== drill/7 切换：网关 Deployment 改挂 restored PVC（仅 live 对象 patch，仓库清单不动）→ scale 1
+PASS: 网关已切到 perimeter-gateway-restored-state 并就绪（readyz 200，port-forward 重建）
+=== drill/8 切换后校验：durable 会话恢复 + 工作区 sha256 一致 + Pod 内审计校验（lastSeq ≥ 备份前）
+DRIVER-PHASE2-OK messages=6
+driver phase2 attempt 1 exit 0（证据：/tmp/perimeter-k8s-e2e/logs/driver-phase2-drill-attempt1.json）
+PASS: durable 会话可恢复（同会话 id w13e2e01 attach，历史可读；逐 attempt 证据 driver-phase2-drill-attempt*.json）
+PASS: 工作区文件 sha256 逐一一致（0 文件，diff 空，清单在档）
+PASS: Pod 内 node scripts/audit-verify.ts exit 0 且 lastSeq=42 ≥ 备份时点 39（恢复链已续写）
+=== drill/8.5 显式终止（W16-r1）：session.end → 释放 workspace PVC + durable 标记终止
+DRIVER-END-OK close=4003
+driver end attempt 1 exit 0（证据：/tmp/perimeter-k8s-e2e/logs/driver-end-attempt1.json）
+PASS: session.end 显式终止：owner 连接以 4003 关闭（停止执行 → Session.stop(releaseWorkspace)）
+PASS: 显式终止后 workspace PVC 已释放（perimeter-ws-w13e2e01-ff1ebef456ba3c8c；「会话显式结束即删卷」产品路径实证）
+PASS: 显式终止审计在案（session.end 原因=会话被 owner 显式终止，见 /tmp/perimeter-k8s-e2e/logs/w16-end-audit.txt）
+PASS: durable 终止标记在案（terminated.json；之后 attach 一律拒绝，含网关重启后）
+PASS: 显式终止后沙箱 Pod 已清理（代理凭据随 Pod 销毁）
+DRIVER-ENDCHECK-OK rejected=4003
+driver endcheck attempt 1 exit 0（证据：/tmp/perimeter-k8s-e2e/logs/driver-endcheck-attempt1.json）
+PASS: 已终止会话再 attach 被 4003 拒绝（durable 终止语义产品路径实证，证据 driver-endcheck-attempt1.json）
+=== drill/9 SUMMARY
+DRILL-SUMMARY pass=17 fail=0（证据在 /tmp/perimeter-k8s-e2e/logs；down 归档时随 logs/ 全量拷贝）

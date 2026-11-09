@@ -1,0 +1,39 @@
+=== test/0 端口转发与健康 + 归属核验
+PASS: 演练 namespace 归属核验通过（perimeter-e2e-20261109-212116-05578 / perimeter-e2e-peer-20261109-212116-05578 带 perimeter.dev/e2e-run=20261109-212116-05578）
+sandbox_pod=perimeter-sandbox-w13e2e01-ff1ebef4 gateway_pod=perimeter-gateway-6f447b669-mqt96
+=== test/0b 认证失败路径（错误 IdP key → 拒绝且 attempt 证据落盘；W13-r2 driver 修复验证）
+PASS: 认证失败路径：错误 IdP key → 网关拒绝（driver exit 1），attempt json 落盘且含固定类别错误
+=== test/0c 认证挂起负控（接受连接但不响应 → 有界超时自退且 attempt 证据落盘；W13-r3）
+PASS: 认证挂起负控：接受连接不响应 → driver 有界超时自退（exit 1，<30s），attempt json 落盘含超时错误
+=== test/1 会话建立 → 沙箱 Pod 创建（repo-clone init 受信任 clone）→ 模型调用 → 工具在 Pod 内执行
+PASS: 会话建立前沙箱 Pod 不存在
+attempt 1: clone 失败但 gitproxy 审计无新增快照过期 deny（0→0）→ 不归因快照窗口，立即失败
+FAIL: driver phase1 失败（见 /tmp/perimeter-k8s-e2e/logs/driver-phase1-attempt*.json）
+=== test/1.5 workspace PVC（W16）：PVC 在场/Bound/归属注解 + 未推送文件写入 + agent 侧 git（W16-r1）
+workspace_pvc=perimeter-ws-w13e2e01-ff1ebef456ba3c8c
+repo_url=https://git.internal/org/app.git
+FAIL: workspace PVC perimeter-ws-w13e2e01-ff1ebef456ba3c8c 不存在（workspace 卷未走会话 PVC）
+FAIL: 未推送文件写入失败（W16 持久化断言失去前提）
+FAIL: workspace/.gitconfig 非空 —— 凭据疑似落进持久卷（铁律 2 缺口）
+PASS: 沙箱 HOME .gitconfig 含 [safe] directory = /workspace（固定挂载点豁免，见 /tmp/perimeter-k8s-e2e/logs/w16-gitconfig-safe.txt）
+FAIL: agent 容器内 git status/add/commit 失败（dubious ownership 或其他，见 /tmp/perimeter-k8s-e2e/logs/w16-git-first.txt）
+pvc_created= clone_baseline=0
+=== test/2 沙箱 Pod 安全属性断言（对照 deploy/sandbox.yaml；clone 流形保护挂载保留）
+FAIL: 沙箱 Pod perimeter-sandbox-w13e2e01-ff1ebef4 不存在
+=== test/2c clone 会话保护路径实测：bash/node 写保护路径均失败且报 EROFS，写普通文件成功（正负对照）
+FAIL: 沙箱 Pod 不存在（phase1 失败），保护路径实测不可进行
+=== test/2b 非 clone 流形 canary：受保护文件由 init 预创建为真实文件（kubelet 缺省建的是目录）
+canary rendered
+PASS: 非 clone 流形：.env/.git/config 由 init 预创建为真实文件（受保护挂载语义成立）
+=== test/3 工具输出确出自沙箱 Pod（hostname == Pod 名）
+FAIL: 工具输出中未找到 Pod 名 perimeter-sandbox-w13e2e01-ff1ebef4（见 /tmp/perimeter-k8s-e2e/logs/driver-phase1-attempt*.json）
+=== test/4 NetworkPolicy 归因实测（W13-r2：每个拒绝目标各自完成 对照可达→受限阻断→删策略可达→恢复再阻断；结果写入 netpol.txt）
+对照源：→listener=REACHABLE|REACHABLE|rc=0 →peer=REACHABLE|REACHABLE|rc=0 →公网=REACHABLE|REACHABLE|rc=0 →metadata=BLOCKED
+沙箱→同ns监听端 应拒未拒 => FAIL （res=PROBE_ERROR err=Error from server (NotFound): pods "perimeter-sandbox-w13e2e01-ff1ebef4" not found rc=1）
+FAIL: 沙箱→同ns监听端 应拒未拒 res=PROBE_ERROR err=Error from server (NotFound): pods "perimeter-sandbox-w13e2e01-ff1ebef4" not found rc=1
+沙箱→跨ns(peer svc) 应拒未拒 => FAIL （res=PROBE_ERROR err=Error from server (NotFound): pods "perimeter-sandbox-w13e2e01-ff1ebef4" not found rc=1）
+FAIL: 沙箱→跨ns(peer svc) 应拒未拒 res=PROBE_ERROR err=Error from server (NotFound): pods "perimeter-sandbox-w13e2e01-ff1ebef4" not found rc=1
+沙箱→公网 1.1.1.1:443 应拒未拒 => FAIL （res=PROBE_ERROR err=Error from server (NotFound): pods "perimeter-sandbox-w13e2e01-ff1ebef4" not found rc=1）
+FAIL: 沙箱→公网 1.1.1.1:443 应拒未拒 res=PROBE_ERROR err=Error from server (NotFound): pods "perimeter-sandbox-w13e2e01-ff1ebef4" not found rc=1
+沙箱→metadata 169.254.169.254 拒 => UNKNOWN （同目标对照源不可达（BLOCKED），无法归因）
+SKIP(external_blocked): 沙箱→metadata 169.254.169.254 拒（不可归因：同目标对照源不可达（BLOCKED），无法归因）

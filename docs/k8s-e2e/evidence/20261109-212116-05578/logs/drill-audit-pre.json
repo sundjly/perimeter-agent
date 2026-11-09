@@ -1,0 +1,3 @@
+(node:26) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"ok":true,"head":"28d067a2e91128a8b094e7bd0c14dcf6564854c013375548522ad6bc7cf05ee5","lastSeq":39}

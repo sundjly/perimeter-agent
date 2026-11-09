@@ -1,0 +1,1 @@
+repo-clone: 复用既有工作区（remote.origin.url 与会话 repoUrl 一致，跳过 clone）

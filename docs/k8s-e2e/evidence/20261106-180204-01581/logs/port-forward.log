@@ -1,6 +1,0 @@
-Forwarding from 127.0.0.1:18787 -> 8787
-Forwarding from [::1]:18787 -> 8787
-Handling connection for 18787
-Handling connection for 18787
-Handling connection for 18787
-E1106 18:24:13.169679   91768 portforward.go:525] "Error copying from local connection to remote stream" err="writeto tcp4 127.0.0.1:18787->127.0.0.1:64073: read tcp4 127.0.0.1:18787->127.0.0.1:64073: read: connection reset by peer" localPort=18787 remotePort=8787

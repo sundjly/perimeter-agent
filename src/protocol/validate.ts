@@ -27,6 +27,7 @@ const KEYS: Record<string, string[]> = {
 	share: ["type", "actor", "role"],
 	unshare: ["type", "actor"],
 	abort: ["type"],
+	"session.end": ["type"],
 	approve: ["type", "approvalId", "decision"],
 	create: ["type", "operationId", "requestHash"],
 	"history.page": ["type", "sessionId", "cursor", "limit"],

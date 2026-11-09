@@ -22,3 +22,6 @@
 
 当前 `deploy/sandbox.yaml` 用到的字段都是 1.19 之前就稳定的，风险低。
 刻意不在 CI 里下载 schema —— 那会让测试依赖网络，正是存进仓库要避免的。
+
+W16 追加 `persistentvolumeclaim.json`（同源同版本，剥离 description 后 14KB）：
+每会话 workspace PVC 的离线 schema 校验（见 `renderWorkspacePvcManifest`）。

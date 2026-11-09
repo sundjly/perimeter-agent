@@ -34,6 +34,21 @@ spec:
     # 0=clone 完成；凭据等待超时或 clone 失败 → 非零退出 → Pod 永不 Ready →
     # 会话启动失败（fail-closed）。凭据只落在 sandbox-home emptyDir（与 agent 同一卷，
     # 生命周期同 Pod，Pod 删除即销毁）。
+    # W16-r2：clone/复用的**明确结果**由 init 自己写在 terminationMessagePath（默认
+    # /dev/termination-log，随 state.terminated.message 上报）：复用写 reused、clone
+    # 成功写 cloned —— 网关只认这份结果判定审计口径（复用/clone/未知三态），不再用
+    # init 轮询时序或凭据 cp 成败推断。失败路径不写 message（fallback 到日志尾部）。
+    # W16 workspace PVC 复用（同会话 Pod 被删后重建/网关重建后 attach）：workspace
+    # 已有 .git 时不再 clone。来源信任分两层（W16-r1）：①网关侧 —— PVC 的
+    # perimeter.dev/session-id 与 perimeter.dev/repo-url-sha256 注解由网关创建时写入，
+    # 复用前核验与本会话完全一致（agent 无 K8s API 权限，注解不可被沙箱篡改）；
+    # ②init 侧 —— 核验 .git/config 的 remote.origin.url 与本会话 repoUrl 一致（集群
+    # 实测：insteadOf 重写下 clone 把**原始 URL** 存进 .git/config；该文件对 agent 是
+    # 只读 subPath 挂载，沙箱改不了）。不一致/origin 缺失即非零退出（fail-closed，
+    # 不覆盖 —— 可能是别的仓库的工作区，也可能是外部预置，一律交人工处理）；
+    # 一致则跳过 clone，凭据改由 Pod Ready 后 cp 给 agent 容器（prepare 分流）。
+    # （W16 首版的 .git/perimeter-origin 标记文件已废弃：agent 与 init 同 uid，
+    # 可改写，不能作信任依据。）
     - name: repo-clone
       image: CUSTOMER_BUILD_IMAGE
       imagePullPolicy: IfNotPresent
@@ -46,7 +61,14 @@ spec:
           drop: ["ALL"]
       # 240×0.5s=120s 有界等待；clone 必须前置与 Session 容器内 clone 同款的协议锁死
       # 旗标（ext/file 协议解析发生在沙箱，不得多开宿主 FS/命令执行口子）。
-      command: ["sh", "-c", "i=0; while [ ! -f \"$HOME/.gitconfig\" ]; do i=$((i+1)); [ \"$i\" -gt 240 ] && { echo 'repo-clone: 等待网关投递 git 凭据超时（120s）' >&2; exit 1; }; sleep 0.5; done; git -c protocol.ext.allow=never -c protocol.file.allow=never clone -q -- \"$PERIMETER_REPO_URL\" /workspace"]
+      # 复用路径：.git 存在时核验 remote.origin.url（网关投递的 PERIMETER_REPO_URL 原始值，
+      # 集群实测 insteadOf 下存的是原始 URL）+ rev-parse 确认 .git 完整，不读 HOME/.gitconfig
+      # （无需等凭据）。
+      # safe.directory：卷根目录属主是 root（kubelet 只补 fsGroup），沙箱 uid 10001 对既有
+      # 仓库做 discovery 会命中 dubious ownership（W16 集群实测）—— 显式豁免本固定挂载点。
+      # W16-r2：结果经 /dev/termination-log 上报（reused/cloned，见上方注释）；
+      # /dev/termination-log 是 kubelet 挂载的独立写面，rootfs 只读不影响。
+      command: ["sh", "-c", "if [ -d /workspace/.git ]; then origin=$(git -c safe.directory=/workspace -C /workspace config --get remote.origin.url 2>/dev/null || true); if [ \"$origin\" = \"$PERIMETER_REPO_URL\" ] && git -c safe.directory=/workspace -C /workspace rev-parse --git-dir >/dev/null 2>&1; then echo reused > /dev/termination-log; echo 'repo-clone: 复用既有工作区（remote.origin.url 与会话 repoUrl 一致，跳过 clone）'; else echo 'repo-clone: workspace 已有 .git 但 origin 缺失/与会话 repoUrl 不一致，拒绝复用（fail-closed，不覆盖）' >&2; exit 1; fi; else i=0; while [ ! -f \"$HOME/.gitconfig\" ]; do i=$((i+1)); [ \"$i\" -gt 240 ] && { echo 'repo-clone: 等待网关投递 git 凭据超时（120s）' >&2; exit 1; }; sleep 0.5; done; git -c protocol.ext.allow=never -c protocol.file.allow=never -c safe.directory=/workspace clone -q -- \"$PERIMETER_REPO_URL\" /workspace && echo cloned > /dev/termination-log; fi"]
       env:
         # init 不继承 agent 的 env：HOME（找 .gitconfig）与 clone 地址都要显式给。
         # PERIMETER_REPO_URL 由渲染器按会话写入，只进本 init，不进 agent 容器。
@@ -241,10 +263,14 @@ spec:
         - name: sandbox-home
           mountPath: /home/agent
   volumes:
-    # 工作区不共享：横向移动的前提之一就是共享卷
+    # 工作区不共享：横向移动的前提之一就是共享卷。
+    # W16：emptyDir → 每会话 PVC（claimName 由渲染器按会话派生写入，workspacePvcName），
+    # 删除/驱逐/节点故障不再丢未推送改动；同会话重建 Pod 复用同一卷。回收边界：
+    # 空闲关闭/网关 drain 只删 Pod 保留 PVC；会话显式终止才随删（孤儿卷只提供按标签
+    # 的人工列出/清理入口）。凭据仍在 sandbox-home emptyDir，不落本持久卷。
     - name: workspace
-      emptyDir:
-        sizeLimit: 10Gi
+      persistentVolumeClaim:
+        claimName: WORKSPACE_PVC_CLAIMNAME
     - name: tmp
       emptyDir:
         sizeLimit: 2Gi

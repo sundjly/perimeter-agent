@@ -385,7 +385,7 @@ test("K8s 生成物：sandbox.yaml 的 RO subPath 挂载与 policy 派生目标�
 		targets.map((t) => t.rel).sort(),
 		"生成物挂载清单必须与 policy 派生目标同源（防两处漂移）",
 	);
-	for (const m of ro) assert.equal(m.name, "workspace", "RO subPath 必须复用 workspace emptyDir 卷");
+	for (const m of ro) assert.equal(m.name, "workspace", "RO subPath 必须复用 workspace 卷（W16 起为每会话 PVC，卷名不变）");
 });
 
 // ── 真实 Docker 红队（需要 daemon 与镜像；缺任一则 skip 并说明原因） ──

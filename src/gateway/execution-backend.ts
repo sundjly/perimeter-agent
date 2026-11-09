@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { REPO_CLONE_INIT, k8sNameFragment, renderPodManifest } from "../deploy/pod-template.ts";
+import { REPO_CLONE_INIT, WORKSPACE_PVC_REPO_SHA_ANNOTATION, WORKSPACE_PVC_SESSION_ANNOTATION, k8sNameFragment, renderPodManifest, renderWorkspacePvcManifest, workspacePvcName, workspaceRepoUrlSha } from "../deploy/pod-template.ts";
 import { promisify } from "node:util";
 
 import { openEnvironment, type EnvironmentHandle, type EnvironmentPlan } from "../runtime/execution-env.ts";
@@ -63,7 +63,7 @@ export interface Launch {
  * PiSession 早就把 bin 与参数前缀设计成可替换的，这一层把那个口子用起来：
  * - `local`：直接 spawn，**没有任何隔离**。开发与 demo 默认，不是生产形态。
  * - `docker`：容器隔离，本机可验证（文件系统、身份、能力、网络）。
- * - `kubectl`：生产形态，`kubectl exec` 进预先创建的 Pod。
+ * - `kubectl`：生产形态，`kubectl exec` 进预先创建的 Pod，工作区在每会话 PVC 上（W16）。
  *
  * 三者的差别只在「怎么启动一个 pi」，因此上层（策略、审批、审计、协议）
  * 完全不感知。
@@ -72,8 +72,17 @@ export interface ExecutionBackend {
 	readonly kind: "local" | "docker" | "kubectl";
 	launch(ctx: LaunchContext): Launch;
 	environment?(ctx: LaunchContext): Promise<EnvironmentHandle>;
-	/** 会话结束后的清理。local 无需清理；docker 要收容器 */
+	/**
+	 * 会话结束后的清理。local 无需清理；docker 要收容器
+	 */
 	cleanup?(sessionId: string): Promise<void>;
+	/**
+	 * W16：会话**显式结束/删除**后释放其工作区 PVC（kubectl 后端实现）。
+	 * 与 cleanup 分开：空闲回收/网关 drain 只删 Pod 保留 PVC（durable 会话可能
+	 * 被 attach 复用，未推送改动不能丢）；只有调用方明确终止会话时才调用本方法。
+	 * 失败启动的会话绝不自动释放（复用场景可能含上一生命周期的数据，交人工清理）。
+	 */
+	releaseWorkspace?(sessionId: string): Promise<void>;
 	/** 启动时回收上次遗留的容器，返回被回收的 id。local/kubectl 无需实现 */
 	reapOrphans?(): Promise<string[]>;
 	/**
@@ -82,8 +91,12 @@ export interface ExecutionBackend {
 	 * local/docker 用不到 —— 它们直接读宿主机目录（bind mount）。
 	 * kubectl 必须实现：Pod 的 HOME 是 emptyDir，创建时为空，
 	 * 网关没法从外部写它，不送进去就没有 git 代理配置。
+	 *
+	 * 返回 PrepareOutcome（可省略）：reused 三态（W16，Session 审计据此区分口径）——
+	 * true = 复用既有卷；false = 真实 clone；缺省 = clone/复用结果不可确认
+	 * （Session 不得写「clone 完成」）。void 实现兼容不变。
 	 */
-	prepare?(ctx: LaunchContext): Promise<void>;
+	prepare?(ctx: LaunchContext): Promise<PrepareOutcome | void>;
 	/**
 	 * 在会话的执行环境里跑一条 shell 命令，返回退出码与输出。
 	 *
@@ -99,6 +112,14 @@ export interface ExecutionBackend {
 	 * 不抛异常：命令失败（非零退出）是验收的正常结果，不是错误。
 	 */
 	exec?(sessionId: string, workspace: string, command: string, timeoutMs?: number): Promise<ExecResult>;
+}
+
+/**
+ * W16：prepare 的结果。reused 三态：true = 复用既有卷；false = 真实 clone；
+ * 缺省（undefined）= clone/复用结果不可确认 —— 审计口径不得写「clone 完成」。
+ */
+export interface PrepareOutcome {
+	reused?: boolean;
 }
 
 export interface ExecResult {
@@ -723,8 +744,28 @@ export interface KubectlBackendOptions {
 	container?: string;
 	/** 等 Pod Ready 的超时。默认 60s —— 验收指标是冷启动 < 5s，别让前端白等几分钟 */
 	readyTimeoutMs?: number;
-	/** 会话结束时是否删除 Pod。默认 true：不删的话代理 token 会一直躺在 Pod 里 */
+	/**
+	 * 会话结束时是否删除 Pod。默认 true：不删的话代理 token 会一直躺在 Pod 里
+	 */
 	deletePodOnCleanup?: boolean;
+	/**
+	 * W16-r3：releaseWorkspace 删除确认的统一墙钟 deadline（毫秒）。默认 60s ——
+	 * pvc-protection finalizer 在 Pod 删除完成后正常数秒内消失；deadline 到点仍
+	 * Terminating 即报错（意图停在 terminating，attach/重启的重试释放路径自愈收口）。
+	 * 取代 r2 的「20 次 × get 最长 15s」循环 —— 那个循环名义「10s」，真实最坏可接近
+	 * 310s，超时口径不实。测试可调小。
+	 */
+	releaseConfirmTimeoutMs?: number;
+	/**
+	 * W16：每会话 workspace PVC 的存储配置。size 缺省 10Gi（与旧 emptyDir sizeLimit
+	 * 同尺）；storageClass 缺省用集群默认 StorageClass —— 生产必须确认默认 SC 满足
+	 * 加密/备份要求，或显式指定（PERIMETER_SANDBOX_WORKSPACE_STORAGE_CLASS）。
+	 * 未配置本项时使用默认值：自建 Pod（templatePath）流形的 workspace 卷恒为 PVC。
+	 */
+	workspacePvc?: {
+		size?: string;
+		storageClass?: string;
+	};
 	/**
 	 * Pod 模板路径。给了就由本后端**创建** Pod（每会话一个）；
 	 * 不给则沿用旧行为：假设 Pod 已由外部编排器创建好。
@@ -764,6 +805,30 @@ export function initStatus(statusesJson: string, name: string): "running" | "fai
 	if (s.state.running) return "running";
 	if (s.state.terminated) return s.state.terminated.exitCode === 0 ? "done" : "failed";
 	return "waiting";
+}
+
+/**
+ * W16-r2：repo-clone init 的 terminationMessage（复用判定的**唯一来源**）。
+ *
+ * repo-clone 在复用分支写 `reused`、clone 成功分支写 `cloned` 到 /dev/termination-log
+ * （容器默认 terminationMessagePath），网关从 state.terminated.message 读取。echo 写入
+ * 带尾随换行（集群实测 message="cloned\n"），故 trim 后比较；读不到/不匹配
+ * （旧镜像/异常路径/尚未退出）返回 undefined —— 调用方按「结果不可确认」处理，
+ * 不得据此写「clone 完成」（不再以轮询时序或 cp 成败推断）。
+ */
+export function initTerminationMessage(statusesJson: string, name: string): string | undefined {
+	let statuses: unknown;
+	try {
+		statuses = JSON.parse(statusesJson);
+	} catch {
+		return undefined;
+	}
+	if (!Array.isArray(statuses)) return undefined;
+	const s = statuses.find((x) => (x as { name?: string })?.name === name) as
+		| { state?: { terminated?: { message?: string } } }
+		| undefined;
+	const raw = s?.state?.terminated?.message?.trim();
+	return raw === "reused" || raw === "cloned" ? raw : undefined;
 }
 
 
@@ -879,6 +944,8 @@ export class KubectlBackend implements ExecutionBackend {
 			// repoUrl 流形：clone 由 repo-clone init 完成，subPath 保护挂载保留
 			clonePending: Boolean(ctx.repoUrl),
 			...(ctx.repoUrl ? { repoUrl: ctx.repoUrl } : {}),
+			// W16：workspace 卷 = 每会话 PVC（名字由会话 id 确定性派生，同会话重建 Pod 复用）
+			workspacePvc: workspacePvcName(ctx.sessionId),
 		});
 		// W13-r1：最终提交的 manifest 缺 runtimeClassName = 沙箱没有内核级隔离。
 		// 这是固定类别的配置错误，默认拒绝（fail-closed）；只有显式
@@ -899,10 +966,80 @@ export class KubectlBackend implements ExecutionBackend {
 		return { manifest, args: ["create", "-f", "PLACEHOLDER", "-n", this.#opts.namespace] };
 	}
 
-	async provision(ctx: LaunchContext): Promise<void> {
-		const plan = this.provisionPlan(ctx);
-		if (!plan) return;
+	/**
+	 * 会话 workspace PVC 的 manifest（W16，W16-r1 带来源注解）。公开给 e2e/运维渲染用
+	 * （canary 等绕过 provision() 直接 apply 的场合）；templatePath 未配置时返回 null
+	 * （外部预建 Pod 的工作区不归本后端管）。
+	 */
+	workspacePvcManifest(ctx: LaunchContext): string | null {
+		if (!this.#opts.templatePath) return null;
+		return renderWorkspacePvcManifest({
+			sessionId: ctx.sessionId,
+			...(ctx.repoUrl ? { repoUrl: ctx.repoUrl } : {}),
+			namespace: this.#opts.namespace,
+			size: this.#opts.workspacePvc?.size ?? "10Gi",
+			...(this.#opts.workspacePvc?.storageClass ? { storageClass: this.#opts.workspacePvc.storageClass } : {}),
+		});
+	}
+
+	/**
+	 * 确保会话 workspace PVC 在场（W16，W16-r1 改注解绑定）：不存在则创建，存在则核验
+	 * 归属后复用。返回是否为本次新建（新建后启动失败时由 prepare 回滚自己的这个副作用）。
+	 * 核验规则 fail-closed：已存在的同名 PVC 的 session-id 注解 ≠ 完整原始 sessionId，
+	 * 或 repo-url-sha256 注解 ≠ 本会话 repoUrl 摘要（无 repo 按「无 repo」核验），一律拒绝
+	 * （不覆盖不删除）—— 里面可能是别的会话的未推送改动。注解由网关创建时写入且 agent
+	 * 无 K8s API 权限，不可被沙箱篡改；同名的名字碰撞（不同 sessionId 同 PVC 名）在此被拒。
+	 */
+	async #ensureWorkspacePvc(ctx: LaunchContext): Promise<boolean> {
 		const ns = ["-n", this.#opts.namespace!];
+		const name = workspacePvcName(ctx.sessionId);
+		let existing: { metadata?: { annotations?: Record<string, string> } } | undefined;
+		try {
+			const r = await exec("kubectl", ["get", "pvc", name, "-o", "json", ...ns], { timeout: 15_000 });
+			existing = JSON.parse(r.stdout) as { metadata?: { annotations?: Record<string, string> } };
+		} catch (err) {
+			if (!/notfound/i.test(String((err as { stderr?: string }).stderr ?? err))) {
+				throw new Error(`查询 workspace PVC ${name} 失败（fail-closed，不猜测归属）：${err instanceof Error ? err.message : String(err)}`);
+			}
+		}
+		if (existing) {
+			// 归属核验：完整原始 sessionId + repoUrl 摘要（W16 首版比对有损 fragment，
+			// 名字碰撞时核验同步碰撞 —— round-1 审查推翻；注解存原始值，碰撞必然拒绝）。
+			const sid = existing.metadata?.annotations?.[WORKSPACE_PVC_SESSION_ANNOTATION];
+			const repoSha = existing.metadata?.annotations?.[WORKSPACE_PVC_REPO_SHA_ANNOTATION] ?? "";
+			const wantSha = workspaceRepoUrlSha(ctx.repoUrl);
+			if (sid !== ctx.sessionId || repoSha !== wantSha) {
+				throw new Error(
+					`workspace PVC ${name} 已存在但归属注解不匹配（session-id=${sid ? "在案但不匹配" : "缺失"}，repo-url-sha256=${repoSha ? "在案但不匹配" : "缺失或为空"}），拒绝复用（fail-closed，不覆盖）。` +
+					"外部预建/残留 PVC 需人工核对归属后处理，网关不代删可能含未推送改动的卷",
+				);
+			}
+			return false;
+		}
+		const manifest = this.workspacePvcManifest(ctx);
+		if (!manifest) throw new Error("workspace PVC 需要自建 Pod 流形（templatePath），外部预建 Pod 不适用");
+		const file = join(mkdtempSync(join(tmpdir(), "perimeter-pvc-")), "pvc.yaml");
+		try {
+			writeFileSync(file, manifest);
+			await exec("kubectl", ["create", "-f", file, ...ns], { timeout: 30_000 });
+			return true;
+		} catch (err) {
+			throw new Error(`创建 workspace PVC ${name} 失败：${err instanceof Error ? err.message : String(err)}`);
+		} finally {
+			rmSync(dirname(file), { recursive: true, force: true });
+		}
+	}
+
+	/**
+	 * 创建这个会话的 Pod，并先确保 workspace PVC 在场（W16）。
+	 * templatePath 没给就跳过（外部预建 Pod，工作区不归本后端管）。
+	 * 返回 PVC 是否为本次新建，供 prepare 的失败回滚判断。
+	 */
+	async provision(ctx: LaunchContext): Promise<boolean> {
+		const plan = this.provisionPlan(ctx);
+		if (!plan) return false;
+		const ns = ["-n", this.#opts.namespace!];
+		const pvcFresh = await this.#ensureWorkspacePvc(ctx);
 		// 走临时文件而不是 stdin：复用 promisified exec 就白拿超时、stderr
 		// 与完整错误消息。stdin 那条路要自己接 EPIPE，否则 kubectl 先退出时
 		// 一个未处理的 socket error 就能打崩整个网关进程。
@@ -913,7 +1050,14 @@ export class KubectlBackend implements ExecutionBackend {
 				timeout: 30_000,
 			});
 			await exec("kubectl", ["create", "-f", file, ...ns], { timeout: 30_000 });
+			return pvcFresh;
 		} catch (err) {
+			// 新建的空 PVC 是本调用产生的副作用：Pod 没建成 → 尽力回滚（里面最多只有
+			// 本次残渣，无既有数据）。复用的 PVC 不在此列 —— 那可能含上一生命周期的
+			// 未推送改动，失败也要原样保留。
+			if (pvcFresh) {
+				await exec("kubectl", ["delete", "pvc", workspacePvcName(ctx.sessionId), "--ignore-not-found", ...ns], { timeout: 30_000 }).catch(() => { /* 回滚尽力而为；失败时 PVC 留待人工（标签可查） */ });
+			}
 			// execFile 的错误消息里带 stderr，直接透出去 —— 这条路径没在真实
 			// 集群验证过，第一个用户不该只看到一个退出码
 			throw new Error(`创建 Pod 失败：${err instanceof Error ? err.message : String(err)}`);
@@ -942,7 +1086,7 @@ export class KubectlBackend implements ExecutionBackend {
 		return ["cp", "--no-preserve", `${ctx.home}/.`, `${pod}:${CONTAINER_HOME}`, ...ns, "-c", REPO_CLONE_INIT];
 	}
 
-	async prepare(ctx: LaunchContext): Promise<void> {
+	async prepare(ctx: LaunchContext): Promise<PrepareOutcome | void> {
 		// W13-r2：外部预建 Pod（无 templatePath）没有受信任 repo-clone init，clone 无处发生、
 		// 成败无法验证 —— 带 repoUrl 的这种组合固定拒绝（fail-closed），不做容器内 clone 回退。
 		if (ctx.repoUrl && !this.#opts.templatePath) {
@@ -951,54 +1095,110 @@ export class KubectlBackend implements ExecutionBackend {
 					"clone 无处发生也无法验证（固定类别 fail-closed）。改用带模板的自建 Pod，或不配置 repoUrl",
 			);
 		}
-		// 先把 Pod 建出来，再等它 Ready，最后送配置进去
-		await this.provision(ctx);
+		// 先把 Pod 建出来（并确保 workspace PVC 在场），再等它 Ready，最后送配置进去。
+		// W16：新建 PVC 后的启动失败要回滚这个刚产生的空卷（里面最多只有本次的 clone
+		// 残渣，无既有数据）；复用的 PVC 一律不删 —— 失败可能只是暂时的，卷里可能是
+		// 上一生命周期的未推送改动，交人工按标签处理。
+		const pvcFresh = await this.provision(ctx);
+		try {
+			return await this.#awaitPodReady(ctx);
+		} catch (err) {
+			if (pvcFresh) {
+				await exec("kubectl", ["delete", "pvc", workspacePvcName(ctx.sessionId), "--ignore-not-found", ...(this.#opts.namespace ? ["-n", this.#opts.namespace] : [])], { timeout: 30_000 }).catch(() => { /* 回滚尽力而为；失败时 PVC 留待人工（标签可查） */ });
+			}
+			throw err;
+		}
+	}
+
+	async #awaitPodReady(ctx: LaunchContext): Promise<PrepareOutcome> {
 		const selfProvisioned = Boolean(this.#opts.templatePath);
-		if (!ctx.home && !selfProvisioned) return;
+		if (!ctx.home && !selfProvisioned) return {};
 		const cloneMode = selfProvisioned && Boolean(ctx.repoUrl);
 		if (cloneMode) {
 			if (!ctx.home) throw new Error("clone 型会话必须给沙箱 HOME（git 凭据要经 kubectl cp 投递给 repo-clone init）");
-			// 顺序不能反：repo-clone init 在等凭据文件，等 Ready 再投就死锁
-			// （Ready 需要全部 init 成功退出）。等 init Running → cp 凭据 → 等 Ready。
+			// 顺序不能反：等 Ready 再投凭据就死锁（Ready 需要全部 init 成功退出，
+			// 而 repo-clone 在等凭据）。等 init Running → cp 凭据 → 等 Ready。
+			// W16 复用快路：PVC 已有匹配 origin 的 .git 时 repo-clone 不等凭据、
+			// 很快 exit 0 —— 轮询可能第一次就看到 done 而非 running。此时 init 容器
+			// 已退出、无处 cp，凭据改走 Pod Ready 后投 agent 容器的既有路径。
+			// W16-r2：done/running 的**出现时机**不再作为复用判据（慢存储上复用 init
+			// 可能被观察到 running 后才退出，时序推断会写错误的「clone 完成」审计）；
+			// 这里的 done 只决定「无需再投 init」，复用与否最后统一按 terminationMessage 判定。
 			const readyMs = this.#opts.readyTimeoutMs ?? 60_000;
 			const deadline = Date.now() + readyMs;
+			let deliverCreds = true;
 			for (;;) {
 				const r = await exec("kubectl", this.cloneInitStatusArgs(ctx.sessionId), { timeout: 10_000 })
 					.catch(() => ({ stdout: "" }));
 				const status = initStatus(r.stdout, REPO_CLONE_INIT);
-				if (status === "running") break;
+				if (status === "done") { deliverCreds = false; break; }
 				if (status === "failed") {
 					throw new Error(`clone 会话启动失败：${REPO_CLONE_INIT} init 已非零退出 —— ${await this.#cloneFailureDetail(ctx)}`);
 				}
+				if (status === "running") break;
 				if (Date.now() > deadline) {
 					throw new Error(`clone 会话启动失败：等待 ${REPO_CLONE_INIT} init 进入 Running 超时（${readyMs}ms），凭据无法投递（fail-closed）`);
 				}
 				await new Promise((resolve) => setTimeout(resolve, 500));
 			}
-			await exec("kubectl", this.cloneCpArgs(ctx), { timeout: 60_000 });
-			// fail-fast：clone 失败（git 非零）时 init 几秒内就退出，不必等满 Ready 超时；
-			// 正常路径 init done 后再等 Ready（agent 容器就绪）。
-			const failFastDeadline = Date.now() + readyMs;
-			for (;;) {
-				const r = await exec("kubectl", this.cloneInitStatusArgs(ctx.sessionId), { timeout: 10_000 })
-					.catch(() => ({ stdout: "" }));
-				const status = initStatus(r.stdout, REPO_CLONE_INIT);
-				if (status === "failed") {
-					throw new Error(`clone 会话启动失败：${REPO_CLONE_INIT} init 非零退出 —— ${await this.#cloneFailureDetail(ctx)}`);
+			if (deliverCreds) {
+				try {
+					await exec("kubectl", this.cloneCpArgs(ctx), { timeout: 60_000 });
+				} catch {
+					// W16 复用快路的竞态窗口：init 可能在投递前就已退出（cp 到已退出的容器必败）。
+					// 按终态分流：done = init 已退出（复用与否按 terminationMessage 判定），继续；
+					// failed = 真 clone 失败；其他状态不可确认，固定拒绝（fail-closed）。
+					const r = await exec("kubectl", this.cloneInitStatusArgs(ctx.sessionId), { timeout: 10_000 })
+						.catch(() => ({ stdout: "" }));
+					const status = initStatus(r.stdout, REPO_CLONE_INIT);
+					if (status === "done") deliverCreds = false;
+					else if (status === "failed") {
+						throw new Error(`clone 会话启动失败：${REPO_CLONE_INIT} init 已非零退出 —— ${await this.#cloneFailureDetail(ctx)}`);
+					} else {
+						throw new Error(`clone 会话启动失败：凭据投递失败且 ${REPO_CLONE_INIT} 状态不可确认（${status}），固定拒绝（fail-closed）`);
+					}
 				}
-				if (status === "done") break;
-				if (Date.now() > failFastDeadline) break; // 交给下方 Ready 等待收口（fail-closed）
-				await new Promise((resolve) => setTimeout(resolve, 1_000));
 			}
-			// Ready 需要全部 init exit 0：repo-clone（clone 完成）+ prepare-protected-files
-			// （补齐保护条目）。init 失败/凭据超时都会在这里报错 → 会话启动失败（fail-closed）。
+			if (deliverCreds) {
+				// fail-fast：clone 失败（git 非零）时 init 几秒内就退出，不必等满 Ready 超时；
+				// 正常路径 init done 后再等 Ready（agent 容器就绪）。
+				const failFastDeadline = Date.now() + readyMs;
+				for (;;) {
+					const r = await exec("kubectl", this.cloneInitStatusArgs(ctx.sessionId), { timeout: 10_000 })
+						.catch(() => ({ stdout: "" }));
+					const status = initStatus(r.stdout, REPO_CLONE_INIT);
+					if (status === "failed") {
+						throw new Error(`clone 会话启动失败：${REPO_CLONE_INIT} init 非零退出 —— ${await this.#cloneFailureDetail(ctx)}`);
+					}
+					if (status === "done") break;
+					if (Date.now() > failFastDeadline) break; // 交给下方 Ready 等待收口（fail-closed）
+					await new Promise((resolve) => setTimeout(resolve, 1_000));
+				}
+			}
+			// Ready 需要全部 init exit 0：repo-clone（clone 完成/复用核验通过）+
+			// prepare-protected-files（补齐保护条目）。init 失败/凭据超时都会在这里报错
+			// → 会话启动失败（fail-closed）。
 			const [waitArgs] = this.prepareArgs(ctx);
 			try {
 				await exec("kubectl", waitArgs, { timeout: readyMs + 10_000 });
 			} catch (err) {
 				throw new Error(`clone 会话 Pod 未就绪（${REPO_CLONE_INIT} 失败或投递后仍超时）：${await this.#cloneFailureDetail(ctx)}`, { cause: err });
 			}
-			return;
+			// W16-r2：复用判定的唯一来源 = repo-clone init 的 terminationMessage
+			//（复用分支写 reused、clone 成功分支写 cloned）。读不到（旧镜像/异常）按
+			// 「结果不可确认」处理：不标复用、也不写「clone 完成」（审计三态，见 Session）。
+			const final = await exec("kubectl", this.cloneInitStatusArgs(ctx.sessionId), { timeout: 10_000 })
+				.catch(() => ({ stdout: "" }));
+			const message = initTerminationMessage(final.stdout, REPO_CLONE_INIT);
+			const reused = message === "reused" ? true : message === "cloned" ? false : undefined;
+			if (reused !== false && ctx.home) {
+				// 凭据还没进过 Pod（复用快路不投 init；unknown 不确定）—— 现在投给 agent
+				// 容器（与非 clone 路径同一条）；cloned 时凭据已随 init 进卷，无需再投。
+				// 重复投递幂等，同一 emptyDir 上的 .gitconfig 覆盖写。
+				const [, cpArgs] = this.prepareArgs(ctx);
+				await exec("kubectl", cpArgs, { timeout: 60_000 });
+			}
+			return { reused };
 		}
 		// 等 Pod 就绪：刚创建的 Pod 还在 ContainerCreating 时 cp 会失败
 		const [waitArgs, cpArgs] = this.prepareArgs(ctx);
@@ -1007,6 +1207,7 @@ export class KubectlBackend implements ExecutionBackend {
 		// 会在「资源还不存在」上立即失败，而不是等待。
 		await exec("kubectl", waitArgs, { timeout: readyMs + 10_000 });
 		if (ctx.home) await exec("kubectl", cpArgs, { timeout: 60_000 });
+		return {};
 	}
 
 	/**
@@ -1041,11 +1242,15 @@ export class KubectlBackend implements ExecutionBackend {
 	}
 
 	async environment(ctx: LaunchContext): Promise<EnvironmentHandle> {
-		await this.prepare(ctx);
+		const outcome = await this.prepare(ctx);
 		const handle = await openEnvironment(this.environmentPlan(ctx));
 		// W13-r2：clone 成败的**已验证结论**由后端给出（上方 prepare 已等 repo-clone init
 		// exit 0），Session 只依据该标记写成功审计，不再按 backend.kind 推断。
 		if (this.#opts.templatePath && ctx.repoUrl) handle.cloneVerified = true;
+		// W16-r2：clone/复用结论只有三态且都来自后端已验证结果：reused=true（init
+		// terminationMessage=reused）/false（=cloned，真实 clone）/undefined（不可确认，
+		// 不写「clone 完成」）。不再以轮询时序或 cp 成败推断。
+		if (outcome && outcome.reused !== undefined) handle.workspaceReused = outcome.reused;
 		return handle;
 	}
 
@@ -1123,6 +1328,68 @@ export class KubectlBackend implements ExecutionBackend {
 			await exec("kubectl", ["delete", "pod", this.#podName(sessionId), "--ignore-not-found", ...ns], { timeout: 30_000 });
 		} catch (err) {
 			console.error(`Pod 删除失败 ${this.#podName(sessionId)}（会话配置仍留在 Pod 内）:`, err);
+		}
+	}
+
+	/**
+	 * W16：会话显式终止后释放其 workspace PVC。与 cleanup 分开的含义：空闲回收/
+	 * 网关 drain 只走 cleanup（删 Pod 留 PVC，durable 会话 attach 时复用工作区）；
+	 * 只有 Session.stop 显式携带 releaseWorkspace 意图时才到这里。
+	 * W16-r1：删除前先 get 并严格核验 session-id 注解 == 完整原始 sessionId ——
+	 * 名字碰撞（不同会话同 PVC 名）时拒绝删除，不代删别人的卷。
+	 * 外部预建 Pod 流形（无 templatePath）：工作区不归本后端管，不动。
+	 */
+	async releaseWorkspace(sessionId: string): Promise<void> {
+		if (!this.#opts.templatePath || !this.#opts.namespace) return;
+		const ns = ["-n", this.#opts.namespace];
+		const name = workspacePvcName(sessionId);
+		try {
+			const r = await exec("kubectl", ["get", "pvc", name, "-o", "json", ...ns], { timeout: 15_000 });
+			const pvc = JSON.parse(r.stdout) as { metadata?: { annotations?: Record<string, string> } };
+			const sid = pvc.metadata?.annotations?.[WORKSPACE_PVC_SESSION_ANNOTATION];
+			if (sid !== sessionId) {
+				throw new Error(
+					`workspace PVC ${name} 归属注解不匹配（session-id=${sid ? "在案但不匹配" : "缺失"} ≠ 本会话），拒绝释放（fail-closed，不删除）。` +
+					"里面可能是别的会话的未推送改动，交人工按标签核对后处理",
+				);
+			}
+			// W16-r2：--wait=false 必须 —— kubectl delete 默认等删除完成，等待走 informer
+			// watch，需要 PVC 的 list/watch 权限；RBAC 刻意只给 get/create/delete（确定性派生
+			// 逐个 get，集群实测 drill/8.5：无 list 时 delete --wait 阻塞至超时）。删除完成
+			// 的确认改用 get 轮询（get 权限在场）；pvc-protection finalizer 在 cleanup 删 Pod
+			// 完成后已清，正常路径数秒内消失。超时仍 Terminating 时报错（意图停在
+			// terminating，attach 重试释放路径会再 get：NotFound 即达成，自愈收口）。
+			await exec("kubectl", ["delete", "pvc", name, "--ignore-not-found", "--wait=false", ...ns], { timeout: 30_000 });
+			// W16-r3：确认改统一墙钟 deadline（默认 60s，releaseConfirmTimeoutMs 可调）——
+			// 旧循环 20 次 × get 最长 15s，名义「10s」与真实最坏 ~310s 不符。get 权限在场；
+			// pvc-protection finalizer 在 cleanup 删 Pod 完成后已清，正常路径数秒内消失。
+			// deadline 到点仍 Terminating 时报错（意图停在 terminating，重试释放路径会再
+			// get：NotFound 即达成，自愈收口）。
+			// W16-r4：严格墙钟 —— 循环开头先查剩余预算（≤0 立即失败），每次 get 的
+			// timeout 与轮询 sleep 都截到剩余预算，慢 API 不再把窗口顶穿（前置归属
+			// get 15s 与 delete 30s 在本窗口之外，预算另计，见 §5.9）。
+			const confirmMs = this.#opts.releaseConfirmTimeoutMs ?? 60_000;
+			const confirmDeadline = Date.now() + confirmMs;
+			for (;;) {
+				const remaining = confirmDeadline - Date.now();
+				if (remaining <= 0) break;
+				try {
+					await exec("kubectl", ["get", "pvc", name, "-o", "json", ...ns], { timeout: Math.min(15_000, remaining) });
+				} catch (err) {
+					if (/notfound/i.test(String((err as { stderr?: string }).stderr ?? err))) return; // 已不在：释放目标达成
+					throw err;
+				}
+				const leftAfterGet = confirmDeadline - Date.now();
+				if (leftAfterGet <= 0) break;
+				await new Promise((resolve) => setTimeout(resolve, Math.min(500, leftAfterGet)));
+			}
+			throw new Error(`workspace PVC ${name} 删除已受理但确认窗口（${confirmMs}ms 墙钟）内未消失（Terminating），交由 attach 重试释放路径收口`);
+		} catch (err) {
+			if (err instanceof Error && err.message.includes("拒绝释放")) throw err;
+			if (/notfound/i.test(String((err as { stderr?: string }).stderr ?? err))) return; // 已不在：释放目标达成
+			// 抛给调用方（Session 计入 stop 的错误链）：释放失败意味着卷泄漏，
+			// 静默会变成只能靠人工标签扫描发现的孤儿卷
+			throw new Error(`workspace PVC 释放失败 ${name}: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
 

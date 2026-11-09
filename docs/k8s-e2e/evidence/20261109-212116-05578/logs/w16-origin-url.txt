@@ -1,0 +1,1 @@
+remote.origin.url=https://git.internal/org/app.git expect=https://git.internal/org/app.git

@@ -74,10 +74,15 @@ export function writeGitCredentialConfig(home: string, w: SandboxWiring): void {
 	// 关掉凭据 helper：沙箱里不该有任何本地凭据存储，
 	// 也不该在代理返回 401 时去别处找凭据
 	const user = `[user]\n\tname = ${w.authorName ?? "perimeter-agent"}\n\temail = ${w.authorEmail ?? "agent@perimeter.local"}\n`;
+	// W16-r1：workspace 是固定挂载点但卷根属主 root（kubelet 只补 fsGroup 的组），
+	// 沙箱 uid 10001 在 PVC 复用后对既有仓库做 discovery 命中 dubious ownership
+	// （W16 集群实测）—— 显式豁免这一个固定挂载点（不用 *）。没有它，agent 容器内
+	// git status/add/commit 全部被拒，持久工作区的核心开发流程断掉。
+	const safe = "[safe]\n\tdirectory = /workspace\n";
 	// R-Q50-3：git 凭据文件含活 grant 串 —— 0600 tmp+rename 原子替换（非覆盖写）。
 	const gitconfigPath = join(home, ".gitconfig");
 	const tmp = `${gitconfigPath}.tmp.${process.pid}.${Date.now()}`;
-	writeFileSync(tmp, `${sections}${user}[credential]\n\thelper =\n`, { mode: 0o600 });
+	writeFileSync(tmp, `${safe}${sections}${user}[credential]\n\thelper =\n`, { mode: 0o600 });
 	try { chmodSync(tmp, 0o600); } catch {}
 	renameSync(tmp, gitconfigPath);
 	try { chmodSync(gitconfigPath, 0o600); } catch {}

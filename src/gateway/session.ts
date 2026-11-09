@@ -266,7 +266,17 @@ export class Session {
 				if (this.#env?.cloneVerified !== true) {
 					throw new Error("clone 结果未经后端验证（缺 repo-clone init 退出 0 的证据），拒绝写成功审计（固定类别 fail-closed）");
 				}
-				this.#opts.audit.append({ kind: "repo.clone", sessionId: this.sessionId, actor: this.#opts.actor, summary: "clone 完成（repo-clone init，Pod Ready=init exit 0）" });
+				// W16：exit 0 可能来自「复用既有工作区」—— 审计口径三态如实区分（W16-r2）：
+				// true = 复用（init terminationMessage=reused，未重新 clone）；false = 真实 clone
+				//（=cloned）；undefined = 结果不可确认 —— **不得写「clone 完成」**（e2e 以
+				// `grep -c 'repo.clone.*clone 完成'` 计数不变断言未重新 clone）。
+				const reused = this.#env?.workspaceReused;
+				const cloneSummary = reused === true
+					? "工作区复用（repo-clone init terminationMessage=reused，未重新 clone）"
+					: reused === false
+						? "clone 完成（repo-clone init terminationMessage=cloned，Pod Ready=init exit 0）"
+						: "repo-clone init exit 0，但 clone/复用结果不可确认（无 terminationMessage），不记 clone（固定口径）";
+				this.#opts.audit.append({ kind: "repo.clone", sessionId: this.sessionId, actor: this.#opts.actor, summary: cloneSummary });
 			}
 			let model = opts.model;
 			if (!model && opts.wiring?.modelGatewayUrl) {
@@ -889,8 +899,21 @@ export class Session {
 		if (range.some((item) => item.aclVersion !== this.#aclVersion)) return { ok: false };
 		return { ok: true, events: range.map(({ seq, event }) => ({ seq, event })) };
 	}
-	async stop(reason = "会话结束"): Promise<void> {
-		if (!this.#alive && this.#gitGrantRevokedOk) return;
+	async stop(reason = "会话结束", opts?: { releaseWorkspace?: boolean }): Promise<void> {
+		if (!this.#alive && this.#gitGrantRevokedOk) {
+			// 已停过：常规清理是幂等复用的 #cleaning；显式的工作区释放仍要在场（W16），
+			// 但同样受「停前存活」守卫约束（见下）。
+			if (opts?.releaseWorkspace) await this.#releaseWorkspaceOnce();
+			return;
+		}
+		// W16：只在会话**停前还活着**时才执行显式工作区释放。区分两类情形：
+		// 健康会话被显式终止 → 释放（「会话显式结束/删除时删除 PVC」的落点）；
+		// 启动失败的会话（#alive 已为 false，如 clone 失败/复用核验拒绝）→ 不释放 ——
+		// 复用场景下卷里可能是上一生命周期的未推送改动，fail-closed 拒绝后必须
+		// 原样保留，交人工按标签清理。新建的空 PVC 由 KubectlBackend 在启动失败时
+		// 自行回滚（它知道自己是不是本次新建的）。
+		const wasAlive = this.#alive;
+		if (wasAlive) this.#stoppedWhileAlive = true;
 		this.#alive = false;
 		// R-Q52-6：git 能力撤销放在**第一个长 await 之前**；撤销失败**不得逃出 stop**
 		//（#reap 已先删 session，逃出后无 cleanup 入口 → 沙箱泄漏）。内存先撤、try 记录
@@ -902,7 +925,22 @@ export class Session {
 		}
 		await this.#starting?.catch(() => {});
 		await this.#cleanup(reason);
+		if (opts?.releaseWorkspace && wasAlive) await this.#releaseWorkspaceOnce();
 	}
+
+	/**
+	 * W16：显式释放 workspace PVC（幂等单飞）。后端未实现（local/docker，工作区
+	 * 随宿主目录生命周期）或本会话从未健康运行（停前已死）时是 no-op ——
+	 * 后者见 stop 内注释。
+	 */
+	async #releaseWorkspaceOnce(): Promise<void> {
+		if (this.#workspaceReleased || !this.#stoppedWhileAlive) return;
+		this.#workspaceReleased = true;
+		await this.#backend.releaseWorkspace?.(this.sessionId);
+	}
+
+	#workspaceReleased = false;
+	#stoppedWhileAlive = false;
 
 	#gitGrantRevokedOk = false;
 	/** 幂等单飞：成功一次即不再调；失败保留待重试（异常向调用方传播，不吞） */
