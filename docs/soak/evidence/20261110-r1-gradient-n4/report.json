@@ -1,0 +1,560 @@
+{
+  "runId": "soak-20261110030608",
+  "startedAt": "2026-11-10T03:06:08.441Z",
+  "endedAt": "2026-11-10T03:09:08.880Z",
+  "plannedDurationMs": 180000,
+  "actualDurationMs": 180291.388333,
+  "config": {
+    "sessions": 4,
+    "sampleIntervalMs": 5000,
+    "promptIntervalMs": 2000,
+    "reconnectEvery": 4,
+    "endEvery": 8,
+    "gatewayPid": 48290,
+    "backend": "local（LocalBackend 宿主机子进程，无强隔离；本机开发模式 loopback 单实例）",
+    "modelChannel": "mock 模型 → ModelGateway → Gateway（mock 通道，无 git wiring，文本回复不触发工具）",
+    "hardCapGraceMs": 30000,
+    "thresholds": {
+      "maxUnhandledRejections": 0,
+      "maxUncaughtExceptions": 0,
+      "ttftP95Ms": 3000,
+      "completionP95Ms": null,
+      "reconnectOperableP95Ms": 10000,
+      "rssSlopeMaxBytesPerMin": 1048576,
+      "heapSlopeMaxBytesPerMin": 1048576,
+      "fdSlopeMaxPerMin": 2
+    }
+  },
+  "meta": {
+    "nodeVersion": "v24.21.0",
+    "platform": "darwin-arm64",
+    "cpus": 12,
+    "totalMemBytes": 103079215104,
+    "repoCommit": "b90ab1c"
+  },
+  "declaration": [
+    "mock 模型通道（tests/fixtures/mock-model.mjs，仅文本回复），非真实模型 SLO",
+    "本机单实例 Gateway（LocalBackend），非生产 24h soak，不外推生产结论",
+    "首 token 延迟在 mock 通道下只反映管道开销（Gateway→Session→ModelGateway→mock）",
+    "重连到可操作 = 重连发起到收到服务端首帧（attached 控制帧或快照/增量首帧，以先到者为准）",
+    "session.end 以服务端精确成功关闭（4003「会话已终止」）计数；客户端 close/超时不算终止成功",
+    "游标重连保留 sessionId（服务端游标命中不发 session.ready），同会话可连续多次游标重连",
+    "停止窗口内的在途 prompt 记 abandoned 不计错误；prompt 丢失（发出−完成−放弃）>0 判 FAIL",
+    "总时长硬上限覆盖启动+运行+收尾；触发即 FAIL。资源趋势仅 run ≥2min 判定（短跑 skipped）",
+    "state 目录与审计文件大小随会话数与 prompt 数按比例增长，属活动量而非泄漏判据",
+    "fd 数经 lsof 取得，state 目录大小经 du 取得；平台不可用时为 null（不冒充 0）",
+    "报告不含 token/prompt 内容等敏感信息；临时 runRoot 收尾即删（--keep 可保留调试）"
+  ],
+  "totals": {
+    "unhandledRejection": 0,
+    "uncaughtException": 0,
+    "auditErrorEntries": 0,
+    "promptsSent": 388,
+    "promptsCompleted": 388,
+    "errors": {},
+    "reconnects": 96,
+    "sessionEnds": 48,
+    "sessionsCreated": 52,
+    "promptsAbandoned": 0,
+    "cleanupFailures": 0
+  },
+  "hardDeadlineExceeded": false,
+  "latency": {
+    "ttft": {
+      "n": 388,
+      "p50": 55.49906249999913,
+      "p95": 72.85930845000838,
+      "p99": 82.03628450000754,
+      "min": 13.124834000000192,
+      "max": 87.8753340000003
+    },
+    "completion": {
+      "n": 388,
+      "p50": 90.46814550001,
+      "p95": 109.3360356500023,
+      "p99": 115.54378174998098,
+      "min": 30.111999999993714,
+      "max": 120.80429199999708
+    },
+    "reconnectOperable": {
+      "n": 96,
+      "p50": 2.587687499995809,
+      "p95": 39.27209350000339,
+      "p99": 42.677080600018954,
+      "min": 0.9923340000095777,
+      "max": 45.36633300001267
+    }
+  },
+  "resources": {
+    "samples": [
+      {
+        "tMs": 5003.733333,
+        "rssBytes": 190300160,
+        "heapUsedBytes": 39646624,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 4198400,
+        "auditBytes": 16783
+      },
+      {
+        "tMs": 10012.75675,
+        "rssBytes": 191234048,
+        "heapUsedBytes": 37705488,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 8654848,
+        "auditBytes": 22623
+      },
+      {
+        "tMs": 15032.872333,
+        "rssBytes": 162136064,
+        "heapUsedBytes": 35350728,
+        "fdCount": 61,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 2482176,
+        "auditBytes": 45056
+      },
+      {
+        "tMs": 20037.278875,
+        "rssBytes": 167854080,
+        "heapUsedBytes": 39266832,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 4788224,
+        "auditBytes": 50912
+      },
+      {
+        "tMs": 25045.24875,
+        "rssBytes": 165789696,
+        "heapUsedBytes": 39403424,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 9244672,
+        "auditBytes": 56768
+      },
+      {
+        "tMs": 30063.179208,
+        "rssBytes": 174014464,
+        "heapUsedBytes": 41250408,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 3280896,
+        "auditBytes": 79240
+      },
+      {
+        "tMs": 35066.745833,
+        "rssBytes": 163938304,
+        "heapUsedBytes": 43113568,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 5378048,
+        "auditBytes": 85096
+      },
+      {
+        "tMs": 40074.57208300001,
+        "rssBytes": 164544512,
+        "heapUsedBytes": 40622600,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 9834496,
+        "auditBytes": 90952
+      },
+      {
+        "tMs": 45084.192375000006,
+        "rssBytes": 164167680,
+        "heapUsedBytes": 39970264,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 3870720,
+        "auditBytes": 113424
+      },
+      {
+        "tMs": 50088.453625,
+        "rssBytes": 171048960,
+        "heapUsedBytes": 40545920,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 5967872,
+        "auditBytes": 119280
+      },
+      {
+        "tMs": 55096.48625,
+        "rssBytes": 178552832,
+        "heapUsedBytes": 37763736,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 10424320,
+        "auditBytes": 125136
+      },
+      {
+        "tMs": 60104.633375000005,
+        "rssBytes": 181207040,
+        "heapUsedBytes": 44662640,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 4460544,
+        "auditBytes": 147608
+      },
+      {
+        "tMs": 65107.637833,
+        "rssBytes": 181321728,
+        "heapUsedBytes": 40894024,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 6557696,
+        "auditBytes": 153464
+      },
+      {
+        "tMs": 70116.045958,
+        "rssBytes": 181469184,
+        "heapUsedBytes": 51208624,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 11014144,
+        "auditBytes": 159320
+      },
+      {
+        "tMs": 75124.52225,
+        "rssBytes": 182435840,
+        "heapUsedBytes": 43718248,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 5050368,
+        "auditBytes": 181792
+      },
+      {
+        "tMs": 80128.22504199999,
+        "rssBytes": 185352192,
+        "heapUsedBytes": 36126352,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 7147520,
+        "auditBytes": 187648
+      },
+      {
+        "tMs": 85136.810917,
+        "rssBytes": 185368576,
+        "heapUsedBytes": 46399952,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 11603968,
+        "auditBytes": 193504
+      },
+      {
+        "tMs": 90139.6345,
+        "rssBytes": 206045184,
+        "heapUsedBytes": 55824152,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 5640192,
+        "auditBytes": 215976
+      },
+      {
+        "tMs": 95147.108542,
+        "rssBytes": 209633280,
+        "heapUsedBytes": 40946440,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 7737344,
+        "auditBytes": 221832
+      },
+      {
+        "tMs": 100156.098583,
+        "rssBytes": 209698816,
+        "heapUsedBytes": 51048592,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 12193792,
+        "auditBytes": 230616
+      },
+      {
+        "tMs": 105163.751125,
+        "rssBytes": 209862656,
+        "heapUsedBytes": 62660480,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 6230016,
+        "auditBytes": 250160
+      },
+      {
+        "tMs": 110170.83495799999,
+        "rssBytes": 210157568,
+        "heapUsedBytes": 47153808,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 8327168,
+        "auditBytes": 256016
+      },
+      {
+        "tMs": 115187.04570799999,
+        "rssBytes": 210239488,
+        "heapUsedBytes": 59541712,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 12783616,
+        "auditBytes": 264800
+      },
+      {
+        "tMs": 120191.283958,
+        "rssBytes": 210976768,
+        "heapUsedBytes": 57710792,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 6819840,
+        "auditBytes": 284344
+      },
+      {
+        "tMs": 125197.24866699999,
+        "rssBytes": 211025920,
+        "heapUsedBytes": 40800432,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 8916992,
+        "auditBytes": 290200
+      },
+      {
+        "tMs": 130204.947917,
+        "rssBytes": 211173376,
+        "heapUsedBytes": 55701168,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 13373440,
+        "auditBytes": 298984
+      },
+      {
+        "tMs": 135210.32612500002,
+        "rssBytes": 211533824,
+        "heapUsedBytes": 63611064,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 7409664,
+        "auditBytes": 318528
+      },
+      {
+        "tMs": 140217.37179200002,
+        "rssBytes": 211566592,
+        "heapUsedBytes": 48128632,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 9506816,
+        "auditBytes": 324384
+      },
+      {
+        "tMs": 145224.133708,
+        "rssBytes": 211615744,
+        "heapUsedBytes": 62853080,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 13963264,
+        "auditBytes": 333168
+      },
+      {
+        "tMs": 150232.404458,
+        "rssBytes": 213696512,
+        "heapUsedBytes": 40429640,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 7999488,
+        "auditBytes": 352712
+      },
+      {
+        "tMs": 155241.13225000002,
+        "rssBytes": 213696512,
+        "heapUsedBytes": 49801840,
+        "fdCount": 64,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 10096640,
+        "auditBytes": 358568
+      },
+      {
+        "tMs": 160247.49837500002,
+        "rssBytes": 213794816,
+        "heapUsedBytes": 39291400,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 14553088,
+        "auditBytes": 367352
+      },
+      {
+        "tMs": 165251.526833,
+        "rssBytes": 217235456,
+        "heapUsedBytes": 46443704,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 8589312,
+        "auditBytes": 386937
+      },
+      {
+        "tMs": 170259.587917,
+        "rssBytes": 217235456,
+        "heapUsedBytes": 55711256,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 10686464,
+        "auditBytes": 392809
+      },
+      {
+        "tMs": 175267.179833,
+        "rssBytes": 217300992,
+        "heapUsedBytes": 46133520,
+        "fdCount": 65,
+        "driverWs": 4,
+        "gatewaySessions": 4,
+        "stateDirBytes": 15142912,
+        "auditBytes": 401617
+      },
+      {
+        "tMs": 180158.26820800002,
+        "rssBytes": 223510528,
+        "heapUsedBytes": 46523176,
+        "fdCount": 57,
+        "driverWs": 0,
+        "gatewaySessions": 4,
+        "stateDirBytes": 9179136,
+        "auditBytes": 421213
+      }
+    ],
+    "first": {
+      "tMs": 5003.733333,
+      "rssBytes": 190300160,
+      "heapUsedBytes": 39646624,
+      "fdCount": 65,
+      "driverWs": 4,
+      "gatewaySessions": 4,
+      "stateDirBytes": 4198400,
+      "auditBytes": 16783
+    },
+    "last": {
+      "tMs": 180158.26820800002,
+      "rssBytes": 223510528,
+      "heapUsedBytes": 46523176,
+      "fdCount": 57,
+      "driverWs": 0,
+      "gatewaySessions": 4,
+      "stateDirBytes": 9179136,
+      "auditBytes": 421213
+    },
+    "rssSlopeBytesPerMin": 20092159.602104817,
+    "heapSlopeBytesPerMin": 4867532.404307181,
+    "fdSlopePerMin": -0.2786236267041801,
+    "rssSlopePostWarmupBytesPerMin": 19095364.76047043,
+    "heapSlopePostWarmupBytesPerMin": 1894208.356928338,
+    "fdSlopePostWarmupPerMin": -0.9481493607555559,
+    "stateDirSlopeBytesPerMin": 2295860.293365777,
+    "auditSlopeBytesPerMin": 137251.44438323833
+  },
+  "verdict": {
+    "pass": false,
+    "criteria": [
+      {
+        "name": "errorsTotal",
+        "value": 0,
+        "threshold": 0,
+        "pass": true,
+        "note": "命令错误/超时聚合（含清理失败键）"
+      },
+      {
+        "name": "promptLoss",
+        "value": 0,
+        "threshold": 0,
+        "pass": true,
+        "note": "发出−完成−停止放弃；>0 = prompt 丢失"
+      },
+      {
+        "name": "cleanupFailures",
+        "value": 0,
+        "threshold": 0,
+        "pass": true,
+        "note": "收尾清理失败数（清理步骤互不遮挡，确认 mock 退出后才返回）"
+      },
+      {
+        "name": "hardDeadlineExceeded",
+        "value": 0,
+        "threshold": 0,
+        "pass": true,
+        "note": "总时长硬上限（覆盖启动+运行+收尾）触发即 FAIL"
+      },
+      {
+        "name": "unhandledRejection",
+        "value": 0,
+        "threshold": 0,
+        "pass": true
+      },
+      {
+        "name": "uncaughtException",
+        "value": 0,
+        "threshold": 0,
+        "pass": true
+      },
+      {
+        "name": "ttftP95Ms",
+        "value": 72.85930845000838,
+        "threshold": 3000,
+        "pass": true,
+        "note": "mock 通道：仅反映管道开销，不冒称真实模型 SLO"
+      },
+      {
+        "name": "reconnectOperableP95Ms",
+        "value": 39.27209350000339,
+        "threshold": 10000,
+        "pass": true,
+        "note": "重连到收到服务端首帧（attached 控制帧或快照/增量首帧）"
+      },
+      {
+        "name": "rssSlopeBytesPerMin",
+        "value": 19095364.76047043,
+        "threshold": 1048576,
+        "pass": false,
+        "note": "剔除前 60s 启动瞬态后的线性回归斜率"
+      },
+      {
+        "name": "heapSlopeBytesPerMin",
+        "value": 1894208.356928338,
+        "threshold": 1048576,
+        "pass": false,
+        "note": "剔除前 60s 启动瞬态后的线性回归斜率"
+      },
+      {
+        "name": "fdSlopePerMin",
+        "value": -0.9481493607555559,
+        "threshold": 2,
+        "pass": true,
+        "note": "剔除前 60s 启动瞬态后的线性回归斜率"
+      }
+    ]
+  }
+}

@@ -1,0 +1,3800 @@
+{
+  "runId": "soak-20261110023235",
+  "startedAt": "2026-11-10T02:32:35.462Z",
+  "endedAt": "2026-11-10T03:02:37.088Z",
+  "plannedDurationMs": 1800000,
+  "actualDurationMs": 1800286.777333,
+  "config": {
+    "sessions": 8,
+    "sampleIntervalMs": 5000,
+    "promptIntervalMs": 2000,
+    "reconnectEvery": 4,
+    "endEvery": 8,
+    "gatewayPid": 73128,
+    "backend": "local（LocalBackend 宿主机子进程，无强隔离；本机开发模式 loopback 单实例）",
+    "modelChannel": "mock 模型 → ModelGateway → Gateway（mock 通道，无 git wiring，文本回复不触发工具）",
+    "hardCapGraceMs": 30000,
+    "thresholds": {
+      "maxUnhandledRejections": 0,
+      "maxUncaughtExceptions": 0,
+      "ttftP95Ms": 3000,
+      "completionP95Ms": null,
+      "reconnectOperableP95Ms": 10000,
+      "rssSlopeMaxBytesPerMin": 1048576,
+      "heapSlopeMaxBytesPerMin": 1048576,
+      "fdSlopeMaxPerMin": 2
+    }
+  },
+  "meta": {
+    "nodeVersion": "v24.21.0",
+    "platform": "darwin-arm64",
+    "cpus": 12,
+    "totalMemBytes": 103079215104,
+    "repoCommit": "b90ab1c"
+  },
+  "declaration": [
+    "mock 模型通道（tests/fixtures/mock-model.mjs，仅文本回复），非真实模型 SLO",
+    "本机单实例 Gateway（LocalBackend），非生产 24h soak，不外推生产结论",
+    "首 token 延迟在 mock 通道下只反映管道开销（Gateway→Session→ModelGateway→mock）",
+    "重连到可操作 = 重连发起到收到服务端首帧（attached 控制帧或快照/增量首帧，以先到者为准）",
+    "session.end 以服务端精确成功关闭（4003「会话已终止」）计数；客户端 close/超时不算终止成功",
+    "游标重连保留 sessionId（服务端游标命中不发 session.ready），同会话可连续多次游标重连",
+    "停止窗口内的在途 prompt 记 abandoned 不计错误；prompt 丢失（发出−完成−放弃）>0 判 FAIL",
+    "总时长硬上限覆盖启动+运行+收尾；触发即 FAIL。资源趋势仅 run ≥2min 判定（短跑 skipped）",
+    "state 目录与审计文件大小随会话数与 prompt 数按比例增长，属活动量而非泄漏判据",
+    "fd 数经 lsof 取得，state 目录大小经 du 取得；平台不可用时为 null（不冒充 0）",
+    "报告不含 token/prompt 内容等敏感信息；临时 runRoot 收尾即删（--keep 可保留调试）"
+  ],
+  "totals": {
+    "unhandledRejection": 0,
+    "uncaughtException": 0,
+    "auditErrorEntries": 0,
+    "promptsSent": 7595,
+    "promptsCompleted": 7595,
+    "errors": {},
+    "reconnects": 1893,
+    "sessionEnds": 946,
+    "sessionsCreated": 954,
+    "promptsAbandoned": 0,
+    "cleanupFailures": 0
+  },
+  "hardDeadlineExceeded": false,
+  "latency": {
+    "ttft": {
+      "n": 7595,
+      "p50": 59.525041999993846,
+      "p95": 122.15963319999864,
+      "p99": 162.00433642006246,
+      "min": 9.540334000019357,
+      "max": 252.53033399999913
+    },
+    "completion": {
+      "n": 7595,
+      "p50": 107.40612499997951,
+      "p95": 190.59089580001307,
+      "p99": 244.77775393999863,
+      "min": 15.30704200011678,
+      "max": 348.04183399999965
+    },
+    "reconnectOperable": {
+      "n": 1893,
+      "p50": 2.261208000127226,
+      "p95": 63.82478359998201,
+      "p99": 94.11450200000588,
+      "min": 0.5143340001814067,
+      "max": 148.47212499997113
+    }
+  },
+  "resources": {
+    "samples": [
+      {
+        "tMs": 5000.8505829999995,
+        "rssBytes": 194838528,
+        "heapUsedBytes": 48302976,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 8376320,
+        "auditBytes": 33575
+      },
+      {
+        "tMs": 10006.785582999999,
+        "rssBytes": 195772416,
+        "heapUsedBytes": 43489208,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 17289216,
+        "auditBytes": 45276
+      },
+      {
+        "tMs": 15014.59025,
+        "rssBytes": 166592512,
+        "heapUsedBytes": 38000944,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 17289216,
+        "auditBytes": 56988
+      },
+      {
+        "tMs": 20022.157041,
+        "rssBytes": 184680448,
+        "heapUsedBytes": 41072688,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 7458816,
+        "auditBytes": 96076
+      },
+      {
+        "tMs": 25030.008583,
+        "rssBytes": 155664384,
+        "heapUsedBytes": 35677304,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 18468864,
+        "auditBytes": 113644
+      },
+      {
+        "tMs": 30036.108333,
+        "rssBytes": 163119104,
+        "heapUsedBytes": 38790328,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 18468864,
+        "auditBytes": 125356
+      },
+      {
+        "tMs": 35040.072166000005,
+        "rssBytes": 165101568,
+        "heapUsedBytes": 37843512,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 8638464,
+        "auditBytes": 164444
+      },
+      {
+        "tMs": 40048.186416000004,
+        "rssBytes": 167313408,
+        "heapUsedBytes": 35880888,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 19648512,
+        "auditBytes": 176156
+      },
+      {
+        "tMs": 45055.198666000004,
+        "rssBytes": 175226880,
+        "heapUsedBytes": 40332040,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 19648512,
+        "auditBytes": 187868
+      },
+      {
+        "tMs": 50060.535875,
+        "rssBytes": 185417728,
+        "heapUsedBytes": 49306928,
+        "fdCount": 100,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 7720960,
+        "auditBytes": 226956
+      },
+      {
+        "tMs": 55064.572833000006,
+        "rssBytes": 187826176,
+        "heapUsedBytes": 51058432,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 20828160,
+        "auditBytes": 244524
+      },
+      {
+        "tMs": 60071.004291000005,
+        "rssBytes": 188940288,
+        "heapUsedBytes": 41933032,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 20828160,
+        "auditBytes": 256236
+      },
+      {
+        "tMs": 65076.477000000006,
+        "rssBytes": 205504512,
+        "heapUsedBytes": 48608240,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 8900608,
+        "auditBytes": 295324
+      },
+      {
+        "tMs": 70083.282666,
+        "rssBytes": 218103808,
+        "heapUsedBytes": 40567104,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 13094912,
+        "auditBytes": 307036
+      },
+      {
+        "tMs": 75101.720416,
+        "rssBytes": 220053504,
+        "heapUsedBytes": 40680896,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 22007808,
+        "auditBytes": 324604
+      },
+      {
+        "tMs": 80111.816083,
+        "rssBytes": 220610560,
+        "heapUsedBytes": 52925008,
+        "fdCount": 93,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 9940992,
+        "auditBytes": 363692
+      },
+      {
+        "tMs": 85114.551041,
+        "rssBytes": 220823552,
+        "heapUsedBytes": 57606016,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 14274560,
+        "auditBytes": 375413
+      },
+      {
+        "tMs": 90120.923583,
+        "rssBytes": 221036544,
+        "heapUsedBytes": 51939096,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 23187456,
+        "auditBytes": 387157
+      },
+      {
+        "tMs": 95138.502458,
+        "rssBytes": 221167616,
+        "heapUsedBytes": 43945792,
+        "fdCount": 92,
+        "driverWs": 4,
+        "gatewaySessions": 3,
+        "stateDirBytes": 8663040,
+        "auditBytes": 420996
+      },
+      {
+        "tMs": 100145.422666,
+        "rssBytes": 222003200,
+        "heapUsedBytes": 37902944,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 15454208,
+        "auditBytes": 443965
+      },
+      {
+        "tMs": 105149.042083,
+        "rssBytes": 223657984,
+        "heapUsedBytes": 61299520,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 24367104,
+        "auditBytes": 457911
+      },
+      {
+        "tMs": 110156.888416,
+        "rssBytes": 223707136,
+        "heapUsedBytes": 50520424,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 19894272,
+        "auditBytes": 479948
+      },
+      {
+        "tMs": 115162.990125,
+        "rssBytes": 236765184,
+        "heapUsedBytes": 73391768,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 17747968,
+        "auditBytes": 513251
+      },
+      {
+        "tMs": 120171.629041,
+        "rssBytes": 251740160,
+        "heapUsedBytes": 44411272,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 25546752,
+        "auditBytes": 526463
+      },
+      {
+        "tMs": 125176.46541599999,
+        "rssBytes": 268779520,
+        "heapUsedBytes": 84471776,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 21073920,
+        "auditBytes": 548500
+      },
+      {
+        "tMs": 130187.393708,
+        "rssBytes": 275415040,
+        "heapUsedBytes": 59418992,
+        "fdCount": 98,
+        "driverWs": 6,
+        "gatewaySessions": 8,
+        "stateDirBytes": 21155840,
+        "auditBytes": 583271
+      },
+      {
+        "tMs": 135194.16237499999,
+        "rssBytes": 275628032,
+        "heapUsedBytes": 86966040,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 26726400,
+        "auditBytes": 595015
+      },
+      {
+        "tMs": 140199.823458,
+        "rssBytes": 275972096,
+        "heapUsedBytes": 77399672,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 22515712,
+        "auditBytes": 617786
+      },
+      {
+        "tMs": 145204.636916,
+        "rssBytes": 277037056,
+        "heapUsedBytes": 51012080,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 21024768,
+        "auditBytes": 648153
+      },
+      {
+        "tMs": 150213.30504099999,
+        "rssBytes": 277151744,
+        "heapUsedBytes": 79694928,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 27906048,
+        "auditBytes": 664301
+      },
+      {
+        "tMs": 155217.45124999998,
+        "rssBytes": 277315584,
+        "heapUsedBytes": 71966616,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 23695360,
+        "auditBytes": 686338
+      },
+      {
+        "tMs": 160224.203708,
+        "rssBytes": 277561344,
+        "heapUsedBytes": 55578240,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 22204416,
+        "auditBytes": 716705
+      },
+      {
+        "tMs": 165231.597083,
+        "rssBytes": 277577728,
+        "heapUsedBytes": 81452520,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 29085696,
+        "auditBytes": 732853
+      },
+      {
+        "tMs": 170240.052958,
+        "rssBytes": 277692416,
+        "heapUsedBytes": 74849984,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 25399296,
+        "auditBytes": 756358
+      },
+      {
+        "tMs": 175244.196666,
+        "rssBytes": 277741568,
+        "heapUsedBytes": 45481880,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 23384064,
+        "auditBytes": 785991
+      },
+      {
+        "tMs": 180252.880291,
+        "rssBytes": 277741568,
+        "heapUsedBytes": 68812928,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 30265344,
+        "auditBytes": 801405
+      },
+      {
+        "tMs": 185258.94362499999,
+        "rssBytes": 277807104,
+        "heapUsedBytes": 66917160,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 26841088,
+        "auditBytes": 825644
+      },
+      {
+        "tMs": 190266.001166,
+        "rssBytes": 277856256,
+        "heapUsedBytes": 80369984,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 24563712,
+        "auditBytes": 854543
+      },
+      {
+        "tMs": 195287.326791,
+        "rssBytes": 277872640,
+        "heapUsedBytes": 48780704,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 31444992,
+        "auditBytes": 872159
+      },
+      {
+        "tMs": 200295.068083,
+        "rssBytes": 277954560,
+        "heapUsedBytes": 48522832,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 28020736,
+        "auditBytes": 894196
+      },
+      {
+        "tMs": 205304.21679099998,
+        "rssBytes": 278626304,
+        "heapUsedBytes": 61943208,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 25743360,
+        "auditBytes": 923095
+      },
+      {
+        "tMs": 210319.410708,
+        "rssBytes": 278675456,
+        "heapUsedBytes": 92652112,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 31133696,
+        "auditBytes": 940472
+      },
+      {
+        "tMs": 215382.802291,
+        "rssBytes": 278839296,
+        "heapUsedBytes": 48996880,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 29200384,
+        "auditBytes": 962748
+      },
+      {
+        "tMs": 220387.98337499998,
+        "rssBytes": 279429120,
+        "heapUsedBytes": 68771888,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 26923008,
+        "auditBytes": 993849
+      },
+      {
+        "tMs": 225392.654875,
+        "rssBytes": 279461888,
+        "heapUsedBytes": 48849304,
+        "fdCount": 100,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 32313344,
+        "auditBytes": 1009024
+      },
+      {
+        "tMs": 230400.53141599998,
+        "rssBytes": 279494656,
+        "heapUsedBytes": 86405904,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 30380032,
+        "auditBytes": 1027630
+      },
+      {
+        "tMs": 235406.301375,
+        "rssBytes": 280838144,
+        "heapUsedBytes": 46794728,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 26791936,
+        "auditBytes": 1058731
+      },
+      {
+        "tMs": 240414.53525,
+        "rssBytes": 281837568,
+        "heapUsedBytes": 83466136,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 33492992,
+        "auditBytes": 1077576
+      },
+      {
+        "tMs": 245418.49825,
+        "rssBytes": 281952256,
+        "heapUsedBytes": 70356648,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 32673792,
+        "auditBytes": 1096916
+      },
+      {
+        "tMs": 250426.862041,
+        "rssBytes": 282099712,
+        "heapUsedBytes": 55691288,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 27971584,
+        "auditBytes": 1127283
+      },
+      {
+        "tMs": 255435.512125,
+        "rssBytes": 282099712,
+        "heapUsedBytes": 84011224,
+        "fdCount": 92,
+        "driverWs": 3,
+        "gatewaySessions": 8,
+        "stateDirBytes": 34672640,
+        "auditBytes": 1146128
+      },
+      {
+        "tMs": 260438.454958,
+        "rssBytes": 282099712,
+        "heapUsedBytes": 81200368,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 34377728,
+        "auditBytes": 1166936
+      },
+      {
+        "tMs": 265443.55933300004,
+        "rssBytes": 284147712,
+        "heapUsedBytes": 48004496,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 29151232,
+        "auditBytes": 1195835
+      },
+      {
+        "tMs": 270453.50904100004,
+        "rssBytes": 284147712,
+        "heapUsedBytes": 77691840,
+        "fdCount": 96,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 30543872,
+        "auditBytes": 1211744
+      },
+      {
+        "tMs": 275460.74783300003,
+        "rssBytes": 284147712,
+        "heapUsedBytes": 74540512,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 35557376,
+        "auditBytes": 1235488
+      },
+      {
+        "tMs": 280466.53287500003,
+        "rssBytes": 286752768,
+        "heapUsedBytes": 52336216,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 30330880,
+        "auditBytes": 1265121
+      },
+      {
+        "tMs": 285471.65854100004,
+        "rssBytes": 287277056,
+        "heapUsedBytes": 81336168,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 31723520,
+        "auditBytes": 1280296
+      },
+      {
+        "tMs": 290480.553666,
+        "rssBytes": 287277056,
+        "heapUsedBytes": 73015064,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 36737024,
+        "auditBytes": 1300370
+      },
+      {
+        "tMs": 295497.295541,
+        "rssBytes": 287227904,
+        "heapUsedBytes": 49465816,
+        "fdCount": 73,
+        "driverWs": 7,
+        "gatewaySessions": 8,
+        "stateDirBytes": 28950528,
+        "auditBytes": 1324138
+      },
+      {
+        "tMs": 300503.85158300004,
+        "rssBytes": 288538624,
+        "heapUsedBytes": 50705288,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 29921280,
+        "auditBytes": 1357178
+      },
+      {
+        "tMs": 305508.38154100004,
+        "rssBytes": 288571392,
+        "heapUsedBytes": 68976192,
+        "fdCount": 89,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 37916672,
+        "auditBytes": 1368922
+      },
+      {
+        "tMs": 310514.66437500005,
+        "rssBytes": 288571392,
+        "heapUsedBytes": 52439592,
+        "fdCount": 89,
+        "driverWs": 4,
+        "gatewaySessions": 8,
+        "stateDirBytes": 38653952,
+        "auditBytes": 1390538
+      },
+      {
+        "tMs": 315519.322166,
+        "rssBytes": 288899072,
+        "heapUsedBytes": 76580768,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 31100928,
+        "auditBytes": 1425730
+      },
+      {
+        "tMs": 320524.13645800005,
+        "rssBytes": 289800192,
+        "heapUsedBytes": 42482152,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 39096320,
+        "auditBytes": 1438942
+      },
+      {
+        "tMs": 325531.031,
+        "rssBytes": 289800192,
+        "heapUsedBytes": 75212952,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 39833600,
+        "auditBytes": 1454851
+      },
+      {
+        "tMs": 330536.329458,
+        "rssBytes": 289865728,
+        "heapUsedBytes": 89356952,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 31232000,
+        "auditBytes": 1491346
+      },
+      {
+        "tMs": 335540.62875000003,
+        "rssBytes": 290324480,
+        "heapUsedBytes": 59968872,
+        "fdCount": 95,
+        "driverWs": 7,
+        "gatewaySessions": 8,
+        "stateDirBytes": 41390080,
+        "auditBytes": 1508228
+      },
+      {
+        "tMs": 340548.073916,
+        "rssBytes": 290390016,
+        "heapUsedBytes": 42725288,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 41013248,
+        "auditBytes": 1524137
+      },
+      {
+        "tMs": 345554.749833,
+        "rssBytes": 290488320,
+        "heapUsedBytes": 81974056,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 32411648,
+        "auditBytes": 1559898
+      },
+      {
+        "tMs": 350563.613291,
+        "rssBytes": 290488320,
+        "heapUsedBytes": 53657928,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 42569728,
+        "auditBytes": 1576780
+      },
+      {
+        "tMs": 355567.331583,
+        "rssBytes": 290553856,
+        "heapUsedBytes": 88726128,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 42192896,
+        "auditBytes": 1592689
+      },
+      {
+        "tMs": 360575.978,
+        "rssBytes": 291258368,
+        "heapUsedBytes": 71667264,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 34967552,
+        "auditBytes": 1629918
+      },
+      {
+        "tMs": 365580.251958,
+        "rssBytes": 291274752,
+        "heapUsedBytes": 39267952,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 44863488,
+        "auditBytes": 1646066
+      },
+      {
+        "tMs": 370585.83291600004,
+        "rssBytes": 291274752,
+        "heapUsedBytes": 78406288,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 43634688,
+        "auditBytes": 1662709
+      },
+      {
+        "tMs": 375608.38845800003,
+        "rssBytes": 291831808,
+        "heapUsedBytes": 89077016,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 36409344,
+        "auditBytes": 1699204
+      },
+      {
+        "tMs": 380618.063166,
+        "rssBytes": 291897344,
+        "heapUsedBytes": 56386128,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 46043136,
+        "auditBytes": 1711682
+      },
+      {
+        "tMs": 385623.632041,
+        "rssBytes": 291946496,
+        "heapUsedBytes": 44856368,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 44814336,
+        "auditBytes": 1731995
+      },
+      {
+        "tMs": 390628.635375,
+        "rssBytes": 292093952,
+        "heapUsedBytes": 72092552,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 37588992,
+        "auditBytes": 1767756
+      },
+      {
+        "tMs": 395631.80887500005,
+        "rssBytes": 292093952,
+        "heapUsedBytes": 40086872,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 47222784,
+        "auditBytes": 1780234
+      },
+      {
+        "tMs": 400640.178208,
+        "rssBytes": 292093952,
+        "heapUsedBytes": 72171448,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 45993984,
+        "auditBytes": 1795409
+      },
+      {
+        "tMs": 405642.83520800003,
+        "rssBytes": 292323328,
+        "heapUsedBytes": 64293928,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 36933632,
+        "auditBytes": 1831904
+      },
+      {
+        "tMs": 410649.54387500003,
+        "rssBytes": 292323328,
+        "heapUsedBytes": 89843080,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 48402432,
+        "auditBytes": 1848786
+      },
+      {
+        "tMs": 415657.792833,
+        "rssBytes": 292421632,
+        "heapUsedBytes": 71526960,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 47173632,
+        "auditBytes": 1863961
+      },
+      {
+        "tMs": 420664.244458,
+        "rssBytes": 293208064,
+        "heapUsedBytes": 61144856,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 38375424,
+        "auditBytes": 1901190
+      },
+      {
+        "tMs": 425669.059125,
+        "rssBytes": 293208064,
+        "heapUsedBytes": 78650840,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 42897408,
+        "auditBytes": 1912934
+      },
+      {
+        "tMs": 430675.53345800005,
+        "rssBytes": 293257216,
+        "heapUsedBytes": 69988120,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 48615424,
+        "auditBytes": 1933981
+      },
+      {
+        "tMs": 435679.849958,
+        "rssBytes": 295141376,
+        "heapUsedBytes": 58520600,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 39555072,
+        "auditBytes": 1969742
+      },
+      {
+        "tMs": 440687.239666,
+        "rssBytes": 295141376,
+        "heapUsedBytes": 75995856,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 42074112,
+        "auditBytes": 1984108
+      },
+      {
+        "tMs": 445693.99175000004,
+        "rssBytes": 295141376,
+        "heapUsedBytes": 60395624,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 49795072,
+        "auditBytes": 2002533
+      },
+      {
+        "tMs": 450706.376416,
+        "rssBytes": 297107456,
+        "heapUsedBytes": 48615768,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 40456192,
+        "auditBytes": 2038294
+      },
+      {
+        "tMs": 455710.01845800004,
+        "rssBytes": 297320448,
+        "heapUsedBytes": 42330040,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 43765760,
+        "auditBytes": 2054937
+      },
+      {
+        "tMs": 460716.93987500004,
+        "rssBytes": 297320448,
+        "heapUsedBytes": 60476664,
+        "fdCount": 100,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 50974720,
+        "auditBytes": 2066681
+      },
+      {
+        "tMs": 465723.717666,
+        "rssBytes": 299122688,
+        "heapUsedBytes": 44753976,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 51056640,
+        "auditBytes": 2087728
+      },
+      {
+        "tMs": 470727.01441600005,
+        "rssBytes": 299270144,
+        "heapUsedBytes": 40129856,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 44945408,
+        "auditBytes": 2123489
+      },
+      {
+        "tMs": 475732.630041,
+        "rssBytes": 299270144,
+        "heapUsedBytes": 58249984,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 52154368,
+        "auditBytes": 2135233
+      },
+      {
+        "tMs": 480736.876958,
+        "rssBytes": 300531712,
+        "heapUsedBytes": 46117384,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 52301824,
+        "auditBytes": 2151876
+      },
+      {
+        "tMs": 485745.20087500004,
+        "rssBytes": 300859392,
+        "heapUsedBytes": 85036528,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 45797376,
+        "auditBytes": 2192041
+      },
+      {
+        "tMs": 490750.314083,
+        "rssBytes": 300875776,
+        "heapUsedBytes": 77087672,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 52957184,
+        "auditBytes": 2208684
+      },
+      {
+        "tMs": 495755.979333,
+        "rssBytes": 302743552,
+        "heapUsedBytes": 45301176,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 53481472,
+        "auditBytes": 2220428
+      },
+      {
+        "tMs": 500762.41345800005,
+        "rssBytes": 302923776,
+        "heapUsedBytes": 85035632,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 45731840,
+        "auditBytes": 2256189
+      },
+      {
+        "tMs": 505767.77716600004,
+        "rssBytes": 302923776,
+        "heapUsedBytes": 70234720,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 54136832,
+        "auditBytes": 2277236
+      },
+      {
+        "tMs": 510774.46862500004,
+        "rssBytes": 303579136,
+        "heapUsedBytes": 45354984,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 54661120,
+        "auditBytes": 2288980
+      },
+      {
+        "tMs": 515785.708125,
+        "rssBytes": 304021504,
+        "heapUsedBytes": 85830080,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 47173632,
+        "auditBytes": 2326209
+      },
+      {
+        "tMs": 520793.472291,
+        "rssBytes": 304021504,
+        "heapUsedBytes": 69014296,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 55316480,
+        "auditBytes": 2341384
+      },
+      {
+        "tMs": 525848.3555409999,
+        "rssBytes": 305070080,
+        "heapUsedBytes": 92359736,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 56954880,
+        "auditBytes": 2359000
+      },
+      {
+        "tMs": 530851.718791,
+        "rssBytes": 305922048,
+        "heapUsedBytes": 72282440,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 48353280,
+        "auditBytes": 2394761
+      },
+      {
+        "tMs": 535858.822958,
+        "rssBytes": 305971200,
+        "heapUsedBytes": 56727664,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 56496128,
+        "auditBytes": 2409936
+      },
+      {
+        "tMs": 540865.542333,
+        "rssBytes": 306053120,
+        "heapUsedBytes": 77451664,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 58134528,
+        "auditBytes": 2423148
+      },
+      {
+        "tMs": 545872.3893329999,
+        "rssBytes": 306888704,
+        "heapUsedBytes": 59659200,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 49532928,
+        "auditBytes": 2463313
+      },
+      {
+        "tMs": 550877.384708,
+        "rssBytes": 306888704,
+        "heapUsedBytes": 53299960,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 57937920,
+        "auditBytes": 2479956
+      },
+      {
+        "tMs": 555882.8037909999,
+        "rssBytes": 306888704,
+        "heapUsedBytes": 70982960,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 59314176,
+        "auditBytes": 2491700
+      },
+      {
+        "tMs": 560888.7845409999,
+        "rssBytes": 309886976,
+        "heapUsedBytes": 57302400,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 49401856,
+        "auditBytes": 2528929
+      },
+      {
+        "tMs": 565893.288541,
+        "rssBytes": 309886976,
+        "heapUsedBytes": 50737608,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 59117568,
+        "auditBytes": 2548508
+      },
+      {
+        "tMs": 570899.008833,
+        "rssBytes": 309903360,
+        "heapUsedBytes": 68422272,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 60493824,
+        "auditBytes": 2560252
+      },
+      {
+        "tMs": 575905.04475,
+        "rssBytes": 310050816,
+        "heapUsedBytes": 60272456,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 50581504,
+        "auditBytes": 2597481
+      },
+      {
+        "tMs": 580913.355333,
+        "rssBytes": 310050816,
+        "heapUsedBytes": 45285512,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 54726656,
+        "auditBytes": 2613390
+      },
+      {
+        "tMs": 585918.4398749999,
+        "rssBytes": 310050816,
+        "heapUsedBytes": 90377904,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 60182528,
+        "auditBytes": 2633703
+      },
+      {
+        "tMs": 590924.253833,
+        "rssBytes": 310116352,
+        "heapUsedBytes": 53675488,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 51761152,
+        "auditBytes": 2666033
+      },
+      {
+        "tMs": 595933.056708,
+        "rssBytes": 310116352,
+        "heapUsedBytes": 91811128,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 55906304,
+        "auditBytes": 2682676
+      },
+      {
+        "tMs": 600938.803625,
+        "rssBytes": 310149120,
+        "heapUsedBytes": 86547208,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 61362176,
+        "auditBytes": 2702255
+      },
+      {
+        "tMs": 605945.3167079999,
+        "rssBytes": 310296576,
+        "heapUsedBytes": 54191288,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 53202944,
+        "auditBytes": 2735319
+      },
+      {
+        "tMs": 610952.526208,
+        "rssBytes": 310296576,
+        "heapUsedBytes": 41990144,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 57348096,
+        "auditBytes": 2751962
+      },
+      {
+        "tMs": 615956.8297499999,
+        "rssBytes": 310296576,
+        "heapUsedBytes": 80195520,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 62541824,
+        "auditBytes": 2771541
+      },
+      {
+        "tMs": 620968.348375,
+        "rssBytes": 311099392,
+        "heapUsedBytes": 72866024,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 54005760,
+        "auditBytes": 2808770
+      },
+      {
+        "tMs": 625973.509375,
+        "rssBytes": 311132160,
+        "heapUsedBytes": 40981800,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 58527744,
+        "auditBytes": 2820514
+      },
+      {
+        "tMs": 630978.8990409999,
+        "rssBytes": 311132160,
+        "heapUsedBytes": 80696040,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 63721472,
+        "auditBytes": 2836423
+      },
+      {
+        "tMs": 635988.4756659999,
+        "rssBytes": 311148544,
+        "heapUsedBytes": 69618008,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 64131072,
+        "auditBytes": 2856736
+      },
+      {
+        "tMs": 640996.200875,
+        "rssBytes": 312803328,
+        "heapUsedBytes": 55136216,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 59707392,
+        "auditBytes": 2889800
+      },
+      {
+        "tMs": 646000.710083,
+        "rssBytes": 312819712,
+        "heapUsedBytes": 94236968,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 64901120,
+        "auditBytes": 2904975
+      },
+      {
+        "tMs": 651008.598416,
+        "rssBytes": 312819712,
+        "heapUsedBytes": 82922112,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 65310720,
+        "auditBytes": 2920884
+      },
+      {
+        "tMs": 656014.973208,
+        "rssBytes": 314163200,
+        "heapUsedBytes": 68943984,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 59314176,
+        "auditBytes": 2953948
+      },
+      {
+        "tMs": 661022.886083,
+        "rssBytes": 314179584,
+        "heapUsedBytes": 65694912,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 66342912,
+        "auditBytes": 2974261
+      },
+      {
+        "tMs": 666028.3134999999,
+        "rssBytes": 314228736,
+        "heapUsedBytes": 54268144,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 66752512,
+        "auditBytes": 2990170
+      },
+      {
+        "tMs": 671034.227583,
+        "rssBytes": 315162624,
+        "heapUsedBytes": 91607704,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 60755968,
+        "auditBytes": 3023968
+      },
+      {
+        "tMs": 676041.618916,
+        "rssBytes": 316915712,
+        "heapUsedBytes": 85317784,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 67522560,
+        "auditBytes": 3042813
+      },
+      {
+        "tMs": 681043.89075,
+        "rssBytes": 316932096,
+        "heapUsedBytes": 98096272,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 66441216,
+        "auditBytes": 3062887
+      },
+      {
+        "tMs": 686048.036125,
+        "rssBytes": 318406656,
+        "heapUsedBytes": 57075712,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 61935616,
+        "auditBytes": 3092520
+      },
+      {
+        "tMs": 691055.861541,
+        "rssBytes": 318406656,
+        "heapUsedBytes": 67431800,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 67211264,
+        "auditBytes": 3114062
+      },
+      {
+        "tMs": 696063.6226659999,
+        "rssBytes": 318406656,
+        "heapUsedBytes": 65566608,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 67620864,
+        "auditBytes": 3132173
+      },
+      {
+        "tMs": 701070.870208,
+        "rssBytes": 318406656,
+        "heapUsedBytes": 89530880,
+        "fdCount": 89,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 63115264,
+        "auditBytes": 3161806
+      },
+      {
+        "tMs": 706078.463416,
+        "rssBytes": 318423040,
+        "heapUsedBytes": 52384272,
+        "fdCount": 89,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 68653056,
+        "auditBytes": 3182614
+      },
+      {
+        "tMs": 711080.7224999999,
+        "rssBytes": 318455808,
+        "heapUsedBytes": 37693264,
+        "fdCount": 89,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 69914624,
+        "auditBytes": 3201459
+      },
+      {
+        "tMs": 716089.74925,
+        "rssBytes": 318472192,
+        "heapUsedBytes": 65015160,
+        "fdCount": 88,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 63668224,
+        "auditBytes": 3235257
+      },
+      {
+        "tMs": 721096.621791,
+        "rssBytes": 318472192,
+        "heapUsedBytes": 78895296,
+        "fdCount": 89,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 69832704,
+        "auditBytes": 3252634
+      },
+      {
+        "tMs": 726103.439791,
+        "rssBytes": 318488576,
+        "heapUsedBytes": 39359632,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 69603328,
+        "auditBytes": 3274176
+      },
+      {
+        "tMs": 731108.273833,
+        "rssBytes": 318554112,
+        "heapUsedBytes": 70283560,
+        "fdCount": 89,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 65359872,
+        "auditBytes": 3304543
+      },
+      {
+        "tMs": 736114.01975,
+        "rssBytes": 318619648,
+        "heapUsedBytes": 60908656,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 71274496,
+        "auditBytes": 3320452
+      },
+      {
+        "tMs": 741117.181916,
+        "rssBytes": 318619648,
+        "heapUsedBytes": 36987600,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 71045120,
+        "auditBytes": 3344196
+      },
+      {
+        "tMs": 746124.454833,
+        "rssBytes": 318636032,
+        "heapUsedBytes": 68884536,
+        "fdCount": 88,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 66539520,
+        "auditBytes": 3373829
+      },
+      {
+        "tMs": 751128.5231659999,
+        "rssBytes": 318636032,
+        "heapUsedBytes": 58946248,
+        "fdCount": 88,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 73568256,
+        "auditBytes": 3391206
+      },
+      {
+        "tMs": 756133.9036249999,
+        "rssBytes": 318636032,
+        "heapUsedBytes": 74436288,
+        "fdCount": 89,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 72224768,
+        "auditBytes": 3413482
+      },
+      {
+        "tMs": 761139.018125,
+        "rssBytes": 318636032,
+        "heapUsedBytes": 55257624,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 67719168,
+        "auditBytes": 3442381
+      },
+      {
+        "tMs": 766145.518791,
+        "rssBytes": 318636032,
+        "heapUsedBytes": 48500304,
+        "fdCount": 89,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 74747904,
+        "auditBytes": 3459758
+      },
+      {
+        "tMs": 771153.591375,
+        "rssBytes": 318636032,
+        "heapUsedBytes": 72704344,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 73404416,
+        "auditBytes": 3482034
+      },
+      {
+        "tMs": 776159.7949999999,
+        "rssBytes": 318636032,
+        "heapUsedBytes": 59128752,
+        "fdCount": 88,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 70275072,
+        "auditBytes": 3513135
+      },
+      {
+        "tMs": 781167.663833,
+        "rssBytes": 318636032,
+        "heapUsedBytes": 50262064,
+        "fdCount": 89,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 76189696,
+        "auditBytes": 3529044
+      },
+      {
+        "tMs": 786175.0945829999,
+        "rssBytes": 318652416,
+        "heapUsedBytes": 71290072,
+        "fdCount": 89,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 74584064,
+        "auditBytes": 3551320
+      },
+      {
+        "tMs": 791182.0463749999,
+        "rssBytes": 318668800,
+        "heapUsedBytes": 64407440,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 71454720,
+        "auditBytes": 3581687
+      },
+      {
+        "tMs": 796189.3045,
+        "rssBytes": 318685184,
+        "heapUsedBytes": 53757208,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 77369344,
+        "auditBytes": 3597596
+      },
+      {
+        "tMs": 801195.914333,
+        "rssBytes": 318685184,
+        "heapUsedBytes": 71161376,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 76156928,
+        "auditBytes": 3621340
+      },
+      {
+        "tMs": 806215.69325,
+        "rssBytes": 318701568,
+        "heapUsedBytes": 85624768,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 71143424,
+        "auditBytes": 3654404
+      },
+      {
+        "tMs": 811221.545708,
+        "rssBytes": 318701568,
+        "heapUsedBytes": 51631392,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 78548992,
+        "auditBytes": 3666148
+      },
+      {
+        "tMs": 816229.157916,
+        "rssBytes": 318701568,
+        "heapUsedBytes": 73312368,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 77467648,
+        "auditBytes": 3686956
+      },
+      {
+        "tMs": 821233.116083,
+        "rssBytes": 318734336,
+        "heapUsedBytes": 82887112,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 71012352,
+        "auditBytes": 3719286
+      },
+      {
+        "tMs": 826239.599208,
+        "rssBytes": 318734336,
+        "heapUsedBytes": 53314752,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 79728640,
+        "auditBytes": 3736198
+      },
+      {
+        "tMs": 831247.083041,
+        "rssBytes": 318734336,
+        "heapUsedBytes": 75661032,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 78647296,
+        "auditBytes": 3755590
+      },
+      {
+        "tMs": 836254.2989579999,
+        "rssBytes": 318881792,
+        "heapUsedBytes": 67900352,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 72192000,
+        "auditBytes": 3788006
+      },
+      {
+        "tMs": 841261.424125,
+        "rssBytes": 319455232,
+        "heapUsedBytes": 70791744,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 80531456,
+        "auditBytes": 3809110
+      },
+      {
+        "tMs": 846265.529125,
+        "rssBytes": 319455232,
+        "heapUsedBytes": 63127368,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 79826944,
+        "auditBytes": 3824326
+      },
+      {
+        "tMs": 851274.9659579999,
+        "rssBytes": 320258048,
+        "heapUsedBytes": 65083688,
+        "fdCount": 100,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 73371648,
+        "auditBytes": 3856742
+      },
+      {
+        "tMs": 856282.819958,
+        "rssBytes": 320258048,
+        "heapUsedBytes": 59492648,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 75026432,
+        "auditBytes": 3873430
+      },
+      {
+        "tMs": 861289.311291,
+        "rssBytes": 320258048,
+        "heapUsedBytes": 57268816,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 81006592,
+        "auditBytes": 3893062
+      },
+      {
+        "tMs": 866299.610166,
+        "rssBytes": 320290816,
+        "heapUsedBytes": 59045328,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 74551296,
+        "auditBytes": 3926950
+      },
+      {
+        "tMs": 871308.3479579999,
+        "rssBytes": 320290816,
+        "heapUsedBytes": 52600880,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 76206080,
+        "auditBytes": 3942166
+      },
+      {
+        "tMs": 876314.0812499999,
+        "rssBytes": 320307200,
+        "heapUsedBytes": 46529304,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 83300352,
+        "auditBytes": 3962534
+      },
+      {
+        "tMs": 881350.53875,
+        "rssBytes": 320241664,
+        "heapUsedBytes": 47725336,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 75591680,
+        "auditBytes": 3995686
+      },
+      {
+        "tMs": 886353.716666,
+        "rssBytes": 320372736,
+        "heapUsedBytes": 50956488,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 77385728,
+        "auditBytes": 4010902
+      },
+      {
+        "tMs": 891359.184666,
+        "rssBytes": 320389120,
+        "heapUsedBytes": 46985336,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 84742144,
+        "auditBytes": 4027590
+      },
+      {
+        "tMs": 896372.1979159999,
+        "rssBytes": 320241664,
+        "heapUsedBytes": 50190592,
+        "fdCount": 77,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 74391552,
+        "auditBytes": 4059856
+      },
+      {
+        "tMs": 901377.675041,
+        "rssBytes": 320421888,
+        "heapUsedBytes": 47745840,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 78565376,
+        "auditBytes": 4080374
+      },
+      {
+        "tMs": 906382.3829999999,
+        "rssBytes": 320421888,
+        "heapUsedBytes": 45387024,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 85921792,
+        "auditBytes": 4097062
+      },
+      {
+        "tMs": 911388.390958,
+        "rssBytes": 320421888,
+        "heapUsedBytes": 91222576,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 85544960,
+        "auditBytes": 4118001
+      },
+      {
+        "tMs": 916394.756833,
+        "rssBytes": 320389120,
+        "heapUsedBytes": 75655744,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 79630336,
+        "auditBytes": 4154022
+      },
+      {
+        "tMs": 921403.5902079999,
+        "rssBytes": 320389120,
+        "heapUsedBytes": 42332840,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 87101440,
+        "auditBytes": 4165798
+      },
+      {
+        "tMs": 926420.193083,
+        "rssBytes": 320389120,
+        "heapUsedBytes": 89922360,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 86724608,
+        "auditBytes": 4182486
+      },
+      {
+        "tMs": 931424.0455829999,
+        "rssBytes": 320405504,
+        "heapUsedBytes": 70657264,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 79499264,
+        "auditBytes": 4219078
+      },
+      {
+        "tMs": 936430.205875,
+        "rssBytes": 320405504,
+        "heapUsedBytes": 41954752,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 88281088,
+        "auditBytes": 4234534
+      },
+      {
+        "tMs": 941436.030375,
+        "rssBytes": 320405504,
+        "heapUsedBytes": 91794656,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 88166400,
+        "auditBytes": 4251958
+      },
+      {
+        "tMs": 946445.0789999999,
+        "rssBytes": 320438272,
+        "heapUsedBytes": 71348432,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 80678912,
+        "auditBytes": 4287814
+      },
+      {
+        "tMs": 951448.849833,
+        "rssBytes": 320438272,
+        "heapUsedBytes": 42511336,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 90574848,
+        "auditBytes": 4305478
+      },
+      {
+        "tMs": 956452.3635829999,
+        "rssBytes": 320503808,
+        "heapUsedBytes": 92759664,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 89346048,
+        "auditBytes": 4320694
+      },
+      {
+        "tMs": 961460.356375,
+        "rssBytes": 320749568,
+        "heapUsedBytes": 90759344,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 81858560,
+        "auditBytes": 4356550
+      },
+      {
+        "tMs": 966463.87275,
+        "rssBytes": 320749568,
+        "heapUsedBytes": 55534672,
+        "fdCount": 95,
+        "driverWs": 7,
+        "gatewaySessions": 8,
+        "stateDirBytes": 91754496,
+        "auditBytes": 4369798
+      },
+      {
+        "tMs": 971469.778041,
+        "rssBytes": 320765952,
+        "heapUsedBytes": 54190392,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 90525696,
+        "auditBytes": 4385014
+      },
+      {
+        "tMs": 976476.5395409999,
+        "rssBytes": 320815104,
+        "heapUsedBytes": 90770320,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 81465344,
+        "auditBytes": 4420870
+      },
+      {
+        "tMs": 981481.569166,
+        "rssBytes": 320815104,
+        "heapUsedBytes": 62960976,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 92934144,
+        "auditBytes": 4438534
+      },
+      {
+        "tMs": 986484.8882909999,
+        "rssBytes": 320815104,
+        "heapUsedBytes": 60127832,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 91705344,
+        "auditBytes": 4453750
+      },
+      {
+        "tMs": 991490.238333,
+        "rssBytes": 320815104,
+        "heapUsedBytes": 66130104,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 82907136,
+        "auditBytes": 4490342
+      },
+      {
+        "tMs": 996495.92975,
+        "rssBytes": 320815104,
+        "heapUsedBytes": 84295816,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 87429120,
+        "auditBytes": 4502854
+      },
+      {
+        "tMs": 1001501.152958,
+        "rssBytes": 320815104,
+        "heapUsedBytes": 89395912,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 92884992,
+        "auditBytes": 4523222
+      },
+      {
+        "tMs": 1006506.857541,
+        "rssBytes": 321781760,
+        "heapUsedBytes": 74166744,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 84086784,
+        "auditBytes": 4559814
+      },
+      {
+        "tMs": 1011512.469083,
+        "rssBytes": 321814528,
+        "heapUsedBytes": 91245304,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 88608768,
+        "auditBytes": 4571590
+      },
+      {
+        "tMs": 1016522.1919999999,
+        "rssBytes": 321830912,
+        "heapUsedBytes": 89255256,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 94064640,
+        "auditBytes": 4587542
+      },
+      {
+        "tMs": 1021537.596625,
+        "rssBytes": 321716224,
+        "heapUsedBytes": 88108048,
+        "fdCount": 76,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 82706432,
+        "auditBytes": 4618990
+      },
+      {
+        "tMs": 1026542.2230829999,
+        "rssBytes": 321880064,
+        "heapUsedBytes": 43501256,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 89788416,
+        "auditBytes": 4641062
+      },
+      {
+        "tMs": 1031548.068125,
+        "rssBytes": 321880064,
+        "heapUsedBytes": 41158432,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 95244288,
+        "auditBytes": 4657014
+      },
+      {
+        "tMs": 1036556.328875,
+        "rssBytes": 321978368,
+        "heapUsedBytes": 72292944,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 93900800,
+        "auditBytes": 4680086
+      },
+      {
+        "tMs": 1041562.9427499999,
+        "rssBytes": 322650112,
+        "heapUsedBytes": 96455912,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 92082176,
+        "auditBytes": 4710534
+      },
+      {
+        "tMs": 1046566.815041,
+        "rssBytes": 322650112,
+        "heapUsedBytes": 95063760,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 96686080,
+        "auditBytes": 4726486
+      },
+      {
+        "tMs": 1051576.303458,
+        "rssBytes": 322682880,
+        "heapUsedBytes": 72597248,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 95342592,
+        "auditBytes": 4745878
+      },
+      {
+        "tMs": 1056577.814916,
+        "rssBytes": 322715648,
+        "heapUsedBytes": 47532864,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 90460160,
+        "auditBytes": 4779766
+      },
+      {
+        "tMs": 1061581.862583,
+        "rssBytes": 322764800,
+        "heapUsedBytes": 70873528,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 96374784,
+        "auditBytes": 4799398
+      },
+      {
+        "tMs": 1066586.563,
+        "rssBytes": 322781184,
+        "heapUsedBytes": 68201056,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 96522240,
+        "auditBytes": 4814614
+      },
+      {
+        "tMs": 1071593.731625,
+        "rssBytes": 322781184,
+        "heapUsedBytes": 70402200,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 91639808,
+        "auditBytes": 4848502
+      },
+      {
+        "tMs": 1076598.390125,
+        "rssBytes": 322781184,
+        "heapUsedBytes": 71602088,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 97554432,
+        "auditBytes": 4868134
+      },
+      {
+        "tMs": 1081602.911375,
+        "rssBytes": 322535424,
+        "heapUsedBytes": 45809992,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 97964032,
+        "auditBytes": 4884822
+      },
+      {
+        "tMs": 1086606.828625,
+        "rssBytes": 322617344,
+        "heapUsedBytes": 48518576,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 92819456,
+        "auditBytes": 4917974
+      },
+      {
+        "tMs": 1091615.545916,
+        "rssBytes": 322617344,
+        "heapUsedBytes": 50778392,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 99848192,
+        "auditBytes": 4934662
+      },
+      {
+        "tMs": 1096622.445958,
+        "rssBytes": 322617344,
+        "heapUsedBytes": 51112160,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 100257792,
+        "auditBytes": 4954294
+      },
+      {
+        "tMs": 1101631.322041,
+        "rssBytes": 322617344,
+        "heapUsedBytes": 55441280,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 93999104,
+        "auditBytes": 4987446
+      },
+      {
+        "tMs": 1106634.8452909999,
+        "rssBytes": 322617344,
+        "heapUsedBytes": 57464008,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 101289984,
+        "auditBytes": 5004134
+      },
+      {
+        "tMs": 1111642.155916,
+        "rssBytes": 322617344,
+        "heapUsedBytes": 64188232,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 101437440,
+        "auditBytes": 5023030
+      },
+      {
+        "tMs": 1116647.684041,
+        "rssBytes": 322617344,
+        "heapUsedBytes": 77962640,
+        "fdCount": 96,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 95440896,
+        "auditBytes": 5056918
+      },
+      {
+        "tMs": 1121652.464416,
+        "rssBytes": 322617344,
+        "heapUsedBytes": 79847696,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 102469632,
+        "auditBytes": 5072870
+      },
+      {
+        "tMs": 1126660.497916,
+        "rssBytes": 322617344,
+        "heapUsedBytes": 80245336,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 102617088,
+        "auditBytes": 5088086
+      },
+      {
+        "tMs": 1131667.95425,
+        "rssBytes": 322764800,
+        "heapUsedBytes": 74856832,
+        "fdCount": 100,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 95047680,
+        "auditBytes": 5121974
+      },
+      {
+        "tMs": 1136674.94325,
+        "rssBytes": 322764800,
+        "heapUsedBytes": 81341664,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 103649280,
+        "auditBytes": 5141606
+      },
+      {
+        "tMs": 1141685.012291,
+        "rssBytes": 322781184,
+        "heapUsedBytes": 85435904,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 104058880,
+        "auditBytes": 5158294
+      },
+      {
+        "tMs": 1146692.355541,
+        "rssBytes": 322781184,
+        "heapUsedBytes": 62899816,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 96227328,
+        "auditBytes": 5190710
+      },
+      {
+        "tMs": 1151698.347375,
+        "rssBytes": 322781184,
+        "heapUsedBytes": 62703936,
+        "fdCount": 95,
+        "driverWs": 7,
+        "gatewaySessions": 8,
+        "stateDirBytes": 104828928,
+        "auditBytes": 5211759
+      },
+      {
+        "tMs": 1156703.9622499999,
+        "rssBytes": 322781184,
+        "heapUsedBytes": 73507896,
+        "fdCount": 99,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 105238528,
+        "auditBytes": 5227030
+      },
+      {
+        "tMs": 1161711.937416,
+        "rssBytes": 322879488,
+        "heapUsedBytes": 57161048,
+        "fdCount": 100,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 97406976,
+        "auditBytes": 5259446
+      },
+      {
+        "tMs": 1166719.403458,
+        "rssBytes": 322846720,
+        "heapUsedBytes": 90723912,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 98095104,
+        "auditBytes": 5279574
+      },
+      {
+        "tMs": 1171730.076541,
+        "rssBytes": 322879488,
+        "heapUsedBytes": 65755568,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 106418176,
+        "auditBytes": 5295766
+      },
+      {
+        "tMs": 1176735.23425,
+        "rssBytes": 322879488,
+        "heapUsedBytes": 53273512,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 98586624,
+        "auditBytes": 5328182
+      },
+      {
+        "tMs": 1181749.246916,
+        "rssBytes": 322879488,
+        "heapUsedBytes": 40426688,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 100388864,
+        "auditBytes": 5349046
+      },
+      {
+        "tMs": 1186754.067666,
+        "rssBytes": 322879488,
+        "heapUsedBytes": 58385400,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 107597824,
+        "auditBytes": 5364502
+      },
+      {
+        "tMs": 1191759.251291,
+        "rssBytes": 322895872,
+        "heapUsedBytes": 42009128,
+        "fdCount": 96,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 98537472,
+        "auditBytes": 5402566
+      },
+      {
+        "tMs": 1196762.287666,
+        "rssBytes": 322895872,
+        "heapUsedBytes": 44572824,
+        "fdCount": 99,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 101568512,
+        "auditBytes": 5417782
+      },
+      {
+        "tMs": 1201771.339458,
+        "rssBytes": 322895872,
+        "heapUsedBytes": 64315312,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 108777472,
+        "auditBytes": 5429558
+      },
+      {
+        "tMs": 1206797.5442909999,
+        "rssBytes": 322895872,
+        "heapUsedBytes": 72690688,
+        "fdCount": 99,
+        "driverWs": 2,
+        "gatewaySessions": 2,
+        "stateDirBytes": 96600064,
+        "auditBytes": 5458983
+      },
+      {
+        "tMs": 1211802.02425,
+        "rssBytes": 322912256,
+        "heapUsedBytes": 58956304,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 102748160,
+        "auditBytes": 5486518
+      },
+      {
+        "tMs": 1216810.861791,
+        "rssBytes": 323010560,
+        "heapUsedBytes": 76929952,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 109957120,
+        "auditBytes": 5498294
+      },
+      {
+        "tMs": 1221817.175541,
+        "rssBytes": 323010560,
+        "heapUsedBytes": 83690992,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 109842432,
+        "auditBytes": 5514982
+      },
+      {
+        "tMs": 1226826.507041,
+        "rssBytes": 323026944,
+        "heapUsedBytes": 53198016,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 102354944,
+        "auditBytes": 5550838
+      },
+      {
+        "tMs": 1231832.792041,
+        "rssBytes": 323026944,
+        "heapUsedBytes": 79742928,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 112250880,
+        "auditBytes": 5568502
+      },
+      {
+        "tMs": 1236835.120666,
+        "rssBytes": 323026944,
+        "heapUsedBytes": 84784936,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 111022080,
+        "auditBytes": 5583718
+      },
+      {
+        "tMs": 1241840.626041,
+        "rssBytes": 323043328,
+        "heapUsedBytes": 46336072,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 104058880,
+        "auditBytes": 5621782
+      },
+      {
+        "tMs": 1246849.279208,
+        "rssBytes": 323043328,
+        "heapUsedBytes": 71791152,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 113430528,
+        "auditBytes": 5637238
+      },
+      {
+        "tMs": 1251856.15775,
+        "rssBytes": 323076096,
+        "heapUsedBytes": 64834424,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 110710784,
+        "auditBytes": 5656630
+      },
+      {
+        "tMs": 1256859.881125,
+        "rssBytes": 323125248,
+        "heapUsedBytes": 57992880,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 105238528,
+        "auditBytes": 5690518
+      },
+      {
+        "tMs": 1261864.074666,
+        "rssBytes": 323141632,
+        "heapUsedBytes": 77782480,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 114610176,
+        "auditBytes": 5702294
+      },
+      {
+        "tMs": 1266870.772583,
+        "rssBytes": 323239936,
+        "heapUsedBytes": 40914576,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 112152576,
+        "auditBytes": 5726838
+      },
+      {
+        "tMs": 1271874.302166,
+        "rssBytes": 323256320,
+        "heapUsedBytes": 72510864,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 106418176,
+        "auditBytes": 5759254
+      },
+      {
+        "tMs": 1276879.4968329999,
+        "rssBytes": 323272704,
+        "heapUsedBytes": 92304192,
+        "fdCount": 90,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 114298880,
+        "auditBytes": 5775942
+      },
+      {
+        "tMs": 1281895.7416659999,
+        "rssBytes": 323272704,
+        "heapUsedBytes": 45045072,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 113332224,
+        "auditBytes": 5795574
+      },
+      {
+        "tMs": 1286901.473708,
+        "rssBytes": 323289088,
+        "heapUsedBytes": 42931776,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 107597824,
+        "auditBytes": 5827990
+      },
+      {
+        "tMs": 1291906.977458,
+        "rssBytes": 323289088,
+        "heapUsedBytes": 49509000,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 115478528,
+        "auditBytes": 5844678
+      },
+      {
+        "tMs": 1296913.5763329999,
+        "rssBytes": 323289088,
+        "heapUsedBytes": 55727416,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 114511872,
+        "auditBytes": 5860630
+      },
+      {
+        "tMs": 1301917.084625,
+        "rssBytes": 323289088,
+        "heapUsedBytes": 56184608,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 109891584,
+        "auditBytes": 5898198
+      },
+      {
+        "tMs": 1306921.6114999999,
+        "rssBytes": 323289088,
+        "heapUsedBytes": 66460248,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 116658176,
+        "auditBytes": 5914150
+      },
+      {
+        "tMs": 1311928.927458,
+        "rssBytes": 323289088,
+        "heapUsedBytes": 73376312,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 117067776,
+        "auditBytes": 5930838
+      },
+      {
+        "tMs": 1316938.830833,
+        "rssBytes": 323338240,
+        "heapUsedBytes": 81219848,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 109760512,
+        "auditBytes": 5963254
+      },
+      {
+        "tMs": 1321944.968625,
+        "rssBytes": 323338240,
+        "heapUsedBytes": 94554136,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 117837824,
+        "auditBytes": 5982886
+      },
+      {
+        "tMs": 1326953.061375,
+        "rssBytes": 323338240,
+        "heapUsedBytes": 47205776,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 118247424,
+        "auditBytes": 5999574
+      },
+      {
+        "tMs": 1331958.675583,
+        "rssBytes": 324026368,
+        "heapUsedBytes": 49157520,
+        "fdCount": 96,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 110940160,
+        "auditBytes": 6031990
+      },
+      {
+        "tMs": 1336977.69625,
+        "rssBytes": 324026368,
+        "heapUsedBytes": 60393576,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 119279616,
+        "auditBytes": 6053094
+      },
+      {
+        "tMs": 1341984.462791,
+        "rssBytes": 324042752,
+        "heapUsedBytes": 69594704,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 119427072,
+        "auditBytes": 6068310
+      },
+      {
+        "tMs": 1346991.056875,
+        "rssBytes": 324632576,
+        "heapUsedBytes": 65053472,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 112381952,
+        "auditBytes": 6101462
+      },
+      {
+        "tMs": 1351993.6095409999,
+        "rssBytes": 324632576,
+        "heapUsedBytes": 71948992,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 114888704,
+        "auditBytes": 6118150
+      },
+      {
+        "tMs": 1356999.017916,
+        "rssBytes": 324730880,
+        "heapUsedBytes": 36488104,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 119115776,
+        "auditBytes": 6141222
+      },
+      {
+        "tMs": 1362004.371625,
+        "rssBytes": 324730880,
+        "heapUsedBytes": 46258944,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 113561600,
+        "auditBytes": 6170934
+      },
+      {
+        "tMs": 1367010.943791,
+        "rssBytes": 324730880,
+        "heapUsedBytes": 54346024,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 116068352,
+        "auditBytes": 6187622
+      },
+      {
+        "tMs": 1372016.445583,
+        "rssBytes": 324730880,
+        "heapUsedBytes": 56289656,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 120295424,
+        "auditBytes": 6209958
+      },
+      {
+        "tMs": 1377021.250583,
+        "rssBytes": 324747264,
+        "heapUsedBytes": 65523240,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 114741248,
+        "auditBytes": 6240406
+      },
+      {
+        "tMs": 1382029.679541,
+        "rssBytes": 324747264,
+        "heapUsedBytes": 73424952,
+        "fdCount": 93,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 117248000,
+        "auditBytes": 6256358
+      },
+      {
+        "tMs": 1387037.583666,
+        "rssBytes": 324747264,
+        "heapUsedBytes": 72262200,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 121475072,
+        "auditBytes": 6279430
+      },
+      {
+        "tMs": 1392043.88775,
+        "rssBytes": 324763648,
+        "heapUsedBytes": 87650024,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 117035008,
+        "auditBytes": 6309878
+      },
+      {
+        "tMs": 1397049.476208,
+        "rssBytes": 324763648,
+        "heapUsedBytes": 93925728,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 118689792,
+        "auditBytes": 6325830
+      },
+      {
+        "tMs": 1402054.35075,
+        "rssBytes": 324780032,
+        "heapUsedBytes": 88753264,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 123179008,
+        "auditBytes": 6345958
+      },
+      {
+        "tMs": 1407060.795916,
+        "rssBytes": 324616192,
+        "heapUsedBytes": 68864232,
+        "fdCount": 77,
+        "driverWs": 7,
+        "gatewaySessions": 8,
+        "stateDirBytes": 115785728,
+        "auditBytes": 6371318
+      },
+      {
+        "tMs": 1412063.785625,
+        "rssBytes": 324763648,
+        "heapUsedBytes": 57739736,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 118378496,
+        "auditBytes": 6399478
+      },
+      {
+        "tMs": 1417066.630125,
+        "rssBytes": 324796416,
+        "heapUsedBytes": 75656288,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 124358656,
+        "auditBytes": 6414694
+      },
+      {
+        "tMs": 1422075.506041,
+        "rssBytes": 324812800,
+        "heapUsedBytes": 93272808,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 126849024,
+        "auditBytes": 6430886
+      },
+      {
+        "tMs": 1427095.921875,
+        "rssBytes": 324829184,
+        "heapUsedBytes": 62670136,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 119558144,
+        "auditBytes": 6468214
+      },
+      {
+        "tMs": 1432099.837791,
+        "rssBytes": 324829184,
+        "heapUsedBytes": 72836720,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 125538304,
+        "auditBytes": 6483430
+      },
+      {
+        "tMs": 1437108.684541,
+        "rssBytes": 324829184,
+        "heapUsedBytes": 92600992,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 128028672,
+        "auditBytes": 6496678
+      },
+      {
+        "tMs": 1442115.9324999999,
+        "rssBytes": 324894720,
+        "heapUsedBytes": 61418704,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 119164928,
+        "auditBytes": 6532534
+      },
+      {
+        "tMs": 1447131.4764999999,
+        "rssBytes": 324894720,
+        "heapUsedBytes": 78026344,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 128094208,
+        "auditBytes": 6553638
+      },
+      {
+        "tMs": 1452137.524333,
+        "rssBytes": 324894720,
+        "heapUsedBytes": 44550552,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 129208320,
+        "auditBytes": 6565414
+      },
+      {
+        "tMs": 1457144.7137499999,
+        "rssBytes": 324894720,
+        "heapUsedBytes": 94411216,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 120606720,
+        "auditBytes": 6602006
+      },
+      {
+        "tMs": 1462152.652958,
+        "rssBytes": 324894720,
+        "heapUsedBytes": 48681696,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 129273856,
+        "auditBytes": 6618694
+      },
+      {
+        "tMs": 1467160.622916,
+        "rssBytes": 324943872,
+        "heapUsedBytes": 63613768,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 128897024,
+        "auditBytes": 6638326
+      },
+      {
+        "tMs": 1472165.33075,
+        "rssBytes": 325009408,
+        "heapUsedBytes": 67539280,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 120557568,
+        "auditBytes": 6675654
+      },
+      {
+        "tMs": 1477170.014666,
+        "rssBytes": 325009408,
+        "heapUsedBytes": 85256528,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 130453504,
+        "auditBytes": 6687430
+      },
+      {
+        "tMs": 1482174.768833,
+        "rssBytes": 324976640,
+        "heapUsedBytes": 58757008,
+        "fdCount": 91,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 130076672,
+        "auditBytes": 6708534
+      },
+      {
+        "tMs": 1487177.222375,
+        "rssBytes": 325042176,
+        "heapUsedBytes": 46507296,
+        "fdCount": 88,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 121737216,
+        "auditBytes": 6744390
+      },
+      {
+        "tMs": 1492182.89325,
+        "rssBytes": 325042176,
+        "heapUsedBytes": 65337480,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 131633152,
+        "auditBytes": 6756902
+      },
+      {
+        "tMs": 1497190.562416,
+        "rssBytes": 325042176,
+        "heapUsedBytes": 79214576,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 131256320,
+        "auditBytes": 6777270
+      },
+      {
+        "tMs": 1502208.784958,
+        "rssBytes": 325058560,
+        "heapUsedBytes": 52739104,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 123179008,
+        "auditBytes": 6813862
+      },
+      {
+        "tMs": 1507214.563041,
+        "rssBytes": 325058560,
+        "heapUsedBytes": 73240632,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 133926912,
+        "auditBytes": 6827110
+      },
+      {
+        "tMs": 1512218.114791,
+        "rssBytes": 325074944,
+        "heapUsedBytes": 40922344,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 132435968,
+        "auditBytes": 6842326
+      },
+      {
+        "tMs": 1517225.249958,
+        "rssBytes": 325107712,
+        "heapUsedBytes": 48075888,
+        "fdCount": 96,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 125341696,
+        "auditBytes": 6883334
+      },
+      {
+        "tMs": 1522228.871916,
+        "rssBytes": 325107712,
+        "heapUsedBytes": 73793920,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 135106560,
+        "auditBytes": 6895846
+      },
+      {
+        "tMs": 1527238.261791,
+        "rssBytes": 324681728,
+        "heapUsedBytes": 83322784,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 132124672,
+        "auditBytes": 6915238
+      },
+      {
+        "tMs": 1532241.978708,
+        "rssBytes": 324681728,
+        "heapUsedBytes": 59184704,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 125341696,
+        "auditBytes": 6948390
+      },
+      {
+        "tMs": 1537246.586416,
+        "rssBytes": 324681728,
+        "heapUsedBytes": 84930984,
+        "fdCount": 89,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 136286208,
+        "auditBytes": 6965318
+      },
+      {
+        "tMs": 1542250.535333,
+        "rssBytes": 324698112,
+        "heapUsedBytes": 90380288,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 133304320,
+        "auditBytes": 6983974
+      },
+      {
+        "tMs": 1547255.432666,
+        "rssBytes": 324681728,
+        "heapUsedBytes": 49138176,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 126783488,
+        "auditBytes": 7017862
+      },
+      {
+        "tMs": 1552258.0935,
+        "rssBytes": 324681728,
+        "heapUsedBytes": 67712544,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 131895296,
+        "auditBytes": 7030374
+      },
+      {
+        "tMs": 1557262.5153329999,
+        "rssBytes": 324681728,
+        "heapUsedBytes": 45651032,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 134746112,
+        "auditBytes": 7054182
+      },
+      {
+        "tMs": 1562266.269708,
+        "rssBytes": 324714496,
+        "heapUsedBytes": 75566856,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 129077248,
+        "auditBytes": 7087334
+      },
+      {
+        "tMs": 1567274.447041,
+        "rssBytes": 324714496,
+        "heapUsedBytes": 92955952,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 133074944,
+        "auditBytes": 7099846
+      },
+      {
+        "tMs": 1572275.584666,
+        "rssBytes": 324714496,
+        "heapUsedBytes": 54182848,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 135925760,
+        "auditBytes": 7122918
+      },
+      {
+        "tMs": 1577279.260791,
+        "rssBytes": 324845568,
+        "heapUsedBytes": 64478408,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 130256896,
+        "auditBytes": 7156070
+      },
+      {
+        "tMs": 1582283.1485,
+        "rssBytes": 324845568,
+        "heapUsedBytes": 83170160,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 134254592,
+        "auditBytes": 7168582
+      },
+      {
+        "tMs": 1587288.17275,
+        "rssBytes": 324861952,
+        "heapUsedBytes": 40572568,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 137367552,
+        "auditBytes": 7188710
+      },
+      {
+        "tMs": 1592301.6624999999,
+        "rssBytes": 324763648,
+        "heapUsedBytes": 71201536,
+        "fdCount": 88,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 131436544,
+        "auditBytes": 7225542
+      },
+      {
+        "tMs": 1597305.179375,
+        "rssBytes": 324878336,
+        "heapUsedBytes": 64221192,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 135434240,
+        "auditBytes": 7238790
+      },
+      {
+        "tMs": 1602309.545125,
+        "rssBytes": 324878336,
+        "heapUsedBytes": 72861976,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 138809344,
+        "auditBytes": 7258182
+      },
+      {
+        "tMs": 1607315.987,
+        "rssBytes": 324861952,
+        "heapUsedBytes": 52869944,
+        "fdCount": 70,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 130056192,
+        "auditBytes": 7285454
+      },
+      {
+        "tMs": 1612318.519041,
+        "rssBytes": 324927488,
+        "heapUsedBytes": 48145120,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 136613888,
+        "auditBytes": 7307526
+      },
+      {
+        "tMs": 1617327.211208,
+        "rssBytes": 324927488,
+        "heapUsedBytes": 52672040,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 139988992,
+        "auditBytes": 7326918
+      },
+      {
+        "tMs": 1622330.756625,
+        "rssBytes": 324927488,
+        "heapUsedBytes": 69636896,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 141512704,
+        "auditBytes": 7343606
+      },
+      {
+        "tMs": 1627337.2385,
+        "rssBytes": 324927488,
+        "heapUsedBytes": 65862992,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 136302592,
+        "auditBytes": 7380438
+      },
+      {
+        "tMs": 1632340.654833,
+        "rssBytes": 325320704,
+        "heapUsedBytes": 40318872,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 139939840,
+        "auditBytes": 7400566
+      },
+      {
+        "tMs": 1637344.841125,
+        "rssBytes": 325320704,
+        "heapUsedBytes": 59125296,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 142692352,
+        "auditBytes": 7413078
+      },
+      {
+        "tMs": 1642347.9129579999,
+        "rssBytes": 325337088,
+        "heapUsedBytes": 37150208,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 136171520,
+        "auditBytes": 7445494
+      },
+      {
+        "tMs": 1647355.079583,
+        "rssBytes": 325337088,
+        "heapUsedBytes": 52369208,
+        "fdCount": 97,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 142233600,
+        "auditBytes": 7470038
+      },
+      {
+        "tMs": 1652360.089041,
+        "rssBytes": 325337088,
+        "heapUsedBytes": 71122336,
+        "fdCount": 96,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 143872000,
+        "auditBytes": 7481814
+      },
+      {
+        "tMs": 1657364.791458,
+        "rssBytes": 325386240,
+        "heapUsedBytes": 57362272,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 135348224,
+        "auditBytes": 7517595
+      },
+      {
+        "tMs": 1662410.3255,
+        "rssBytes": 325386240,
+        "heapUsedBytes": 73455424,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 143413248,
+        "auditBytes": 7538774
+      },
+      {
+        "tMs": 1667415.550083,
+        "rssBytes": 325402624,
+        "heapUsedBytes": 36060816,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 145051648,
+        "auditBytes": 7550550
+      },
+      {
+        "tMs": 1672420.007083,
+        "rssBytes": 325500928,
+        "heapUsedBytes": 75317616,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 137302016,
+        "auditBytes": 7588614
+      },
+      {
+        "tMs": 1677428.041916,
+        "rssBytes": 325500928,
+        "heapUsedBytes": 40748704,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 144592896,
+        "auditBytes": 7603830
+      },
+      {
+        "tMs": 1682434.060375,
+        "rssBytes": 325500928,
+        "heapUsedBytes": 69363712,
+        "fdCount": 92,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 147345408,
+        "auditBytes": 7621494
+      },
+      {
+        "tMs": 1687441.774041,
+        "rssBytes": 325533696,
+        "heapUsedBytes": 52820032,
+        "fdCount": 94,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 138481664,
+        "auditBytes": 7657350
+      },
+      {
+        "tMs": 1692463.297791,
+        "rssBytes": 325533696,
+        "heapUsedBytes": 68180544,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 147148800,
+        "auditBytes": 7674038
+      },
+      {
+        "tMs": 1697468.4083749999,
+        "rssBytes": 325533696,
+        "heapUsedBytes": 93761584,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 148525056,
+        "auditBytes": 7690230
+      },
+      {
+        "tMs": 1702472.832625,
+        "rssBytes": 325533696,
+        "heapUsedBytes": 63482968,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 139661312,
+        "auditBytes": 7726086
+      },
+      {
+        "tMs": 1707477.933583,
+        "rssBytes": 325533696,
+        "heapUsedBytes": 81867712,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 148328448,
+        "auditBytes": 7742774
+      },
+      {
+        "tMs": 1712482.636041,
+        "rssBytes": 325550080,
+        "heapUsedBytes": 47815248,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 149704704,
+        "auditBytes": 7754550
+      },
+      {
+        "tMs": 1717487.481625,
+        "rssBytes": 325566464,
+        "heapUsedBytes": 80278032,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 139268096,
+        "auditBytes": 7791142
+      },
+      {
+        "tMs": 1722492.632166,
+        "rssBytes": 325566464,
+        "heapUsedBytes": 51337552,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 149508096,
+        "auditBytes": 7811510
+      },
+      {
+        "tMs": 1727499.646125,
+        "rssBytes": 325566464,
+        "heapUsedBytes": 68706344,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 150884352,
+        "auditBytes": 7824022
+      },
+      {
+        "tMs": 1732506.1039159999,
+        "rssBytes": 325582848,
+        "heapUsedBytes": 86260208,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 140709888,
+        "auditBytes": 7860614
+      },
+      {
+        "tMs": 1737514.438708,
+        "rssBytes": 325582848,
+        "heapUsedBytes": 45836696,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 144003072,
+        "auditBytes": 7875830
+      },
+      {
+        "tMs": 1742523.130583,
+        "rssBytes": 325582848,
+        "heapUsedBytes": 74842056,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 152064000,
+        "auditBytes": 7893494
+      },
+      {
+        "tMs": 1747529.351708,
+        "rssBytes": 325713920,
+        "heapUsedBytes": 50610128,
+        "fdCount": 100,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 141889536,
+        "auditBytes": 7929350
+      },
+      {
+        "tMs": 1752534.244916,
+        "rssBytes": 325713920,
+        "heapUsedBytes": 65598824,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 145182720,
+        "auditBytes": 7944566
+      },
+      {
+        "tMs": 1757539.205541,
+        "rssBytes": 325713920,
+        "heapUsedBytes": 85557288,
+        "fdCount": 95,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 153243648,
+        "auditBytes": 7957814
+      },
+      {
+        "tMs": 1762554.825625,
+        "rssBytes": 325517312,
+        "heapUsedBytes": 54857024,
+        "fdCount": 76,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 139997184,
+        "auditBytes": 7986614
+      },
+      {
+        "tMs": 1767571.032125,
+        "rssBytes": 325730304,
+        "heapUsedBytes": 58745296,
+        "fdCount": 100,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 146624512,
+        "auditBytes": 8014774
+      },
+      {
+        "tMs": 1772573.30475,
+        "rssBytes": 325730304,
+        "heapUsedBytes": 78472168,
+        "fdCount": 101,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 154423296,
+        "auditBytes": 8026550
+      },
+      {
+        "tMs": 1777579.364375,
+        "rssBytes": 325795840,
+        "heapUsedBytes": 48550224,
+        "fdCount": 100,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 153194496,
+        "auditBytes": 8041766
+      },
+      {
+        "tMs": 1782585.5967909999,
+        "rssBytes": 325812224,
+        "heapUsedBytes": 50388000,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 145969152,
+        "auditBytes": 8078358
+      },
+      {
+        "tMs": 1787588.575625,
+        "rssBytes": 325812224,
+        "heapUsedBytes": 69622520,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 155602944,
+        "auditBytes": 8095286
+      },
+      {
+        "tMs": 1792595.0024579999,
+        "rssBytes": 325812224,
+        "heapUsedBytes": 39316424,
+        "fdCount": 98,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 154374144,
+        "auditBytes": 8110502
+      },
+      {
+        "tMs": 1797603.6354999999,
+        "rssBytes": 325812224,
+        "heapUsedBytes": 43733904,
+        "fdCount": 100,
+        "driverWs": 8,
+        "gatewaySessions": 8,
+        "stateDirBytes": 147148800,
+        "auditBytes": 8147094
+      },
+      {
+        "tMs": 1800116.820166,
+        "rssBytes": 325828608,
+        "heapUsedBytes": 55309992,
+        "fdCount": 85,
+        "driverWs": 0,
+        "gatewaySessions": 8,
+        "stateDirBytes": 148983808,
+        "auditBytes": 8152982
+      }
+    ],
+    "first": {
+      "tMs": 5000.8505829999995,
+      "rssBytes": 194838528,
+      "heapUsedBytes": 48302976,
+      "fdCount": 101,
+      "driverWs": 8,
+      "gatewaySessions": 8,
+      "stateDirBytes": 8376320,
+      "auditBytes": 33575
+    },
+    "last": {
+      "tMs": 1800116.820166,
+      "rssBytes": 325828608,
+      "heapUsedBytes": 55309992,
+      "fdCount": 85,
+      "driverWs": 0,
+      "gatewaySessions": 8,
+      "stateDirBytes": 148983808,
+      "auditBytes": 8152982
+    },
+    "rssSlopeBytesPerMin": 2748164.595372243,
+    "heapSlopeBytesPerMin": 159604.81579343107,
+    "fdSlopePerMin": -0.05678298417848857,
+    "rssSlopePostWarmupBytesPerMin": 2149898.5218271906,
+    "heapSlopePostWarmupBytesPerMin": 25455.705254659108,
+    "fdSlopePostWarmupPerMin": -0.01493166850739113,
+    "stateDirSlopeBytesPerMin": 4666368.629035676,
+    "auditSlopeBytesPerMin": 272339.2663627676
+  },
+  "verdict": {
+    "pass": false,
+    "criteria": [
+      {
+        "name": "errorsTotal",
+        "value": 0,
+        "threshold": 0,
+        "pass": true,
+        "note": "命令错误/超时聚合（含清理失败键）"
+      },
+      {
+        "name": "promptLoss",
+        "value": 0,
+        "threshold": 0,
+        "pass": true,
+        "note": "发出−完成−停止放弃；>0 = prompt 丢失"
+      },
+      {
+        "name": "cleanupFailures",
+        "value": 0,
+        "threshold": 0,
+        "pass": true,
+        "note": "收尾清理失败数（清理步骤互不遮挡，确认 mock 退出后才返回）"
+      },
+      {
+        "name": "hardDeadlineExceeded",
+        "value": 0,
+        "threshold": 0,
+        "pass": true,
+        "note": "总时长硬上限（覆盖启动+运行+收尾）触发即 FAIL"
+      },
+      {
+        "name": "unhandledRejection",
+        "value": 0,
+        "threshold": 0,
+        "pass": true
+      },
+      {
+        "name": "uncaughtException",
+        "value": 0,
+        "threshold": 0,
+        "pass": true
+      },
+      {
+        "name": "ttftP95Ms",
+        "value": 122.15963319999864,
+        "threshold": 3000,
+        "pass": true,
+        "note": "mock 通道：仅反映管道开销，不冒称真实模型 SLO"
+      },
+      {
+        "name": "reconnectOperableP95Ms",
+        "value": 63.82478359998201,
+        "threshold": 10000,
+        "pass": true,
+        "note": "重连到收到服务端首帧（attached 控制帧或快照/增量首帧）"
+      },
+      {
+        "name": "rssSlopeBytesPerMin",
+        "value": 2149898.5218271906,
+        "threshold": 1048576,
+        "pass": false,
+        "note": "剔除前 60s 启动瞬态后的线性回归斜率"
+      },
+      {
+        "name": "heapSlopeBytesPerMin",
+        "value": 25455.705254659108,
+        "threshold": 1048576,
+        "pass": true,
+        "note": "剔除前 60s 启动瞬态后的线性回归斜率"
+      },
+      {
+        "name": "fdSlopePerMin",
+        "value": -0.01493166850739113,
+        "threshold": 2,
+        "pass": true,
+        "note": "剔除前 60s 启动瞬态后的线性回归斜率"
+      }
+    ]
+  }
+}

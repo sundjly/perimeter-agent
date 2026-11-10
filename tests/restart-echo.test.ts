@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -62,6 +62,10 @@ function queuedTextEvents(events: ClientEvent[], text: string): Extract<ClientEv
 		? [event as Extract<ClientEvent, { type: "inbox.update" }>] : []);
 }
 
+function alive(pid: number): boolean {
+	try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
 /** 用户回显：role=user 的 message.start 之后的 message.end（携带完整文本） */
 async function waitForUserEcho(events: ClientEvent[], text: string, what: string) {
 	await wait(() => events.some((event) => event.type === "message.end" && event.text === text
@@ -111,21 +115,40 @@ async function attachRunning(port: number, sessionId: string, actor: string) {
 }
 
 /** 共用起停：mock 模型（脚本按请求次数取条目，网关重启后续跑会消费下一条）+ 模型网关；
- * dir 同时作为网关的 workspaceRoot/stateRoot（重启用同一目录） */
-async function withModel(script: unknown[], run: (modelPort: number, dir: string) => Promise<void>) {
+ * dir 同时作为网关的 workspaceRoot/stateRoot（重启用同一目录）。
+ * injectStartupFault：r2 回归注入点——在等端口前注入启动窗口故障（如 mock 端口报告前退出） */
+async function withModel(
+	script: unknown[],
+	run: (modelPort: number, dir: string) => Promise<void>,
+	injectStartupFault?: (mock: ChildProcess, dir: string) => Promise<void>,
+) {
 	const dir = mkdtempSync(join(tmpdir(), "restart-echo-"));
 	const mock = spawn(process.execPath, [join(REPO, "tests/fixtures/mock-model.mjs"), "0", JSON.stringify(script)]);
-	const [chunk] = await once(mock.stdout!, "data");
-	const audit = AuditLog.open(join(dir, "model.jsonl"));
-	// token 必须与 tests/fixtures/gateway-process.ts 的出站凭证一致（网关 → 模型网关 Bearer）
-	const model = new ModelGateway({ port: 0, host: "127.0.0.1", token: "test-model-token", egressAllowlist: ["127.0.0.1"], audit,
-		upstreams: [{ id: "mock", baseUrl: `http://127.0.0.1:${JSON.parse(String(chunk)).port}/v1`, apiKey: "dummy" }] });
-	const modelPort = await model.listen();
+	if (injectStartupFault) await injectStartupFault(mock, dir);
+	// 启动窗口（等端口/开审计/listen）任何失败都不得孤儿化 mock：mock 启动即败时
+	// once("data") 永不 resolve 曾把测试挂到超时、把 mock 留给 PID 1（历史孤儿来源之一）
+	let model: ModelGateway | undefined;
+	let audit: AuditLog | undefined;
 	try {
+		const chunk = await new Promise<Buffer>((resolve, reject) => {
+			if (mock.exitCode !== null || mock.signalCode !== null) {
+				reject(new Error("mock 模型未报告端口即退出"));
+				return;
+			}
+			const timer = setTimeout(() => reject(new Error("mock 模型启动超时")), 10_000);
+			const onExit = (): void => { clearTimeout(timer); reject(new Error("mock 模型未报告端口即退出")); };
+			mock.once("exit", onExit);
+			mock.stdout!.once("data", (d: Buffer) => { clearTimeout(timer); mock.removeListener("exit", onExit); resolve(d); });
+		});
+		audit = AuditLog.open(join(dir, "model.jsonl"));
+		// token 必须与 tests/fixtures/gateway-process.ts 的出站凭证一致（网关 → 模型网关 Bearer）
+		model = new ModelGateway({ port: 0, host: "127.0.0.1", token: "test-model-token", egressAllowlist: ["127.0.0.1"], audit: audit!,
+			upstreams: [{ id: "mock", baseUrl: `http://127.0.0.1:${JSON.parse(String(chunk)).port}/v1`, apiKey: "dummy" }] });
+		const modelPort = await model.listen();
 		await run(modelPort, dir);
 	} finally {
-		try { await model.close(); } finally {
-			try { audit.close(); } finally {
+		try { if (model) await model.close(); } finally {
+			try { audit?.close(); } finally {
 				mock.kill();
 				rmSync(dir, { recursive: true, force: true });
 			}
@@ -406,4 +429,32 @@ test("源码级守卫：排队输入卡片走 textContent 渲染且文案来自 
 	const labels = webSources().find((source) => source.file === "labels.js");
 	assert.ok(labels?.text.includes("queuedMessage"), "labels 应含 queuedMessage 文案");
 	assert.ok(labels?.text.includes("queuedMore"), "labels 应含 queuedMore 文案");
+});
+
+/** 本进程直接拥有的 mock-model 子进程（孤儿回归用；按 ppid 过滤，不受其他测试文件并发影响） */
+async function ownMockChildren(): Promise<string[]> {
+	const { execFile } = await import("node:child_process");
+	const { promisify } = await import("node:util");
+	// r2：ps 不可用 → 直接抛错让测试失败；返回空集会让差集断言静默退化（评审 r2 第 4 条）
+	const out = await promisify(execFile)("ps", ["-axo", "ppid=,command="]);
+	return out.stdout.split("\n").filter((l) => l.trimStart().startsWith(String(process.pid)) && l.includes("mock-model.mjs"));
+}
+
+test("withModel 启动窗口故障（mock 端口报告前退出）不孤儿化：确切 PID 退出、专属目录删除（r2 回归）", async () => {
+	const before = await ownMockChildren(); // ps 不可用 → 抛错让测试失败，不退化
+	let killed: { pid: number; dir: string } | undefined;
+	await assert.rejects(
+		withModel([{ text: "x" }], async () => { throw new Error("负控：不应执行到 run"); }, async (mock, dir) => {
+			killed = { pid: mock.pid!, dir };
+			mock.kill("SIGKILL");
+			await once(mock, "exit"); // 确保端口报告前已退出
+		}),
+		/mock 模型未报告端口即退出/,
+	);
+	assert.ok(killed, "注入点必须捕获确切 mock PID 与专属目录");
+	// r1 的 exit 竞速守卫被撤回时本测试会挂起/超时变红：等待确切 mock PID 退出并断言专属目录删除
+	assert.equal(alive(killed.pid), false, "确切 mock PID 必须已退出");
+	assert.equal(existsSync(killed.dir), false, "专属临时目录必须已删");
+	const after = await ownMockChildren();
+	assert.deepEqual(after.filter((l) => !before.includes(l)), [], "不得遗留本进程直接拥有的 mock 子进程");
 });

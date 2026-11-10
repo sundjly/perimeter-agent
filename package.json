@@ -23,6 +23,7 @@
     "export:siem": "node scripts/export-siem.ts",
     "audit:verify": "node scripts/audit-verify.ts",
     "attach": "node scripts/attach.ts",
+    "soak": "node scripts/soak.ts",
     "backup": "node scripts/backup.ts",
     "restore": "node scripts/restore.ts"
   },

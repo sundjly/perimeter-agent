@@ -14,6 +14,7 @@
 | 策略生成物再生成（含漂移守卫） | `npm run gen:deploy` |
 | 备份 / 恢复 | `npm run backup` / `npm run restore`（见 §4） |
 | SIEM 导出 | `npm run export:siem` |
+| 本地 soak 压测（W18） | `npm run soak -- --sessions 8 --duration 30m --output docs/soak/evidence/<runid>`（mock 通道；长跑加 `caffeinate -s` 防休眠；参数与判读见 [local-soak-harness](../implementation/local-soak-harness.md)） |
 | 审计链校验（W12） | `node scripts/audit-verify.ts --file <audit.jsonl> [--expected-head <sha256>]`（见 §1；W14-r1 起镜像内无 npm，统一用 node 直调；宿主侧 `npm run audit:verify` 仍等效） |
 | SBOM 生成（S6） | `node scripts/s6-supply-chain.ts --lock package-lock.json --out <file>`（见 §8） |
 | 镜像/vendor 供应链扫描与门禁（W14） | `scripts/image-supply-chain.sh`（见 §10） |

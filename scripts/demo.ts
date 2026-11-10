@@ -80,8 +80,10 @@ if (!real) {
 	const mock = spawn(process.execPath, [join(root, "tests/fixtures/mock-model.mjs"), "0", JSON.stringify(script)], {
 		stdio: ["ignore", "pipe", "inherit"],
 	});
-	const mockPort = await waitForPort(mock, "mock 模型");
+	// 退出兜底必须先于 waitForPort 注册：启动窗口（等端口）失败/拒绝时曾把 mock 留给
+	// PID 1（历史孤儿 mock 进程来源之一），waitForPort 拒绝路径顶部 await 直接退出
 	process.on("exit", () => mock.kill());
+	const mockPort = await waitForPort(mock, "mock 模型");
 
 	// ② 模型网关 —— 唯一持有上游凭据的进程
 	const modelAudit = AuditLog.open(join(root, "audit-data/modelgw.jsonl"));
@@ -126,8 +128,8 @@ if (!real) {
 	const scm = spawn(process.execPath, [join(root, "tests/fixtures/git-http-server.mjs"), scmRoot, scmAuth], {
 		stdio: ["ignore", "pipe", "inherit"],
 	});
+	process.on("exit", () => scm.kill()); // 同 mock：先注册退出兜底再等端口
 	const scmPort = await waitForPort(scm, "git 上游服务");
-	process.on("exit", () => scm.kill());
 
 	// ④ git 凭据代理 —— 唯一持有 git token 的进程
 	const gitAudit = AuditLog.open(join(root, "audit-data/gitproxy.jsonl"));

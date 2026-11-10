@@ -265,6 +265,8 @@ P0＝公司试用前阻断项；P1＝试用到稳定运营；P2＝证据充分�
 
 指标：活跃/恢复中/中断会话、模型队列/并发/TTFT/idle 超时、WS 队列字节/慢端关闭、RSS/事件循环延迟/磁盘/SQLite、pending 审批时长、审计失败/锚定延迟、孤儿资源、预算预留/unknown usage/对账差异、任务完成率与每成功任务成本。label 只用有界 tenant/model/status；sessionId、principal、prompt、token 不作监控 label。
 
+W18 本地补测（mock 模型通道、本机单实例，非 SLA、不外推生产；r1 重跑证据替换 r0）：`scripts/soak.ts` 实现 attach→prompt→游标重连→session.end 循环的本地 soak 工具与判定（阈值默认取本节建议值；r1 闭合 codex round-1：错误/丢任务/清理失败/硬上限为恒定 FAIL 判据，session.end 以服务端精确成功关闭计数，游标重连保留 sessionId，总时长硬上限覆盖启动+收尾）。N=8×30min 实跑满：7595/7595 prompt、1893 游标重连、0 rejection/exception/错误、首 token p95 122ms（仅管道开销参考）、重连可操作 p95 64ms、heap 去预热斜率 +25.5KB/min≈0、fd −0.015/min、RSS +2.05MB/min 超默认阈值判 FAIL（归因 sqlite/WAL 原生缓存与分配器滞留计入 RSS 的文件页——**待验证假设**：末 5min 斜率实测 0.23MiB/min 明显趋缓但非零，无 native profiling 不能确认来源、不排除泄漏；阈值取舍交 owner）。单节点梯度 N=1/4/16/32 各 3min：吞吐 0.56/2.16/8.25/15.49 prom/s，首 token p95 27/73/151/298ms，拐点在 N=16→32；**瓶颈具体组件未定位**（网关事件循环/模型通道/驱动/宿主资源皆可能，无逐组件归因数据；驱动与网关同进程同宿主会把饱和点测得偏早，仅本地形态参考）。数据与局限见 docs/implementation/local-soak-harness.md，证据 docs/soak/evidence/。真实（或准生产）环境 24h soak 与真实模型通道 SLO 仍 external_blocked。
+
 ### 9. 运维交接与回滚纪律
 
 - **审计/磁盘故障**：停止新任务与高风险批准，允许 abort/deny；留存证据，不删审计来腾盘；恢复写入后核对链头/账本再放流量。
