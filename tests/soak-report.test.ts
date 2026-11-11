@@ -15,7 +15,10 @@ import {
 
 /** Build a sample with defaults for fields not under test. */
 function sample(tMs: number, over: Partial<SoakSample> = {}): SoakSample {
-	return { tMs, rssBytes: 0, heapUsedBytes: 0, fdCount: 0, driverWs: 0, gatewaySessions: 0, stateDirBytes: 0, auditBytes: 0, ...over };
+	return {
+		tMs, rssBytes: 0, heapUsedBytes: 0, heapTotalBytes: 0, externalBytes: 0, arrayBuffersBytes: 0,
+		sqliteWalBytes: 0, fdCount: 0, driverWs: 0, gatewaySessions: 0, stateDirBytes: 0, auditBytes: 0, ...over,
+	};
 }
 
 function counters(over: Partial<SoakCounters> = {}): SoakCounters {

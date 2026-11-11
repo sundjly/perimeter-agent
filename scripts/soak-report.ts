@@ -42,14 +42,24 @@ export const DEFAULT_SOAK_THRESHOLDS: SoakThresholds = {
 export interface SoakSample {
 	/** 相对 run 开始的单调钟 ms */
 	tMs: number;
-	rssBytes: number;
-	heapUsedBytes: number;
+	/** 进程 RSS bytes；null = 采样失败（探针超时/网关子进程已退出），不冒充数值 */
+	rssBytes: number | null;
+	/** JS 堆已用 bytes；null = 未采到 */
+	heapUsedBytes: number | null;
+	/** W19（gateway-rss-investigation）：process.memoryUsage() 附加字段，归因 RSS 增长来源用；null = 未采到 */
+	heapTotalBytes: number | null;
+	externalBytes: number | null;
+	arrayBuffersBytes: number | null;
+	/** state 目录内 *.sqlite-wal 总字节（du 的 stateDirBytes 之外的 sqlite 细分）；null = 未采到 */
+	sqliteWalBytes: number | null;
 	/** 打开 fd 数（lsof 取得；不可用平台为 null，不冒充 0） */
 	fdCount: number | null;
 	/** 驱动侧处于 OPEN 的 WS 连接数 */
 	driverWs: number;
-	/** 网关侧会话数（Gateway.sessionCount） */
-	gatewaySessions: number;
+	/** 网关侧会话数（Gateway.sessionCount；split 模式经探针取得，探针失败为 null） */
+	gatewaySessions: number | null;
+	/** W19 r2：split 模式采样行内子进程单调钟 tMs（可核对的采样时间戳，父进程据此判新鲜度）；同进程模式 null */
+	gatewaySampleTMs?: number | null;
 	/** state 目录（含 sqlite）总大小 bytes（du 取得；不可用为 null） */
 	stateDirBytes: number | null;
 	/** 网关审计文件大小 bytes（不可用为 null） */
@@ -212,6 +222,7 @@ export function renderSummary(report: {
 		first: SoakSample | null; last: SoakSample | null;
 		rssSlopeBytesPerMin: number | null; heapSlopeBytesPerMin: number | null; fdSlopePerMin: number | null;
 		rssSlopePostWarmupBytesPerMin?: number | null; heapSlopePostWarmupBytesPerMin?: number | null; fdSlopePostWarmupPerMin?: number | null;
+		externalSlopePostWarmupBytesPerMin?: number | null; arrayBuffersSlopePostWarmupBytesPerMin?: number | null; sqliteWalSlopePostWarmupBytesPerMin?: number | null;
 	};
 	verdict: SoakVerdict;
 }): string {
@@ -233,8 +244,15 @@ export function renderSummary(report: {
 		L.push(`资源趋势: skipped（run <2min，启动瞬态支配斜率，不判定）`);
 	}
 	if (f && l) {
-		L.push(`RSS 首末: ${(f.rssBytes / 1048576).toFixed(1)}MB → ${(l.rssBytes / 1048576).toFixed(1)}MB · 整窗斜率 ${fmtNum(report.resources.rssSlopeBytesPerMin)} · 判定斜率(去预热) ${fmtNum(report.resources.rssSlopePostWarmupBytesPerMin ?? null)} bytes/min`);
-		L.push(`heapUsed 首末: ${(f.heapUsedBytes / 1048576).toFixed(1)}MB → ${(l.heapUsedBytes / 1048576).toFixed(1)}MB · 判定斜率(去预热) ${fmtNum(report.resources.heapSlopePostWarmupBytesPerMin ?? null)} bytes/min`);
+		L.push(`RSS 首末: ${fmtMb(f.rssBytes)} → ${fmtMb(l.rssBytes)} · 整窗斜率 ${fmtNum(report.resources.rssSlopeBytesPerMin)} · 判定斜率(去预热) ${fmtNum(report.resources.rssSlopePostWarmupBytesPerMin ?? null)} bytes/min`);
+		L.push(`heapUsed 首末: ${fmtMb(f.heapUsedBytes)} → ${fmtMb(l.heapUsedBytes)} · 判定斜率(去预热) ${fmtNum(report.resources.heapSlopePostWarmupBytesPerMin ?? null)} bytes/min`);
+		if (f.externalBytes !== null || l.externalBytes !== null) {
+			L.push(`external 首末: ${fmtMb(f.externalBytes)} → ${fmtMb(l.externalBytes)} · 判定斜率(去预热) ${fmtNum(report.resources.externalSlopePostWarmupBytesPerMin ?? null)} bytes/min`);
+			L.push(`arrayBuffers 首末: ${fmtMb(f.arrayBuffersBytes)} → ${fmtMb(l.arrayBuffersBytes)} · 判定斜率(去预热) ${fmtNum(report.resources.arrayBuffersSlopePostWarmupBytesPerMin ?? null)} bytes/min`);
+		}
+		if (f.sqliteWalBytes !== null || l.sqliteWalBytes !== null) {
+			L.push(`sqlite WAL 首末: ${fmtBytes(f.sqliteWalBytes)} → ${fmtBytes(l.sqliteWalBytes)} · 判定斜率(去预热) ${fmtNum(report.resources.sqliteWalSlopePostWarmupBytesPerMin ?? null)} bytes/min`);
+		}
 		L.push(`fd 首末: ${f.fdCount ?? "?"} → ${l.fdCount ?? "?"} · 判定斜率(去预热) ${fmtNum(report.resources.fdSlopePostWarmupPerMin ?? null)} 个/min`);
 		L.push(`state 目录首末: ${fmtBytes(f.stateDirBytes)} → ${fmtBytes(l.stateDirBytes)}（随会话/历史增长属活动比例，非泄漏判据）`);
 		L.push(`审计文件首末: ${fmtBytes(f.auditBytes)} → ${fmtBytes(l.auditBytes)}`);
@@ -248,6 +266,10 @@ export function renderSummary(report: {
 
 function fmtNum(v: number | null): string {
 	return v === null ? "不可判" : String(Math.round(v * 100) / 100);
+}
+
+function fmtMb(v: number | null): string {
+	return v === null ? "?" : `${(v / 1048576).toFixed(1)}MB`;
 }
 
 function fmtBytes(v: number | null): string {

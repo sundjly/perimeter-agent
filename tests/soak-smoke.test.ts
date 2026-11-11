@@ -267,4 +267,118 @@ test("soak smoke 异常兜底负控：SIGSTOP 冻结 harness → 注入异常 �
 	assert.equal(cleanupFailure, undefined, `收束/核验失败：${String(cleanupFailure)}`);
 });
 
+test("soak smoke（W19 split-process）：网关栈在子进程、采样取子进程、gc 对照生效、收束无孤儿/遗留", async () => {
+	const outDir = mkdtempSync(join(tmpdir(), "soak-smoke-split-"));
+	const args = [
+		SOAK,
+		"--sessions", "2",
+		"--duration", "12s",
+		"--sample-interval", "1000",
+		"--prompt-interval", "150",
+		"--reconnect-every", "1",
+		"--end-every", "4",
+		"--split-process",
+		"--gc-every-ms", "3000",
+		"--output", outDir,
+	];
+	let child: ChildProcess | null = null;
+	let gwChildPid: number | null = null;
+	let childMockPid: number | null = null;
+	let gwPort: number | null = null;
+	let runRoot: string | null = null;
+	const stderrBox = { value: "" };
+	let failure: unknown;
+	try {
+		try {
+			child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+			child.stderr?.on("data", (d: Buffer) => { stderrBox.value += String(d); });
+			// split 模式 stderr 无「mock 模型 pid」行，改抓网关栈子进程与子进程 mock pid
+			const start = Date.now();
+			const refs = () => ({
+				c: /网关栈子进程 pid (\d+)/.exec(stderrBox.value),
+				m: /mock (\d+)）/.exec(stderrBox.value),
+				p: /127\.0\.0\.1:(\d+)/.exec(stderrBox.value),
+				r: /runRoot (\S+)/.exec(stderrBox.value),
+			});
+			let rr = refs();
+			while ((rr.c === null || rr.m === null || rr.p === null || rr.r === null) && Date.now() - start < 10_000 && child.exitCode === null) {
+				await sleep(100);
+				rr = refs();
+			}
+			gwChildPid = rr.c === null ? null : Number(rr.c[1]);
+			childMockPid = rr.m === null ? null : Number(rr.m[1]);
+			gwPort = rr.p === null ? null : Number(rr.p[1]);
+			runRoot = rr.r === null ? null : rr.r[1] ?? null;
+			assert.ok(gwChildPid !== null, `stderr 应含网关栈子进程 pid：${stderrBox.value.slice(-500)}`);
+			assert.ok(childMockPid !== null, `stderr 应含子进程 mock pid：${stderrBox.value.slice(-500)}`);
+			assert.ok(gwPort !== null, `stderr 应含网关端口：${stderrBox.value.slice(-500)}`);
+			assert.ok(runRoot !== null, `stderr 应含 runRoot：${stderrBox.value.slice(-500)}`);
+			assert.notEqual(gwChildPid, process.pid, "网关栈子进程不得是测试进程自身");
+
+			const exit = await Promise.race([
+				new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+					child!.once("exit", (code, signal) => resolve({ code, signal }));
+				}),
+				sleep(40_000).then(() => null),
+			]);
+			assert.ok(exit !== null, "子进程必须在 40s 内退出");
+			assert.equal(exit!.code, 0, `exit code, stderr: ${stderrBox.value.slice(-2000)}`);
+			assert.equal(exit!.signal, null);
+
+			const report = JSON.parse(readFileSync(join(outDir, "report.json"), "utf8")) as {
+				config: { splitProcess: boolean; gcEveryMs: number | null; gatewayPid: number };
+				totals: { promptsSent: number; promptsCompleted: number; errors: Record<string, number>; cleanupFailures: number; reconnects: number; sessionEnds: number; unhandledRejection: number; uncaughtException: number };
+				resources: { samples: Array<{ rssBytes: number | null; heapUsedBytes: number | null; heapTotalBytes: number | null; externalBytes: number | null; sqliteWalBytes: number | null; gatewaySessions: number | null }> };
+				declaration: string[];
+				verdict: { pass: boolean };
+			};
+			assert.equal(report.config.splitProcess, true, "报告必须标记 splitProcess");
+			assert.equal(report.config.gcEveryMs, 3_000);
+			assert.equal(report.config.gatewayPid, gwChildPid, "报告 gatewayPid 必须是网关栈子进程 pid");
+			assert.equal(report.totals.promptsSent, report.totals.promptsCompleted);
+			assert.ok(Object.keys(report.totals.errors).length === 0);
+			assert.equal(report.totals.cleanupFailures, 0);
+			assert.equal(report.totals.unhandledRejection, 0);
+			assert.equal(report.totals.uncaughtException, 0);
+			assert.ok(report.totals.reconnects > 0 && report.totals.sessionEnds > 0);
+			assert.ok(report.resources.samples.length >= 8, "采样数必须覆盖 run 时长");
+			// 采样必须来自子进程：RSS/heap/WAL 字段非 null（子进程首行即落盘）
+			for (const s of report.resources.samples) {
+				assert.ok(s.rssBytes !== null, "split 模式 RSS 必须采到子进程值（null 即探针失败）");
+				assert.ok(s.heapUsedBytes !== null && s.heapTotalBytes !== null && s.externalBytes !== null);
+				assert.ok(s.sqliteWalBytes !== null);
+				assert.ok(s.gatewaySessions !== null);
+			}
+			assert.ok(report.declaration.some((d) => d.includes("split-process")), "声明必须标注 split 采样口径");
+			assert.equal(report.verdict.pass, true);
+
+			// 子进程、子进程 mock、端口、runRoot 全部确认释放（子进程内部 mock 不孤儿化）
+			await waitGone(gwChildPid!, 5_000);
+			await waitGone(childMockPid!, 5_000);
+			assert.ok(await portClosed(gwPort!, 5_000), "网关端口必须已释放");
+			assert.equal(existsSync(runRoot!), false, "本次临时 runRoot 已删");
+		} catch (err) {
+			failure = err;
+		}
+	} finally {
+		if (child) { try { await boundedStop(child); } catch { /* 由核验断言兜底 */ } }
+		for (const pid of [gwChildPid, childMockPid]) {
+			if (pid !== null && alive(pid)) { try { process.kill(pid, "SIGKILL"); } catch { /* 已退出 */ } }
+			if (pid !== null) await waitGone(pid, 5_000).catch(() => { /* 由核验断言兜底 */ });
+		}
+		if (runRoot !== null) { try { rmSync(runRoot, { recursive: true, force: true }); } catch { /* 由核验断言兜底 */ } }
+		try { rmSync(outDir, { recursive: true, force: true }); } catch { /* 由核验断言兜底 */ }
+		try {
+			if (gwChildPid !== null) assert.equal(alive(gwChildPid), false, "网关栈子进程必须已退出（含异常路径）");
+			if (childMockPid !== null) assert.equal(alive(childMockPid), false, "子进程 mock 必须已退出（含异常路径）");
+			if (gwPort !== null) assert.ok(await portClosed(gwPort, 5_000), "网关端口必须已释放（含异常路径）");
+			if (runRoot !== null) assert.equal(existsSync(runRoot), false, "本次 runRoot 已删（含异常路径）");
+			assert.equal(existsSync(outDir), false, "outDir 已删（含异常路径）");
+		} catch (err) {
+			if (failure === undefined) failure = err;
+		}
+	}
+	if (failure !== undefined) throw failure;
+});
+
 const GW_TOKEN_HINT = "Bearer soak";

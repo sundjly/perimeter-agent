@@ -1,11 +1,20 @@
 /**
- * W18：本地 soak 压测入口（local-soak-harness）。
+ * W18：本地 soak 压测入口（local-soak-harness）；W19 增加 split-process 与归因采样。
  *
  * 拓扑（复用 demo 既有接线，零新增运行时依赖，全部在本机组装）：
- *   mock 模型(tests/fixtures/mock-model.mjs 子进程, 仅文本回复)
- *     → ModelGateway(进程内, 唯一持上游凭据)
- *       → Gateway(进程内, 本机开发模式 loopback, 单实例)
- *         → soak 驱动(本进程, N 条并发会话 WS 客户端)
+ *   默认（同进程，W18 形态）：
+ *     mock 模型(tests/fixtures/mock-model.mjs 子进程, 仅文本回复)
+ *       → ModelGateway(进程内, 唯一持上游凭据)
+ *         → Gateway(进程内, 本机开发模式 loopback, 单实例)
+ *           → soak 驱动(本进程, N 条并发会话 WS 客户端)
+ *   --split-process（W19）：网关栈（mock + ModelGateway + Gateway）整体移入
+ *     soak-gateway-child 子进程，驱动留在父进程；采样只取子进程内存（网关进程
+ *     RSS 不再混入驱动自身）。子进程纳入统一 teardown 与总时长硬上限；子进程以
+ *     detached（进程组 leader）启动，父进程收束以**进程组存在性**为准（kill -pgid 0
+ *     探测）：组仍在即有界 TERM→KILL 整棵自有树 + 消失确认，不以 leader 存活或已知
+ *     mock pid 为前提（覆盖 ready 前 leader 已退/已死而 mock 残留的窗口，评审 r3 P1）；
+ *     正确清退（组消失确认）后解除 exit 兜底中的旧组身份（防 pid 复用误杀）。子进程
+ *     整个生命周期内的非零退出/非收尾期信号终止计入恒定失败判据（评审 r2 P1）。
  *
  * 节奏：每会话循环 prompt → 等 agent.settled → 每 reconnectEvery 轮断线后带
  * lastSeq+epoch 游标重连（重连对象保留 sessionId：游标命中路径不发 session.ready，
@@ -27,9 +36,9 @@
  * 诚实声明：mock 模型通道、本机单实例、非生产 24h soak；首 token 仅管道开销参考。
  * 报告与证据不含 token/prompt 内容等敏感信息。
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,6 +63,8 @@ import {
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const MOCK = join(REPO, "tests/fixtures/mock-model.mjs");
+/** W19：split-process 模式的网关栈子进程入口（子进程自行组装 mock+ModelGateway+Gateway） */
+const GATEWAY_CHILD = join(REPO, "scripts/soak-gateway-child.ts");
 const GW_TOKEN = randomBytes(12).toString("hex");
 const MODEL_PROXY_TOKEN = randomBytes(12).toString("hex");
 const STEP_TIMEOUT = {
@@ -89,6 +100,10 @@ export interface SoakHooks {
 	onPorts?: (ports: { gatewayPort: number; modelPort: number }) => void;
 	/** 负控注入：fd 采样探针命令替换（默认 lsof -Fn -p PID）；慢采样负控验证探针受总预算收束（评审 r3 P1） */
 	fdProbeCommand?: { cmd: string; args: string[] };
+	/** 负控/可观测注入：split 模式网关栈子进程 spawn 后回调（CLI 不传）；暴露 pid 与 runRoot 供冻结/中断负控（评审 r2 P1） */
+	onGatewayChild?: (ctx: { pid: number; runRoot: string }) => void;
+	/** 负控注入：改写网关栈子进程启动命令（如 --import 注入非零退出故障；CLI 不传）（评审 r2 P1） */
+	wrapGatewayChildCommand?: (execPath: string, args: string[]) => { execPath: string; args: string[] };
 }
 
 export interface SoakOptions {
@@ -98,6 +113,10 @@ export interface SoakOptions {
 	promptIntervalMs: number;
 	reconnectEvery: number;
 	endEvery: number;
+	/** W19：网关栈运行在独立子进程，采样只取子进程内存（不混入驱动） */
+	splitProcess: boolean;
+	/** W19：周期强制 GC 间隔 ms（null = 不启用；启用时进程须 --expose-gc，split 模式由父进程传给子进程） */
+	gcEveryMs: number | null;
 	/** 证据输出目录；缺省不落盘 */
 	outputDir?: string;
 	/** 保留临时 runRoot（默认收尾即删，只留报告数字） */
@@ -122,6 +141,8 @@ export interface SoakReport {
 		reconnectEvery: number;
 		endEvery: number;
 		gatewayPid: number;
+		splitProcess: boolean;
+		gcEveryMs: number | null;
 		backend: string;
 		modelChannel: string;
 		hardCapGraceMs: number;
@@ -148,6 +169,10 @@ export interface SoakReport {
 		rssSlopePostWarmupBytesPerMin: number | null;
 		heapSlopePostWarmupBytesPerMin: number | null;
 		fdSlopePostWarmupPerMin: number | null;
+		/** W19：RSS 归因用斜率（不参与判定） */
+		externalSlopePostWarmupBytesPerMin: number | null;
+		arrayBuffersSlopePostWarmupBytesPerMin: number | null;
+		sqliteWalSlopePostWarmupBytesPerMin: number | null;
 		stateDirSlopeBytesPerMin: number | null;
 		auditSlopeBytesPerMin: number | null;
 	};
@@ -185,8 +210,11 @@ export function parseSoakArgs(argv: string[]): { ok: true; options: SoakOptions 
 	}
 	const sampleIntervalMs = num("--sample-interval", 500, 60_000) ?? 5_000;
 	const promptIntervalMs = num("--prompt-interval", 100, 60_000) ?? 2_000;
-	const reconnectEvery = num("--reconnect-every", 1, 10_000) ?? 4;
-	const endEvery = num("--end-every", 1, 100_000) ?? 8;
+	// 0 = 禁用该项节奏（不做重连 / 不做 session.end）——W19 分解实验需要
+	const reconnectEvery = num("--reconnect-every", 0, 10_000) ?? 4;
+	const endEvery = num("--end-every", 0, 100_000) ?? 8;
+	const splitProcess = argv.includes("--split-process");
+	const gcEveryMs = num("--gc-every-ms", 100, 3_600_000) ?? null;
 
 	const thresholds: SoakThresholds = { ...DEFAULT_SOAK_THRESHOLDS };
 	const override = (name: string, key: keyof SoakThresholds, min: number): void => {
@@ -219,6 +247,8 @@ export function parseSoakArgs(argv: string[]): { ok: true; options: SoakOptions 
 			promptIntervalMs,
 			reconnectEvery,
 			endEvery,
+			splitProcess,
+			gcEveryMs,
 			outputDir: get("--output"),
 			keep: argv.includes("--keep"),
 			thresholds,
@@ -365,6 +395,30 @@ function waitForPort(proc: ChildProcess, what: string): Promise<number> {
 	});
 }
 
+/** W19：同款，另含提前退出检查（子进程启动即败时不等满超时，报 stderr 尾部）；返回端口与子进程 mock pid */
+function waitForChildReady(proc: ChildProcess, what: string): Promise<{ port: number; mockPid: number | null }> {
+	return new Promise((resolve, reject) => {
+		let stderrTail = "";
+		proc.stderr?.on("data", (d: Buffer) => { stderrTail = (stderrTail + d.toString()).slice(-400); });
+		const timer = setTimeout(() => reject(new Error(`${what} 启动超时`)), 10_000);
+		const onExit = (code: number | null): void => {
+			clearTimeout(timer);
+			reject(new Error(`${what} 启动即退出（code=${code}）${stderrTail ? `：${stderrTail.trim().split("\n").at(-1)}` : ""}`));
+		};
+		proc.once("exit", onExit);
+		proc.stdout?.once("data", (d: Buffer) => {
+			clearTimeout(timer);
+			proc.removeListener("exit", onExit);
+			try {
+				const parsed = JSON.parse(d.toString()) as { port: number; mockPid?: number };
+				resolve({ port: parsed.port, mockPid: typeof parsed.mockPid === "number" ? parsed.mockPid : null });
+			} catch (e) {
+				reject(new Error(`${what} 未报告端口：${String(e)}`));
+			}
+		});
+	});
+}
+
 function execLine(cmd: string, args: string[], timeoutMs = 5_000, probes?: Set<ChildProcess>): Promise<string | null> {
 	return new Promise((resolve) => {
 		let child: ChildProcess;
@@ -414,6 +468,38 @@ function fileSize(path: string): number | null {
 	}
 }
 
+/**
+ * W19：state 目录内全部 *.sqlite-wal 总字节（du 的 stateDirBytes 之外的 sqlite 细分）。
+ * 目录不存在返回 null（未采到）；存在但尚无 WAL 返回 0。子进程复用（split 模式采样）。
+ */
+export function walBytes(root: string): number | null {
+	let total = 0;
+	const walk = (dir: string): void => {
+		let entries;
+		try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+		for (const e of entries) {
+			const p = join(dir, e.name);
+			if (e.isDirectory()) walk(p);
+			else if (e.name.endsWith("-wal")) { try { total += statSync(p).size; } catch { /* 已被 checkpoint 删除 */ } }
+		}
+	};
+	if (!existsSync(root)) return null;
+	walk(root);
+	return total;
+}
+
+/** W19：split 模式读子进程采样文件末行 JSON（文件不存在/空/坏行返回 null，不冒充数值） */
+function lastJsonLine(path: string): Record<string, unknown> | null {
+	try {
+		if (!existsSync(path)) return null;
+		const lines = readFileSync(path, "utf8").split("\n").filter((l) => l.trim() !== "");
+		const last = lines[lines.length - 1];
+		return last ? JSON.parse(last) as Record<string, unknown> : null;
+	} catch {
+		return null;
+	}
+}
+
 function sleep(ms: number): Promise<void> {
 	return new Promise((r) => setTimeout(r, ms));
 }
@@ -426,6 +512,32 @@ function waitForExit(child: ChildProcess, ms: number): Promise<boolean> {
 		const onExit = (): void => { clearTimeout(timer); resolve(true); };
 		child.once("exit", onExit);
 	});
+}
+
+/** 进程组存在探测（kill -pgid 0 不发信号）；split-process 仅支持 POSIX（评审 r4 P1） */
+function groupAlive(pgid: number): boolean {
+	try { process.kill(-pgid, 0); return true; } catch { return false; }
+}
+
+/** 有界等待进程组消失：消失返回 true；超时返回 false（有界轮询同款纪律） */
+async function waitGroupGone(pgid: number, ms: number): Promise<boolean> {
+	const start = Date.now();
+	while (groupAlive(pgid)) {
+		if (Date.now() - start > ms) return false;
+		await sleep(50);
+	}
+	return true;
+}
+
+/**
+ * 进程组信号：split 模式网关栈子进程以 detached（组 leader）启动，它 spawn 的 mock
+ * 同组；负 pid 把 TERM/KILL 发给整棵树（含 ready 前启动失败窗口——SIGKILL 下子进程
+ * 无法自清理，mock 只能由组信号收束，评审 r2 P1）。组不存在返回 false；split-process
+ * 仅支持 POSIX（评审 r4 P1），不再有非 POSIX 退化分支。
+ */
+function killProcessGroup(pid: number, sig: NodeJS.Signals): boolean {
+	if (typeof pid !== "number") return false;
+	try { process.kill(-pid, sig); return true; } catch { return false; }
 }
 
 /** 有界 race：cap 到期抛 label；cap 持事件循环（不 unref），胜出路径清理定时器不泄漏 */
@@ -459,6 +571,12 @@ async function withDeadline<T>(p: Promise<T>, deadlineAt: number, label: string,
 /* ---------------- soak 主流程 ---------------- */
 
 export async function runSoak(options: SoakOptions): Promise<SoakReport> {
+	// 评审 r4 P1：split-process 依赖 POSIX 进程组（detached 组 leader + kill -pgid 收束整棵
+	// 子进程树），仅支持 POSIX——win32 在创建任何资源（runRoot/端口/子进程）之前明确拒绝，
+	// 不留任何待清理状态（无退化分支）
+	if (options.splitProcess && process.platform === "win32") {
+		throw new Error("--split-process 仅支持 POSIX（依赖进程组收束整棵子进程树），win32 不支持");
+	}
 	const startedAt = new Date();
 	const stamp = startedAt.toISOString().replace(/[-:T.]/g, "").slice(0, 14);
 	const runId = `soak-${stamp}`;
@@ -535,6 +653,21 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 	let modelgwAudit: AuditLog | undefined;
 	let modelGw: ModelGateway | undefined;
 	let gateway: Gateway | undefined;
+	// W19：split 模式下网关栈整体在这个子进程里（含它自己的 mock/审计）。子进程以
+	// detached（组 leader）启动：父进程持有进程组，收束走 TERM→KILL 整组（含 mock）。
+	let gatewayChild: ChildProcess | undefined;
+	// split 子进程进程组 id（= 子进程 pid，detached 组 leader）。收束以组存在性为准，
+	// 不以 leader 存活或已知 mock pid 为前提（评审 r3 P1：ready 前 leader 已死时
+	// mock 等组员仍属本组，必须整组收束）
+	let gatewayGroupPgid: number | null = null;
+	// 组已被正确清退（消失确认）：exit 兜底不再对旧组身份发信号（防 pid 复用误杀，评审 r3 P1）
+	let gatewayGroupSettled = false;
+	// ready 行携带的子进程 mock pid（未知窗口=ready 前失败，由组信号覆盖）
+	let gatewayChildMockPid: number | null = null;
+	// 收尾开始置位：此后的子进程 TERM/KILL 属预期收束，不计非预期退出（评审 r2 P1）
+	let gatewayChildClosing = false;
+	// W19：同进程模式的强制 GC 定时器（split 模式下 GC 在子进程内）
+	let gcTimer: NodeJS.Timeout | undefined;
 	let workerJoin: Promise<PromiseSettledResult<void>[]> | null = null;
 	// 采样状态（teardown 须收束在途采样与探针子进程，评审 r3 P1）：sampler 定时器、
 	// 在途采样 promise、本次拥有的探针子进程登记
@@ -555,11 +688,47 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 		}
 	};
 
+	// W19：网关栈子进程收束（killMockBounded 同款纪律）。子进程是组 leader：leader 仍活时
+	// 组 TERM→KILL 逐级；随后以组存在性为准收尾——组仍在（leader 已退/已被杀而 mock 等
+	// 组员残留）即对整组有界 KILL + 消失确认，不以 leader 存活或已知 mock pid 为前提
+	// （评审 r3 P1）。正确清退（组消失确认）后置 gatewayGroupSettled，解除 exit 兜底
+	// 中的旧组身份
+	const stopChildBounded = async (): Promise<void> => {
+		const pgid = gatewayGroupPgid;
+		if (pgid === null) return;
+		if (gatewayChild && gatewayChild.exitCode === null && gatewayChild.signalCode === null) {
+			killProcessGroup(pgid, "SIGTERM");
+			const termMs = Math.max(500, Math.min(5_000, deadlineAt - Date.now()));
+			if (!await waitForExit(gatewayChild, termMs)) killProcessGroup(pgid, "SIGKILL");
+			if (!await waitForExit(gatewayChild, 3_000)) teardownFailures.push("网关栈子进程退出确认超时");
+		}
+		if (groupAlive(pgid)) {
+			killProcessGroup(pgid, "SIGKILL");
+			if (!await waitGroupGone(pgid, 3_000)) teardownFailures.push("网关栈进程组收束确认超时");
+		}
+		if (!groupAlive(pgid)) gatewayGroupSettled = true;
+	};
+
 	// 强制收束：未优雅关闭的组件直接 close。预算耗尽也不得跳过（评审 r2 P1）——
 	// 强制预算下限 1s；越限部分由调用方在收尾后计入 hardDeadlineExceeded
 	const forceCloseComponents = async (): Promise<void> => {
 		enteredForceClose = true;
 		const targets: Array<[string, Promise<unknown>]> = [];
+		if (gatewayChild) {
+			const pgid = gatewayGroupPgid;
+			targets.push(["网关栈子进程强制收束", (async () => {
+				if (gatewayChild!.exitCode === null && gatewayChild!.signalCode === null) {
+					killProcessGroup(pgid!, "SIGKILL"); // 整组：子进程被 SIGSTOP/SIGKILL 时 mock 同被收束
+					if (!await waitForExit(gatewayChild!, 3_000)) throw new Error("网关栈子进程退出确认超时");
+				}
+				// 组仍存在（leader 已退/已死而 mock 等组员残留）同样整组 KILL + 消失确认，
+				// 不以 leader 存活或已知 mock pid 为前提（评审 r3 P1）
+				if (pgid !== null && groupAlive(pgid)) {
+					killProcessGroup(pgid, "SIGKILL");
+					if (!await waitGroupGone(pgid, 2_000)) throw new Error("网关栈进程组未随收束消失");
+				}
+			})()]);
+		}
 		if (gateway) targets.push(["gateway 强制关闭", gateway.close()]);
 		if (modelGw) targets.push(["modelgw 强制关闭", modelGw.close()]);
 		await Promise.all(targets.map(async ([label, p]) => {
@@ -572,10 +741,12 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 	};
 
 	const teardown = async (): Promise<void> => {
+		gatewayChildClosing = true; // 此后子进程 TERM/KILL 属预期收束，不计非预期退出
 		// ⓪ 停止周期采样并收束在途采样（评审 r3 P1）：强杀本次拥有的探针子进程（lsof/du）——
 		//   探针退出后 execLine 结算、在途采样 promise 随即 settle；有界等待汇合并确认探针退出，
 		//   采样收束不得把探针进程留过总预算
 		if (sampler) clearInterval(sampler);
+		if (gcTimer) clearInterval(gcTimer); // W19：强制 GC 定时器（同进程模式）
 		for (const p of liveProbes) { try { p.kill("SIGKILL"); } catch { /* 已退出 */ } }
 		if (samplingInFlight) {
 			const probing = samplingInFlight;
@@ -611,6 +782,14 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 			}
 		};
 		const gracefulDone = await Promise.all([
+			gatewayChild
+				? graceful("网关栈子进程收束", async () => {
+					if (gatewayChild!.exitCode === null && gatewayChild!.signalCode === null) {
+						killProcessGroup(gatewayChild!.pid!, "SIGTERM"); // 整组 TERM：子进程优雅收束它的 mock/审计后退出
+						if (!await waitForExit(gatewayChild!, 10_000)) throw new Error("子进程 TERM 后未在预期内退出");
+					}
+				})
+				: Promise.resolve(true),
 			gateway
 				? graceful("gateway shutdown", async () => {
 					const base = (): Promise<void> => gateway!.shutdown({ drainMs: 5_000 });
@@ -619,7 +798,7 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 				: Promise.resolve(true),
 			modelGw ? graceful("modelgw close", () => modelGw!.close()) : Promise.resolve(true),
 		]);
-		if ((gateway && !gracefulDone[0]) || (modelGw && !gracefulDone[1])) await forceCloseComponents();
+		if ((gatewayChild && !gracefulDone[0]) || (gateway && !gracefulDone[1]) || (modelGw && !gracefulDone[2])) await forceCloseComponents();
 		// ③ 等待 worker 汇合（有界）后才关审计、删 runRoot（评审 r2 P1：先收束、确认、再清理）
 		if (workerJoin) {
 			try { await boundedRace(workerJoin, Math.max(1_000, Math.min(3_000, deadlineAt - Date.now())), "worker 汇合超时"); }
@@ -629,8 +808,10 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 			}
 		}
 		if (modelgwAudit) { try { modelgwAudit.close(); } catch (err) { teardownFailures.push(`modelgw audit close: ${err instanceof Error ? err.message.slice(0, 40) : "?"}`); } }
-		// ④ mock 子进程：确认退出后才返回（TERM → KILL 逐级）
+		// ④ mock 子进程：确认退出后才返回（TERM → KILL 逐级）；split 模式下网关栈子进程
+		//   同样在此兜底确认（优雅/强制路径均应已退出，此处仅为不跳过的最后防线）
 		await killMockBounded();
+		await stopChildBounded();
 		// ⑤ 临时 runRoot（审计扫描已在 teardown 前完成）
 		if (!options.keep) {
 			try { rmSync(runRoot, { recursive: true, force: true }); } catch (err) { teardownFailures.push(`runRoot 清理: ${err instanceof Error ? err.message.slice(0, 40) : "?"}`); }
@@ -645,57 +826,132 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 	} | null = null;
 
 	try {
-		// ① mock 模型子进程（仅文本回复；脚本耗尽后 mock 自身返回兜底文本，不中断）。
-		//   exit 兜底先于任何 await 注册：启动窗口失败不得孤儿化 mock（demo 同款教训）
-		mock = spawn(process.execPath, [MOCK, "0", JSON.stringify([{ text: "soak-ok" }])], { stdio: ["ignore", "pipe", "inherit"] });
-		console.error(`[soak] mock 模型 pid ${mock.pid} · runRoot ${runRoot}`);
-		process.on("exit", () => mock!.kill("SIGKILL"));
-		const mockPort = await withDeadline(waitForPort(mock, "mock 模型"), deadlineAt, "mock 模型启动", startupAbort);
-
-		// ② ModelGateway（唯一持上游凭据，demo 同款接线）
-		modelgwAudit = AuditLog.open(modelgwAuditFile);
-		modelGw = new ModelGateway({
-			port: 0, host: "127.0.0.1", token: MODEL_PROXY_TOKEN,
-			upstreams: [{ id: "soak-mock", baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "UPSTREAM-KEY-never-leaves-modelgw" }],
-			egressAllowlist: ["127.0.0.1"], audit: modelgwAudit,
-		});
-		const modelPort = await withDeadline(modelGw.listen(), deadlineAt, "modelgw 启动", startupAbort);
-
-		// ③ Gateway（本机开发模式 loopback；文本回复不触发工具，无 git wiring，
-		//    与 benchmark 管道同款最小配置）
-		gateway = new Gateway({
-			mode: "demo",
-			port: 0,
-			host: "127.0.0.1",
-			token: GW_TOKEN,
-			policyFile: join(REPO, "config/policy.yaml"),
-			auditFile,
-			workspaceRoot,
-			stateRoot,
-			webRoot: join(REPO, "web"),
-			approvalTimeoutMs: 10_000,
-			maxSessions: options.sessions + 20,
-			limits: { maxConnections: options.sessions * 2 + 20, maxConnectionsPerPrincipal: options.sessions * 2 + 20 },
-			model: { baseUrl: `http://127.0.0.1:${modelPort}/v1`, token: MODEL_PROXY_TOKEN, model: "mock-model" },
-		});
-		if (options.hooks?.beforeGatewayListen) {
-			await options.hooks.beforeGatewayListen({ mockPid: mock.pid!, runRoot });
+		// W19：--gc-every-ms 在同进程模式下要求 --expose-gc（split 模式由父进程传给子进程）
+		if (options.gcEveryMs && !options.splitProcess && typeof globalThis.gc !== "function") {
+			throw new Error("--gc-every-ms 需以 node --expose-gc 运行（split 模式自动传给子进程）");
 		}
-		const gwPort = await withDeadline(gateway.listen(), deadlineAt, "gateway 启动", startupAbort);
-		startupSettled = true; // 此后的信号走 stopping 路径（同一收尾）
-		options.hooks?.onPorts?.({ gatewayPort: gwPort, modelPort });
-		const gwBase = `http://127.0.0.1:${gwPort}`;
-		console.error(`[soak] 网关就绪 ${gwBase}（pid ${process.pid}）· 并发 ${options.sessions} · 计划 ${Math.round(options.plannedDurationMs / 1000)}s · 采样 ${options.sampleIntervalMs}ms`);
+		// W19：split 模式子进程的周期内存采样文件（memoryUsage 全字段 + sqlite WAL + sessionCount）
+		const memFile = join(runRoot, "gateway-mem.jsonl");
+		let gwPortAtStartup: number;
+
+		if (options.splitProcess) {
+			// ①' split 模式：网关栈（mock+ModelGateway+Gateway）整体在子进程
+			//   （scripts/soak-gateway-child.ts），子进程纳入统一 teardown 与总时长硬上限
+			//   （SIGTERM 优雅 → SIGKILL 强制）。临时 token 只经 argv 传给本机回环子进程，
+			//   不落盘不入档
+			const childCfg = {
+				gwToken: GW_TOKEN, modelProxyToken: MODEL_PROXY_TOKEN, sessions: options.sessions,
+				stateRoot, workspaceRoot, auditFile, modelgwAuditFile, memFile,
+				sampleIntervalMs: options.sampleIntervalMs, gcEveryMs: options.gcEveryMs,
+			};
+			// spawn 无 fork 的 execArgv 语义：--expose-gc 以显式 CLI 参数传给子进程；
+			// detached（POSIX）使子进程成为组 leader，父进程可整组收束含它的 mock（评审 r2 P1）
+			let childCmd = process.execPath;
+			let childArgs = [...(options.gcEveryMs ? ["--expose-gc"] : []), GATEWAY_CHILD, JSON.stringify(childCfg)];
+			if (options.hooks?.wrapGatewayChildCommand) ({ execPath: childCmd, args: childArgs } = options.hooks.wrapGatewayChildCommand(childCmd, childArgs));
+			const child = spawn(childCmd, childArgs, { stdio: ["ignore", "pipe", "inherit"], detached: true } as SpawnOptions);
+			gatewayChild = child;
+			gatewayGroupPgid = child.pid ?? null;
+			console.error(`[soak] 网关栈子进程 pid ${child.pid} · runRoot ${runRoot}`);
+			// 整个生命周期的退出观测（评审 r2 P1）：非零退出（含启动失败/子进程内收束失败
+			// exit 1）恒计入 errors（errorsTotal 恒定 FAIL 判据）；非收尾期被信号终止同计
+			child.on("exit", (code: number | null, signal: NodeJS.Signals | null) => {
+				if (code !== null && code !== 0) errorOnce(`gatewayChildExit: code=${code}`);
+				else if (signal !== null && !gatewayChildClosing) errorOnce(`gatewayChildExit: signal=${signal}`);
+			});
+			// 父进程退出兜底：组 SIGKILL（子进程被 SIGKILL 后无法自清理，mock 只能由组信号收束）；
+			// runSoak 正常收尾确认组已消失后置 gatewayGroupSettled，兜底不再对旧组身份发信号
+			//（防 pid 复用误杀无关进程组，评审 r3 P1）
+			process.on("exit", () => {
+				if (gatewayGroupSettled) return;
+				if (!killProcessGroup(child.pid!, "SIGKILL")) { try { child.kill("SIGKILL"); } catch { /* 已退 */ } }
+			});
+			const ready = await withDeadline(waitForChildReady(child, "网关栈子进程"), deadlineAt, "网关栈子进程启动", startupAbort);
+			gwPortAtStartup = ready.port;
+			gatewayChildMockPid = ready.mockPid; // 父进程持有：收束后逐 pid 确认无孤儿（评审 r2 P1）
+			startupSettled = true; // 此后的信号走 stopping 路径（同一收尾）
+			options.hooks?.onGatewayChild?.({ pid: child.pid!, runRoot }); // 负控/可观测注入点（CLI 不传）
+			options.hooks?.onPorts?.({ gatewayPort: gwPortAtStartup, modelPort: 0 }); // split 模式 hooks 仅端口通报（无进程内 modelgw）
+			console.error(`[soak] 网关就绪 http://127.0.0.1:${gwPortAtStartup}（子进程 pid ${child.pid} · mock ${gatewayChildMockPid ?? "?"}）· 并发 ${options.sessions} · 计划 ${Math.round(options.plannedDurationMs / 1000)}s · 采样 ${options.sampleIntervalMs}ms`);
+		} else {
+			// ① mock 模型子进程（仅文本回复；脚本耗尽后 mock 自身返回兜底文本，不中断）。
+			//   exit 兜底先于任何 await 注册：启动窗口失败不得孤儿化 mock（demo 同款教训）
+			mock = spawn(process.execPath, [MOCK, "0", JSON.stringify([{ text: "soak-ok" }])], { stdio: ["ignore", "pipe", "inherit"] });
+			console.error(`[soak] mock 模型 pid ${mock.pid} · runRoot ${runRoot}`);
+			process.on("exit", () => mock!.kill("SIGKILL"));
+			const mockPort = await withDeadline(waitForPort(mock, "mock 模型"), deadlineAt, "mock 模型启动", startupAbort);
+
+			// ② ModelGateway（唯一持上游凭据，demo 同款接线）
+			modelgwAudit = AuditLog.open(modelgwAuditFile);
+			modelGw = new ModelGateway({
+				port: 0, host: "127.0.0.1", token: MODEL_PROXY_TOKEN,
+				upstreams: [{ id: "soak-mock", baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "UPSTREAM-KEY-never-leaves-modelgw" }],
+				egressAllowlist: ["127.0.0.1"], audit: modelgwAudit,
+			});
+			const modelPort = await withDeadline(modelGw.listen(), deadlineAt, "modelgw 启动", startupAbort);
+
+			// ③ Gateway（本机开发模式 loopback；文本回复不触发工具，无 git wiring，
+			//    与 benchmark 管道同款最小配置）
+			gateway = new Gateway({
+				mode: "demo",
+				port: 0,
+				host: "127.0.0.1",
+				token: GW_TOKEN,
+				policyFile: join(REPO, "config/policy.yaml"),
+				auditFile,
+				workspaceRoot,
+				stateRoot,
+				webRoot: join(REPO, "web"),
+				approvalTimeoutMs: 10_000,
+				maxSessions: options.sessions + 20,
+				limits: { maxConnections: options.sessions * 2 + 20, maxConnectionsPerPrincipal: options.sessions * 2 + 20 },
+				model: { baseUrl: `http://127.0.0.1:${modelPort}/v1`, token: MODEL_PROXY_TOKEN, model: "mock-model" },
+			});
+			if (options.hooks?.beforeGatewayListen) {
+				await options.hooks.beforeGatewayListen({ mockPid: mock.pid!, runRoot });
+			}
+			gwPortAtStartup = await withDeadline(gateway.listen(), deadlineAt, "gateway 启动", startupAbort);
+			startupSettled = true; // 此后的信号走 stopping 路径（同一收尾）
+			options.hooks?.onPorts?.({ gatewayPort: gwPortAtStartup, modelPort });
+			console.error(`[soak] 网关就绪 http://127.0.0.1:${gwPortAtStartup}（pid ${process.pid}）· 并发 ${options.sessions} · 计划 ${Math.round(options.plannedDurationMs / 1000)}s · 采样 ${options.sampleIntervalMs}ms`);
+		}
+		const gwBase = `http://127.0.0.1:${gwPortAtStartup}`;
 
 		// ④ 采样器（固定间隔；重叠保护）。探针超时取 min(5s, 剩余总预算)（评审 r3 P1）
 		const t0 = performance.now();
 		const stopAt = t0 + options.plannedDurationMs;
 		let sampling = true;
 		const fdProbeCommand = options.hooks?.fdProbeCommand;
+		// W19：split 模式下内存字段取子进程采样末行（探针失败/子进程退出为 null，不冒充数值）；
+		// 同进程模式下直接取本进程 memoryUsage 全字段
+		const numField = (line: Record<string, unknown> | null, key: string): number | null => {
+			const v = line?.[key];
+			return typeof v === "number" && Number.isFinite(v) ? v : null;
+		};
+		// 子进程采样新鲜度状态（评审 r2 P2）：末行的 tMs 首次读到时刻（父进程单调钟）。
+		// 同一行持续超过 2 个采样周期仍是末行 = 子进程停更（冻结/退出/写入失败），置 null
+		// 不把同一观测复制成新样本；正常双定时器相位差允许约一个周期偏移
+		let lastChildLine: { tMs: number; firstSeenAt: number } | null = null;
+		const readChildSample = (): Record<string, unknown> | null => {
+			if (!gatewayChild || gatewayChild.exitCode !== null || gatewayChild.signalCode !== null) return null; // 子进程已退出
+			const line = lastJsonLine(memFile);
+			if (line === null || typeof line.tMs !== "number") return null;
+			const now = performance.now();
+			if (lastChildLine !== null && line.tMs === lastChildLine.tMs) {
+				if (now - lastChildLine.firstSeenAt > 2 * options.sampleIntervalMs) return null; // 末行停更：陈旧
+			} else {
+				lastChildLine = { tMs: line.tMs, firstSeenAt: now };
+			}
+			return line;
+		};
 		const takeSample = async (): Promise<SoakSample> => {
-			const mem = process.memoryUsage();
+			const childLine = options.splitProcess ? readChildSample() : null;
+			const num = (key: string): number | null => numField(childLine, key);
+			const mem = options.splitProcess ? null : process.memoryUsage();
 			const fdSample = async (): Promise<number | null> => {
-				// 负控注入替换 fd 探针命令（默认 lsof）；超时同样受剩余总预算约束
+				// 负控注入替换 fd 探针命令（默认 lsof）；超时同样受剩余总预算约束；
+				// split 模式探针对象是网关栈子进程 pid
+				const pid = options.splitProcess ? gatewayChild!.pid! : process.pid;
 				if (fdProbeCommand) {
 					const budget = probeTimeoutMs(deadlineAt);
 					if (budget <= 0) return null;
@@ -703,15 +959,21 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 					const n = Number(out?.trim());
 					return out !== null && Number.isFinite(n) ? n : null;
 				}
-				return fdCount(process.pid, deadlineAt, liveProbes);
+				return fdCount(pid, deadlineAt, liveProbes);
 			};
 			return {
 				tMs: performance.now() - t0,
-				rssBytes: mem.rss,
-				heapUsedBytes: mem.heapUsed,
+				rssBytes: options.splitProcess ? num("rssBytes") : mem!.rss,
+				heapUsedBytes: options.splitProcess ? num("heapUsedBytes") : mem!.heapUsed,
+				heapTotalBytes: options.splitProcess ? num("heapTotalBytes") : mem!.heapTotal,
+				externalBytes: options.splitProcess ? num("externalBytes") : mem!.external,
+				arrayBuffersBytes: options.splitProcess ? num("arrayBuffersBytes") : mem!.arrayBuffers,
+				// split 模式 sqlite WAL 由子进程采样行携带（避免父子重复遍历）；同进程模式自遍历
+				sqliteWalBytes: options.splitProcess ? num("sqliteWalBytes") : walBytes(stateRoot),
 				fdCount: await fdSample(),
 				driverWs: liveWs(),
-				gatewaySessions: gateway!.sessionCount,
+				gatewaySessions: options.splitProcess ? num("gatewaySessions") : gateway!.sessionCount,
+				gatewaySampleTMs: options.splitProcess ? num("tMs") : null, // 子进程采样行自带 tMs：可核对的采样时间戳
 				stateDirBytes: await duSize(stateRoot, deadlineAt, liveProbes),
 				auditBytes: fileSize(auditFile),
 			};
@@ -723,7 +985,7 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 					const s = await takeSample();
 					samples.push(s);
 					if (samples.length % 12 === 0) {
-						console.error(`[soak] ${(s.tMs / 1000).toFixed(0)}s · 完成 ${counters.promptsCompleted} · RSS ${(s.rssBytes / 1048576).toFixed(0)}MB · fd ${s.fdCount ?? "?"} · 会话 ${s.gatewaySessions} · WS ${s.driverWs}`);
+						console.error(`[soak] ${(s.tMs / 1000).toFixed(0)}s · 完成 ${counters.promptsCompleted} · RSS ${s.rssBytes === null ? "?" : (s.rssBytes / 1048576).toFixed(0) + "MB"} · fd ${s.fdCount ?? "?"} · 会话 ${s.gatewaySessions ?? "?"} · WS ${s.driverWs}`);
 					}
 				} finally {
 					samplingInFlight = null;
@@ -734,6 +996,11 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 		};
 		sampler = setInterval(samplerTick, options.sampleIntervalMs);
 		sampler.unref();
+		// W19：同进程模式的强制 GC 对照（启动时已校验 --expose-gc；split 模式在子进程内做）
+		if (options.gcEveryMs && !options.splitProcess) {
+			gcTimer = setInterval(() => globalThis.gc?.(), options.gcEveryMs);
+			gcTimer.unref();
+		}
 
 		// ⑤ N 条并发会话 worker
 		const worker = async (): Promise<void> => {
@@ -763,7 +1030,7 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 					await Promise.all([ttftWait, settledWait]);
 					promptInFlight = false;
 					done++;
-					if (done % options.reconnectEvery === 0 && performance.now() < stopAt) {
+					if (options.reconnectEvery > 0 && done % options.reconnectEvery === 0 && performance.now() < stopAt) {
 						// 游标断线重连：断开后带 lastSeq+epoch 重连同一会话；
 						// 重连对象保留 sessionId（服务端游标命中直发增量、不再发 session.ready，
 						// 不保留则后续重连被静默跳过 —— 评审 r1 P2）
@@ -787,7 +1054,7 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 						conns.splice(conns.indexOf(c), 1);
 						conn = next;
 					}
-					if (done % options.endEvery === 0 && performance.now() < stopAt && conn !== null) {
+					if (options.endEvery > 0 && done % options.endEvery === 0 && performance.now() < stopAt && conn !== null) {
 						// owner 显式 session.end：以服务端精确成功关闭（4003「会话已终止」）计数，
 						// 超时/其他关闭码计错，客户端 close 不算终止成功（评审 r1 P2）
 						const c2 = conn;
@@ -891,6 +1158,10 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 		rssSlopePostWarmupBytesPerMin: sampleSlopePerMin(samples, (s) => s.rssBytes, SOAK_WARMUP_MS),
 		heapSlopePostWarmupBytesPerMin: sampleSlopePerMin(samples, (s) => s.heapUsedBytes, SOAK_WARMUP_MS),
 		fdSlopePostWarmupPerMin: sampleSlopePerMin(samples, (s) => s.fdCount, SOAK_WARMUP_MS),
+		// W19：RSS 增长归因用斜率（不参与判定，仅透明入报告）
+		externalSlopePostWarmupBytesPerMin: sampleSlopePerMin(samples, (s) => s.externalBytes, SOAK_WARMUP_MS),
+		arrayBuffersSlopePostWarmupBytesPerMin: sampleSlopePerMin(samples, (s) => s.arrayBuffersBytes, SOAK_WARMUP_MS),
+		sqliteWalSlopePostWarmupBytesPerMin: sampleSlopePerMin(samples, (s) => s.sqliteWalBytes, SOAK_WARMUP_MS),
 	};
 	const verdict = evaluateSoak({
 		counters,
@@ -916,7 +1187,9 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 			promptIntervalMs: options.promptIntervalMs,
 			reconnectEvery: options.reconnectEvery,
 			endEvery: options.endEvery,
-			gatewayPid: process.pid,
+			gatewayPid: options.splitProcess ? gatewayChild!.pid! : process.pid,
+			splitProcess: options.splitProcess,
+			gcEveryMs: options.gcEveryMs,
 			backend: "local（LocalBackend 宿主机子进程，无强隔离；本机开发模式 loopback 单实例）",
 			modelChannel: "mock 模型 → ModelGateway → Gateway（mock 通道，无 git wiring，文本回复不触发工具）",
 			hardCapGraceMs: graceMs,
@@ -940,6 +1213,12 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 			"总时长硬上限覆盖启动+运行+收尾（grace 内预留固定 force 窗，优雅收束预算耗尽即强制收束）；触发即 FAIL。资源趋势仅 run ≥2min 判定（短跑 skipped）",
 			"state 目录与审计文件大小随会话数与 prompt 数按比例增长，属活动量而非泄漏判据",
 			"fd 数经 lsof 取得，state 目录大小经 du 取得；平台不可用时为 null（不冒充 0）",
+			options.splitProcess
+				? "W19 split-process：网关栈（mock+ModelGateway+Gateway）在独立子进程，RSS/memoryUsage 全字段取子进程采样（不混入驱动自身）"
+				: "W18 同进程形态：RSS/heap 取本进程 memoryUsage，含驱动自身占用（归因实验用 split-process 模式分离）",
+			options.gcEveryMs
+				? `W19：每 ${options.gcEveryMs}ms 强制 GC 对照（--expose-gc）；GC 对照的斜率差仅为观察，不能据此量化来源份额`
+				: "未启用强制 GC 对照（--gc-every-ms），RSS 含 V8 堆自然增长份额",
 			"报告不含 token/prompt 内容等敏感信息；临时 runRoot 收尾即删（--keep 可保留调试）",
 		],
 		totals: counters,
