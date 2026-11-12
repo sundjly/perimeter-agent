@@ -48,7 +48,7 @@ mock 模型（tests/fixtures/mock-model.mjs 子进程，仅文本回复）
 node scripts/soak.ts --sessions 8 --duration 30m
 
 # 常用参数
-#   --sessions N（1–64，默认 2）            --duration 45s|30m|1h（5s–24h，默认 10m）
+#   --sessions N（1–128，默认 2）           --duration 45s|30m|1h（5s–24h，默认 10m）
 #   --sample-interval ms（默认 5000）        --prompt-interval ms（默认 2000）
 #   --reconnect-every 轮（默认 4）           --end-every 轮（默认 8）
 #   --output <dir>（缺省 docs/soak/evidence/soak-<时间戳>）  --keep（保留临时 runRoot）
@@ -102,6 +102,8 @@ caffeinate -s node scripts/soak.ts --sessions 8 --duration 30m --output docs/soa
 - 资源水位随 N 单调：fd ≈ 5.7 个/会话（36→184），RSS 末值 148→344MB；heapUsed 末值随 N 上升但锯齿内取末值不代表趋势，趋势见 §6.1；
 - 全程 0 rejection/exception、0 命令错误；重连可操作 p95 在 N=32 也仅 157ms（阈值 10s）；
 - 局限如实声明：驱动与网关同进程同宿主，会把单进程饱和点测得比「网关独占进程 + 远程客户端」形态更早，且无法区分驱动自身占用；本拓扑无真实模型延迟、无沙箱工具执行、无浏览器渲染面。S7 的单节点瓶颈结论须以生产拓扑（网关独占、远程客户端、真实模型通道）复测为准，本梯度只提供本地形态的参考基线。
+
+**W21 补充归因（split-process 重跑 + 逐组件指标，详见 [scaling-bottleneck](scaling-bottleneck.md)；r2 修订替换 r1 证据）**：W21 以 `--split-process` 重跑 N=8/16/32/48/64/96/128 各 3min（证据 `docs/soak/evidence/20261112-w21r2-split-n*`，r1 版「读末行」采集协议有重复计数/丢窗缺陷，已改为子进程累计快照 + 序号恰好一次消费并全部重采）并新增 `--perf` 逐组件采集，消除了上述「驱动与网关同进程」的偏差疑虑（驱动实测 ELU max ≤0.12，非瓶颈）。实测吞吐平台 ≈29 prom/s（N=96→128 并发 +33.3%仅 +1.6%，同窗网关 ELU p50 0.92→1.00、审计 busy 平台 56%）；「首个限制组件 = 网关栈子进程事件循环的同步文件 I/O（审计 fdatasync 主导）」为**候选**结论（满载窗口仅网关侧 + profile 归因支持，宿主共享存储/I/O 等待未排除，生产拓扑复测前不外推）。每会话速率自 N=16 起缓降、无断崖，W18 的「N=16→32 拐点」表述已删除。本节数据仍为同进程形态的有效参考基线，归因结论以 scaling-bottleneck.md 为准。持久化取舍补充：批量/周期 fsync 虽可降低事件循环阻塞，但会引入**崩溃时尚未同步记录的丢失窗口**（每 N 条或每 T 一刷，崩溃即丢末窗），属持久化语义变更，未经 owner+安全评审不得实施。
 
 ## 7. 发现与处置（本包内闭环项）
 

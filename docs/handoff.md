@@ -241,7 +241,7 @@ P0＝公司试用前阻断项；P1＝试用到稳定运营；P2＝证据充分�
 | **S4 模型链路和预算** | `modelgw/server.ts`、models、usage/审计；取消/超时/drain、持久预留对账 | S1/S3；并发不超卖、重启不清零、无 usage 不免单、取消后无僵尸上游；真实获批通道通过 |
 | **S5 token 与交互优化** | cache/evals、压缩/上下文、tail 分页、流合并、共享 reducer/CLI | S3/S4；冷/热/恢复基准与质量门槛；长会话/慢端内存有界；不改权限事实来源 |
 | **S6 企业交付演练** | 部署包、运维 runbook、监控告警、恢复/轮换/回滚、安全证据包 | S1–S5；P0 清单完成、真实环境 soak、客户安全具名批准，才开放公司试用 |
-| **S7 规模与生态** | 会话路由/fencing、调度、多 SCM/monorepo、provider/MCP/自动化 | S6 且单节点瓶颈有测量证据；不把多个网关直接挂同一 SQLite；新增面再过安全评审 |
+| **S7 规模与生态** | 会话路由/fencing、调度、多 SCM/monorepo、provider/MCP/自动化 | S6 且单节点瓶颈有测量证据（W21 本地形态逐组件归因 r2：吞吐平台 ≈29 prom/s 已实测，首个限制组件=网关事件循环同步文件 I/O 为候选结论，见 docs/implementation/scaling-bottleneck.md；生产拓扑复测仍需）；不把多个网关直接挂同一 SQLite；新增面再过安全评审 |
 
 **下一位 agent 的最小任务包**：先做 S0/S1，不先写 Helm 或横向扩展。输入＝本文 §0/§3/§5/对应阶段 + `server.ts`/协议/web/CLI 与相关测试；输出＝身份/入口契约、改动、负面测试、README 更新、未解决风险。遇到 IdP 参数缺失先提供可测试接口和测试 IdP，不以 mock auth 冒充公司 SSO；上线前由用户提供 issuer/audience、组映射、客户模型/SCM 与集群策略。
 

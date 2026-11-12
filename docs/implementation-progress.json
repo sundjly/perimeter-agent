@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-12T18:00:00Z",
+  "updatedAt": "2026-11-12T15:55:00Z",
   "reviewer": "grok",
   "reviewVerdict": "各阶段最终复审见 docs/README.md；历史轮次记录见提交 3eeaa57",
   "stages": {
@@ -168,12 +168,12 @@
         "s7-routing-fencing",
         "s7-ecosystem"
       ],
-      "evidence": "无跨节点路由与fencing。未测量单节点瓶颈前不启动。W18 本地梯度参考基线（mock 通道，docs/implementation/local-soak-harness.md §6.2，r1 重跑）：N=16→32 出现拐点（吞吐 8.25→15.49 prom/s，首 token p95 151→298ms）；瓶颈具体组件未定位（网关事件循环/模型通道/驱动/宿主资源皆可能，无逐组件归因数据）；驱动与网关同进程同宿主会把饱和点测得偏早，仅本地形态，不替代生产拓扑复测。",
+      "evidence": "无跨节点路由与fencing，S6前置门禁未达成不启动。单节点瓶颈归因已完成（W21 r2，docs/implementation/scaling-bottleneck.md）：split-process 梯度 N=8/16/32/48/64/96/128 各 3min（mock 通道、--perf 逐组件采集[子进程累计快照+序号恰好一次消费协议，gaps 全 0]，证据 docs/soak/evidence/20261112-w21r2-split-n*）——实测吞吐平台 ≈29 prom/s：N=96→128 并发 +33.3%仅 +1.6%（28.94→29.40 prom/s），同窗网关 ELU p50 0.92→1.00（N=128 12/35 窗口满载）、审计 busy 平台 56.0%→56.9%（子进程覆盖窗墙钟口径），N=128 出现 5 条 session.ready 超时（真实过载）；每会话吞吐 0.530→0.230 prom/s 单调缓降无断崖。候选结论（部分证实）：首个限制组件=网关栈子进程事件循环的同步文件 I/O——满载窗口仅网关侧（驱动 ELU max ≤0.12、mock CPU ≤0.5% 单核、宿主 load1 ≤9/12 核），N=64 CPU profile（r2 按祖先调用栈重聚合）：fdatasync 5430 hit 祖先栈 100% 归属网关审计模块（append 5312、checkWritable 118）（非空闲份额 31.8%）、文件 I/O 原生帧合计 43.1% 非空闲、rename 全部归属网关幂等/receipt/termination/session 文件路径、writev 全部为 Socket 网络写、GC 0.5%；sqlite 仅 JS 帧自耗时 7.7% 可辨识（无写耗时钩子，不按操作分解、不外推原生帧）。宿主共享存储/I/O 等待未排除，3min/档非渐近证明——平台可外推为容量上限前须生产拓扑（网关独占/远程客户端/真实模型）复测。修复方向（审计批量 fsync——会引入崩溃时未同步记录丢失窗口/持久化移出事件循环）属持久化承诺变更或架构改动，只建议不实施、不改默认阈值。",
       "blockers": [
         "S6前置门禁未达成"
       ],
       "nextTask": "S6完成后并有单节点测量证据再启动。"
     }
   },
-  "nextTask": "w20-protected-paths-residual-r7 本地完成（未提交，W20 最后修复轮）：收口 codex round-6 P2×2——组长回报后零 fork（常驻机制从 sleep 86400 改为 fd4 控制管道上的内建 read，消除 fork/组杀竞态孤儿；父进程崩溃时写端关闭组长自行退出；结算=整组 SIGKILL→关控制管道兑底→等组长回收），批量 30 次串行快速 git --version 后按精确 PGID 零残留成员回归（spawn 内存包装 fixture 记录组长 pid；ps 轮询在快速调用下系统性不可见如实记录）；组长被外杀的后代遗留如实列为残余（租户沙箱无触发能力，部署侧 Pod 重启/资源上限兑底），删除绝对表述；负面验证一组改坏→红→手工改回（cmp 逐字节一致，负测红轮泄漏进程已逐一清理）；typecheck 0，改动测试单跑 0 fail（push-gate 39/39、gitproxy+deploy-manifests+demo-e2e 72/72、镜像内 ulimit 2/2），npm run test:bounded 1226/1226 natural_exit，控制面镜像 f6e8a1ef 重建 SMOKE-PASS，供应链门禁 PASS（失败 0 豁免 4）产物 docs/supply-chain/2026-11-12/ 绑定最终 ImageID，沙箱镜像 3970b179 未变；集群演练未跑（不涉及 kubectl 后端）；残余见 docs/implementation/protected-paths-residual.md §2。"
+  "nextTask": "w21-scaling-bottleneck 本地完成（未提交，codex r1/r2 评审后修订）：soak 新增 --perf 逐组件指标采集（scripts/soak-perf.ts；子进程累计快照 + seq 恰好一次消费，gaps 全 0）+ --sessions 上限 64→128；split-process 梯度 N=8/16/32/48/64/96/128 各 3min（证据 docs/soak/evidence/20261112-w21r2-split-n*、w21r2-profile-n64/；r1 证据已删除作废）。结论以 docs/implementation/scaling-bottleneck.md 为准：本机完成吞吐在 ≈29 prom/s 趋平（N=96→128 并发 +33.3% 吞吐仅 +1.6%，N=128 伴 5 条 session.ready 超时，非稳态/渐近证明）；首个限制组件=网关事件循环同步文件 I/O（审计 fdatasync 主导）为候选，宿主共享存储/I/O 未排除；审计批量 fsync 只建议不实施（会引入崩溃未同步记录丢失窗口）。S7 保持 accepted-limitation，生产拓扑仍需复测。未改 src/web，不重建镜像。下一步：提交 W21 后按 production-readiness 盘点剩余本地可做项。"
 }

@@ -9,8 +9,10 @@
  *   - argv[2] = JSON 配置（端口 0 由内核分配；token 为本次 run 的随机临时值，
  *     仅回环本机进程间传递，不落盘不入档）；
  *   - 就绪后向 stdout 打一行 {"pid":..,"port":..}（父进程 waitForPort 解析）；
- *   - 每 sampleIntervalMs 向 memFile 追加一行 JSON（memoryUsage 全字段 + state
- *     目录内 *.sqlite-wal 总字节 + Gateway.sessionCount），父进程采样取末行；
+ *   - 每 sampleIntervalMs 向 memFile 追加一行 JSON（单调 seq + 子进程单调钟 tMs +
+ *     memoryUsage 全字段 + state 目录内 *.sqlite-wal 总字节 + Gateway.sessionCount；
+ *     --perf 时另带 CPU/审计 count/sum/ELU-idle 累计快照与逐窗分位，父进程按 seq
+ *     恰好一次消费并差分，评审 r2 P2-1）；
  *   - SIGTERM/SIGINT → 优雅收束（gateway.shutdown → modelgw.close → 关审计 →
  *     mock TERM→KILL）后 exit 0；收束任一步失败/确认超时则非零退出（1），父进程
  *     按退出码计入恒定失败判据（评审 r2 P1）。本进程自身被 SIGKILL 的收束由父
@@ -28,6 +30,7 @@ import { fileURLToPath } from "node:url";
 import { AuditLog } from "../src/audit/log.ts";
 import { Gateway } from "../src/gateway/server.ts";
 import { ModelGateway } from "../src/modelgw/server.ts";
+import { CpuMeter, EluMeter, LoopDelayWindow, timedAuditLog, TimingWindow } from "./soak-perf.ts";
 import { walBytes } from "./soak.ts";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
@@ -44,6 +47,8 @@ interface ChildConfig {
 	memFile: string;
 	sampleIntervalMs: number;
 	gcEveryMs: number | null;
+	/** W21：逐组件指标采集开关（false = 不建直方图/不包审计，零开销） */
+	perf: boolean;
 }
 
 /** 有界子进程退出等待：退出/已退出返回 true，超时 false（soak 同款原语） */
@@ -122,13 +127,21 @@ async function main(): Promise<void> {
 		});
 
 		modelgwAudit = AuditLog.open(cfg.modelgwAuditFile);
+		// W21：--perf 时给两份审计包 append 计时（网关侧持久化调用耗时观测；不改变行为）。
+		// modelgw 直接经 config.audit 传入包装；Gateway 经既有 auditInstance 注入缝传入包装，
+		// 生命周期不变（Gateway close 时仍关同一实例）。关闭时保持原状零开销。
+		const mAuditWin = new TimingWindow();
+		const gwAuditWin = new TimingWindow();
 		modelGw = new ModelGateway({
 			port: 0, host: "127.0.0.1", token: cfg.modelProxyToken,
 			upstreams: [{ id: "soak-mock", baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "UPSTREAM-KEY-never-leaves-modelgw" }],
-			egressAllowlist: ["127.0.0.1"], audit: modelgwAudit,
+			egressAllowlist: ["127.0.0.1"], audit: cfg.perf ? timedAuditLog(modelgwAudit, mAuditWin) : modelgwAudit,
 		});
 		const modelPort = await modelGw.listen();
 
+		// W21：--perf 时网关审计由本进程显式打开并包装后注入（auditInstance 为既有缝）；
+		// 关闭时仍由 Gateway 自开（auditInstance 不传）
+		const gatewayAuditInstance = cfg.perf ? timedAuditLog(AuditLog.open(cfg.auditFile), gwAuditWin) : undefined;
 		gateway = new Gateway({
 			mode: "demo",
 			port: 0,
@@ -136,6 +149,7 @@ async function main(): Promise<void> {
 			token: cfg.gwToken,
 			policyFile: join(REPO, "config/policy.yaml"),
 			auditFile: cfg.auditFile,
+			auditInstance: gatewayAuditInstance,
 			workspaceRoot: cfg.workspaceRoot,
 			stateRoot: cfg.stateRoot,
 			webRoot: join(REPO, "web"),
@@ -152,9 +166,18 @@ async function main(): Promise<void> {
 			gcTimer.unref();
 		}
 		memFd = openSync(cfg.memFile, "a");
+		// W21：--perf 时的网关子进程自身指标（CPU/事件循环/延迟窗 + 两份审计耗时窗）。
+		// r2 协议（评审 r2 P2-1）：每行带单调递增 seq；CPU/审计 count/sum/ELU-idle 为累计
+		// 快照（父进程按相邻唯一行差分得区间），分位为逐窗清空的区间值（每行只能消费一次）
+		const cpuMeter = new CpuMeter();
+		const eluMeter = new EluMeter();
+		const delayWin = new LoopDelayWindow(cfg.perf);
+		let seq = 0;
 		const sampleOnce = (): void => {
+			seq++;
 			const mem = process.memoryUsage();
-			appendFileSync(memFd!, JSON.stringify({
+			const line: Record<string, unknown> = {
+				seq,
 				tMs: Math.round(performance.now() - t0),
 				rssBytes: mem.rss,
 				heapUsedBytes: mem.heapUsed,
@@ -163,7 +186,29 @@ async function main(): Promise<void> {
 				arrayBuffersBytes: mem.arrayBuffers,
 				sqliteWalBytes: walBytes(cfg.stateRoot),
 				gatewaySessions: gateway!.sessionCount,
-			}) + "\n");
+			};
+			if (cfg.perf) {
+				const cpu = cpuMeter.sample();
+				const delay = delayWin.sample();
+				const audit = gwAuditWin.snapshot();
+				const auditP = gwAuditWin.percentiles();
+				const mAudit = mAuditWin.snapshot();
+				const mAuditP = mAuditWin.percentiles();
+				line.gwCpuUserMs = cpu.userMs;
+				line.gwCpuSystemMs = cpu.systemMs;
+				line.gwEluActiveMs = eluMeter.snapshotActiveMs();
+				line.gwDelayP50Ms = delay.p50Ms;
+				line.gwDelayP99Ms = delay.p99Ms;
+				line.auditCount = audit.count;
+				line.auditSumMs = audit.sumMs;
+				line.auditP50Ms = auditP.p50Ms;
+				line.auditP99Ms = auditP.p99Ms;
+				line.mAuditCount = mAudit.count;
+				line.mAuditSumMs = mAudit.sumMs;
+				line.mAuditP50Ms = mAuditP.p50Ms;
+				line.mAuditP99Ms = mAuditP.p99Ms;
+			}
+			appendFileSync(memFd!, JSON.stringify(line) + "\n");
 		};
 		sampleOnce(); // 首行先于就绪通告落盘：父进程 ready 后立即采样首拍不落空（评审 r2 P2 竞速修复）
 		sampler = setInterval(sampleOnce, cfg.sampleIntervalMs);

@@ -1,5 +1,5 @@
 /**
- * W18：本地 soak 压测入口（local-soak-harness）；W19 增加 split-process 与归因采样。
+ * W18：本地 soak 压测入口（local-soak-harness）；W19 增加 split-process 与归因采样；W21 增加 --perf 逐组件指标。
  *
  * 拓扑（复用 demo 既有接线，零新增运行时依赖，全部在本机组装）：
  *   默认（同进程，W18 形态）：
@@ -39,7 +39,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, loadavg } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
@@ -48,18 +48,32 @@ import { Gateway } from "../src/gateway/server.ts";
 import { ModelGateway } from "../src/modelgw/server.ts";
 import type { ClientEvent } from "../src/protocol/types.ts";
 import {
+	computeChildPerfCoverage,
 	DEFAULT_SOAK_THRESHOLDS,
 	evaluateSoak,
 	latencyStats,
 	renderSummary,
 	SOAK_WARMUP_MS,
 	sampleSlopePerMin,
+	type ChildPerfCoverage,
 	type LatencyStats,
 	type SoakCounters,
 	type SoakSample,
 	type SoakThresholds,
 	type SoakVerdict,
 } from "./soak-report.ts";
+import {
+	CpuMeter,
+	EluMeter,
+	GatewayChildPerfReader,
+	LoopDelayWindow,
+	nullPerfSample,
+	parseChildPerfLines,
+	parsePsTimeToMs,
+	type GatewayChildPerfConsumeResult,
+	type GatewayChildPerfLine,
+	type PerfSample,
+} from "./soak-perf.ts";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const MOCK = join(REPO, "tests/fixtures/mock-model.mjs");
@@ -117,6 +131,8 @@ export interface SoakOptions {
 	splitProcess: boolean;
 	/** W19：周期强制 GC 间隔 ms（null = 不启用；启用时进程须 --expose-gc，split 模式由父进程传给子进程） */
 	gcEveryMs: number | null;
+	/** W21：逐组件指标采集（--perf；缺省 false。关闭时零开销：不建直方图/不启 ps 探针/不包审计） */
+	perf?: boolean;
 	/** 证据输出目录；缺省不落盘 */
 	outputDir?: string;
 	/** 保留临时 runRoot（默认收尾即删，只留报告数字） */
@@ -143,6 +159,8 @@ export interface SoakReport {
 		gatewayPid: number;
 		splitProcess: boolean;
 		gcEveryMs: number | null;
+		/** W21：--perf 逐组件指标采集开关 */
+		perf: boolean;
 		backend: string;
 		modelChannel: string;
 		hardCapGraceMs: number;
@@ -175,6 +193,8 @@ export interface SoakReport {
 		sqliteWalSlopePostWarmupBytesPerMin: number | null;
 		stateDirSlopeBytesPerMin: number | null;
 		auditSlopeBytesPerMin: number | null;
+		/** W21 r2：split 子进程 perf 唯一序号行的覆盖窗聚合（--perf + split 且行数 ≥2 时存在；busy 分母=子进程覆盖窗墙钟） */
+		childPerf?: ChildPerfCoverage | null;
 	};
 	verdict: SoakVerdict;
 }
@@ -201,7 +221,7 @@ export function parseSoakArgs(argv: string[]): { ok: true; options: SoakOptions 
 		}
 		return v;
 	};
-	const sessions = num("--sessions", 1, 64) ?? 2;
+	const sessions = num("--sessions", 1, 128) ?? 2;
 	const durationRaw = get("--duration") ?? "10m";
 	let durationMs = parseDuration(durationRaw);
 	if (durationMs === null) {
@@ -215,6 +235,7 @@ export function parseSoakArgs(argv: string[]): { ok: true; options: SoakOptions 
 	const endEvery = num("--end-every", 0, 100_000) ?? 8;
 	const splitProcess = argv.includes("--split-process");
 	const gcEveryMs = num("--gc-every-ms", 100, 3_600_000) ?? null;
+	const perf = argv.includes("--perf");
 
 	const thresholds: SoakThresholds = { ...DEFAULT_SOAK_THRESHOLDS };
 	const override = (name: string, key: keyof SoakThresholds, min: number): void => {
@@ -249,6 +270,7 @@ export function parseSoakArgs(argv: string[]): { ok: true; options: SoakOptions 
 			endEvery,
 			splitProcess,
 			gcEveryMs,
+			perf,
 			outputDir: get("--output"),
 			keep: argv.includes("--keep"),
 			thresholds,
@@ -460,6 +482,15 @@ async function duSize(path: string, deadlineAt: number, probes?: Set<ChildProces
 	return Number.isFinite(kb) ? kb * 1024 : null;
 }
 
+/** W21：mock 模型进程累计 CPU（ps -o time= 探针；超时/不可用/解析不了=null，不冒充 0） */
+async function psCpuTimeMs(pid: number, deadlineAt: number, probes?: Set<ChildProcess>): Promise<number | null> {
+	const budget = probeTimeoutMs(deadlineAt);
+	if (budget <= 0) return null;
+	const out = await execLine("ps", ["-o", "time=", "-p", String(pid)], budget, probes);
+	if (out === null) return null;
+	return parsePsTimeToMs(out.split("\n").find((l) => l.trim() !== "") ?? "");
+}
+
 function fileSize(path: string): number | null {
 	try {
 		return existsSync(path) ? statSync(path).size : null;
@@ -486,18 +517,6 @@ export function walBytes(root: string): number | null {
 	if (!existsSync(root)) return null;
 	walk(root);
 	return total;
-}
-
-/** W19：split 模式读子进程采样文件末行 JSON（文件不存在/空/坏行返回 null，不冒充数值） */
-function lastJsonLine(path: string): Record<string, unknown> | null {
-	try {
-		if (!existsSync(path)) return null;
-		const lines = readFileSync(path, "utf8").split("\n").filter((l) => l.trim() !== "");
-		const last = lines[lines.length - 1];
-		return last ? JSON.parse(last) as Record<string, unknown> : null;
-	} catch {
-		return null;
-	}
 }
 
 function sleep(ms: number): Promise<void> {
@@ -824,6 +843,10 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 		t0: number;
 		actualDurationMs: number;
 	} | null = null;
+	// W21 r2：split 子进程采样行的恰一次消费状态（报告层覆盖窗聚合用，出 try 作用域后仍可用）
+	let childPerfReader: GatewayChildPerfReader | null = null;
+	const childPerfLines: GatewayChildPerfLine[] = [];
+	let childPerfGaps = 0;
 
 	try {
 		// W19：--gc-every-ms 在同进程模式下要求 --expose-gc（split 模式由父进程传给子进程）
@@ -843,6 +866,7 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 				gwToken: GW_TOKEN, modelProxyToken: MODEL_PROXY_TOKEN, sessions: options.sessions,
 				stateRoot, workspaceRoot, auditFile, modelgwAuditFile, memFile,
 				sampleIntervalMs: options.sampleIntervalMs, gcEveryMs: options.gcEveryMs,
+				perf: options.perf === true,
 			};
 			// spawn 无 fork 的 execArgv 语义：--expose-gc 以显式 CLI 参数传给子进程；
 			// detached（POSIX）使子进程成为组 leader，父进程可整组收束含它的 mock（评审 r2 P1）
@@ -921,33 +945,60 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 		const t0 = performance.now();
 		const stopAt = t0 + options.plannedDurationMs;
 		let sampling = true;
+		// W21：--perf 时的驱动自身指标 meter（关闭时不建直方图/不采样，零开销）
+		const drvCpu = options.perf ? new CpuMeter() : null;
+		const drvElu = options.perf ? new EluMeter() : null;
+		const drvDelay = new LoopDelayWindow(options.perf === true);
 		const fdProbeCommand = options.hooks?.fdProbeCommand;
-		// W19：split 模式下内存字段取子进程采样末行（探针失败/子进程退出为 null，不冒充数值）；
-		// 同进程模式下直接取本进程 memoryUsage 全字段
+		// W21 r2（评审 r2 P2-1）：split 模式子进程采样行的恰好一次消费者。每拍读完整
+		// JSONL（不只读末行）：重复行去重、相邻唯一行差分、序号缺口计数；内存字段只取
+		// 最新唯一行且停更超 2 个采样周期视为陈旧置 null（不复制旧观测）。同进程模式下
+		// 直接取本进程 memoryUsage 全字段
+		if (options.splitProcess) childPerfReader = new GatewayChildPerfReader();
 		const numField = (line: Record<string, unknown> | null, key: string): number | null => {
 			const v = line?.[key];
 			return typeof v === "number" && Number.isFinite(v) ? v : null;
 		};
-		// 子进程采样新鲜度状态（评审 r2 P2）：末行的 tMs 首次读到时刻（父进程单调钟）。
-		// 同一行持续超过 2 个采样周期仍是末行 = 子进程停更（冻结/退出/写入失败），置 null
-		// 不把同一观测复制成新样本；正常双定时器相位差允许约一个周期偏移
-		let lastChildLine: { tMs: number; firstSeenAt: number } | null = null;
-		const readChildSample = (): Record<string, unknown> | null => {
+		const readChildSample = (): GatewayChildPerfConsumeResult | null => {
 			if (!gatewayChild || gatewayChild.exitCode !== null || gatewayChild.signalCode !== null) return null; // 子进程已退出
-			const line = lastJsonLine(memFile);
-			if (line === null || typeof line.tMs !== "number") return null;
-			const now = performance.now();
-			if (lastChildLine !== null && line.tMs === lastChildLine.tMs) {
-				if (now - lastChildLine.firstSeenAt > 2 * options.sampleIntervalMs) return null; // 末行停更：陈旧
-			} else {
-				lastChildLine = { tMs: line.tMs, firstSeenAt: now };
-			}
-			return line;
+			if (childPerfReader === null) return null;
+			let text: string | null = null;
+			try {
+				if (existsSync(memFile)) text = readFileSync(memFile, "utf8");
+			} catch { text = null; }
+			if (text === null) return null;
+			return childPerfReader.consume(parseChildPerfLines(text), performance.now(), 2 * options.sampleIntervalMs);
 		};
 		const takeSample = async (): Promise<SoakSample> => {
-			const childLine = options.splitProcess ? readChildSample() : null;
+			const childConsume = options.splitProcess ? readChildSample() : null;
+			if (childConsume !== null && childConsume.newLines.length > 0) {
+				childPerfLines.push(...childConsume.newLines);
+				childPerfGaps += childConsume.gaps;
+			}
+			// 停更（无新行超 2 个采样周期）：内存/会话字段置 null，不复制旧观测（评审 r2 P2 语义保留）
+			const childLine = childConsume !== null && childConsume.fresh ? childConsume.latest as unknown as Record<string, unknown> | null : null;
 			const num = (key: string): number | null => numField(childLine, key);
 			const mem = options.splitProcess ? null : process.memoryUsage();
+			// W21：逐组件指标（--perf 时；关闭 = perf null 零开销路径）。网关字段取子进程
+			// 采样行差分（同进程形态网关与驱动不可分离，恒 null 不冒充）；mock CPU 用 ps
+			// 探针（split = 子进程 mock pid，同进程 = 本进程 spawn 的 mock pid）
+			let perf: PerfSample | null = null;
+			if (options.perf && drvCpu !== null && drvElu !== null) {
+				const mockPid = options.splitProcess ? gatewayChildMockPid : mock?.pid ?? null;
+				const drvCpuSample = drvCpu.sample();
+				const drvDelaySample = drvDelay.sample();
+				perf = {
+					...(options.splitProcess && childConsume !== null ? childConsume.merged : nullPerfSample()),
+					drvCpuUserMs: drvCpuSample.userMs,
+					drvCpuSystemMs: drvCpuSample.systemMs,
+					drvCpuUtil: drvCpuSample.util,
+					drvElu: drvElu.sample(),
+					drvDelayP50Ms: drvDelaySample.p50Ms,
+					drvDelayP99Ms: drvDelaySample.p99Ms,
+					mockCpuMs: mockPid !== null ? await psCpuTimeMs(mockPid, deadlineAt, liveProbes) : null,
+					loadAvg1: loadavg()[0] ?? null,
+				};
+			}
 			const fdSample = async (): Promise<number | null> => {
 				// 负控注入替换 fd 探针命令（默认 lsof）；超时同样受剩余总预算约束；
 				// split 模式探针对象是网关栈子进程 pid
@@ -976,6 +1027,7 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 				gatewaySampleTMs: options.splitProcess ? num("tMs") : null, // 子进程采样行自带 tMs：可核对的采样时间戳
 				stateDirBytes: await duSize(stateRoot, deadlineAt, liveProbes),
 				auditBytes: fileSize(auditFile),
+				perf,
 			};
 		};
 		const samplerTick = (): void => {
@@ -1190,6 +1242,7 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 			gatewayPid: options.splitProcess ? gatewayChild!.pid! : process.pid,
 			splitProcess: options.splitProcess,
 			gcEveryMs: options.gcEveryMs,
+			perf: options.perf === true,
 			backend: "local（LocalBackend 宿主机子进程，无强隔离；本机开发模式 loopback 单实例）",
 			modelChannel: "mock 模型 → ModelGateway → Gateway（mock 通道，无 git wiring，文本回复不触发工具）",
 			hardCapGraceMs: graceMs,
@@ -1219,6 +1272,9 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 			options.gcEveryMs
 				? `W19：每 ${options.gcEveryMs}ms 强制 GC 对照（--expose-gc）；GC 对照的斜率差仅为观察，不能据此量化来源份额`
 				: "未启用强制 GC 对照（--gc-every-ms），RSS 含 V8 堆自然增长份额",
+			options.perf
+				? "W21 --perf：逐组件指标随采样落盘（网关子进程 CPU/事件循环/审计 append 耗时、驱动同类、mock CPU ps 探针、宿主 load1）；网关归因仅 split-process 可分离，null=未采到；区间指标为子进程累计快照按唯一序号差分（恰好一次消费，序号缺口计入 resources.childPerf.gaps），busy 分母=子进程覆盖窗墙钟，不参与判定"
+				: "未启用 --perf 逐组件指标采集",
 			"报告不含 token/prompt 内容等敏感信息；临时 runRoot 收尾即删（--keep 可保留调试）",
 		],
 		totals: counters,
@@ -1231,6 +1287,8 @@ export async function runSoak(options: SoakOptions): Promise<SoakReport> {
 			...resources,
 			stateDirSlopeBytesPerMin: sampleSlopePerMin(samples, (s) => s.stateDirBytes),
 			auditSlopeBytesPerMin: sampleSlopePerMin(samples, (s) => s.auditBytes),
+			// W21 r2：唯一序号行覆盖窗聚合（busy 分母=子进程覆盖窗墙钟；收尾补采后仍恰一次）
+			childPerf: options.perf && options.splitProcess ? computeChildPerfCoverage(childPerfLines, childPerfGaps) : null,
 		},
 		verdict,
 	};

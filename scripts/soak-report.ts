@@ -8,6 +8,7 @@
  * 数值（首 token p95 <3s、恢复到可操作 p95 <10s、无未处理 rejection、资源无持续增长），
  * mock 模型通道下首 token 只反映管道开销，不冒称真实模型 SLO。
  */
+import type { GatewayChildPerfLine, PerfSample } from "./soak-perf.ts";
 
 export interface SoakThresholds {
 	/** 进程级 unhandledRejection 计数上限（默认 0；null = 不判定） */
@@ -64,6 +65,8 @@ export interface SoakSample {
 	stateDirBytes: number | null;
 	/** 网关审计文件大小 bytes（不可用为 null） */
 	auditBytes: number | null;
+	/** W21：逐组件指标（--perf 开启时才有；null/缺省 = 未采集，不冒充数值） */
+	perf?: PerfSample | null;
 }
 
 export interface LatencyStats {
@@ -116,6 +119,98 @@ export function percentile(values: number[], p: number): number | null {
 	const hi = Math.ceil(pos);
 	if (lo === hi) return sorted[lo]!;
 	return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
+}
+
+/**
+ * W21 r2（评审 r2 P2-1）：split 子进程 perf 唯一序号行序列的覆盖窗聚合。
+ *
+ * 聚合规则（分母与 busy 口径的唯一来源，文档引用此处）：
+ * - 窗口 = 相邻两条唯一 seq 行之间 [tMsₖ₋₁, tMsₖ]（子进程时钟）；首行无窗口；
+ * - CPU utilₖ = Δ(user+sys)/Δt；ELUₖ = Δactive/Δt（累计忙时差分）；审计 count/sumₖ = Δ累计；
+ * - 分位窗 = 每行自带的逐窗 p50/p99（恰一次消费）；序号缺口（seq 跳过）只计缺口数，
+ *   累计差分不丢总量，缺口窗的分位=null 不伪造；
+ * - busy 占比 = Σₖ(ΔauditSum+ΔmAuditSum) / (lastTMs−firstTMs)：子进程同一覆盖窗的
+ *   累计审计耗时 / 覆盖窗墙钟，不用父进程首末采样间隔。
+ */
+export interface ChildPerfCoverage {
+	/** 唯一序号行数（恰一次消费；首行无窗口，窗口数 = lineCount−1−gaps 中可观测部分） */
+	lineCount: number;
+	/** 序号缺口总数（子进程停更/写失败/父进程漏读；累计差分不丢总量） */
+	gaps: number;
+	/** 覆盖窗（子进程时钟 ms）：首末唯一行 tMs */
+	firstTMs: number;
+	lastTMs: number;
+	/** 覆盖窗内两份审计 append 计时累计 ms */
+	busyMs: number;
+	/** busyMs/(lastTMs−firstTMs)；覆盖窗无效（Δt≤0）= null 不冒充 */
+	busyRatio: number | null;
+	/** 覆盖窗内审计 append 总条数（累计差分） */
+	auditCount: number;
+	mAuditCount: number;
+	/** 唯一行原始快照（seq/tMs/累计值/逐窗分位；供独立复算与分位重算，不再加工） */
+	lines: GatewayChildPerfLine[];
+}
+
+/** 从恰一次消费的唯一行序列计算覆盖窗聚合；行数 <2 返回 null（无可差分窗口） */
+export function computeChildPerfCoverage(lines: GatewayChildPerfLine[], gaps: number): ChildPerfCoverage | null {
+	if (lines.length < 2) return null;
+	let busyMs = 0;
+	let auditCount = 0;
+	let mAuditCount = 0;
+	for (let i = 1; i < lines.length; i++) {
+		const a = lines[i - 1]!;
+		const b = lines[i]!;
+		if (typeof a.auditSumMs === "number" && typeof b.auditSumMs === "number") busyMs += Math.max(0, b.auditSumMs - a.auditSumMs);
+		if (typeof a.mAuditSumMs === "number" && typeof b.mAuditSumMs === "number") busyMs += Math.max(0, b.mAuditSumMs - a.mAuditSumMs);
+		if (typeof a.auditCount === "number" && typeof b.auditCount === "number") auditCount += b.auditCount - a.auditCount;
+		if (typeof a.mAuditCount === "number" && typeof b.mAuditCount === "number") mAuditCount += b.mAuditCount - a.mAuditCount;
+	}
+	const first = lines[0]!;
+	const last = lines[lines.length - 1]!;
+	const wall = last.tMs - first.tMs;
+	return {
+		lineCount: lines.length,
+		gaps,
+		firstTMs: first.tMs,
+		lastTMs: last.tMs,
+		busyMs,
+		busyRatio: wall > 0 ? busyMs / wall : null,
+		auditCount: Math.max(0, auditCount),
+		mAuditCount: Math.max(0, mAuditCount),
+		lines,
+	};
+}
+
+/**
+ * 覆盖窗内相邻唯一行的逐窗口径序列（分位重算输入；每个唯一窗口恰计一次）。
+ * CPU/ELU/审计窗全字段；分位窗取每行自带 p50/p99（缺口窗无行=null 不伪造）。
+ */
+export function childPerfWindowValues(lines: GatewayChildPerfLine[]): {
+	cpuUtil: number[]; elu: number[];
+	delayP50Ms: (number | null)[]; delayP99Ms: (number | null)[];
+	auditP50Ms: (number | null)[]; auditP99Ms: (number | null)[];
+	mAuditP50Ms: (number | null)[]; mAuditP99Ms: (number | null)[];
+} {
+	const out = { cpuUtil: [] as number[], elu: [] as number[], delayP50Ms: [] as (number | null)[], delayP99Ms: [] as (number | null)[], auditP50Ms: [] as (number | null)[], auditP99Ms: [] as (number | null)[], mAuditP50Ms: [] as (number | null)[], mAuditP99Ms: [] as (number | null)[] };
+	for (let i = 1; i < lines.length; i++) {
+		const a = lines[i - 1]!;
+		const b = lines[i]!;
+		const dt = b.tMs - a.tMs;
+		if (dt <= 0) continue;
+		if (typeof a.gwCpuUserMs === "number" && typeof b.gwCpuUserMs === "number" && typeof a.gwCpuSystemMs === "number" && typeof b.gwCpuSystemMs === "number") {
+			out.cpuUtil.push(((b.gwCpuUserMs - a.gwCpuUserMs) + (b.gwCpuSystemMs - a.gwCpuSystemMs)) / dt);
+		}
+		if (typeof a.gwEluActiveMs === "number" && typeof b.gwEluActiveMs === "number") {
+			out.elu.push(Math.min(1, Math.max(0, (b.gwEluActiveMs - a.gwEluActiveMs) / dt)));
+		}
+		out.delayP50Ms.push(typeof b.gwDelayP50Ms === "number" ? b.gwDelayP50Ms : null);
+		out.delayP99Ms.push(typeof b.gwDelayP99Ms === "number" ? b.gwDelayP99Ms : null);
+		out.auditP50Ms.push(typeof b.auditP50Ms === "number" ? b.auditP50Ms : null);
+		out.auditP99Ms.push(typeof b.auditP99Ms === "number" ? b.auditP99Ms : null);
+		out.mAuditP50Ms.push(typeof b.mAuditP50Ms === "number" ? b.mAuditP50Ms : null);
+		out.mAuditP99Ms.push(typeof b.mAuditP99Ms === "number" ? b.mAuditP99Ms : null);
+	}
+	return out;
 }
 
 export function latencyStats(values: number[]): LatencyStats | null {
@@ -223,6 +318,10 @@ export function renderSummary(report: {
 		rssSlopeBytesPerMin: number | null; heapSlopeBytesPerMin: number | null; fdSlopePerMin: number | null;
 		rssSlopePostWarmupBytesPerMin?: number | null; heapSlopePostWarmupBytesPerMin?: number | null; fdSlopePostWarmupPerMin?: number | null;
 		externalSlopePostWarmupBytesPerMin?: number | null; arrayBuffersSlopePostWarmupBytesPerMin?: number | null; sqliteWalSlopePostWarmupBytesPerMin?: number | null;
+		/** W21：完整采样序列（--perf 时含逐组件指标，供简表 perf 行） */
+		samples?: SoakSample[];
+		/** W21 r2：split 子进程 perf 唯一序号行的覆盖窗聚合（--perf + split 时存在） */
+		childPerf?: ChildPerfCoverage | null;
 	};
 	verdict: SoakVerdict;
 }): string {
@@ -257,6 +356,7 @@ export function renderSummary(report: {
 		L.push(`state 目录首末: ${fmtBytes(f.stateDirBytes)} → ${fmtBytes(l.stateDirBytes)}（随会话/历史增长属活动比例，非泄漏判据）`);
 		L.push(`审计文件首末: ${fmtBytes(f.auditBytes)} → ${fmtBytes(l.auditBytes)}`);
 	}
+	for (const line of perfSummaryLines(report.resources.samples ?? [], report.resources.childPerf ?? null)) L.push(line);
 	L.push(`判定: ${report.verdict.pass ? "PASS" : "FAIL"}`);
 	for (const c of report.verdict.criteria) {
 		L.push(`  ${c.pass ? "✓" : "✗"} ${c.name}: ${c.value === null ? "无样本/不可判" : Math.round(c.value * 100) / 100} ≤ ${c.threshold}${c.note ? `（${c.note}）` : ""}`);
@@ -274,4 +374,59 @@ function fmtMb(v: number | null): string {
 
 function fmtBytes(v: number | null): string {
 	return v === null ? "?" : `${(v / 1024).toFixed(0)}KB`;
+}
+
+/** W21：--perf 采到的逐组件指标简表（2~4 行；无 perf 采样返回空数组，不影响既有输出） */
+/**
+ * W21：--perf 采到的逐组件指标简表（2~5 行；无 perf 采样返回空数组，不影响既有输出）。
+ * r2 口径（评审 r2 P2-1/4）：网关侧 ELU/CPU/延迟分位优先由子进程唯一序号行的覆盖窗
+ * 逐窗口径重算（每窗恰计一次，仓库 percentile 同算法）；无覆盖窗（同进程/未采到）回退
+ * 到 SoakSample.perf 字段分布；审计累计条数用覆盖窗累计差分（精确），busy 占比为子进程
+ * 覆盖窗墙钟口径。延迟/审计 p95 均为「逐窗 p99 的 p95」（与字段定义一致，如实标注）。
+ */
+function perfSummaryLines(samples: SoakSample[], childPerf: ChildPerfCoverage | null): string[] {
+	const perfSamples = samples.filter((s) => s.perf);
+	if (perfSamples.length === 0 && childPerf === null) return [];
+	const win = childPerf !== null ? childPerfWindowValues(childPerf.lines) : null;
+	const numOnly = (vals: (number | null)[]): number[] => vals.filter((x): x is number => typeof x === "number" && Number.isFinite(x));
+	const pick = (key: keyof PerfSample): number[] =>
+		perfSamples.map((s) => s.perf![key]).filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+	const pct = (vals: number[], p: number): string => {
+		const v = percentile(vals, p);
+		return v === null ? "?" : v.toFixed(2);
+	};
+	const fmtUtil = (key: keyof PerfSample): string => {
+		const vals = win !== null && key === "gwElu" ? win.elu : win !== null && key === "gwCpuUtil" ? win.cpuUtil : pick(key);
+		return vals.length === 0 ? "无样本" : `p50 ${pct(vals, 0.5)} · p95 ${pct(vals, 0.95)} · max ${Math.max(...vals).toFixed(2)}`;
+	};
+	const fmtDelay = (key: keyof PerfSample): string => {
+		if (win !== null && key === "gwDelayP99Ms") {
+			const vals = numOnly(win.delayP99Ms);
+			return vals.length === 0 ? "无样本" : `p95 ${pct(vals, 0.95)}ms · max ${Math.max(...vals).toFixed(1)}ms`;
+		}
+		const vals = pick(key);
+		return vals.length === 0 ? "无样本" : `p95 ${pct(vals, 0.95)}ms · max ${Math.max(...vals).toFixed(1)}ms`;
+	};
+	const last = (key: keyof PerfSample): string => {
+		for (let i = perfSamples.length - 1; i >= 0; i--) {
+			const v = perfSamples[i]!.perf![key];
+			if (typeof v === "number" && Number.isFinite(v)) return (v / 1000).toFixed(1) + "s";
+		}
+		return "?";
+	};
+	const fmtAudit = (countKey: keyof PerfSample, pKey: keyof PerfSample, m: boolean): string => {
+		const total = childPerf !== null ? (m ? childPerf.mAuditCount : childPerf.auditCount) : pick(countKey).reduce((a, b) => a + b, 0);
+		const raw = win !== null ? (m ? win.mAuditP99Ms : win.auditP99Ms) : pick(pKey);
+		const vals = numOnly(raw);
+		if (vals.length === 0) return "无样本";
+		const p95 = win !== null ? pct(vals, 0.95) : pct(vals, 0.95);
+		return `p95 ${p95}ms · 累计 ${total} 条`;
+	};
+	const busy = childPerf !== null && childPerf.busyRatio !== null ? ` · busy 占覆盖墙钟 ${(childPerf.busyRatio * 100).toFixed(1)}%（子进程覆盖窗 ${(childPerf.firstTMs / 1000).toFixed(0)}–${(childPerf.lastTMs / 1000).toFixed(0)}s${childPerf.gaps > 0 ? ` · 序号缺口 ${childPerf.gaps}` : ""}）` : "";
+	const lines: string[] = [];
+	lines.push(`perf 网关子进程: 事件循环利用率 ${fmtUtil("gwElu")} · CPU 利用率 ${fmtUtil("gwCpuUtil")} · 事件循环延迟 ${fmtDelay("gwDelayP99Ms")}`);
+	lines.push(`perf 驱动进程: 事件循环利用率 ${fmtUtil("drvElu")} · CPU 利用率 ${fmtUtil("drvCpuUtil")} · 事件循环延迟 ${fmtDelay("drvDelayP99Ms")}`);
+	lines.push(`perf 持久化: 网关审计 append ${fmtAudit("auditCount", "auditP99Ms", false)} · modelgw 审计 ${fmtAudit("mAuditCount", "mAuditP99Ms", true)}${busy}`);
+	lines.push(`perf 宿主/mock: mock 累计 CPU 末值 ${last("mockCpuMs")} · load1 末值 ${pick("loadAvg1").at(-1)?.toFixed(2) ?? "?"}`);
+	return lines;
 }
