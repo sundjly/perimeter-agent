@@ -9,7 +9,10 @@
 # （npm/npx/corepack/yarn 及其 bundled 依赖）——运行期只跑 pi-env 二进制与 git，npm 仅
 # 构建期使用；原 allowlist 的 9 个 npm bundled HIGH（两条目×2 target）随之删除而非豁免。
 FROM node:22-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202
-RUN apk add --no-cache git
+# git 版本钉住（W20 供应链门禁真修复：CVE-2026-105437/111760/114466 可修 HIGH，修复版
+# 2.54.1-r0；浮动安装会被层缓存与仓库漂移变成不可复现的供应链面）。升级 = 改本行版本 →
+# 重建镜像重扫供应链（scripts/image-supply-chain.sh）与容器运行验证。
+RUN apk add --no-cache git=2.54.1-r0
 WORKDIR /opt/pi-env
 RUN npm install --omit=dev --save-exact @earendil-works/pi-env@1.1.0 && \
     case "$(uname -m)" in aarch64) arch=arm64 ;; x86_64) arch=x64 ;; *) exit 1 ;; esac && \

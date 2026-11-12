@@ -119,6 +119,12 @@ export function perimeterExtension(opts: PerimeterOptions) {
 			}
 		}
 
+		// W20-r2：push 的保护路径强制点已移到真实传输边界（gitproxy push-gate：基线只信上游
+		// advertisement + 树差异枚举，见 src/gitproxy/push-gate.ts）。bash 命令文本层不再做 push
+		// 预扫描（codex round-1 P1：别名/包装器/refspec/伪造 remote ref/merge/TOCTOU 均可绕过，
+		// 且基于不可信本地 git 状态的扫描结果会误导审批人）；push 类命令的四眼审批仍由策略
+		// `git push*` 审批门负责（提示性质），内容层面的强制只在代理。
+
 		opts.audit({ kind: "policy.verdict", actor, callId: call.id, summary: `策略 ${effective.decision} ${action.path ?? action.command ?? action.tool}`, verdict: effective.decision,
 			...(effective.decision === "allow" ? {} : { rule: effective.rule }) });
 		if (effective.decision === "allow") return undefined;

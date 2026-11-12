@@ -66,7 +66,9 @@ interface Derived {
 	uncovered: UncoveredEntry[];
 }
 
-const UNCOVERED_WILDCARD = "通配符段无法映射为 workspace 内确定子路径";
+/** 通配符段无法映射为确定子路径的分类串；gitproxy push 保护路径闸（push-gate.ts）与
+ * 挂载展开（expandWildcardMounts）按同一分类过滤，单一来源 */
+export const UNCOVERED_WILDCARD = "通配符段无法映射为 workspace 内确定子路径";
 const UNCOVERED_TRAVERSAL = "含遍历段（..），拒绝映射";
 const UNCOVERED_FORBIDDEN = "目标为 workspace 根或 .git 本身，禁止挂载";
 

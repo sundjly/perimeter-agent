@@ -216,6 +216,22 @@ test("modelgw/gitproxy 探针打 /healthz（两服务无 Host 校验，httpGet �
 	}
 });
 
+test("W20-r2：gitproxy 挂 policy ConfigMap + PUSH 闸 env + /tmp 磁盘 emptyDir（push 闸资源边界）", () => {
+	const c = containers.find((x: any) => x.name === "gitproxy")!;
+	const env = Object.fromEntries((c.env ?? []).map((e: any) => [e.name, e.value ?? e.valueFrom?.secretKeyRef?.name ?? ""]));
+	assert.equal(env.PERIMETER_GITPROXY_POLICY_FILE, "/etc/perimeter/policy/policy.yaml", "production 入口强制要求该 env，缺失即 fail-closed 启动");
+	const mounts = (c.volumeMounts ?? []).map((m: any) => m);
+	const policyMount = mounts.find((m: any) => m.name === "policy");
+	assert.ok(policyMount, "gitproxy 必须挂 policy 卷（与网关/沙箱同一份 ConfigMap）");
+	assert.equal(policyMount.readOnly, true);
+	const vol = podSpecs.find((s: any) => s.containers.some((x: any) => x.name === "gitproxy")).volumes.find((v: any) => v.name === "policy");
+	assert.equal(vol.configMap.name, "perimeter-policy", "与 gen:policy-cm 产物同名（单一事实来源）");
+	const tmp = podSpecs.find((s: any) => s.containers.some((x: any) => x.name === "gitproxy")).volumes.find((v: any) => v.name === "tmp");
+	assert.ok(tmp.emptyDir, "gitproxy /tmp 必须是 emptyDir（readOnlyRootFilesystem 下 push 闸落盘/临时 bare 仓库承载）");
+	assert.equal(tmp.emptyDir.medium, undefined, "不用 tmpfs：512MiB decoded 上限 × 2 文件 + git 对象，Memory medium 会吃节点内存");
+	assert.ok(tmp.emptyDir.sizeLimit, "必须设 sizeLimit（防无界盘占用）");
+});
+
 test("git-proxy 服务名/标签/端口与生成的沙箱出口策略保持合同", () => {
 	// deploy/networkpolicy.yaml 放通「标签 app.kubernetes.io/name=git-proxy 的 Pod 的 8080」，
 	// 这里钉死清单侧不再漂移（标签、Service 名、端口三处一致）
@@ -628,6 +644,7 @@ test("gitproxy production 进程 + 真实网关 registry 轮询：就绪、存�
 		PERIMETER_GITPROXY_REGISTRY_URL: `http://127.0.0.1:${gwPort}/internal/git/registry`,
 		PERIMETER_GITPROXY_REGISTRY_TOKEN: "git-registry-internal-token-w12",
 		PERIMETER_GITPROXY_REGISTRY_POLL_MS: "250",
+		PERIMETER_GITPROXY_POLICY_FILE: join(REPO, "config/policy.yaml"),
 		PERIMETER_GITPROXY_AUDIT_FILE: gpxAudit,
 	});
 	const gw = startEntry("src/gateway/server.ts", gwEnv);
@@ -652,6 +669,7 @@ test("gitproxy production 进程 + 真实网关 registry 轮询：就绪、存�
 			PERIMETER_GITPROXY_REGISTRY_URL: `http://127.0.0.1:${gwPort}/internal/git/registry`,
 			PERIMETER_GITPROXY_REGISTRY_TOKEN: "git-registry-internal-token-w12",
 			PERIMETER_GITPROXY_REGISTRY_POLL_MS: "250",
+			PERIMETER_GITPROXY_POLICY_FILE: join(REPO, "config/policy.yaml"),
 			PERIMETER_GITPROXY_AUDIT_FILE: gpxAudit,
 		});
 		await waitReady(gpxPort, "/healthz", "127.0.0.1");
@@ -1097,6 +1115,7 @@ test("production 端到端：registry 快照驱动 gitproxy 授权差异；漏�
 			PERIMETER_GITPROXY_REPOS: gpxRepos,
 			PERIMETER_GITPROXY_REGISTRY_URL: `http://127.0.0.1:${gwPort}/internal/git/registry`,
 			PERIMETER_GITPROXY_REGISTRY_POLL_MS: "200",
+			PERIMETER_GITPROXY_POLICY_FILE: join(REPO, "config/policy.yaml"),
 		};
 		const gpxAudit = join(dir, "audit", "gitproxy.jsonl");
 		const gpxBadAudit = join(dir, "audit", "gitproxy-bad.jsonl");

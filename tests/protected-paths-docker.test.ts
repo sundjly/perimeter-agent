@@ -23,9 +23,21 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
-import { DockerBackend } from "../src/gateway/execution-backend.ts";
+import { DockerBackend, dockerClientEnv } from "../src/gateway/execution-backend.ts";
 import { applyProtectedMounts, deriveProtectedTargets } from "../src/gateway/protected-mounts.ts";
-import { dockerClientEnv } from "../src/gateway/execution-backend.ts";
+import { indexPackFileLimits, INDEX_PACK_ADDRESS_SPACE_KIB, ULIMIT_F_BLOCK_BYTES } from "../src/gitproxy/push-gate.ts";
+
+/** 控制面镜像（闸的 git 子进程资源限额验证；缺省取容器冒烟产物同名 tag） */
+const CP_IMAGE = process.env.PERIMETER_CP_IMAGE ?? "perimeter-control-plane:smoke";
+
+async function cpImageReady(): Promise<boolean> {
+	try {
+		await dockerExec(["image", "inspect", CP_IMAGE], 3000);
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const POLICY = join(REPO, "config/policy.yaml");
@@ -657,5 +669,36 @@ echo INITFLOW-DONE`);
 		} finally {
 			rmSync(ws, { recursive: true, force: true });
 		}
+	});
+});
+
+// ── r4：控制面镜像内 git 子进程资源限额（需 docker 与 perimeter-control-plane:smoke；短容器、无网络、--rm）──
+
+describe("控制面镜像内 ulimit 语义（r4 P2#4）", { skip: !(await cpImageReady()) && "docker 或控制面镜像不可用" }, () => {
+	test("ulimit 单位：-v 为 KiB、-f 为 512 字节块——镜像内 /proc/self/limits 读回验证（r3 曾按 KiB 折算 -f，实际上限减半）", async () => {
+		const limits = indexPackFileLimits(512 * 1024 * 1024); // 与闸调用点同一实现，防单位漂移
+		const { stdout } = await dockerExec(["run", "--rm", "--network", "none", "--entrypoint", "/bin/sh", CP_IMAGE, "-c",
+			`ulimit -v ${INDEX_PACK_ADDRESS_SPACE_KIB} && ulimit -f ${limits.fileSizeBlocks512!} && exec cat /proc/self/limits`], 30_000);
+		const address = stdout.match(/^Max address space\s+(\d+)/m)?.[1];
+		const fileSize = stdout.match(/^Max file size\s+(\d+)/m)?.[1];
+		assert.equal(address, String(INDEX_PACK_ADDRESS_SPACE_KIB * 1024), `Max address space 必须为 ${INDEX_PACK_ADDRESS_SPACE_KIB}KiB×1024；实测 ${address}`);
+		assert.equal(fileSize, String(limits.fileSizeBlocks512! * ULIMIT_F_BLOCK_BYTES), `Max file size 必须为 ${limits.fileSizeBlocks512!} 块×${ULIMIT_F_BLOCK_BYTES}B；实测 ${fileSize}`);
+	});
+
+	test("ulimit 生效与失败语义：限额内写入成功、超限写入被拒、设置失败时 git 不启动（&& 链拒绝）", async () => {
+		// 限额内写入：ulimit -f 2（= 1024 字节）→ 800B 文件成功
+		const okRun = await dockerExec(["run", "--rm", "--network", "none", "--entrypoint", "/bin/sh", CP_IMAGE, "-c",
+			"ulimit -f 2 && { head -c 800 /dev/zero > /tmp/ppd-ok.bin; echo exit=$?; }"], 30_000);
+		assert.match(okRun.stdout, /exit=0/, `限额内写入必须成功：${okRun.stdout}`);
+		// 超限写入：4096B > 1024B → SIGXFSZ/写失败，非零退出
+		const overRun = await dockerExec(["run", "--rm", "--network", "none", "--entrypoint", "/bin/sh", CP_IMAGE, "-c",
+			"ulimit -f 2 && { head -c 4096 /dev/zero > /tmp/ppd-over.bin; echo exit=$?; }"], 30_000);
+		assert.match(overRun.stdout, /exit=[1-9]/, `超限写入必须失败（SIGXFSZ 预期 exit=153）：${overRun.stdout}`);
+		// 设置失败必须拒绝：ulimit 非法参数 → && 链断，sh 非零退出，git 不启动（r4 P2：不得用分号继续 exec）
+		await assert.rejects(
+			dockerExec(["run", "--rm", "--network", "none", "--entrypoint", "/bin/sh", CP_IMAGE, "-c",
+				"ulimit -v notanumber && exec git --version"], 30_000),
+			/非零退出/,
+		);
 	});
 });

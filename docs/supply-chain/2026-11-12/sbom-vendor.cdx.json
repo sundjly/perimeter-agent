@@ -1,0 +1,188 @@
+{
+	"$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+	"bomFormat": "CycloneDX",
+	"specVersion": "1.6",
+	"serialNumber": "urn:uuid:4264472b-af0a-40f9-9d1e-624e3254a81f",
+	"version": 1,
+	"metadata": {
+		"timestamp": "2026-11-12T11:44:05Z",
+		"tools": {
+			"components": [
+				{
+					"type": "application",
+					"name": "vendor-sbom",
+					"version": "w14-r1"
+				}
+			]
+		},
+		"component": {
+			"type": "file",
+			"name": "vendor/pi-env"
+		},
+		"properties": [
+			{
+				"name": "vendor:manifest:source",
+				"value": "vendor/pi-env/manifest.json"
+			},
+			{
+				"name": "vendor:component:purl",
+				"value": "pkg:npm/%40earendil-works/pi-env@1.1.0"
+			}
+		]
+	},
+	"components": [
+		{
+			"type": "library",
+			"bom-ref": "pkg:npm/%40earendil-works/pi-env@1.1.0",
+			"name": "@earendil-works/pi-env",
+			"version": "1.1.0",
+			"purl": "pkg:npm/%40earendil-works/pi-env@1.1.0",
+			"properties": [
+				{
+					"name": "vendor:manifest:name",
+					"value": "env-session-pin"
+				},
+				{
+					"name": "vendor:manifest:purpose",
+					"value": "G1 known-disconnect no-reconnect: Connection.snapshot() + RemoteExecutionEnv sessionPin, plus Connection teardown settlement hardening (independent finalizer: end/kill sync-throw cannot skip pending rejection or session release; client-side only; compatible with installed 1.1.0 daemon, zero protocol/daemon change)"
+				},
+				{
+					"name": "vendor:manifest:base:repo",
+					"value": "/Users/sundy/projects/pi-mono"
+				},
+				{
+					"name": "vendor:manifest:base:head",
+					"value": "cdaf6c227"
+				},
+				{
+					"name": "vendor:manifest:base:headIs",
+					"value": "v1.1.0-24 (git diff v1.1.0..HEAD -- packages/env = CHANGELOG +2 only; src identical to v1.1.0)"
+				},
+				{
+					"name": "vendor:manifest:compiler",
+					"value": "{\"typescript\":\"Version 5.9.3\",\"command\":\"node <sdk-root>/node_modules/typescript/bin/tsc -p <generated from vendor/pi-env/build/tsconfig.env.template.json>（由 build.mjs 组装；outDir=本轮 owned 临时目录）\",\"builder\":\"vendor/pi-env/build/build.mjs\",\"driftCheck\":\"未改源同流程 emit vs 安装 dist：{\\\"connection.js\\\":\\\"SAME\\\",\\\"remote-env.js\\\":\\\"SAME\\\",\\\"connection.d.ts\\\":\\\"SAME\\\",\\\"remote-env.d.ts\\\":\\\"SAME\\\"}\"}"
+				},
+				{
+					"name": "vendor:manifest:installTarget",
+					"value": "node_modules/@earendil-works/pi-env/dist/"
+				},
+				{
+					"name": "vendor:manifest:notes",
+					"value": "[\"maps (.js.map/.d.ts.map) intentionally NOT replaced: old maps stay for debugging only, runtime never reads them\",\"runtime fail-closed: perimeter refuses to create pinned guard env unless capability (snapshot/pinnedSession) AND patched hashes match\"]"
+				},
+				{
+					"name": "vendor:manifest:sourceMapPolicy",
+					"value": "stripped: 生成 JS/d.ts 的 sourceMappingURL 注释已剥离；安装目录旧 map 成为无引用孤儿（可清理），调试器不再读到过期映射"
+				},
+				{
+					"name": "vendor:manifest:patchFileSha256",
+					"value": "aac1576e4b82a5b94559f51d46063ae1ffdc51b22e5a60dc42d15c8b2c1e8f52"
+				},
+				{
+					"name": "vendor:manifest:base:source:packages/env/src/connection.ts",
+					"value": "56e504b4b2c92e76b63ac94b6049686858c4e106cd85e2565776cfd1fab895cb"
+				},
+				{
+					"name": "vendor:manifest:base:source:packages/env/src/remote-env.ts",
+					"value": "373019b5ac2ff2791003105a312e74646d2055e6b31f4e1a438dae4e3a7e1d5b"
+				},
+				{
+					"name": "vendor:manifest:base:sourceBaseHash:packages/env/src/connection.ts",
+					"value": "740c6e340d61b789c9343e9c093efd38377059297bb8352d32c732cb2751d1ad"
+				},
+				{
+					"name": "vendor:manifest:base:sourceBaseHash:packages/env/src/remote-env.ts",
+					"value": "06bba09bc86ce421c2ac5203364896947ef983f070ba7a40ac13b22b0fea974a"
+				},
+				{
+					"name": "vendor:coverage",
+					"value": "registry-match-only（目标包已发布版本）；本地补丁差异与编译产物不在注册表匹配范围"
+				}
+			]
+		},
+		{
+			"type": "file",
+			"bom-ref": "vendor:connection.js",
+			"name": "dist/connection.js",
+			"hashes": [
+				{
+					"alg": "SHA-256",
+					"content": "fa270daaa72295fb8733fc631c204519929f049a0f73da9f93fa875c9066f81a"
+				}
+			],
+			"properties": [
+				{
+					"name": "vendor:original:sha256",
+					"value": "a11354eefc264d6c98b8183ceb0df57cd984cea8a40fec9847c9118ab781f053"
+				},
+				{
+					"name": "vendor:manifest:file",
+					"value": "connection.js"
+				}
+			]
+		},
+		{
+			"type": "file",
+			"bom-ref": "vendor:remote-env.js",
+			"name": "dist/remote-env.js",
+			"hashes": [
+				{
+					"alg": "SHA-256",
+					"content": "5ba868c9eea03c0376e9b60c7ddd0cdc93cf318cd974a9f344fac85522ba399e"
+				}
+			],
+			"properties": [
+				{
+					"name": "vendor:original:sha256",
+					"value": "b3d31de4dbdc22ce8738d93320a6c48a349534aa447ed91dabde3fa29239fcd0"
+				},
+				{
+					"name": "vendor:manifest:file",
+					"value": "remote-env.js"
+				}
+			]
+		},
+		{
+			"type": "file",
+			"bom-ref": "vendor:connection.d.ts",
+			"name": "dist/connection.d.ts",
+			"hashes": [
+				{
+					"alg": "SHA-256",
+					"content": "13394770e323f347fea0c5adf8b629080af3ac89ead82e08b3d620fd40c0cb11"
+				}
+			],
+			"properties": [
+				{
+					"name": "vendor:original:sha256",
+					"value": "7a0c63f682df9e562ed501623fbeec1f3b625eb83696d769b20521ff4afeffc7"
+				},
+				{
+					"name": "vendor:manifest:file",
+					"value": "connection.d.ts"
+				}
+			]
+		},
+		{
+			"type": "file",
+			"bom-ref": "vendor:remote-env.d.ts",
+			"name": "dist/remote-env.d.ts",
+			"hashes": [
+				{
+					"alg": "SHA-256",
+					"content": "6333328d0433e554da67b3ac687208a09054c019a809944b7445aba4e94bb347"
+				}
+			],
+			"properties": [
+				{
+					"name": "vendor:original:sha256",
+					"value": "21afc6ffa0034764c4c4442208ee1e8f49f377d61418bcfa6edcbee1d7beb524"
+				},
+				{
+					"name": "vendor:manifest:file",
+					"value": "remote-env.d.ts"
+				}
+			]
+		}
+	]
+}

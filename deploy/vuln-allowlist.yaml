@@ -28,3 +28,22 @@ entries:
     target: control-plane
     reason: trivy Status=will_not_fix：CVE 仅影响 minizip 组件，Debian 不将其构建进 zlib1g（官方裁定不受影响，无可升级修复版本）；基础镜像 node:22-slim 已是最新 digest sha256:5ec23b...d96d
     expiry: 2027-02-06
+  # ---- control-plane：debian 12 git 1:2.39.5-0+deb12u3，trivy 修复版本=无 ----
+  # 共同理由（W20-r2）：push 保护路径闸要求控制面镜像内有 git 子进程（advertisement 基线
+  # fetch / index-pack --stdin --fix-thin / diff-tree 树差异），其解析对象含租户推送内容，
+  # CVE 面需跟升级。三条 CVE 上游修复版为 2.54.1（沙箱镜像已按 W20 钉 alpine git=2.54.1-r0
+  # 真修复），bookworm 安全仓尚无含修复的版本（trivy 修复=无，不构成门禁失败但按既有纪律
+  # 入清单跟踪到期）。升级路径 = deploy/control-plane.Dockerfile 钉版行换含修复的 debian
+  # 版本（apt-cache policy git 核对）→ 重建镜像重扫供应链与容器运行验证。
+  - id: CVE-2026-105437
+    target: control-plane
+    reason: bookworm git 2.39.5-0+deb12u3 无含修复版本（上游修复 2.54.1；沙箱侧已真修复）；push 闸 git 子进程解析不受信 pack，升级钉版行随 bookworm 安全更新跟进
+    expiry: 2027-02-06
+  - id: CVE-2026-111760
+    target: control-plane
+    reason: 同上（bookworm 无含修复版本；上游修复 2.54.1，沙箱侧已真修复）
+    expiry: 2027-02-06
+  - id: CVE-2026-114466
+    target: control-plane
+    reason: 同上（bookworm 无含修复版本；上游修复 2.54.1，沙箱侧已真修复）
+    expiry: 2027-02-06

@@ -1,5 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync } from "node:fs";
+import { createReadStream, mkdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { open, type FileHandle } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable, type Transform } from "node:stream";
 import { createGunzip } from "node:zlib";
@@ -13,7 +16,8 @@ import {
 	verifyGrant,
 	type GrantClaims,
 } from "./grants.ts";
-import { CMD_BAND_MAX_BYTES as HEADER_BAND_MAX_BYTES, PktHeaderScanner, createIdentityForward, parsePktCommands } from "./receive-pack.ts";
+import { CMD_BAND_MAX_BYTES as HEADER_BAND_MAX_BYTES, PktHeaderScanner, parsePktCommands } from "./receive-pack.ts";
+import { compilePushGateGlobs, derivePushGateGlobs, scanReceivePack, type PushGateGlobs, type RunGit } from "./push-gate.ts";
 import { DeadlineError, DeadlineReadGate, armDeadlineTimer, disarmDeadlineTimer } from "./bounded-reader.ts";
 import { ByteBudget } from "./byte-budget.ts";
 
@@ -91,6 +95,20 @@ export interface GitProxyConfig {
 	registryFetchImpl?: typeof fetch;
 	/** 测试注入：时钟（ms epoch） */
 	nowImpl?: () => number;
+	/**
+	 * W20-r2：push 保护路径闸的通配符 deny 条目（policy 派生，见 push-gate.derivePushGateGlobs）。
+	 * 缺失/空 = 闸惰性（仅凭据/ref 域校验）；**部署面 production 入口必须提供**（入口 fail-closed），
+	 * 库级直连方可显式不给（如实边界：闸是代理层能力，不是凭据链的一部分）。
+	 */
+	protectedGlobs?: string[];
+	/** push 闸单个 git 子进程预算 ms（缺省 30s，可配硬上限 5min） */
+	pushGateGitTimeoutMs?: number;
+	/** push 闸临时目录基座（缺省 os.tmpdir()；容器内由 /tmp emptyDir 承载；同时传给闸内层 bare 仓库） */
+	pushGateTmpDir?: string;
+	/** 测试注入：git 执行器（缺省真实 spawn git） */
+	runGitImpl?: RunGit;
+	/** 测试注入：push 闸暂存文件 open（缺省真实 fs.open；round-2 P2#5 落盘失败注入用） */
+	pushGateOpenImpl?: typeof open;
 }
 
 /** git smart HTTP 只有这三类端点 */
@@ -165,6 +183,8 @@ export class GitCredentialProxy {
 	};
 	/** 每轮 registry fetch 预算（AbortSignal + 发布判定共锚）；可注入避免纯 unit 藏原生 timer */
 	#signalTimeoutImpl: (ms: number) => AbortSignal;
+	/** W20-r2：push 保护路径闸的编译后通配符匹配器（policy 同一来源） */
+	#pushGateGlobs: PushGateGlobs[];
 
 	/** R72-c：session-miss 立即重拉快照的限流（单飞 + 最小间隔 1s，防未登记 grant 放大打 registry） */
 	#missRefreshInFlight = false;
@@ -210,6 +230,17 @@ export class GitCredentialProxy {
 			if (!cfg.registry) throw new Error("production 模式必须配置 registry（活会话登记端点）");
 		}
 		this.#maxAuthAgeMs = cfg.mode === "production" ? REGISTRY_MAX_AUTH_AGE_MS : 30_000;
+		// W20-r2：push 闸配置（glob 编译失败/预算非法 → 构造期抛错 fail-closed）
+		this.#pushGateGlobs = compilePushGateGlobs(cfg.protectedGlobs ?? []);
+		if (cfg.pushGateGitTimeoutMs !== undefined) {
+			const t = cfg.pushGateGitTimeoutMs;
+			if (typeof t !== "number" || !Number.isSafeInteger(t) || t <= 0 || t > 300_000) {
+				throw new Error("pushGateGitTimeoutMs 必须为正整数且 ≤300000");
+			}
+		}
+		if (cfg.pushGateTmpDir !== undefined && (typeof cfg.pushGateTmpDir !== "string" || cfg.pushGateTmpDir.length === 0)) {
+			throw new Error("pushGateTmpDir 必须为非空字符串");
+		}
 		// R55-D/H：receive 边界校验（正整数 + 硬上限封顶；有限默认已论证，生产可配不封死）
 		const rl = cfg.receiveLimits ?? {};
 		const bounded = (v: number | undefined, dflt: number, ceiling: number): number => {
@@ -370,11 +401,11 @@ export class GitCredentialProxy {
 		}
 	}
 
-	#deny(res: ServerResponse, audit: { claims: GrantClaims | null; repo: string }, status: number, summary: string): void {
+	#deny(res: ServerResponse, audit: { claims: GrantClaims | null; repo: string }, status: number, summary: string, bodyText = "拒绝"): void {
 		const c = audit.claims;
 		this.#audit(c, audit.repo, summary, "deny");
 		if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain" });
-		res.end("拒绝");
+		res.end(bodyText);
 	}
 
 	/** R72/R74：快照落后于签发方时的立即重拉（单飞 + 最小间隔 1s 限流）；返回是否实际重拉成功。
@@ -631,7 +662,7 @@ export class GitCredentialProxy {
 			if (isPush) {
 				// B6：命令区预校验（上游写之前）。返回 null = 已响应（403/413），调用结束。
 				// R55-D：请求起点 mono t0 为唯一绝对锚（#handle 设定，经 route 传入）
-				const prepared = await this.#prepareReceivePack(req, res, claims, requestStartMono, () => lifetimeAbort.abort());
+				const prepared = await this.#prepareReceivePack(req, res, claims, requestStartMono, () => lifetimeAbort.abort(), lifetimeAbort.signal, repo);
 				if (prepared === null) {
 					detachClientClose(); // v3：早退路径也解绑 close 监听（幂等）
 					return;
@@ -799,7 +830,7 @@ export class GitCredentialProxy {
 	 * - 拒绝/客户端断开：reader.cancel() 收束上游流（不只 releaseLock）。
 	 * - 已流向上游的动作可能有副作用：如 fetch 后中途失败，如实 unknown，不承诺回滚。
 	 */
-	async #prepareReceivePack(req: IncomingMessage, res: ServerResponse, claims: GrantClaims, requestStartMono: number, onLifetimeFire: () => void): Promise<{ body: ReadableStream; identity: boolean; dispose: () => void } | null> {
+	async #prepareReceivePack(req: IncomingMessage, res: ServerResponse, claims: GrantClaims, requestStartMono: number, onLifetimeFire: () => void, lifetimeSignal: AbortSignal, repo: RepoMapping): Promise<{ body: ReadableStream; identity: boolean; dispose: () => void } | null> {
 		const deny = (status: number, category: string): void => {
 			this.#deny(res, { claims, repo: claims.repo }, status, category);
 		};
@@ -996,51 +1027,146 @@ export class GitCredentialProxy {
 			return await cancelAndDeny(403, "拒绝：ref 不在 grant 写域（writeRefs）", cancelSource);
 		}
 
-		// 阶段三：单次上游 fetch —— 同缝转发器（header→tail→源续读，pull 真背压）；
-		// R57-3：转发段 pending read 也经 gate（deadline=min(双锚)——真正 owned 截止）；
-		// R57-H：identity raw 也受 receiveMaxRawBodyBytes 约束（raw==decoded 口径）。
-		// 阶段三：单次上游 fetch —— 同缝转发器（header→tail→源续读，pull 真背压）；
-		// R58-3：转发段唯一 deadline = bodyBudgetDeadline（全寿命唯一锚；header 段才取 min）
-		// —— 合法长 push（header 8s 后 60s PACK）可过；R58-4：decoded/raw 经同一 ByteBudget
-		// 即时检查（EOF 不跳过——初段已查）。dispose 由调用方在响应完成后统一解除（EOF 不提前）。
-		const boundedRead = async (): Promise<{ done: boolean; value?: Uint8Array }> => {
-			if (counters.aborted) throw new Error("receive stream aborted");
-			try {
-				const r = await gate.read(bodyBudgetDeadline);
-				if (r.value) {
-					const verdict = budget.add(r.value.length, identity ? r.value.length : 0);
+		// 阶段三（W20-r2）：body 全量落盘（既有 ByteBudget/全寿命 timer 管辖，EOF 不跳过——初段已查）
+		// → push 保护路径闸（转发上游**之前**跑；命中/fail-closed 拒绝时上游零写入）
+		// → 允许后以文件流同缝转发（字节恒等）。转发段 deadline = bodyBudgetDeadline（全寿命唯一锚）
+		// —— 合法长 push（header 8s 后 60s PACK）可过；闸耗时消耗同一预算。
+		let tmpDir: string;
+		try {
+			tmpDir = mkdtempSync(join(this.#cfg.pushGateTmpDir ?? tmpdir(), "perimeter-push-"));
+		} catch {
+			// 暂存不可用：无法做传输边界校验 → fail-closed（固定类别，不含宿主路径）
+			return await cancelAndDeny(503, "拒绝：推送校验暂存不可用（fail-closed）", async () => {});
+		}
+		const cleanupTmp = (): void => {
+			rmSync(tmpDir, { recursive: true, force: true });
+		};
+		const abortAndDeny = async (status: number, category: string): Promise<null> => {
+			this.#deadlineDisarm(bodyLifetimeTimer);
+			await cancelSource();
+			cleanupTmp();
+			deny(status, category);
+			return null;
+		};
+		// bodyPath：完整 receive body（转发上游，字节恒等）；packPath：flush 之后的纯 PACK
+		//（index-pack 只认 PACK 魔数，不含 pkt-line 命令区）。两份受同一预算管辖，容器内 tmp emptyDir 承载。
+		// r3 P2（round-2 #5）：mkdtemp 之后所有路径共享一个总 try/finally——open/写入/扫描/
+		// 交接前异常统一关句柄、取消来源、解除计时器、删目录；仅成功交接后由 dispose 承接。
+		// abortAndDeny 内的清理与 finally 幂等重复（rmSync force / cancelSource 缓存），无害。
+		const bodyPath = join(tmpDir, "push.body");
+		const packPath = join(tmpDir, "push.pack");
+		const openImpl = this.#cfg.pushGateOpenImpl ?? open;
+		let bodyHandle: FileHandle | null = null;
+		let packHandle: FileHandle | null = null;
+		let handedOff = false;
+		try {
+			const bh = await openImpl(bodyPath, "w");
+			bodyHandle = bh;
+			const ph = await openImpl(packPath, "w");
+			packHandle = ph;
+			await bh.write(cmdBuf);
+			await bh.write(tailBuf);
+			await ph.write(tailBuf);
+			for (;;) {
+				let chunk: Uint8Array | undefined;
+				let done = false;
+				try {
+					const r = await gate.read(bodyBudgetDeadline);
+					chunk = r.value;
+					done = r.done;
+				} catch (e) {
+					if (e instanceof DeadlineError || gate.expired) {
+						counters.fail("拒绝：receive body 超过全 body 寿命上限（owned 截止）");
+						return await abortAndDeny(408, counters.failCategory!);
+					}
+					counters.fail("拒绝：receive body 读取失败（固定类别）");
+					return await abortAndDeny(400, counters.failCategory!);
+				}
+				if (chunk && chunk.length > 0) {
+					// identity raw 同轨即时检查（R59-③ 口径不变）；gzip 的 raw 由泵独立累计
+					const verdict = budget.add(chunk.length, identity ? chunk.length : 0);
 					if (verdict !== "ok") {
 						counters.fail(verdict === "over-raw"
 							? "拒绝：receive body 超过原始字节上限（identity）"
-							: "拒绝：receive body 超过解压字节上限");
-						this.#deadlineDisarm(bodyLifetimeTimer);
-						void cancelSource().catch(() => {}); // 流式才越界：fetch 已发起，副作用 unknown 不重试
-						throw new Error(verdict === "over-raw" ? "receive raw size limit exceeded" : "receive decoded size limit exceeded");
+							: "拒绝：receive body 超过解压字节上限（仅传输字节，非解压炸弹防护）");
+						return await abortAndDeny(413, counters.failCategory!);
 					}
+					const buf = Buffer.from(chunk);
+					await bh.write(buf);
+					await ph.write(buf);
 				}
-				return r;
-			} catch (e) {
-				if (e instanceof DeadlineError || gate.expired) {
-					counters.fail("拒绝：receive body 超过全 body 寿命上限（owned 截止）");
-					this.#deadlineDisarm(bodyLifetimeTimer);
-					void cancelSource().catch(() => {});
-					throw new Error("receive body deadline exceeded");
-				}
-				throw e;
+				if (done) break;
 			}
-		};
-		const body = createIdentityForward(cmdBuf, tailBuf, boundedRead, async () => {
-			this.#deadlineDisarm(bodyLifetimeTimer); // 取消路径解除全寿命 timer
-			await cancelSource();
-		});
-		return {
-			body,
-			identity: true,
-			dispose: () => {
-				// R59-②：正常响应完成后统一解除（EOF 不提前解除——响应阶段仍受全寿命 timer 管辖）
+
+			// W20-r3 push 保护路径闸：基线只信上游 advertisement（代理自身凭据，不信沙箱内任何 ref 状态），
+			// pack 在代理侧临时 bare 仓库 index-pack 后枚举「最终树差异 ∪ 每个新增提交相对每个父提交的
+			// 树差异」，与 policy 通配符 deny 比对；扫描总预算 = 剩余 body 全寿命，贯穿全部 git 子进程。
+			// 详见 push-gate.ts 模块注释与 docs/implementation/protected-paths-residual.md（r3）。
+			if (this.#pushGateGlobs.length > 0) {
+				const verdict = await scanReceivePack({
+					commands: parsed.commands,
+					packPath,
+					globs: this.#pushGateGlobs,
+					advertisementUrl: repo.upstream.replace(/\/$/, "") + "/info/refs?service=git-upload-pack",
+					upstreamAuthHeader: repo.token
+						? `Basic ${Buffer.from(`${repo.username ?? "x-access-token"}:${repo.token}`).toString("base64")}`
+						: null,
+					fetchImpl: this.#fetch,
+					signalTimeoutImpl: this.#signalTimeoutImpl,
+					// r4 P1：客户端断开/全寿命到期（lifetimeAbort）贯穿扫描器——advertisement fetch
+					// 与全部 git 子进程观察同一取消，触发即整组收束（进程组/名额/目录全释放）
+					signal: lifetimeSignal,
+					...(this.#cfg.runGitImpl ? { runGit: this.#cfg.runGitImpl } : {}),
+					...(this.#cfg.pushGateGitTimeoutMs !== undefined ? { gitTimeoutMs: this.#cfg.pushGateGitTimeoutMs } : {}),
+					...(this.#cfg.pushGateTmpDir !== undefined ? { tmpRoot: this.#cfg.pushGateTmpDir } : {}),
+					totalBudgetMs: Math.max(0, bodyBudgetDeadline - this.#mono()),
+					maxPackBytes: this.#limits.maxDecodedBytes,
+				});
+				if (verdict.verdict === "reject") {
+					if (verdict.category === "protected-paths") {
+						// 命中路径（原始形态）进审计与响应体（路径来自推送内容本身，非凭据；固定前缀 + 截断列表）。
+						// KISS 取舍：代理侧不做审批绑定查询（(repo,ref,newOid) 绑定需跨进程审批通道），
+						// 命中即拒 —— 见 residual 文档 §2 的取舍与指引。清理交总 finally（未交接路径）。
+						const shown = verdict.paths.slice(0, 8).join("、") + (verdict.paths.length > 8 ? `（共 ${verdict.paths.length} 个）` : "");
+						const summary = `推送包含受保护路径（protected-paths）：${shown}`;
+						this.#deny(res, { claims, repo: claims.repo }, 403, summary,
+							`拒绝：${summary}\n受保护路径内容不得经代理推送；如属合法需求，由部署方调整策略（deny_paths）或走仓库外流程`);
+						return null;
+					}
+					return await abortAndDeny(403, `拒绝：推送校验失败（push-gate fail-closed: ${verdict.category}）`);
+				}
+			}
+			// 全寿命 timer 若在落盘/闸期间已判死（超时/越界粘滞在 failCategory）：不再发起上游 fetch
+			if (counters.failCategory !== undefined) {
+				return await abortAndDeny(408, counters.failCategory);
+			}
+			const fileStream = createReadStream(bodyPath);
+			fileStream.on("error", () => {}); // 错误收束：fetch 侧经 body error/cancel 处理，不崩进程
+			const body = Readable.toWeb(fileStream) as unknown as ReadableStream<Uint8Array>;
+			handedOff = true; // 交接后清理责任转移给 dispose（总 finally 不再动临时目录）
+			return {
+				body,
+				identity: true,
+				dispose: () => {
+					// 响应收束（end/error/close/无 body/取消各路径）统一解除 timer + 清理临时目录
+					this.#deadlineDisarm(bodyLifetimeTimer);
+					cleanupTmp();
+				},
+			};
+		} catch (dropErr) {
+			// open/写入/闸内意外异常（ENOSPC/EIO 等，含第二次 open 失败）：统一拒绝（固定类别，
+			// 不含宿主路径）；句柄/来源/计时器/目录收束交下方 finally。
+			void dropErr;
+			return await abortAndDeny(503, "拒绝：推送校验暂存不可用（fail-closed）");
+		} finally {
+			if (bodyHandle) await bodyHandle.close().catch(() => {});
+			if (packHandle) await packHandle.close().catch(() => {});
+			if (!handedOff) {
 				this.#deadlineDisarm(bodyLifetimeTimer);
-			},
-		};
+				await cancelSource();
+				cleanupTmp();
+			}
+		}
 	}
 
 	/** R57-D/H：一次性全寿命 timer（arm→fire 触发取消；disarm 独立 clear，幂等） */
@@ -1123,6 +1249,11 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 	} : undefined;
 	const masterKey = need("PERIMETER_GITPROXY_MASTER_KEY");
 	const repos = JSON.parse(need("PERIMETER_GITPROXY_REPOS")) as RepoMapping[];
+	// W20-r2：push 保护路径闸的策略来源。production 必须给（缺失即 fail-closed 启动）；
+	// dev 可选（不给 = 闸惰性）。文件读取/派生在 ctor 之前（策略形状非法同 fail-fast），
+	// **缺失校验在 ctor 之后**：registry/pollMs 等既有配置负控的错误顺序不变。
+	const policyFile = process.env.PERIMETER_GITPROXY_POLICY_FILE;
+	const protectedGlobs = policyFile ? derivePushGateGlobs(readFileSync(policyFile, "utf8")) : undefined;
 	const auditFile = process.env.PERIMETER_GITPROXY_AUDIT_FILE ?? join(import.meta.dirname, "..", "..", "audit-data", "gitproxy.jsonl");
 	mkdirSync(dirname(auditFile), { recursive: true });
 	// 入口持有 audit 实例：GitCredentialProxy.close 不关它；SIGTERM 后服务 close 完显式关
@@ -1135,9 +1266,14 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 		masterKey,
 		...(registry ? { registry } : {}),
 		...(envMode !== "production" && process.env.PERIMETER_GITPROXY_LEGACY_TOKEN ? { legacySessionToken: process.env.PERIMETER_GITPROXY_LEGACY_TOKEN } : {}),
+		...(protectedGlobs !== undefined ? { protectedGlobs } : {}),
 		repos,
 		audit,
 	});
+	// production 缺 policy 文件 → fail-closed 启动（在 ctor 之后，保持既有负控错误顺序）
+	if (envMode === "production" && !policyFile) {
+		throw new Error("缺少环境变量 PERIMETER_GITPROXY_POLICY_FILE（production 必须：push 保护路径闸策略来源）");
+	}
 	const port = await proxy.listen();
 	// SIGTERM/SIGINT → 有界退出：close() 收 HTTP；硬上限兜底防悬挂
 	const shutdownGitProxy = async () => {

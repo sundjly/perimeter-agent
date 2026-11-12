@@ -1,8 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AuditLog } from "../src/audit/log.ts";
+import { derivePushGateGlobs } from "../src/gitproxy/push-gate.ts";
 import { Gateway } from "../src/gateway/server.ts";
 import { GitCredentialProxy } from "../src/gitproxy/server.ts";
 import { ModelGateway } from "../src/modelgw/server.ts";
@@ -148,6 +149,9 @@ if (!real) {
 			pollMs: 4_000,
 		},
 		audit: gitAudit,
+		// W20-r2：push 保护路径闸与部署面同源接线（config/policy.yaml 的通配符 deny 条目）。
+		// demo 的 push 内容（src/timeout.ts）不命中，展示「正常开发流零闸噪音」。
+		protectedGlobs: derivePushGateGlobs(readFileSync(join(root, "config/policy.yaml"), "utf8")),
 		repos: [
 			{
 				name: "git.internal/app.git",

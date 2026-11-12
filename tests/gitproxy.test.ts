@@ -208,13 +208,14 @@ function pktCmd(oldSha: string, newSha: string, refname: string): string {
 	return Math.round((payload.length + 4)).toString(16).padStart(4, "0") + payload + "0000";
 }
 
-test("推送走 git-receive-pack，被单独识别并留痕（合法命令区，writeRefs 内）", async () => {
+test("推送走 git-receive-pack，被单独识别并留痕（合法命令区，writeRefs 内；纯删除 ref 无内容出站，闸跳过内容检测）", async () => {
 	const up = await startRecordingUpstream();
 	// 推送必须显式授权 —— 默认是只读的
 	const { base, auditFile, issue } = await startProxy(up.port, true);
 	const grant = issue({ read: true, write: true, writeRefs: ["refs/heads/*"] });
 
-	const body = pktCmd("0".repeat(40), "1".repeat(40), "refs/heads/main");
+	// new=0（删除 ref）不发送对象：push gate 在 advertisement fetch 之前短路（up.seen 只应有一次 POST）
+	const body = pktCmd("1".repeat(40), "0".repeat(40), "refs/heads/main");
 	await post(base, "/app.git/git-receive-pack", body, { authorization: `Bearer ${grant}`, "content-type": "application/x-git-receive-pack-request" });
 
 	const push = (await auditEntries(auditFile)).find((e) => e.kind === "git.push" && e.verdict === "allow");

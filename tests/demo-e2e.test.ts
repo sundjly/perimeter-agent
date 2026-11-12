@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { WebSocket } from "ws";
 import { AuditLog } from "../src/audit/log.ts";
 import { Gateway } from "../src/gateway/server.ts";
+import { derivePushGateGlobs } from "../src/gitproxy/push-gate.ts";
 import { GitCredentialProxy } from "../src/gitproxy/server.ts";
 import { signGrant } from "../src/gitproxy/grants.ts";
 import { ModelGateway } from "../src/modelgw/server.ts";
@@ -161,6 +162,8 @@ async function startC3Topology(opts: { approverPreseeded?: boolean } = {}): Prom
 		masterKey: MASTER_KEY,
 		registry: { url: "", internalToken: INTERNAL_TOKEN, pollMs: 200 },
 		audit: gitAudit,
+		// W20-r2：与 demo.ts 同源接线（config/policy.yaml 的通配符 deny 条目）
+		protectedGlobs: derivePushGateGlobs(readFileSync(join(REPO, "config/policy.yaml"), "utf8")),
 		repos: [
 			{
 				name: "git.internal/app.git",

@@ -515,6 +515,10 @@ spec:
             - name: PERIMETER_GITPROXY_REPOS
               valueFrom:
                 secretKeyRef: {name: perimeter-gitproxy-secrets, key: gitproxy-repos-json}
+            # W20-r2：push 保护路径闸策略来源（与网关/沙箱同一份 policy ConfigMap；
+            # production 缺失即 fail-closed 启动，见 src/gitproxy/server.ts 入口块）
+            - name: PERIMETER_GITPROXY_POLICY_FILE
+              value: /etc/perimeter/policy/policy.yaml
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -545,16 +549,25 @@ spec:
           volumeMounts:
             - name: audit
               mountPath: /var/lib/perimeter
+            - name: policy
+              mountPath: /etc/perimeter/policy
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: audit
           persistentVolumeClaim:
             claimName: perimeter-gitproxy-audit
+        # W20-r2：push 保护路径闸的策略来源与网关/沙箱同一份（perimeter-policy ConfigMap，
+        # npm run gen:policy-cm 从 config/policy.yaml 生成）——单一事实来源，两处各一份必然漂移
+        - name: policy
+          configMap:
+            name: perimeter-policy
+        # push 闸的 pack/body 暂存与临时 bare 仓库（受 receiveLimits 与 disk 容量双重约束；
+        # 不用 tmpfs：512MiB decoded 上限 × 2 文件 + git 对象，Memory medium 会吃节点内存）
         - name: tmp
           emptyDir:
-            medium: Memory
-            sizeLimit: 64Mi
+            sizeLimit: 1Gi
 ---
 apiVersion: v1
 kind: Service

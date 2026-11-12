@@ -227,6 +227,7 @@ docker run -d --name w12-smoke-gpx "${SEC_ARGS[@]}" -v w12-smoke-gvol:$CTR_ROOT 
 	-e PERIMETER_GITPROXY_REPOS='[{"name":"x.test/y.git","upstream":"http://127.0.0.1:9/x.git","token":"REPLACE-UPSTREAM-GIT-TOKEN"}]' \
 	-e PERIMETER_GITPROXY_LEGACY_TOKEN=REPLACE-LEGACY-TOKEN \
 	-e PERIMETER_GITPROXY_AUDIT_FILE="$CTR_ROOT/audit/gitproxy.jsonl" \
+	-e PERIMETER_GITPROXY_POLICY_FILE=/opt/perimeter/config/policy.yaml \
 	"$IMAGE" gitproxy >/dev/null
 gpx_healthz=$(wait_http w12-smoke-gpx 8080 /healthz)
 echo "healthz=$gpx_healthz"

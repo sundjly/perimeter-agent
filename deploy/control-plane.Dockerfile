@@ -15,6 +15,13 @@
 #   运行期镜像只读，不再打补丁。
 FROM node:22-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
 
+# git 钉在 bookworm 当前安全版本（W20-r2：push 保护路径闸需要 git 子进程做 advertisement
+# 基线 fetch / index-pack --stdin --fix-thin / diff-tree 两提交形式枚举）。升级 = 改本行版本 →
+# 重建镜像重扫供应链（scripts/image-supply-chain.sh）与容器运行验证（scripts/container-smoke.sh）。
+RUN apt-get update -qq \
+	&& apt-get install -y --no-install-recommends git=1:2.39.5-0+deb12u3 \
+	&& rm -rf /var/lib/apt/lists/*
+
 ARG KUBECTL_VERSION=v1.37.2
 ARG KUBECTL_SHA256_AMD64=c04487523e7aa7d1493f7808174c899db93d7a9cf57531420cd76b9bd415f8f4
 ARG KUBECTL_SHA256_ARM64=fcc16f63186659d9722014b7e02d5fdd2d4e669cb8c0ab66365d7d3b8ba03509
