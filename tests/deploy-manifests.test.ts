@@ -264,6 +264,18 @@ test("清单 env 自洽：internal Host 是本 Service 名:端口；repoUrl 已�
 	assert.equal(envOf("PERIMETER_EXEC_BACKEND")(gw).value, "kubectl");
 });
 
+test("W22：push 审批绑定通道两端 env 在位（gitproxy APPROVALS_URL + gateway TTL，internalToken 同源）", () => {
+	const gp = containers.find((x: any) => x.name === "gitproxy")!;
+	const gw = containers.find((x: any) => x.name === "gateway")!;
+	const gpEnv = Object.fromEntries((gp.env ?? []).map((e: any) => [e.name, e.value ?? ""]));
+	const gwEnv = Object.fromEntries((gw.env ?? []).map((e: any) => [e.name, e.value ?? ""]));
+	// gitproxy 侧：审批通道端点指向网关 internal service（未配置 = 命中保护路径维持硬拒）
+	assert.equal(gpEnv.PERIMETER_GITPROXY_APPROVALS_URL, "http://perimeter-gateway:8787/internal/git/push-approvals");
+	assert.ok(gpEnv.PERIMETER_GITPROXY_REGISTRY_URL, "审批通道与 registry 轮询同一认证域（internalToken 同源，registry 必在位）");
+	// gateway 侧：审批 registry 开关（待审批 TTL 30min；值非法启动即拒）
+	assert.equal(gwEnv.PERIMETER_PUSH_APPROVALS_TTL_MS, "1800000");
+});
+
 // ── NetworkPolicy 语义断言（主清单 + egress 示例文件）───────
 
 const TEST_NETS = ["192.0.2.", "198.51.100.", "203.0.113."];

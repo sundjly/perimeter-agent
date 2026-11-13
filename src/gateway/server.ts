@@ -23,6 +23,7 @@ import { DEFAULT_LIMITS, type Limits, Outbox, RateLimiter, hostAllowed, originAl
 import { DEFAULT_HISTORY_TAIL_BYTES, DEFAULT_TOOLS_TAIL_BYTES, Session } from "./session.ts";
 import { acquireGatewayLock, type HeldLock, lockStillHeld, releaseGatewayLock } from "./state-lock.ts";
 import { DEFAULT_RECEIPT_TTL_MS, ReceiptStore, type CreateReceipt, type ReceiptOutcome, type ReceiptStage } from "./receipt-store.ts";
+import { PushApprovals, validatePushApprovalFacts } from "./push-approvals.ts";
 
 export interface OidcConfig {
 	issuer: string;
@@ -63,6 +64,15 @@ export interface GatewayConfig {
 	webRoot: string;
 	model?: ModelGateway;
 	approvalTimeoutMs?: number;
+	/**
+	 * W22：push 审批 registry（保护路径推送的四眼审批）。存在即启用网关侧
+	 * /internal/git/push-approvals* 端点（gitproxy 审批绑定通道，internalToken 同 gitGrants）
+	 * 与会话操作面接线（approve 命令路由 + 快照视图 + approval.request/resolved 事件）。
+	 * 未配置 = gitproxy 命中保护路径维持硬拒（W20 行为）。policyHash 与 gitproxy 同源
+	 * （同一份 policyFile 文本，decide/consume 时鲜取，支持 ConfigMap 原地换策略）。仅
+	 * gitGrants 已配置时可用（通道认证与活会话登记都依赖它），构造期强制。
+	 */
+	pushApprovals?: { ttlMs?: number };
 	/** 会话空闲多久后回收（连同 pi 进程） */
 	idleTimeoutMs?: number;
 	/** 同时存活的会话上限，防止一条 token 把节点打满 */
@@ -271,6 +281,8 @@ export class Gateway {
 	#gitGrantRenewTimer: { timer: NodeJS.Timeout; clear: (t: NodeJS.Timeout) => void } | null = null;
 	/** R59-⑤：owned renew timer 生命周期（同缝纯类；构造期建，随 Gateway 生命周期） */
 	#renewTimer = new OwnedRenewTimer();
+	/** W22：push 审批 registry（内存；重启即丢——待审批丢失需重推、已批丢失只会拒绝，不能误放） */
+	#pushApprovalRegistry: PushApprovals | null = null;
 	/** R55-F：renew 轮询上限间隔（min(配置/缺省, TTL/2)） */
 	#renewMaxIntervalMs = DEFAULT_RENEW_INTERVAL_MS;
 	/** R57-7：schedule generation（inline 同步 fire 重入检测） */
@@ -493,6 +505,28 @@ export class Gateway {
 					if (!isValidRefGlob(g)) throw new Error("gitGrants.repos writeRefs 含不支持的 glob 形状（固定类别，不透传原文）");
 				}
 			}
+		}
+		// W22：push 审批 registry（构造期 fail-fast：仅 gitGrants 已配置时可用——通道认证与
+		// 活会话登记都依赖它；policyHash 与 gitproxy 同源，decide/consume 时鲜取，支持
+		// ConfigMap 原地换策略）。实例无外部资源；具体 ttlMs 形状校验在 PushApprovals 构造内。
+		if (cfg.pushApprovals) {
+			if (!cfg.gitGrants) {
+				throw new Error("pushApprovals 需要 gitGrants 配置（internalToken 同一可信通道 + 活会话登记）；缺 gitGrants 时不接受审批 registry");
+			}
+			if (!existsSync(cfg.policyFile)) {
+				throw new Error("pushApprovals 需要 policyFile 可读（审批绑定的 policyHash 同源来源）");
+			}
+			this.#pushApprovalRegistry = new PushApprovals({
+				...(cfg.pushApprovals.ttlMs !== undefined ? { ttlMs: cfg.pushApprovals.ttlMs } : {}),
+				policyHash: () => createHash("sha256").update(readFileSync(this.#cfg.policyFile, "utf8")).digest("hex"),
+				emit: (sessionId, ev) => {
+					const s = this.#sessions.get(sessionId);
+					if (s) s.publish(ev);
+				},
+				audit: (entry) => {
+					this.#audit.append(entry);
+				},
+			});
 		}
 
 		this.#authGate = new AuthWorkGate(Math.min(20, this.#limits.maxConnections));
@@ -859,6 +893,81 @@ export class Gateway {
 		return { epoch: this.#gitGrantEpoch, activeSessions, revokedJtis: [...this.#gitGrantRevoked] };
 	}
 
+	/** W22：push 审批通道端点（POST JSON，有界读体）。未知会话/形状非法/registry 未启用 →
+	 * 固定类别 4xx（gitproxy 侧一律视为通道不可用/无匹配 → fail-closed 硬拒）。 */
+	async #pushApprovalsRoute(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+		const fail = (status: number, body: string): void => {
+			if (!res.headersSent) res.writeHead(status, { "content-type": "text/plain" });
+			res.end(body);
+		};
+		if (!this.#cfg.gitGrants || !this.#pushApprovalRegistry) { fail(404, "not found"); return; }
+		const authz = req.headers.authorization;
+		const bearer = typeof authz === "string" && authz.startsWith("Bearer ") ? authz.slice(7) : null;
+		if (url.searchParams.size > 0) { fail(403, "forbidden"); return; }
+		if (!bearer || bearer !== this.#cfg.gitGrants.internalToken) { fail(401, "unauthorized"); return; }
+		if (req.method !== "POST") { fail(405, "method not allowed"); return; }
+		// 有界读体（边读边计数，超限即毁流；refs ≤50 + paths ≤200 的 JSON 远低于此值）
+		const BODY_MAX_BYTES = 1024 * 1024;
+		let raw: string;
+		try {
+			const parts: Buffer[] = [];
+			let size = 0;
+			for await (const chunk of req) {
+				size += chunk.length;
+				if (size > BODY_MAX_BYTES) { req.destroy(); fail(413, "body too large"); return; }
+				parts.push(Buffer.from(chunk));
+			}
+			raw = Buffer.concat(parts).toString("utf8");
+		} catch {
+			fail(400, "bad request");
+			return;
+		}
+		let parsed: unknown;
+		try { parsed = JSON.parse(raw); } catch { fail(400, "bad json"); return; }
+		if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) { fail(400, "bad shape"); return; }
+		const body = parsed as Record<string, unknown>;
+		if (body.op !== "request" && body.op !== "consume") { fail(400, "bad op"); return; }
+		const isConsumePath = url.pathname.endsWith("/consume");
+		if ((body.op === "request") === isConsumePath) { fail(400, "op 与端点不一致"); return; }
+		let facts;
+		try { facts = validatePushApprovalFacts(body.facts); } catch (err) {
+			fail(400, `bad facts: ${err instanceof Error ? err.message : "形状非法"}`);
+			return;
+		}
+		const registry = this.#pushApprovalRegistry;
+		// 会话身份由网关服务端解析：登记条目必须存在且与 facts.repo 一致（principal/tenant/
+		// aclVersion/requester 全部取服务端值，通道调用方不可自报）
+		const entry = this.#gitGrantActive.get(facts.sessionId);
+		const owner = this.#owners.get(facts.sessionId);
+		if (!entry || entry.repo !== facts.repo || owner === undefined) { fail(403, "unknown session"); return; }
+		try {
+			if (body.op === "request") {
+				const record = registry.create({
+					...facts,
+					principal: entry.principal,
+					tenant: entry.tenant,
+					requester: owner,
+					requesterPrincipal: entry.principal,
+					aclVersion: entry.aclVersion,
+				});
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ approvalId: record.id, expiresAt: record.expiresAt }));
+				return;
+			}
+			// consume：当前权威值（登记 aclVersion + 鲜取 policy 哈希）参与匹配，任一变化 → 不匹配
+			const currentPolicyHash = createHash("sha256").update(readFileSync(this.#cfg.policyFile, "utf8")).digest("hex");
+			const consumed = registry.consume(facts, { policyHash: currentPolicyHash, aclVersion: entry.aclVersion });
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(JSON.stringify(consumed
+				? { consumed: true, approvalId: consumed.id, approver: consumed.approver ?? "", expiresAt: consumed.expiresAt, paths: consumed.paths }
+				: { consumed: false }));
+		} catch {
+			// 创建/消费的意外异常（含 policy 文件读取失败、审计阻断）：一律按失败收束，
+			// gitproxy 侧视为通道不可用/无匹配 → fail-closed
+			fail(500, "approval registry error");
+		}
+	}
+
 	// ── R-Q50-3：活会话 grant 续签（renew）──
 	// 同活 session 按 ≤15min 新 jti 续签/旧 jti 退役（≤pollMs 生效）；原 scope 不扩大
 	// （repo/caps 与签发同源重推导）；可信存续检查；persist 先于投递；投递失败撤销新
@@ -1141,6 +1250,7 @@ export class Gateway {
 			if (!this.#sessions.delete(id)) continue;
 			const owner = this.#owners.get(id) ?? "system";
 			this.#owners.delete(id);
+			this.#pushApprovalRegistry?.dropSession(id); // W22-r2：空闲回收同收该会话 push 审批
 
 			// session.end 只由 session.stop() 写一条，原因从这里传进去。
 			// 两处各写一条会让 SIEM 按 event.type:"end" 统计的会话数翻倍
@@ -1330,6 +1440,9 @@ export class Gateway {
 		// 的收尾无人再管，释放失败由 #retryPendingTermination 接手。
 		this.#sessions.delete(sessionId);
 		this.#owners.delete(sessionId);
+		// W22-r2：会话销毁即回收该会话的 push 审批记录（待审批广播 resolved；死会话的
+		// 记录不可能再被消费——消费匹配依赖活会话登记，拒绝方向不变）
+		this.#pushApprovalRegistry?.dropSession(sessionId);
 		try {
 			await session.stop(`会话被 owner ${actor} 显式终止`, { releaseWorkspace: true });
 		} catch (err) {
@@ -1626,6 +1739,17 @@ export class Gateway {
 			} : {}),
 			isProduction: this.#cfg.mode === "production",
 			getRole: (a: string) => roleOf(metas.get(session)?.data ?? metadata, a),
+			// W22：push 审批接线（存在 registry 时注入；方法绑定本会话 id，decide 时登记
+			// aclVersion 由网关侧鲜取，会话销毁/换权后自然失配）
+			...(this.#pushApprovalRegistry ? {
+				pushApprovals: {
+					has: (id: string): boolean => this.#pushApprovalRegistry!.has(id, sessionId),
+					listPending: () => this.#pushApprovalRegistry!.listPending(sessionId),
+					decide: (id: string, decision: "allow" | "deny", actor: string, opts: { approverPrincipal?: string; approverRole?: Role; isAuthorized?: (a: string) => boolean }): Promise<unknown> =>
+						// 当前 aclVersion 在裁决时鲜取（会话换权/销毁后自然失效）
+						Promise.resolve(this.#pushApprovalRegistry!.decide(id, decision, actor, { sessionId, ...opts, currentAclVersion: this.#gitGrantActive.get(sessionId)?.aclVersion })),
+				},
+			} : {}),
 			getPrincipal: (a: string) => {
 				const activeConn = [...(transports.get(session) ?? [])].find((c) => c.actor === a && !c.closed && !c.revoked)
 					?? [...this.#conns].find((c) => c.actor === a && !c.closed && !c.revoked);
@@ -1840,6 +1964,13 @@ export class Gateway {
 			if (!bearer || bearer !== this.#cfg.gitGrants.internalToken) { res.writeHead(401).end("unauthorized"); return; }
 			res.writeHead(200, { "content-type": "application/json" });
 			res.end(JSON.stringify(this.#gitRegistrySnapshot()));
+			return;
+		}
+		// W22：push 审批 registry 端点（gitproxy 审批绑定通道；internalToken 同 registry，仅 header）。
+		// request = 创建待审批记录（会话身份全部由网关服务端解析，通道调用方自报字段不进身份）；
+		// consume = 原子「已批且匹配 + 消费」（放行依据是服务端记录与内容匹配，非客户端提供的 ID）。
+		if (url.pathname === "/internal/git/push-approvals" || url.pathname === "/internal/git/push-approvals/consume") {
+			await this.#pushApprovalsRoute(req, res, url);
 			return;
 		}
 		// R76-R3：demo 浏览器入口 —— hash token 经 /auth/session 换与生产同形态的会话 Cookie
@@ -3150,6 +3281,18 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 		if (gitProxyUrl && !grantMasterKey && !staticGitProxyToken) {
 			throw new Error("未配置 gitGrants 时，PERIMETER_GIT_PROXY_URL 必须搭配 PERIMETER_GIT_PROXY_TOKEN（沙箱侧凭据域独立）");
 		}
+		// W22：push 审批 registry 开关（可选，值 = 待审批 TTL ms）。缺省不启用（命中保护路径
+		// 维持硬拒）；启用时必须搭配 gitGrants（通道认证与活会话登记依赖），构造期强制。
+		const pushApprovalsTtl = process.env.PERIMETER_PUSH_APPROVALS_TTL_MS;
+		let pushApprovals: { ttlMs?: number } | undefined;
+		if (pushApprovalsTtl !== undefined) {
+			const ttl = Number(pushApprovalsTtl);
+			if (!Number.isSafeInteger(ttl) || ttl < 60_000 || ttl > 24 * 60 * 60_000) {
+				throw new Error(`PERIMETER_PUSH_APPROVALS_TTL_MS 必须为 1min..24h 的正整数：${pushApprovalsTtl}`);
+			}
+			if (!grantMasterKey) throw new Error("PERIMETER_PUSH_APPROVALS_TTL_MS 必须搭配 gitGrants 三件套（审批通道依赖 internalToken 与活会话登记）");
+			pushApprovals = { ttlMs: ttl };
+		}
 		const gw = new Gateway({
 			...base, mode,
 			...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
@@ -3169,6 +3312,7 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 				masterKey: grantMasterKey, internalToken: registryInternalToken, writeRefs: grantWriteRefs,
 				...(grantRepos?.length ? { repos: grantRepos } : {}),
 			} } : {}),
+			...(pushApprovals !== undefined ? { pushApprovals } : {}),
 			...(gitProxyUrl ? { wiring: {
 				proxyToken: base.model.token, modelGatewayUrl: base.model.baseUrl, model: base.model.model,
 				gitProxyUrl, scmHosts,

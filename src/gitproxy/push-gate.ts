@@ -65,8 +65,10 @@
 //   由 tip 差异覆盖，历史提交各自与父比较；单提交形式对 merge 输出为空，禁用）。
 //   不启用 -M：重命名按 D+A 两路径出现（无遗漏方向）。
 // - 匹配前路径归一化与 policy 同一实现（normalizePath），审计保留原始路径。
-// - 命中 → 拒绝（固定类别 protected-paths + 命中路径进审计/响应体）。KISS：不做代理侧
-//   审批绑定查询（取舍见 docs/implementation/protected-paths-residual.md §2）。
+// - 命中 → 拒绝（固定类别 protected-paths + 命中路径进审计/响应体）。W22 起拒绝同时携带
+//   **绑定精确推送内容**的三元组集（每条 ref 命令的 refname + 上游当前 OID + newOid，含删除
+//   命令）供审批记录绑定；代理侧不做审批决策本身（经网关审批 registry，见
+//   push-approval.ts 与 docs/implementation/protected-push-approval.md）。
 // - 解析失败 / 超限 / 上游不可达 / index-pack 或 diff 失败 / 越限 → fail-closed 拒绝。
 //
 // 资源边界：pack 落盘沿用调用方既有 ByteBudget/全寿命 deadline（本模块不重复计数）；扫描侧
@@ -148,8 +150,17 @@ export type PushGateFailCategory =
 
 export type PushVerdict =
 	| { verdict: "allow" }
-	| { verdict: "reject"; category: "protected-paths"; paths: string[] }
+	| { verdict: "reject"; category: "protected-paths"; paths: string[]; refs: PushRefTriple[] }
 	| { verdict: "reject"; category: PushGateFailCategory };
+
+/** W22 审批绑定的单条 ref 三元组：refname + **上游当前 OID**（advertisement 里该 ref 的值；
+ * 上游无此 ref = 全零；基线移动即失配）+ newOid（删除命令 = 全零）。全部命令（含删除）按
+ * refname 排序后参与审批记录绑定与重试比对。 */
+export interface PushRefTriple {
+	refname: string;
+	upstreamOid: string;
+	newOid: string;
+}
 
 export interface PushGateGlobs {
 	src: string;
@@ -824,7 +835,14 @@ async function scanInner(
 		// ── 4) policy 同一匹配器的通配符 deny 比对（normalizePath 与 policy 同一实现；
 		// 命中列表保留原始路径进审计）──
 		const hits = [...changed].filter((p) => opts.globs.some((g) => g.re.test(normalizePath(p)))).sort();
-		if (hits.length > 0) return { verdict: "reject", category: "protected-paths", paths: hits };
+		if (hits.length > 0) {
+			// W22：绑定三元组覆盖全部命令（含删除；new=0），上游 OID 取 advertisement 当前值
+			//（缺席=全零）；按 refname 排序，记录与重试比对逐字节确定。
+			const refs: PushRefTriple[] = opts.commands
+				.map((c) => ({ refname: c.refname, upstreamOid: advertisement.refs.get(c.refname) ?? ZERO_SHA, newOid: c.newSha }))
+				.sort((a, b) => (a.refname < b.refname ? -1 : a.refname > b.refname ? 1 : 0));
+			return { verdict: "reject", category: "protected-paths", paths: hits, refs };
+		}
 		return { verdict: "allow" };
 	} catch {
 		return { verdict: "reject", category: "internal-error" };

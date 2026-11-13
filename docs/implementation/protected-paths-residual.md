@@ -70,9 +70,35 @@ r6 评审独立复验 round-5 全部失败形态已闭合（超大预算正控�
 
 负面验证（Break-r7-1）：组长脚本尾段改回 `while :; do sleep 86400; done` → r7 回归红，精确复现评审形态（4 个 PPID=1 孤儿 sleep，PGID 全部命中记录集；另一轮 2 个）→ 手工改回（`cmp` 与备份逐字节一致）→ 绿。
 
-### KISS 取舍：命中即拒绝，不做代理侧审批绑定
+### KISS 取舍：命中即拒绝，不做代理侧审批绑定（W22 已闭合，见下节）
 
-命中后直接拒绝，**不**实现「绑定精确 (repo, ref, newOid 集合) 的已批准审批」的代理侧查询。取舍如实：该绑定需要跨进程的审批状态通道（代理 ↔ 网关 registry）+ (repo,ref,newOid) 三元组复核，且 bash 层审批发生在 pack 存在**之前**——最小实现不引入这条通道。后果：**含通配符保护路径的内容（含藏在提交历史里的）无法经 agent push 离开沙箱**，如属合法需求由部署方调整 deny_paths 或走仓库外流程；审批绑定的最小扩展形状（拒绝响应携带 OID 集 → 人工批准该集合 → 重试放行）已识别但未实现，如需另立工作包。
+> 历史取舍（W20 交付时的状态，保留作为决策记录）：命中后直接拒绝，不实现「绑定精确
+> (repo, ref, newOid 集合) 的已批准审批」的代理侧查询。当时判断：该绑定需要跨进程的
+> 审批状态通道（代理 ↔ 网关 registry）+ (repo,ref,newOid) 三元组复核，且 bash 层审批
+> 发生在 pack 存在之前——最小实现不引入这条通道。后果：含通配符保护路径的内容（含藏在
+> 提交历史里的）无法经 agent push 离开沙箱，如属合法需求由部署方调整 deny_paths 或走
+> 仓库外流程。
+
+### W22：审批绑定（protected-push-approval，闭合上述取舍）
+
+W22 以已识别的最小形状闭合本取舍（详见 [protected-push-approval](protected-push-approval.md)）：
+
+- **命中仍 fail-closed**（上游零写入、扫描完整执行、资源上限/fail-closed 校验不跳过），
+  但拒绝响应携带绑定精确推送内容的待审批记录：每条 ref 命令三元组 (refname, 上游当前
+  OID, newOid)（含删除，按 refname 排序）+ repo + sessionId + policyHash + 命中路径集；
+  403 响应体携带审批 ID 与指引（git CLI 不渲染 body 的残余不变，审计/操作面为权威）。
+- **跨进程通道**：复用 registry 同款可信通道——gitproxy 以同一 internalToken POST 网关
+  `/internal/git/push-approvals`（创建待审批）与 `/consume`（原子「已批 + 匹配 + 消费」）；
+  审批状态唯一权威在网关侧 `src/gateway/push-approvals.ts`（内存，重启语义：待审批丢失
+  需重推、已批丢失只会拒绝不能误放）；沙箱到网关无网络路径、审批 ID 非 bearer 凭据，
+  放行只认服务端记录与内容匹配。
+- **四眼复用 approvals.ts 语义**：自批双重比对 + 自动化身份禁批、approver 角色门（命令
+  层同路径）、过期（默认 30min）、policy/ACL 变化失效、allow 先审计；前端/协议零改动
+  （复用 approval.request/resolved 事件与 SessionView.approvals 视图，`tool: "git.push"`）。
+- **重试放行**：三元组完全一致（基线移动/newOid 变/多推/少推 ref 全部失配拒绝）+ 命中
+  路径 ⊆ 已批路径 + 未过期未失效 + **单次使用**（原子消费，重放拒绝）；通道未配置或
+  不可达 → 维持硬拒。部署面默认开启（`PERIMETER_GITPROXY_APPROVALS_URL` +
+  `PERIMETER_PUSH_APPROVALS_TTL_MS`，见 deploy/control-plane.yaml）。
 
 ### §6.3 硬链接：声明收窄（r2 起）
 
@@ -85,7 +111,7 @@ r1 的出口 nlink 探测只能发现「扫描时仍存在的多链接」，不�
 
 ## 2. 残余（如实，不夸大）
 
-1. **合法推送保护路径内容被硬拒**（见上 KISS 取舍）：审批绑定扩展未实现。
+1. **~~合法推送保护路径内容被硬拒~~（W22 已闭合）**：审批绑定扩展已实现（见 §1 W22 节与 [protected-push-approval](protected-push-approval.md)）；残余收窄为：通道未配置/不可达时维持硬拒（fail-closed）、审批状态不持久（重启丢已批记录只会拒绝）、ACL 变更使在途审批失效需重推（有意语义）。
 2. **git CLI 不渲染 403 响应体**：agent 只看到 `HTTP 403`/`the remote end hung up`，命中路径以审计与代理侧为准（审计 summary 列出命中原始路径）。
 3. **保守方向误报/拒绝**：①分支创建基线 = 上游默认分支，陈旧 tip 的净树差异以删除形态出现；②历史排除集上限 `MAX_FETCHED_TIPS=64`，超出的上游 tips **不 fetch**——其对象也不在临时 bare 仓库中：推送历史若触及这些对象（如合并未取入分支的 tip），rev-list/diff-tree 缺对象 → fail-closed **拒绝**（r5 表述补齐：不只是「多扫提交」）；即便未触及，未排除 tip 的既有提交也可能被当作新增提交多扫（含其对父差异）→ 保守方向可能被拒；两者均为保守方向，正常开发流极少触发。
 4. **历史枚举资源上限**：空仓库首推大历史（新增提交 >`MAX_DIFF_COMMITS=2000` 或总预算耗尽）→ fail-closed 拒绝；`MAX_DIFF_PATHS=50000` 同理。大历史首次迁移推送可能需要部署方调参（`pushGateGitTimeoutMs`）或分批推送。
@@ -115,7 +141,9 @@ r1 的出口 nlink 探测只能发现「扫描时仍存在的多链接」，不�
 | `tests/fixtures/gitproxy-child.mjs` | r4 新增：独立代理子进程 fixture（同一 `GitCredentialProxy` 跑在另一个 Node 进程，stdout 打 `{port}` 行；进程级回归用——内嵌实例无法区分「代理崩溃」与「单请求 fail-closed」）；r5：配套测试侧 fixture 纪律改造（见上） |
 | `tests/fixtures/rungit-batch.cjs` | r7 新增：spawn 内存包装 + 批量执行器（CJS——补丁须先于 push-gate 模块图的 builtin ESM facade 创建；对 `/bin/sh` + 组长脚本片段的 spawn 记录 pid，批次结束输出 JSON；stdout 单行 JSON 供测试断言） |
 | `tests/protected-paths.test.ts`、`tests/protected-paths-docker.test.ts` | 移除 r1 产出闸用例（覆盖由 push-gate 测试承接） |
-| `tests/deploy-manifests.test.ts` | production gitproxy entrypoint env 补 POLICY_FILE；policy 挂载/环境/tmp 卷断言 |
+| `tests/deploy-manifests.test.ts` | production gitproxy entrypoint env 补 POLICY_FILE；policy 挂载/环境/tmp 卷断言；W22：push 审批通道两端 env 断言（见 protected-push-approval.md §3） |
+
+W22 改动文件清单见 [protected-push-approval.md §3](protected-push-approval.md#3-改动文件)（push-gate 三元组、push-approval 通道客户端、gitproxy server 审批分支、gateway push-approvals registry + 端点 + Session 接线、deploy env、新增测试 16 项 + deploy-manifests 断言）。
 
 测试基建教训（如实）：内嵌代理的测试进程里，对同一进程的 HTTP 服务发起**同步** exec 会自死锁——git 助手一律异步 spawn；指向已有上游提交的 ref 创建，git 发送**合法空 pack（对象数 0）**——pack 头校验只设上限不设下限，缺对象由 rev-parse fail-closed 兜住。
 
@@ -152,6 +180,17 @@ r2 两组保留：命中分支改永不拒 → e2e 拒绝用例红；advertiseme
 r7 一组（同法：改坏实际代码路径 → 单跑红 → 手工改回，`cmp` 与备份逐字节一致）：
 
 1. **Break-r7-1（零 fork 常驻）**：组长脚本尾段改回 `while :; do sleep 86400; done` → r7 回归红，精确复现评审形态：批后按精确 PGID 捕获 PPID=1 孤儿 `sleep 86400`（一轮 4 个、另一轮 2 个——fork/组杀竞态为概率性，泄漏数浮动如实记录）→ 手工改回后绿；被拒杀进程已逐一清理，无存量。
+
+W22 三组（同法：改坏实际代码路径 → 单跑红 → 手工改回，`cmp` 与备份逐字节一致，详见 [protected-push-approval.md §5](protected-push-approval.md#5-负面验证手工改坏实际代码路径--红--手工恢复未用-git-回退恢复后-cmp-与备份逐字节一致)）：
+
+1. **Break-1（消费匹配）**：`PushApprovals.consume` 三元组比对置空 → 失配矩阵 unit 与「newOid 变」e2e 红 → 恢复绿。
+2. **Break-2（单次消费）**：consume 不标记 consumed → 「重放拒绝」红 → 恢复绿。
+3. **Break-3（通道结果置之不理）**：gitproxy 命中分支无条件放行 → 「通道不可用维持硬拒」红 → 恢复绿。
+
+W22-r2 两组（同法，闭合 codex round-1 P2 的修复验证）：
+
+1. **Break-A（过期回收）**：`PushApprovals.create` 的 `#sweepExpired()` 调用注释 → unit「去重（r2）」「TTL 后容量恢复（r2）」红（过期 pending 永久占容量且被去重误命中）→ 手工恢复（cmp 一致）→ 绿。
+2. **Break-B（去重）**：去重循环首行插入 `continue` → unit「去重（r2）」红（重复重试无限增长）→ 手工恢复（cmp 一致）→ 绿。
 
 ## 5. 验收（新鲜实测，r5 后全量重跑）
 
@@ -190,5 +229,28 @@ r7 一组（同法：改坏实际代码路径 → 单跑红 → 手工改回，`
 ## 6. 对既有文档残条目的状态同步
 
 - `s2-protected-paths-gaps.md` §6 第 2 条：push 出口强制点 = 代理传输边界（r1 的 bash 层产出闸撤销，r1 结论更正；r3 补历史枚举/越限 fail-closed/资源边界后，「保护内容（含历史藏匿）无法经 push 出站」在闸配置生效前提下成立；r5 补齐直接进程先退出的组收束与无限预算分支；r6 换常驻组长持组 + 超大有限预算钳制；r7 组长回报后零 fork + 外杀残余如实化）；第 3 条：出口 nlink 探测撤除、声明收窄为 path-guard B1 时点信号 + 部署侧预防，protected_hardlinks 错误限定语删除。
-- `production-readiness.md` 第 2 项、`handoff.md` §5 对应行、progress S2：同步更新（证据指向本文；控制面最终身份 = r7 ImageID `f6e8a1ef…`）。
-- `docs/supply-chain/2026-11-11/`：历史归档保留，summary.md 顶部注明被 2026-11-12（r2/r3 最终 ImageID）取代——旧目录的扫描/冒烟证据只对旧镜像有效，不得混用于新镜像结论；`docs/supply-chain/2026-11-12/` 已被 r5/r7 同日覆盖，绑定 r7 最终 ImageID。
+- `production-readiness.md` 第 2 项、`handoff.md` §5 对应行、progress S2：同步更新（证据指向本文与 [protected-push-approval](protected-push-approval.md)；控制面最终身份 = W22-r2 ImageID `8ce8c9b2…`）。
+- `docs/supply-chain/2026-11-11/`：历史归档保留，summary.md 顶部注明被 2026-11-12（r2/r3 最终 ImageID）取代——旧目录的扫描/冒烟证据只对旧镜像有效，不得混用于新镜像结论；`docs/supply-chain/2026-11-12/` 被同日覆盖绑定 r7 ImageID，2026-11-13 起顶部注明被 `2026-11-13/` 取代（W22 初轮 `ac8a9beafa1b…`，r2 同日覆盖绑定最终 ImageID `8ce8c9b2…`）。
+
+### §5.3 验收补记（W22 实测后回填）
+
+- `npm run typecheck`：exit 0。
+- 改动测试单跑（timeout 300 + `--test-timeout=60000`，W22 后新鲜实测）：gitproxy-push-approval **16/16**（新增文件）、gitproxy-push-gate + gitproxy + receive-pack + deploy-manifests **122/122**（deploy-manifests 含 W22 新增 env 断言，单独复跑 38/38）、demo-e2e + wiring + four-eyes **35/35**、protected-paths-docker **23/23**（含最终镜像内 ulimit 限额 2/2 复跑）—— 0 fail，全部自然退出。
+- `npm run test:bounded`：**1259 tests / 1259 pass / 0 fail / 0 skipped / 0 cancelled**，settlement=natural_exit，exit 0（wall ≈133s；其中 gitproxy-push-approval 16 项与 deploy-manifests W22 断言 1 项为本包新增）。
+- 负面验证 3 组（W22，见 §4 末尾与 protected-push-approval.md §5）：消费匹配置空 / 单次消费置空 / 通道结果置之不理，均红后手工恢复（cmp 逐字节一致）后绿。
+- 控制面镜像一次性重建（W22 全部源码改动后）：ImageID `sha256:ac8a9beafa1b30064ad92dadc6d909ca347e2737ffac10e90e715d7c3d23b8e1` → `scripts/container-smoke.sh perimeter-control-plane:smoke` **SMOKE-PASS** exit 0；镜像内 ulimit 限额验证在该最终镜像上复跑通过。
+- 沙箱镜像：未改（无沙箱侧代码/依赖变更），维持 `sha256:3970b179ecba534c2773e1f49e3faac0abfef4f89badf524c90a5c7a262158f3`。
+- 供应链门禁：`scripts/image-supply-chain.sh` **PASS（失败数 0，豁免命中 4**：kubectl×3 + zlib will_not_fix，同批 expiry 2027-02-06**）**；产物 `docs/supply-chain/2026-11-13/`（新日期目录），run-metadata `imageIdentities` 绑定最终 ImageID（control-plane=`ac8a9beafa1b…`、sandbox=`3970b179…` 未变）；`docs/supply-chain/2026-11-12/` 顶部已注明被本目录取代。
+- k8s 集群演练：未跑（清单仅增 env，由 deploy-manifests 断言与镜像冒烟覆盖；不涉及 kubectl 后端链路），如实记录。
+- 资源：`ps` 无新增 PPID=1 的 mock-model/server/gitproxy-child/git/sleep 残留；`/tmp` 无本轮 `pa-*`/`pg-*`/`pushgate-*` 目录残留；`web/escaped-test-link.txt` 不存在。
+
+### §5.4 验收补记（W22-r2 实测后回填，闭合 codex round-1 P2）
+
+- 修复内容（docs/reviews/codex-protected-push-approval-round-1.md P2：过期 pending 永不回收，单租户可耗尽全局审批容量）：创建前过期 pending 转终态回收（广播 resolved）、同会话相同待决 facts 去重返回既有 pending ID、单租户 pending 上限（缺省 64，拒绝方向安全）、快照/listPending 不列过期、`dropSession` 在 session.end 摘表与空闲回收两处接线。全局上限 256 与「满且无终态可淘汰 → 拒绝创建」不变。
+- `npm run typecheck`：exit 0。
+- 改动测试单跑（timeout 300 + `--test-timeout=60000`，r2 后新鲜实测）：gitproxy-push-approval **21/21**（r2 +5：同 facts 去重返回同一 ID / 快照不列过期 / TTL 后容量恢复 / 租户 A 饱和不阻断 B（跨会话共享配额）/ 会话销毁回收）、gitproxy-push-gate + gitproxy + receive-pack + four-eyes + deploy-manifests **129/129** —— 0 fail，全部自然退出。
+- `npm run test:bounded`：**1264 tests / 1264 pass / 0 fail / 0 skipped / 0 cancelled**，settlement=natural_exit，exit 0（wall ≈133s；W22 基线 1259 → 净 +5：r2 五项容量与回收 unit）。
+- 负面验证 2 组（r2，见 §4 末尾）：过期回收 sweep 置坏 / 去重置坏，均红后手工恢复（cmp 逐字节一致）后绿。
+- 控制面镜像一次性重建（r2 全部源码改动后）：ImageID `sha256:8ce8c9b26c6d40e0294bbfd626fff650cba73e312baabc27e38b3bbd9d5ca820` → `scripts/container-smoke.sh perimeter-control-plane:smoke` **SMOKE-PASS** exit 0；供应链门禁 **PASS（失败数 0，豁免命中 4**：kubectl×3 + zlib will_not_fix，同批 expiry 2027-02-06**）**；产物 `docs/supply-chain/2026-11-13/` 同日覆盖，run-metadata `imageIdentities` 绑定最终 ImageID（control-plane=`8ce8c9b2…`、sandbox=`3970b179…` 未变）——§5.3 的 W22 初轮 ImageID `ac8a9beafa1b…` 被本轮取代，其证据只对旧镜像有效。
+- k8s 集群演练：未跑（清单无变更，不涉及 kubectl 后端链路），如实记录。
+- 资源：`ps` 无新增 PPID=1 的 mock-model/server/gitproxy-child/git/sleep 残留；`/tmp` 无本轮 `pa-*` 目录残留；`web/escaped-test-link.txt` 不存在。

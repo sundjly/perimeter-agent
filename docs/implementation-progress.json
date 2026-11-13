@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-12T15:55:00Z",
+  "updatedAt": "2026-11-13T06:05:00Z",
   "reviewer": "grok",
   "reviewVerdict": "各阶段最终复审见 docs/README.md；历史轮次记录见提交 3eeaa57",
   "stages": {
@@ -175,5 +175,5 @@
       "nextTask": "S6完成后并有单节点测量证据再启动。"
     }
   },
-  "nextTask": "w21-scaling-bottleneck 本地完成（未提交，codex r1/r2 评审后修订）：soak 新增 --perf 逐组件指标采集（scripts/soak-perf.ts；子进程累计快照 + seq 恰好一次消费，gaps 全 0）+ --sessions 上限 64→128；split-process 梯度 N=8/16/32/48/64/96/128 各 3min（证据 docs/soak/evidence/20261112-w21r2-split-n*、w21r2-profile-n64/；r1 证据已删除作废）。结论以 docs/implementation/scaling-bottleneck.md 为准：本机完成吞吐在 ≈29 prom/s 趋平（N=96→128 并发 +33.3% 吞吐仅 +1.6%，N=128 伴 5 条 session.ready 超时，非稳态/渐近证明）；首个限制组件=网关事件循环同步文件 I/O（审计 fdatasync 主导）为候选，宿主共享存储/I/O 未排除；审计批量 fsync 只建议不实施（会引入崩溃未同步记录丢失窗口）。S7 保持 accepted-limitation，生产拓扑仍需复测。未改 src/web，不重建镜像。下一步：提交 W21 后按 production-readiness 盘点剩余本地可做项。"
+  "nextTask": "w22-protected-push-approval 本地完成（未提交，基点 930f193 W21；r2 闭合 codex round-1 P2：过期 pending 回收/同会话同 facts 去重/单租户 pending 上限/会话销毁回收，评审 docs/reviews/codex-protected-push-approval-round-1.md）：闭合 W20 首项残余（合法修改保护路径的推送被硬拒）——闸命中仍 fail-closed（扫描完整执行、上游零写入）但生成绑定精确推送内容的待审批记录（每条 ref 三元组 refname/上游当前 OID/newOid + repo + sessionId + policyHash + 命中路径，按 refname 排序确定；403 响应体携带审批 ID 与指引，git CLI 不渲染 body 为既有残余）；跨进程通道复用 registry 同款 internalToken 模式（gitproxy → 网关 /internal/git/push-approvals[/consume]，审批状态唯一权威在网关侧内存 registry src/gateway/push-approvals.ts——沙箱到网关无网络路径（netpol 断言）、审批 ID 非 bearer 凭据、放行只认服务端记录与内容匹配 + 原子单次消费；重启语义：待审批丢失需重推、已批丢失只会拒绝不能误放）；四眼复用 approvals.ts 语义（自批双重比对 + 自动化身份禁批、approver 角色门同层、过期默认 30min 可配 1min..24h、policy/ACL 变化失效、allow 先审计），前端/协议零改动（复用 approval.request/resolved 与 SessionView.approvals，tool=git.push）；重试放行 = 三元组完全一致（基线移动/newOid 变/多推/少推 ref 全部失配拒绝） + 路径 ⊆ 已批 + 未过期未失效未消费，通道未配置/不可达维持硬拒（部署面默认开启：PERIMETER_GITPROXY_APPROVALS_URL + PERIMETER_PUSH_APPROVALS_TTL_MS）；测试：gitproxy-push-approval 21 项（unit 13，含 r2 容量与回收 5：去重/快照不列过期/TTL 容量恢复/单租户上限/会话销毁回收 + 真实 git+HTTP 6 + 静态拓扑 1 + 真实网关全栈 1），deploy-manifests 新增 env 断言；负面验证 5 组（W22 3 组：消费匹配置空/单次消费置空/通道结果置之不理；r2 2 组：过期回收 sweep 置空/去重置空）均红后手工恢复 cmp 一致；typecheck 0；r2 复验改动测试单跑 0 fail（21/21、129/129）；npm run test:bounded 1264/1264 natural_exit（wall ≈133s）；控制面镜像一次性重建，r2 复验最终 ImageID 8ce8c9b2…（初轮 ac8a9beafa1b 已被取代）→ container-smoke SMOKE-PASS，供应链门禁 PASS（失败 0 豁免 4）产物 docs/supply-chain/2026-11-13/ 同日覆盖绑定最终 ImageID，沙箱镜像 3970b179 未变，2026-11-12 目录已标注被取代；集群演练未跑（清单仅增 env，如实记录）；无遗留进程/目录/端口/web/escaped-test-link.txt。详见 docs/implementation/protected-push-approval.md 与 protected-paths-residual.md §5.3。"
 }

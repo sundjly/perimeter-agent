@@ -235,6 +235,9 @@ spec:
             - name: PERIMETER_GIT_REGISTRY_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef: {name: perimeter-gateway-secrets, key: git-registry-internal-token}
+            # W22：push 审批 registry（保护路径推送的四眼审批；待审批有效期 30min）
+            - name: PERIMETER_PUSH_APPROVALS_TTL_MS
+              value: "1800000"
             # 【人工】ref 写面白名单；形状见 src/gitproxy/grants.ts isValidRefGlob（refs/ 开头、不含 **）
             - name: PERIMETER_GIT_WRITE_REFS
               value: '["refs/heads/*"]'
@@ -519,6 +522,10 @@ spec:
             # production 缺失即 fail-closed 启动，见 src/gitproxy/server.ts 入口块）
             - name: PERIMETER_GITPROXY_POLICY_FILE
               value: /etc/perimeter/policy/policy.yaml
+            # W22：push 审批绑定通道（网关侧审批 registry 端点；internalToken 同 registry 轮询）。
+            # 未配置 = 命中保护路径维持硬拒（W20 行为）
+            - name: PERIMETER_GITPROXY_APPROVALS_URL
+              value: http://perimeter-gateway:8787/internal/git/push-approvals
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

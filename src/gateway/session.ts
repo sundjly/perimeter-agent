@@ -38,6 +38,17 @@ export interface SessionOptions {
 	isProduction?: boolean;
 	getRole?: (actor: string) => Role | undefined;
 	getPrincipal?: (actor: string) => string | undefined;
+	/**
+	 * W22：push 审批接线（网关侧注入，绑定本会话）。存在时 approve 命令对本会话的
+	 * push 审批 ID 优先路由到 push 审批 registry（工具审批 doc 之外的另一个记录域），
+	 * 待审批条目并入快照 approvals 视图；approver 角色门与 isAuthorized 资源门在本层
+	 * 与工具审批同一条路径上先验，防自批/角色铁律在 registry 内复算（同 approvals.ts 语义）。
+	 */
+	pushApprovals?: {
+		has(id: string): boolean;
+		listPending(): { approvalId: string; action: { tool: string; command?: string; path?: string }; reason: string; actor?: string; expiresAt: number }[];
+		decide(id: string, decision: "allow" | "deny", actor: string, opts: { approverPrincipal?: string; approverRole?: Role; isAuthorized?: (actor: string) => boolean }): Promise<unknown>;
+	};
 	/** B2：会话 dispose 首步回调（签发方先撤 git grant 登记与 jti 再继续 cleanup） */
 	onDisposed?: () => void;
 	/** B2：aclVersion 变更回调（签发方撤销旧 grant，代理 ≤pollMs 生效） */
@@ -467,11 +478,15 @@ export class Session {
 	}
 
 	snapshot(): SessionView {
-		if (!this.#host) return this.#view ?? { sessionId: this.sessionId, model: null, streaming: false, messages: [], tools: [], inbox: [], approvals: [], participants: [],
-			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0, cacheHitRate: null }, audit: [], role: "owner" };
+		if (!this.#host) {
+			const empty: SessionView = this.#view ?? { sessionId: this.sessionId, model: null, streaming: false, messages: [], tools: [], inbox: [], approvals: [], participants: [],
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0, cacheHitRate: null }, audit: [], role: "owner" };
+			return { ...empty, approvals: [...empty.approvals, ...(this.#opts.pushApprovals?.listPending() ?? [])] };
+		}
 		// 只快照已发布的状态，避免 durable commit 领先事件回调而重放旧 delta。
 		const { errors: _errors, phase: _phase, ...view } = this.#view!;
-		return { ...view, audit: [...this.#audit] };
+		// W22：push 审批待决条目并入同一 approvals 视图（前端零改动，同形渲染）
+		return { ...view, approvals: [...view.approvals, ...(this.#opts.pushApprovals?.listPending() ?? [])], audit: [...this.#audit] };
 	}
 
 	// ── S5a/S5b/S5c：有界快照、历史分页与工具分页（handoff §3.2：初始 tail 200 项且 ≤1MiB，
@@ -674,13 +689,23 @@ export class Session {
 		} else if (cmd.type === "approve") {
 			if (typeof cmd.approvalId !== "string" || !["allow", "deny"].includes(cmd.decision)) throw new Error("非法审批命令");
 			if (role && role !== "approver") throw new Error(`无权审批：角色 ${role} 禁止审批`);
-			await this.#host!.approvals.decide(cmd.approvalId, cmd.decision, actor, {
-				isAuthorized: this.#opts.isAuthorized,
-				approverPrincipal: this.#opts.getPrincipal?.(actor),
-				approverRole: role,
-				getContext: () => this.getApprovalContext(),
-				isProduction: this.#opts.isProduction,
-			});
+			if (this.#opts.pushApprovals?.has(cmd.approvalId)) {
+				// W22：push 审批记录（registry 域，非工具审批 doc）；同一 approver 角色门已在上验，
+				// 防自批/过期/策略与 ACL 失效在 registry 内复算（同 approvals.ts 语义）
+				await this.#opts.pushApprovals.decide(cmd.approvalId, cmd.decision, actor, {
+					approverPrincipal: this.#opts.getPrincipal?.(actor),
+					approverRole: role,
+					isAuthorized: this.#opts.isAuthorized,
+				});
+			} else {
+				await this.#host!.approvals.decide(cmd.approvalId, cmd.decision, actor, {
+					isAuthorized: this.#opts.isAuthorized,
+					approverPrincipal: this.#opts.getPrincipal?.(actor),
+					approverRole: role,
+					getContext: () => this.getApprovalContext(),
+					isProduction: this.#opts.isProduction,
+				});
+			}
 		} else if (cmd.type === "prompt" || cmd.type === "steer") {
 			if (role && role !== "owner" && role !== "editor") throw new Error(`无权执行命令：角色 ${role} 禁止发起任务`);
 			// S3c：审计不可用 → 拒绝新任务（固定类别，不透传底层 IO 错误）；abort/approve 不做此门

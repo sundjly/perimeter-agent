@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createHash } from "node:crypto";
 import { createReadStream, mkdirSync, readFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
@@ -18,6 +19,7 @@ import {
 } from "./grants.ts";
 import { CMD_BAND_MAX_BYTES as HEADER_BAND_MAX_BYTES, PktHeaderScanner, parsePktCommands } from "./receive-pack.ts";
 import { compilePushGateGlobs, derivePushGateGlobs, scanReceivePack, type PushGateGlobs, type RunGit } from "./push-gate.ts";
+import { httpPushApprovalChannel, type PushApprovalChannel, type PushApprovalFacts } from "./push-approval.ts";
 import { DeadlineError, DeadlineReadGate, armDeadlineTimer, disarmDeadlineTimer } from "./bounded-reader.ts";
 import { ByteBudget } from "./byte-budget.ts";
 
@@ -105,6 +107,11 @@ export interface GitProxyConfig {
 	pushGateGitTimeoutMs?: number;
 	/** push 闸临时目录基座（缺省 os.tmpdir()；容器内由 /tmp emptyDir 承载；同时传给闸内层 bare 仓库） */
 	pushGateTmpDir?: string;
+	/** W22：push 审批绑定通道（网关侧审批 registry 端点 + 与 protectedGlobs 同源 policy 文本的
+	 *  sha256）。缺省/不配置 = 命中保护路径硬拒（W20 行为不变）；配置后命中生成待审批记录、
+	 *  已批内容重试放行。internalToken 复用 registry 配置（两者是同一可信通道），因此本字段
+	 *  与 registry 必须同时存在（构造期强制）。 */
+	pushApprovals?: { url: string; policyHash: string };
 	/** 测试注入：git 执行器（缺省真实 spawn git） */
 	runGitImpl?: RunGit;
 	/** 测试注入：push 闸暂存文件 open（缺省真实 fs.open；round-2 P2#5 落盘失败注入用） */
@@ -185,6 +192,10 @@ export class GitCredentialProxy {
 	#signalTimeoutImpl: (ms: number) => AbortSignal;
 	/** W20-r2：push 保护路径闸的编译后通配符匹配器（policy 同一来源） */
 	#pushGateGlobs: PushGateGlobs[];
+	/** W22：push 审批绑定通道（未配置为 null → 命中保护路径硬拒） */
+	#approvalChannel: PushApprovalChannel | null = null;
+	/** W22：与 protectedGlobs 同源的 policy 文本 sha256（审批记录绑定用） */
+	#policyHash: string | null = null;
 
 	/** R72-c：session-miss 立即重拉快照的限流（单飞 + 最小间隔 1s，防未登记 grant 放大打 registry） */
 	#missRefreshInFlight = false;
@@ -240,6 +251,28 @@ export class GitCredentialProxy {
 		}
 		if (cfg.pushGateTmpDir !== undefined && (typeof cfg.pushGateTmpDir !== "string" || cfg.pushGateTmpDir.length === 0)) {
 			throw new Error("pushGateTmpDir 必须为非空字符串");
+		}
+		// W22：push 审批通道（url 形状 + policyHash 64 hex + internalToken 来源必须存在）
+		if (cfg.pushApprovals !== undefined) {
+			const pa = cfg.pushApprovals;
+			let paUrl: URL | null = null;
+			try { paUrl = new URL(pa.url); } catch { paUrl = null; }
+			if (!paUrl || (paUrl.protocol !== "http:" && paUrl.protocol !== "https:") || paUrl.searchParams.size > 0) {
+				throw new Error("pushApprovals.url 必须为无 query 的 http(s) 绝对地址");
+			}
+			if (!/^[0-9a-f]{64}$/.test(pa.policyHash)) {
+				throw new Error("pushApprovals.policyHash 必须为 policy 文本的 sha256（64 hex）");
+			}
+			if (!cfg.registry) {
+				throw new Error("pushApprovals 需要 registry 配置（internalToken 同一可信通道）；缺 registry 时不接受审批通道");
+			}
+			this.#policyHash = pa.policyHash;
+			this.#approvalChannel = httpPushApprovalChannel({
+				url: pa.url,
+				internalToken: cfg.registry.internalToken,
+				fetchImpl: this.#fetch,
+				signalTimeoutImpl: this.#signalTimeoutImpl,
+			});
 		}
 		// R55-D/H：receive 边界校验（正整数 + 硬上限封顶；有限默认已论证，生产可配不封死）
 		const rl = cfg.receiveLimits ?? {};
@@ -1123,17 +1156,50 @@ export class GitCredentialProxy {
 					maxPackBytes: this.#limits.maxDecodedBytes,
 				});
 				if (verdict.verdict === "reject") {
-					if (verdict.category === "protected-paths") {
-						// 命中路径（原始形态）进审计与响应体（路径来自推送内容本身，非凭据；固定前缀 + 截断列表）。
-						// KISS 取舍：代理侧不做审批绑定查询（(repo,ref,newOid) 绑定需跨进程审批通道），
-						// 命中即拒 —— 见 residual 文档 §2 的取舍与指引。清理交总 finally（未交接路径）。
-						const shown = verdict.paths.slice(0, 8).join("、") + (verdict.paths.length > 8 ? `（共 ${verdict.paths.length} 个）` : "");
-						const summary = `推送包含受保护路径（protected-paths）：${shown}`;
+					if (verdict.category !== "protected-paths") {
+						return await abortAndDeny(403, `拒绝：推送校验失败（push-gate fail-closed: ${verdict.category}）`);
+					}
+					// 命中路径（原始形态）进审计与响应体（路径来自推送内容本身，非凭据；固定前缀 + 截断列表）。
+					const shown = verdict.paths.slice(0, 8).join("、") + (verdict.paths.length > 8 ? `（共 ${verdict.paths.length} 个）` : "");
+					const summary = `推送包含受保护路径（protected-paths）：${shown}`;
+					// W22 审批绑定：扫描已完整执行（资源上限/fail-closed 校验未跳过），仅「命中保护路径」
+					// 这一项可由已批记录翻转。顺序：先原子「匹配已批记录 + 消费」→ 命中即放行转发；
+					// 否则创建待审批记录 → 403 响应体携带审批 ID 与指引；通道不可用/网关拒绝 → 维持硬拒。
+					if (this.#approvalChannel && this.#policyHash) {
+						const facts: PushApprovalFacts = {
+							sessionId: claims.session,
+							repo: claims.repo,
+							policyHash: this.#policyHash,
+							refs: verdict.refs,
+							paths: verdict.paths,
+						};
+						const consumed = await this.#approvalChannel.consumeMatching(facts);
+						if (consumed !== null) {
+							// 放行：审计（审批人留痕）后继续既有转发路径（上游写入）；记录已被网关原子消费，
+							// 同内容重放拿不到匹配 → 新待审批 + 拒绝。
+							this.#audit(claims, repo.name, `推送命中保护路径，经已批准审批放行（审批 ${consumed.approvalId}，审批人 ${consumed.approver}；路径：${shown}）`, "allow");
+							// fall through 到转发
+						} else {
+							const handle = await this.#approvalChannel.requestApproval(facts);
+							if (handle !== null) {
+								const guidance = `已生成待审批记录 ${handle.approvalId}（有效期至 ${new Date(handle.expiresAt).toISOString()}）。` +
+									`请经会话操作面由 approver 角色批准后，以完全相同的提交内容重试推送；任何 ref/基线/内容差异将被拒绝并生成新审批。`;
+								this.#deny(res, { claims, repo: claims.repo }, 403, `${summary}（待审批 ${handle.approvalId}）`,
+									`拒绝：${summary}\n${guidance}\n受保护路径内容未经批准不得出站；本响应上游零写入。`);
+								return null;
+							}
+							// 通道不可用：维持 W20 硬拒（fail-closed），如实注明
+							this.#deny(res, { claims, repo: claims.repo }, 403, summary,
+								`拒绝：${summary}\n受保护路径内容不得经代理推送（审批通道不可用）；如属合法需求，由部署方调整策略（deny_paths）或走仓库外流程`);
+							return null;
+						}
+					} else {
+						// KISS 取舍（W20 原行为）：未配置审批通道 → 命中即硬拒 —— 见 residual 文档 §2 的取舍与指引。
+						// 清理交总 finally（未交接路径）。
 						this.#deny(res, { claims, repo: claims.repo }, 403, summary,
 							`拒绝：${summary}\n受保护路径内容不得经代理推送；如属合法需求，由部署方调整策略（deny_paths）或走仓库外流程`);
 						return null;
 					}
-					return await abortAndDeny(403, `拒绝：推送校验失败（push-gate fail-closed: ${verdict.category}）`);
 				}
 			}
 			// 全寿命 timer 若在落盘/闸期间已判死（超时/越界粘滞在 failCategory）：不再发起上游 fetch
@@ -1254,6 +1320,14 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 	// **缺失校验在 ctor 之后**：registry/pollMs 等既有配置负控的错误顺序不变。
 	const policyFile = process.env.PERIMETER_GITPROXY_POLICY_FILE;
 	const protectedGlobs = policyFile ? derivePushGateGlobs(readFileSync(policyFile, "utf8")) : undefined;
+	// W22：push 审批绑定通道（可选）。配置时 policyHash 与 protectedGlobs 同源（同一份文件文本的
+	// sha256）；env 存在而 policy 文件缺失 → fail-fast（不一致的配置不得静默降级成无审批硬拒）。
+	const approvalsUrl = process.env.PERIMETER_GITPROXY_APPROVALS_URL;
+	let pushApprovals: { url: string; policyHash: string } | undefined;
+	if (approvalsUrl) {
+		if (!policyFile) throw new Error("缺少环境变量 PERIMETER_GITPROXY_POLICY_FILE（审批通道需要同源 policy 文本）");
+		pushApprovals = { url: approvalsUrl, policyHash: createHash("sha256").update(readFileSync(policyFile, "utf8")).digest("hex") };
+	}
 	const auditFile = process.env.PERIMETER_GITPROXY_AUDIT_FILE ?? join(import.meta.dirname, "..", "..", "audit-data", "gitproxy.jsonl");
 	mkdirSync(dirname(auditFile), { recursive: true });
 	// 入口持有 audit 实例：GitCredentialProxy.close 不关它；SIGTERM 后服务 close 完显式关
@@ -1267,6 +1341,7 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 		...(registry ? { registry } : {}),
 		...(envMode !== "production" && process.env.PERIMETER_GITPROXY_LEGACY_TOKEN ? { legacySessionToken: process.env.PERIMETER_GITPROXY_LEGACY_TOKEN } : {}),
 		...(protectedGlobs !== undefined ? { protectedGlobs } : {}),
+		...(pushApprovals !== undefined ? { pushApprovals } : {}),
 		repos,
 		audit,
 	});
