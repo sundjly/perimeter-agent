@@ -42,7 +42,7 @@ function makeProxy(over: {
 	}) as unknown as typeof fetch;
 	const auditFile = join(mkdtempSync(join(tmpdir(), "grants-")), "audit.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const seen: { url: string; auth: string | null }[] = [];
 	const upstream = (async (url: string | URL) => {
 		seen.push({ url: String(url), auth: null });

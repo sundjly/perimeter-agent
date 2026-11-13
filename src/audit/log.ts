@@ -5,6 +5,7 @@ import {
 	createReadStream,
 	existsSync,
 	fdatasyncSync,
+	fsyncSync,
 	openSync,
 	readFileSync,
 	readSync,
@@ -84,6 +85,108 @@ export interface VerifyResult {
 	reason?: string;
 }
 
+/**
+ * W23 审计 group commit：先审计后动作的「关键事件」类别——append 返回前必须已 fdatasync
+ * （失败即抛、seq 不推进，与逐条同步时代的失败语义一致）；其余为普通事件（write 同步、
+ * fdatasync 攒批，崩溃丢失窗口见 audit-group-commit.md）。逐一核对全部调用点后的分类：
+ *
+ * 关键（调用点依赖「审计落盘后才执行动作」，或自身低频且失败即中止动作）：
+ * - policy.verdict / tool.call：perimeter-extension beforeTool 先审计再放行/拒绝工具执行，
+ *   tool.call 同时是「100% 工具调用有记录」承诺与崩溃恢复 outcome_unknown 的事实来源；
+ * - approval.request / approval.decision：审批先留痕再等待；allow 先审计成功再落状态
+ *   （approvals.ts / push-approvals.ts 铁律：审计失败 → 保守失效，绝不留可用 allow）；
+ * - prompt：harness-host.submit 先审计再 root.submit；
+ * - session.start / session.end / session.create：会话生命周期门（审计失败 → 启动/终止中止）；
+ * - repo.clone：clone 结果审计失败 → 会话启动失败（fail-closed）；
+ * - git.push：gitproxy 放行/执行留痕，低频（审计失败维持既有拒绝/异常方向）。
+ *
+ * 普通（动作后的记录或高频计量；崩溃窗口内丢失由 owner 接受的有界窗口覆盖）：
+ * - tool.result（动作后结果记录）、usage（每模型调用计量）、error（诊断留痕，调用点
+ *   绝大多数已 try/catch 不阻塞动作）。
+ */
+export const AUDIT_CRITICAL_KINDS: ReadonlySet<AuditKind> = new Set<AuditKind>([
+	"session.start",
+	"session.end",
+	"session.create",
+	"prompt",
+	"tool.call",
+	"policy.verdict",
+	"approval.request",
+	"approval.decision",
+	"repo.clone",
+	"git.push",
+]);
+
+/** W23-r2（P2-2）：close() 的同步结果。flushed=关闭前积压是否全部 fdatasync 成功；
+ *  syncError=close 过程中 fdatasync/fsync 失败的消息（多次失败时为最后一次；undefined=同步全部成功）。
+ *  调用方需区分「正常关闭」与「关闭前同步失败」时读取；不读取则调用形态与 void 兼容。 */
+export interface AuditCloseResult {
+	flushed: boolean;
+	syncError?: string;
+}
+
+export interface AuditSyncOptions {
+	/**
+	 * fdatasync 合并窗口（ms）。普通事件 write 后不立即 fdatasync，由窗口定时器或条数
+	 * 阈值合并刷盘；关键事件不受此窗口影响（返回前必同步）。`0` = 每条同步。
+	 * 缺省取 env PERIMETER_AUDIT_SYNC_WINDOW_MS；**缺省 0（逐条同步，W23 前行为）**——
+	 * W23 复测（audit-group-commit.md，均为本次单次观察值）：本机 APFS + soak 到达率下，攒批仅在 mock 满载点
+	 * （N=128，modelgw ≈32 条/s）有微弱正收益（同日对照 +2.3%），未饱和档吞吐 -3.9%~-12.6%，
+	 * 真实生产模型通道的普通事件到达率远低于攒批门槛，测量不支持默认开启。
+	 * 非负安全整数且 ≤2^31-1（setTimeout 表达上限）；非法值 fail-fast（固定类别）。
+	 */
+	syncWindowMs?: number;
+	/**
+	 * 攒批条数阈值：自上次同步起的未刷条数达到即提前刷盘。`0` = 不按条数触发（仅按窗口）。
+	 * 非负安全整数。缺省取 env PERIMETER_AUDIT_SYNC_MAX_ENTRIES（缺省 64）；非法值 fail-fast（固定类别）。
+	 */
+	syncMaxEntries?: number;
+	/** 测试注入缝：缺省为 node:fs 实现 */
+	fdatasyncImpl?: (fd: number) => void;
+	fsyncImpl?: (fd: number) => void;
+}
+
+/**
+ * setTimeout 的可表达上限：超过 2^31-1 ms 时 Node 会静默钳到 1ms（TimeoutOverflowWarning），
+ * 实际窗口与配置值不符——窗口配置显式拒绝该区间。
+ */
+const MAX_SYNC_WINDOW_MS = 2 ** 31 - 1;
+
+/** W23-r2 统一配置校验（env 与编程式覆盖同口径，P2-1）：非负安全整数，另限各自上界。
+ *  NaN/负数/Infinity/小数/超上界一律 fail-fast（固定类别，启动即拒，绝不静默回退）。 */
+function assertSyncCount(label: string, v: number, max: number): void {
+	if (!Number.isSafeInteger(v) || v < 0 || v > max) {
+		throw new Error(`${label}=${v} 非法（须为 0..${max} 的非负安全整数），审计同步配置拒绝启动（固定类别）`);
+	}
+}
+
+/** env 解析：缺失/空串给缺省；数字转换（含 NaN/Infinity）交由 assertSyncCount 统一拒绝 */
+function envNumber(name: string, fallback: number): number {
+	const raw = process.env[name];
+	if (raw === undefined || raw === "") return fallback;
+	return Number(raw);
+}
+
+/** W23-r2：先解析最终配置（env 缺省 → 编程式覆盖优先）并统一校验（P2-1），
+ *  再取锁/openSync——非法配置 fail-fast 且不遗留任何资源（锁文件/fd）。 */
+function resolveSyncOptions(sync: AuditSyncOptions): {
+	syncWindowMs: number;
+	syncMaxEntries: number;
+	fdatasync: (fd: number) => void;
+	fsync: (fd: number) => void;
+} {
+	const syncWindowMs = sync.syncWindowMs ?? envNumber("PERIMETER_AUDIT_SYNC_WINDOW_MS", 0);
+	const syncMaxEntries = sync.syncMaxEntries ?? envNumber("PERIMETER_AUDIT_SYNC_MAX_ENTRIES", 64);
+	assertSyncCount("syncWindowMs / 环境变量 PERIMETER_AUDIT_SYNC_WINDOW_MS", syncWindowMs, MAX_SYNC_WINDOW_MS);
+	assertSyncCount("syncMaxEntries / 环境变量 PERIMETER_AUDIT_SYNC_MAX_ENTRIES", syncMaxEntries, Number.MAX_SAFE_INTEGER);
+	return {
+		syncWindowMs,
+		syncMaxEntries,
+		fdatasync: sync.fdatasyncImpl ?? fdatasyncSync,
+		fsync: sync.fsyncImpl ?? fsyncSync,
+	};
+}
+
 const GENESIS = "0".repeat(64);
 const SCHEMA_VERSION = 1;
 /** summary/command 的上界。超长条目会让重启时的尾部窗口读取失败 */
@@ -134,9 +237,22 @@ const TEXT_KEYS = new Set(["summary", "command", "path", "rule", "verdict"]);
  *    不在本模块 —— 在此之前，导出 SIEM 前应视 command 为敏感字段。
  *    完整 transcript 留在 Data Plane 内的 pi session 文件里，回放时按 seq 对齐。
  *
- * 2. **同步写入并 fdatasync。** 「100% 工具调用有记录」是对客户的承诺，
- *    只写进 page cache 的记录在内核 panic 或节点驱逐时同样会丢。
- *    工具调用是每秒个位数的低频事件，这点开销买这个保证是划算的。
+ * 2. **写入同步、fdatasync 默认逐条、可选 group commit（W23）。** 「100% 工具调用有记录」
+ *    仍成立：关键事件（AUDIT_CRITICAL_KINDS，即「先审计后动作」的调用点——审批 allow
+ *    先审计成功再落状态、工具执行/prompt 提交先审计、会话生命周期门等）在 append
+ *    返回前已 fdatasync，失败照旧抛出拒绝动作（不放宽 fail-closed）。普通事件
+ *    （tool.result/usage/error 等，mock soak 实测 ≈87 条/s，远超早期「每秒个位数」
+ *    假设）write 仍同步进文件（顺序与哈希链不变）；配置窗口 >0 时 fdatasync 按窗口
+ *    （或条数阈值）合并刷盘——代价是**有界的崩溃丢失窗口**（前提：同步成功且事件循环
+ *    能及时调度——setTimeout 非硬实时期限，同步 I/O 失败期间不保证窗口内落盘）：
+ *    进程被 SIGKILL/内核 panic 时最多丢失窗口内的普通事件（条数上界=syncMaxEntries，
+ *    `0`=不按条数限制）；关键事件不丢（逐条同步）。优雅退出（close/beforeExit）
+ *    flush+fsync：close 的同步失败经返回值 AuditCloseResult 向调用方区分于正常关闭，
+ *    退出路径 fsync 失败 console.error 上报。同步失败粘滞置不健康（所有 fail-closed 门
+ *    照旧关红）并经 console.error 上报，绝不静默。
+ *    **默认窗口 = 0（逐条同步，不启用攒批）**：W23 复测（audit-group-commit.md）显示
+ *    攒批仅在本机 mock 满载点有微弱正收益、未饱和档吞吐为负、真实生产到达率攒不出批，
+ *    测量不支持默认开启；启用前提与取值见该文档。
  *
  * 3. **哈希链 —— 它防的是什么，必须诚实说明。**
  *    链里没有密钥、没有外部锚点，算法就在开源代码里。因此它能发现
@@ -160,26 +276,67 @@ export class AuditLog {
 	#healthy = true;
 	/** W12-r4：失锁粘滞位——一经失锁不可恢复（原 inode 回到路径也不复活），唯一恢复=重启 */
 	#lockLost = false;
+	/** W23：group commit——窗口（ms）；0=每条同步（W23 前行为） */
+	#syncWindowMs: number;
+	/** W23：攒批条数阈值；0=不按条数触发 */
+	#syncMaxEntries: number;
+	/** W23：自上次成功同步起的未刷条数 */
+	#unsynced = 0;
+	/** W23：攒批定时器（unref，不阻止进程退出） */
+	#timer: NodeJS.Timeout | null = null;
+	/** W23：最近一次 fdatasync 失败（粘滞不健康已置；下次同步尝试时再上报一次） */
+	#lastSyncError: { message: string; reported: boolean } | null = null;
+	/** W23：优雅退出兜底（group commit 模式才注册；close 时移除） */
+	readonly #exitFlush: (() => void) | null;
+	#fdatasync: (fd: number) => void;
+	#fsync: (fd: number) => void;
 
-	private constructor(path: string, lockKernel: KernelLock, fd: number, seq: number, prevHash: string) {
+	private constructor(path: string, lockKernel: KernelLock, fd: number, seq: number, prevHash: string, sync: ReturnType<typeof resolveSyncOptions>) {
 		this.#path = path;
 		this.#lockKernel = lockKernel;
 		this.#fd = fd;
 		this.#seq = seq;
 		this.#prevHash = prevHash;
+		this.#syncWindowMs = sync.syncWindowMs;
+		this.#syncMaxEntries = sync.syncMaxEntries;
+		this.#fdatasync = sync.fdatasync;
+		this.#fsync = sync.fsync;
+		if (this.#syncWindowMs > 0) {
+			// 进程正常退出兜底：事件循环将空时 flush+fsync（beforeExit 不阻止退出；同步调用不产生新事件）。
+			// timer 已 unref——没有这一步，优雅退出会丢窗口内普通事件。
+			this.#exitFlush = () => {
+				if (this.#closed || this.#unsynced === 0) return;
+				// fdatasync 失败已在 #flushSync 内置粘滞不健康并 console.error（false 不上抛）
+				this.#flushSync(false);
+				try {
+					this.#fsync(this.#fd);
+				} catch (err) {
+					// W23-r2（P2-2）：退出路径 fsync 失败同样显式上报（不静默）；不阻塞退出
+					this.#healthy = false;
+					console.error(`[audit] beforeExit 退出 flush 的 fsync 失败（通道粘滞不健康）: ${err instanceof Error ? err.message : String(err)}`);
+				}
+			};
+			process.once("beforeExit", this.#exitFlush);
+		} else {
+			this.#exitFlush = null;
+		}
 	}
 
 	/**
 	 * 打开或创建日志；已存在则从最后一条记录续接哈希链。
 	 * 同一文件同时只允许一个写入者：seq 与 prevHash 是进程内状态，
 	 * 两个 writer 会各自从 N+1 编号，把链写成不可恢复的分叉。
+	 * W23：sync 选项缺省读 env（PERIMETER_AUDIT_SYNC_WINDOW_MS / _MAX_ENTRIES）。
 	 */
-	static open(path: string): AuditLog {
+	static open(path: string, sync: AuditSyncOptions = {}): AuditLog {
+		// W23-r2（P2-1）：先解析并统一校验最终配置（env 与编程式覆盖同一校验），再取锁/openSync
+		// ——非法配置 fail-fast 且不遗留锁文件/fd
+		const resolved = resolveSyncOptions(sync);
 		const lock = acquireKernelLock(`${path}.lock.sqlite`, "审计日志");
 		try {
 			const tail = existsSync(path) ? readLastEntry(path) : null;
 			const fd = openSync(path, "a");
-			return new AuditLog(path, lock, fd, tail?.seq ?? 0, tail?.hash ?? GENESIS);
+			return new AuditLog(path, lock, fd, tail?.seq ?? 0, tail?.hash ?? GENESIS, resolved);
 		} catch (err) {
 			lock.release();
 			throw err;
@@ -197,6 +354,16 @@ export class AuditLog {
 	/** 链尾 hash —— 上报 Control Plane 存档后即可用于检测整链重写与尾部截断 */
 	get head(): string {
 		return this.#prevHash;
+	}
+
+	/** W23：当前同步窗口（ms）；0=逐条同步。供观测/测试钉住默认值（崩溃丢失窗口上界见 audit-group-commit.md） */
+	get syncWindowMs(): number {
+		return this.#syncWindowMs;
+	}
+
+	/** W23：当前攒批条数阈值；0=不按条数触发 */
+	get syncMaxEntries(): number {
+		return this.#syncMaxEntries;
 	}
 
 	/** W12-r3/r4：审计锁是否仍由本实例持有；失锁即粘滞置不健康（唯一恢复=重启）。append/healthy/checkWritable 共用 */
@@ -227,14 +394,63 @@ export class AuditLog {
 		entry.hash = sha256(canonicalize(unhashed));
 		try {
 			appendFileSync(this.#fd, `${JSON.stringify(entry)}\n`, "utf8");
-			fdatasyncSync(this.#fd);
 		} catch (err) {
 			this.#healthy = false;
 			throw err;
 		}
+		// W23 group commit：write 已进文件（顺序与链不变）。关键事件 / 窗口=0 → 返回前
+		// fdatasync（含顺带把积压一起刷），失败照旧抛出且 seq 不推进（与逐条同步时代
+		// 逐语义一致，不放宽 fail-closed）；普通事件 → 攒批，同步失败粘滞置不健康并上报，
+		// 不抛（条目已在文件里，seq 正常推进；丢失窗口有界，见类注释 2）。
+		this.#unsynced += 1;
+		if (this.#syncWindowMs === 0 || AUDIT_CRITICAL_KINDS.has(entry.kind)) {
+			// 返回前已 fdatasync（顺带把积压一起刷）；失败抛出且 seq 不推进
+			this.#flushSync(true);
+		} else if (this.#syncMaxEntries > 0 && this.#unsynced >= this.#syncMaxEntries) {
+			this.#flushSync(false); // 阈值提前刷：失败可观测不抛（普通路径语义）
+		} else {
+			this.#armTimer();
+		}
 		this.#seq = entry.seq;
 		this.#prevHash = entry.hash;
 		return entry;
+	}
+
+	/**
+	 * fdatasync 合并刷盘。throwOnFailure=true（关键路径/窗口=0）失败上抛；false（定时器/
+	 * 阈值/close）失败只粘滞置不健康 + console.error 上报，绝不静默吞掉、也绝不让定时器
+	 * 回调把未捕获异常打进进程。
+	 */
+	#flushSync(throwOnFailure: boolean): void {
+		if (this.#timer) { clearTimeout(this.#timer); this.#timer = null; }
+		if (this.#closed) return;
+		if (this.#lastSyncError && !this.#lastSyncError.reported) {
+			// 上次同步失败后的下一次同步尝试：再上报一次（健康位已粘滞置假，门照旧关红）
+			console.error(`[audit] 上次审计 fdatasync 失败仍未确认落盘（通道已粘滞不健康，普通事件存在未确认窗口）: ${this.#lastSyncError.message}`);
+			this.#lastSyncError.reported = true;
+		}
+		if (this.#unsynced === 0 && !throwOnFailure) return;
+		try {
+			this.#fdatasync(this.#fd);
+			this.#unsynced = 0;
+		} catch (err) {
+			this.#healthy = false;
+			const message = err instanceof Error ? err.message : String(err);
+			this.#lastSyncError = { message, reported: false };
+			console.error(`[audit] 审计 fdatasync 失败（通道粘滞不健康，fail-closed 门全部关红；崩溃时窗口内普通事件可能丢失）: ${message}`);
+			if (throwOnFailure) throw err;
+		}
+	}
+
+	/** 窗口定时器：unref —— 攒批绝不阻止进程退出（优雅退出由 beforeExit 兜底 flush+fsync） */
+	#armTimer(): void {
+		if (this.#timer || this.#syncWindowMs === 0) return;
+		const t = setTimeout(() => {
+			this.#timer = null;
+			this.#flushSync(false);
+		}, this.#syncWindowMs);
+		t.unref?.();
+		this.#timer = t;
 	}
 
 	/** S3c：审计通道是否仍可写入（close/任一次写失败/失锁后为假；只降不升，重启恢复唯一） */
@@ -249,20 +465,37 @@ export class AuditLog {
 	checkWritable(): void {
 		if (this.#closed) throw new Error("审计已关闭");
 		if (!this.#checkLockHeld()) throw new AuditLockLostError();
-		try {
-			fdatasyncSync(this.#fd);
-		} catch (err) {
-			this.#healthy = false;
-			throw err;
-		}
+		// W23：走同一 flushSync 注入缝 —— 探针本身就把窗口内积压一并同步，失败粘滞置不健康并抛
+		this.#flushSync(true);
 	}
 
-	close(): void {
-		if (this.#closed) return;
+	/**
+	 * 优雅关闭：flush+fdatasync+fsync 后关 fd 释放内核锁，并移除 beforeExit 监听器。
+	 * W23-r2（P2-2）：同步失败不再静默——经返回值向调用方区分于正常关闭（不读取返回值
+	 * 则调用形态与 void 兼容）；无论同步成败，清理（移除监听器/关 fd/释放锁）都执行。
+	 */
+	close(): AuditCloseResult {
+		if (this.#closed) return { flushed: true };
+		if (this.#timer) { clearTimeout(this.#timer); this.#timer = null; }
+		// W23：先 flush+fsync 再置已关——优雅停机不丢窗口内普通事件；失败不阻塞关闭（下方仍置不健康）
+		this.#flushSync(false); // fdatasync 失败已在 #flushSync 内上报+置粘滞不健康（false 不上抛）
+		let result: AuditCloseResult = this.#unsynced === 0
+			? { flushed: true }
+			: { flushed: false, syncError: this.#lastSyncError?.message ?? "fdatasync 失败" };
+		try {
+			this.#fsync(this.#fd); // flush 成功与否都尝试：fsync 同时把文件长度元数据落盘（崩溃后读尾部更稳）
+		} catch (err) {
+			// W23-r2（P2-2）：close 的 fsync 失败显式上报（不静默），并经返回值向调用方区分失败关闭
+			const message = err instanceof Error ? err.message : String(err);
+			result = { flushed: result.flushed, syncError: message };
+			console.error(`[audit] 审计 close 时 fsync 失败（通道粘滞不健康；关闭前 fsync 未确认）: ${message}`);
+		}
 		this.#closed = true;
-		this.#healthy = false; // 已关闭即不可写：执行面的 fail-closed 门据此立即生效
+		this.#healthy = false; // 已关闭即不可写：执行面的 fail-closed 门据此立即生效（含 fsync 失败关闭）
+		if (this.#exitFlush) process.removeListener("beforeExit", this.#exitFlush);
 		closeSync(this.#fd);
 		this.#lockKernel.release(); // 内核锁随连接关闭释放；崩溃时由内核释放，无需人工解锁
+		return result;
 	}
 
 	/** 按 seq 顺序回放全部记录，可按会话过滤。损坏行抛出带行号的错误。 */

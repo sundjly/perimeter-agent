@@ -108,7 +108,7 @@ async function startProxy(upstreamPort: number, allowPush?: boolean, issuer?: Is
 	const iss = issuer ?? makeIssuer();
 	const auditFile = join(mkdtempSync(join(tmpdir(), "gp-")), "audit.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const proxy = new GitCredentialProxy({
 		port: 0,
 		host: "127.0.0.1",
@@ -313,7 +313,7 @@ test("R49-N15/B7：上游 302 → redirect:error → 502 + deny，跳转目标�
 	const redirectPort = (redirector.address() as { port: number }).port;
 	const auditFile = join(mkdtempSync(join(tmpdir(), "gp-")), "audit.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const iss = makeIssuer();
 	const proxy = new GitCredentialProxy({
 		port: 0, host: "127.0.0.1", mode: "production", masterKey: MASTER_KEY,
@@ -336,7 +336,7 @@ test("审计里不得出现上游凭据，连上游地址里内嵌的也要剥�
 	const up = await startRecordingUpstream();
 	const auditFile = join(mkdtempSync(join(tmpdir(), "gp-")), "audit.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const iss = makeIssuer();
 	const proxy = new GitCredentialProxy({
 		port: 0,
@@ -414,7 +414,7 @@ test("非 git 端点与健康检查", async () => {
 test("上游不可达时返回 502 而不是挂死", async () => {
 	const auditFile = join(mkdtempSync(join(tmpdir(), "gp-")), "audit.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const iss = makeIssuer();
 	const proxy = new GitCredentialProxy({
 		port: 0,
@@ -693,7 +693,7 @@ test("R74：aclVersion 落后的快照——高 version grant 触发单飞重拉
 	}) as unknown as typeof fetch;
 	const auditFile = join(mkdtempSync(join(tmpdir(), "gp-")), "audit.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const proxy = new GitCredentialProxy({
 		port: 0, host: "127.0.0.1", mode: "production", masterKey: MASTER_KEY,
 		registry: { url: "http://127.0.0.1:1/internal/git/registry", internalToken: INTERNAL_TOKEN, pollMs: 5_000 },
@@ -752,7 +752,7 @@ test("R1：重拉快照后按新快照重走全部 A6 检查 —— 重拉失败
 		}) as unknown as typeof fetch;
 		const auditFile = join(mkdtempSync(join(tmpdir(), "gp-")), "audit.jsonl");
 		const audit = AuditLog.open(auditFile);
-		cleanups.push(() => audit.close());
+		cleanups.push(() => { audit.close(); });
 		const proxy = new GitCredentialProxy({
 			port: 0, host: "127.0.0.1", mode: "production", masterKey: MASTER_KEY,
 			registry: { url: "http://127.0.0.1:1/r", internalToken: INTERNAL_TOKEN, pollMs: 5_000 },
@@ -816,7 +816,7 @@ test("R76/R2：dev pollMs 真实生效 —— 吊销在轮询间隔内生效（�
 	// dev 模式（maxAuthAge 30s）+ pollMs 300：R76/R2 后实际轮询间隔 = min(300, 30s−1s) ≈ 300ms
 	const auditFile = join(mkdtempSync(join(tmpdir(), "gp-")), "audit.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const proxy = new GitCredentialProxy({
 		port: 0, host: "127.0.0.1", mode: "dev", masterKey: MASTER_KEY,
 		registry: { url: "http://127.0.0.1:1/r", internalToken: INTERNAL_TOKEN, pollMs: 300 },

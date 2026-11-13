@@ -123,7 +123,7 @@ async function startC3Topology(opts: { approverPreseeded?: boolean } = {}): Prom
 	// ② 模型网关 —— 唯一持有上游模型凭据的进程
 	const dir = mkdtempSync(join(tmpdir(), "c3-"));
 	const mgwAudit = AuditLog.open(join(dir, "modelgw.jsonl"));
-	cleanups.push(() => mgwAudit.close());
+	cleanups.push(() => { mgwAudit.close(); });
 	const modelGw = new ModelGateway({
 		port: 0,
 		host: "127.0.0.1",
@@ -154,7 +154,7 @@ async function startC3Topology(opts: { approverPreseeded?: boolean } = {}): Prom
 
 	// ④ git 凭据代理 —— registry 真实轮询网关 internal 端点（禁止内存 stub 替代轮询路径）
 	const gitAudit = AuditLog.open(join(dir, "gitproxy.jsonl"));
-	cleanups.push(() => gitAudit.close());
+	cleanups.push(() => { gitAudit.close(); });
 	const gitProxy = new GitCredentialProxy({
 		port: 0,
 		host: "127.0.0.1",

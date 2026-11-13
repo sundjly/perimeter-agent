@@ -91,7 +91,7 @@ async function startGateway(
 ): Promise<{ gw: ModelGateway; auditFile: string; url: string }> {
 	const auditFile = join(mkdtempSync(join(tmpdir(), "mgwd-")), "audit.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const gw = new ModelGateway({
 		port: 0,
 		host: "127.0.0.1",
@@ -509,7 +509,7 @@ test("S4a：换 token 的 fetch 受 connect deadline 约束（signal 传入并�
 	});
 	const auditFile = join(mkdtempSync(join(tmpdir(), "mgwd-")), "audit.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const gw = new ModelGateway({
 		port: 0,
 		host: "127.0.0.1",

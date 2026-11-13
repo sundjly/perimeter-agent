@@ -1,0 +1,32 @@
+{
+	"purpose": "W23-r2 归档：按 writer/kind 的审计条目计数（回应 codex round-1 P2 评审第 3 条「88%+ 无来源」）",
+	"generatedAt": "2026-11-13T08:22:00Z",
+	"repoCommit": "b11e7c4（工作树含 W23/r2 未提交改动；kind 分布与同步窗口配置无关，本次窗口=0 缺省）",
+	"command": "node scripts/soak.ts --split-process --perf --sessions 128 --duration 60s --keep（辅助短跑，非 3min 基准档，不与 20261113-w23-split-n* 吞吐对比）",
+	"runId": "soak-20261113081713",
+	"prompts": { "sent": 1512, "completed": 1512, "reconnects": 304, "sessionsCreated": 256, "sessionEnds": 256 },
+	"writers": {
+		"gateway": {
+			"total": 4688,
+			"kinds": { "prompt": 3152, "session.create": 768, "session.start": 512, "session.end": 256 },
+			"critical": 4688,
+			"normal": 0,
+			"criticalShareWithinWriter": 1.0
+		},
+		"modelgw": {
+			"total": 1512,
+			"kinds": { "usage": 1512 },
+			"critical": 0,
+			"normal": 1512,
+			"criticalShareWithinWriter": 0.0
+		}
+	},
+	"ratios": {
+		"allFlowCriticalShare": 0.756,
+		"allFlowNormalShare": 0.244,
+		"gatewayShareOfAllEntries": 0.756,
+		"note": "网关内关键占比 100% 是 mock 文本通道形态的观察值（不触发工具 → 无 tool.call/policy.verdict/tool.result）；与 3min 归档档位（N=128：网关 16650 / modelgw 5697，网关占合计 74.5%）方向一致。真实工具负载的 kind 分布不同，不外推。"
+	},
+	"rawRunEvidence": "docs/soak/evidence/20261113-w23r2-kinds-run/（同 run 的 CLI 默认归档报告；辅助短跑非基准档）",
+	"transientRunRootDeleted": true
+}

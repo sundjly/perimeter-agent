@@ -89,7 +89,7 @@ async function startStack(opts: { scoped?: boolean; defaultTeam?: string } = {})
 	const dir = mkdtempSync(join(tmpdir(), "s4c-"));
 	const mgwAuditFile = join(dir, "modelgw-audit.jsonl");
 	const mgwAudit = AuditLog.open(mgwAuditFile);
-	cleanups.push(() => mgwAudit.close());
+	cleanups.push(() => { mgwAudit.close(); });
 	const modelGw = new ModelGateway({
 		port: 0,
 		host: "127.0.0.1",
@@ -337,7 +337,7 @@ test("S4c/note-3：4xx 到达恰逢超时中止 → 额度仍 release，且补�
 	});
 	const auditFile = join(mkdtempSync(join(tmpdir(), "s4c-note3-")), "n3.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const key = randomBytes(32);
 	const gw = new ModelGateway({
 		port: 0, host: "127.0.0.1", token: "gw-token",

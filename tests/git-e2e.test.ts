@@ -121,7 +121,7 @@ async function startProxy(upstreamPort: number, opts: { allowPush?: boolean } = 
 	const dir = mkdtempSync(join(tmpdir(), "gp-"));
 	const auditFile = join(dir, "audit.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const iss = makeE2eIssuer();
 	const proxy = new GitCredentialProxy({
 		port: 0,

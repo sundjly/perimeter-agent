@@ -1,0 +1,29 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {
+    "Version": "0.76.2"
+  },
+  "ReportID": "01a1d3fa-8056-76a5-8d63-10ac240a572e",
+  "CreatedAt": "2026-11-13T08:16:11.862436041Z",
+  "ArtifactName": "/scan/sbom.cdx.json",
+  "ArtifactType": "cyclonedx",
+  "Results": [
+    {
+      "Target": "Node.js",
+      "Class": "lang-pkgs",
+      "Type": "node-pkg",
+      "Packages": [
+        {
+          "ID": "@earendil-works/pi-env@1.1.0",
+          "Name": "@earendil-works/pi-env",
+          "Identifier": {
+            "PURL": "pkg:npm/%40earendil-works/pi-env@1.1.0",
+            "UID": "5bd2bd9f9d8868ad",
+            "BOMRef": "pkg:npm/%40earendil-works/pi-env@1.1.0"
+          },
+          "Version": "1.1.0"
+        }
+      ]
+    }
+  ]
+}

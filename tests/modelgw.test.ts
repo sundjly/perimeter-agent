@@ -47,7 +47,7 @@ async function startGateway(opts: Partial<ConstructorParameters<typeof ModelGate
 	const up = await startUpstream();
 	const auditFile = join(mkdtempSync(join(tmpdir(), "mgw-")), "audit.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const gw = new ModelGateway({
 		port: 0,
 		host: "127.0.0.1",
@@ -310,7 +310,7 @@ test("B3：未配置 dlp = 生产默认 block；命中凭据 403 + 固定类别 
 	const up = await startUpstream();
 	const auditFile = join(mkdtempSync(join(tmpdir(), "mgw-")), "audit.jsonl");
 	const audit = AuditLog.open(auditFile);
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const gw = new ModelGateway({
 		port: 0, host: "127.0.0.1", token: "gw-token",
 		upstreams: [{ id: "azure", baseUrl: up.url, apiKey: "upstream-secret-key" }],
@@ -585,7 +585,7 @@ test("Vertex 通道：换到的 access token 作为 Bearer 发给上游", async 
 	}).privateKey;
 	const up = await startUpstream();
 	const audit = AuditLog.open(join(mkdtempSync(join(tmpdir(), "mgw-")), "a.jsonl"));
-	cleanups.push(() => audit.close());
+	cleanups.push(() => { audit.close(); });
 	const gw = new ModelGateway({
 		port: 0,
 		host: "127.0.0.1",

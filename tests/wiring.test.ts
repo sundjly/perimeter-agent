@@ -150,7 +150,7 @@ test("端到端：请求经模型网关，且沙箱侧任何文件都不含上�
 
 	const dir = mkdtempSync(join(tmpdir(), "wire-e2e-"));
 	const mgwAudit = AuditLog.open(join(dir, "modelgw.jsonl"));
-	cleanups.push(() => mgwAudit.close());
+	cleanups.push(() => { mgwAudit.close(); });
 	const modelGw = new ModelGateway({
 		port: 0,
 		host: "127.0.0.1",
@@ -367,7 +367,7 @@ test("R74：运行中 share 新增 approver —— 旧 grant 立即失效、新 
 		mock.stdout?.once("data", (d) => { clearTimeout(t); r(JSON.parse(d.toString()).port); });
 	});
 	const mgwAudit = AuditLog.open(join(dir, "modelgw.jsonl"));
-	cleanups.push(() => mgwAudit.close());
+	cleanups.push(() => { mgwAudit.close(); });
 	const modelGw = new ModelGateway({
 		port: 0, host: "127.0.0.1", token: PROXY_TOKEN,
 		upstreams: [{ id: "upstream", baseUrl: `http://127.0.0.1:${mockPort}/v1`, apiKey: "UPSTREAM-MODEL-KEY-only-in-mgw" }],
@@ -381,7 +381,7 @@ test("R74：运行中 share 新增 approver —— 旧 grant 立即失效、新 
 	// → 轮询周期 ≈4s（dev 为 ≈30s），吊销/重签生效等待按此口径设置。
 	const gwPort = await reservePort();
 	const gitAudit = AuditLog.open(join(dir, "gitproxy.jsonl"));
-	cleanups.push(() => gitAudit.close());
+	cleanups.push(() => { gitAudit.close(); });
 	const gitProxy = new GitCredentialProxy({
 		port: 0, host: "127.0.0.1", mode: "production", masterKey,
 		registry: { url: `http://127.0.0.1:${gwPort}/internal/git/registry`, internalToken, pollMs: 250 },
@@ -521,7 +521,7 @@ test("R78：acl 重签（#remintGitGrant）写 HOME 失败 —— 旧 grant 已�
 
 	const gwPort = await reservePort();
 	const gitAudit = AuditLog.open(join(dir, "gitproxy.jsonl"));
-	cleanups.push(() => gitAudit.close());
+	cleanups.push(() => { gitAudit.close(); });
 	const gitProxy = new GitCredentialProxy({
 		port: 0, host: "127.0.0.1", mode: "production", masterKey,
 		registry: { url: `http://127.0.0.1:${gwPort}/internal/git/registry`, internalToken, pollMs: 250 },
