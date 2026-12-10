@@ -145,6 +145,7 @@ export function toEcs(entry: AuditEntry, opts: ExportOptions = {}): Record<strin
 	if (entry.rule) out["rule.name"] = entry.rule;
 	if (entry.argsHash) out["perimeter.args_hash"] = entry.argsHash;
 	if (entry.diffHash) out["perimeter.diff_hash"] = entry.diffHash;
+	if (entry.baseHash) out["perimeter.base_hash"] = entry.baseHash;
 	if (entry.durationMs !== undefined) out["event.duration"] = entry.durationMs * 1_000_000; // ECS 用纳秒
 	if (entry.tokensTotal !== undefined) out["perimeter.tokens_total"] = entry.tokensTotal;
 	if (entry.cost !== undefined) out["perimeter.cost"] = entry.cost;

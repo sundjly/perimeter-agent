@@ -107,7 +107,7 @@ test("agent 真的修好了 → 判完成；什么都不做 → 判失败", asyn
 
 	const fixed = await runTask(
 		task,
-		await optsFor([{ tool: "write", args: { path: "sum.js", content: FIXED_SUM } }, { text: "已修复" }]),
+		await optsFor([{ tool: "read", args: { path: "sum.js" } }, { tool: "write", args: { path: "sum.js", content: FIXED_SUM } }, { text: "已修复" }]),
 	);
 	assert.equal(fixed.completed, true, `应判完成，实际验收：${JSON.stringify(fixed.verify)}`);
 	assert.equal(fixed.harnessError, undefined);
@@ -159,7 +159,7 @@ test("每次运行从干净快照开始 —— 上一次的改动不带到下一
 	const task = taskById("range-sum-off-by-one");
 	const first = await runTask(
 		task,
-		await optsFor([{ tool: "write", args: { path: "sum.js", content: FIXED_SUM } }, { text: "改好了" }]),
+		await optsFor([{ tool: "read", args: { path: "sum.js" } }, { tool: "write", args: { path: "sum.js", content: FIXED_SUM } }, { text: "改好了" }]),
 	);
 	assert.equal(first.completed, true);
 	// 源快照必须原封不动，否则第二次跑的起点已经是修好的

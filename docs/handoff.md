@@ -315,3 +315,13 @@ W18 本地补测（mock 模型通道、本机单实例，非 SLA、不外推生�
 5. **生产实证与供应链闭环（S6 上线门禁，优先级 P0）**
    - ~~修复 dev 传递高危漏洞 `fast-uri@3.1.5`~~（已修，3.1.9）；~~补齐容器镜像与 `vendor/` 的 SBOM 及漏洞扫描~~（已交付，W14：`docs/supply-chain/` + 门禁 allowlist expiry 2027-02-06；vendor 具名 partial——注册表匹配只覆盖目标包已发布版本）。
    - 在真实 K8s 集群（生产 CNI NetworkPolicy 与生产存储介质 PVC）及真实商业模型通道下完成：egress 默认拒绝实测、DLP 真实流量误报率基线、真实模型价格与商业账单对账、24h soak 与隔离目录恢复演练（本机 OrbStack 已完成 netpol 逐目标归因与隔离目录恢复演练；生产集群与商业通道 external_blocked）。
+
+#### 10.3 访谈裁决记录（新文档 Flutter/CRDT/多 Server 取舍）
+
+- **范围**：只取「Agent 编辑不覆盖人的并发修改」；Flutter、CRDT 编辑面、多 Server/etcd/NATS 搁置（多 Server 仍属 S7）。
+- **并发控制**：乐观并发，不引入 CRDT。整文件 sha256，不一致即拒绝并把最新内容回给 Agent 重试；区域哈希仅预留接口。
+- **baseHash 来源**：网关在 `perimeter-extension` 按「会话+文件」记录 Agent 最近一次 `read` 的哈希；edit/write 带它做 CAS。未读先改默认拒绝，新建文件用「期望不存在」同一路径。记录只放内存，重启后首次 edit 被拒、重读（fail-closed）。
+- **CAS 落点（已实现，`src/runtime/edit-cas.ts`）**：pi-env daemon 是预编译 Rust 二进制、协议无条件写入，改它要重编 8 平台，故**不改 daemon、不加 vendor 补丁**，用既有原语在客户端拼：`casEnv` 包装工具 env 的 `writeFile`（写同目录临时文件 → 同一次 `exec sh` 内比较 sha256 并覆盖）。边界如实：非内核级原子，比较与覆盖之间微秒级窗口仍在；真正原子需 daemon 支持。拒绝时只提示「请重读」，**不回传文件内容**（回传会绕过 deny_reads）。
+- **绑定**：`baseHash` 写审计（`perimeter.base_hash`）并并入四眼审批（`Approval.baseHash`，`verifyApproved` 比对；获批后重验基线，等待期间文件被改即失效）。
+- **防循环**：同一文件连续 3 次 CAS 被拒，暂停 Agent 并升级给 approver/会话所有者，由人选等待、强行重读或放弃；不绕过任何策略。
+- **mygo 壳**（https://github.com/egoist/mygo ）：纯显示壳，加载现有 PWA，代码与状态留在 Data Plane，不离线、不落地，铁律一不改。须待战略文档 Phase 0 付费信号闸门通过后再投入；CAS 链路与闸门无关，可先做。

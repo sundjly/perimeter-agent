@@ -7,6 +7,7 @@ import { toActionDescriptor } from "../protocol/translate.ts";
 import type { Approvals, ApprovalContext } from "./approvals.ts";
 import { isContextReliable } from "./approvals.ts";
 import { GUARD_CATEGORY_WHITELIST, type ResolvedGuardPath } from "./path-guard.ts";
+import { CAS_TOOLS, type EditCas } from "./edit-cas.ts";
 
 export interface PerimeterOptions {
 	repo: string;
@@ -29,6 +30,8 @@ export interface PerimeterOptions {
 	resolveGuardPath?: (rawPath: string, signal?: AbortSignal) => Promise<ResolvedGuardPath>;
 	/** 单次路径守卫（=一次 helper 阶段）的总预算（默认 3s）；审批人工等待不计入，获批后复检是新一次阶段 */
 	guardTimeoutMs?: number;
+	/** 编辑 CAS（乐观并发）：edit/write 必须基于 Agent 最近一次 read 的版本；缺省=不启用（见 edit-cas.ts） */
+	cas?: EditCas;
 }
 
 export function perimeterExtension(opts: PerimeterOptions) {
@@ -77,6 +80,25 @@ export function perimeterExtension(opts: PerimeterOptions) {
 		opts.audit({ kind: "policy.verdict", actor, callId: call.id, summary: `路径守卫拒绝（${(action.path ?? action.command ?? action.tool).slice(0, 80)}）`, verdict: "deny", rule });
 		opts.emit({ type: "policy.denied", callId: call.id, action: { tool: action.tool, path: action.path, command: action.command }, rule, reason });
 		return { block: `策略阻断（${rule}）：${reason}` } as const;
+	};
+	/** CAS 预检：通过 → {path, baseHash}；拒绝 → {block}；同一文件连续第 3 次拒绝升级给人（审批卡，Agent 暂停等待）。 */
+	const casGate = async (call: { id: string; arguments: unknown }, actor: string, action: { tool: string; path?: string; command?: string }, signal: AbortSignal | undefined, argsHash: string, principal: string | undefined):
+		Promise<{ block: string } | { path: string; baseHash: string }> => {
+		let r;
+		try { r = await opts.cas!.preflight(action.path!, signal); } catch { return denyBlock(call, actor, action, "edit-cas-conflict", "CAS 基线校验失败（fail-closed）"); }
+		if (r.ok) return { path: r.path, baseHash: r.baseHash };
+		opts.audit({ kind: "policy.verdict", actor, callId: call.id, tool: action.tool, path: action.path, summary: `CAS 拒绝（${r.reason.slice(0, 60)}）`, verdict: "deny", rule: "edit-cas-conflict", ...(r.baseHash ? { baseHash: r.baseHash } : {}) });
+		opts.emit({ type: "policy.denied", callId: call.id, action: { tool: action.tool, path: action.path, command: action.command }, rule: "edit-cas-conflict", reason: r.reason });
+		if (!r.escalate) return { block: `策略阻断（edit-cas-conflict）：${r.reason}` };
+		// 升级给人：同一文件连续多次被拒，说明有人在持续修改——暂停并由人决定（批准=Agent 重读后继续；拒绝/超时=放弃）
+		const context = await opts.getContext?.();
+		const isProd = opts.isProduction ?? context?.isProduction ?? false;
+		const reason = "同一文件连续多次因他人修改而 edit 失败：批准=让 Agent 重新 read 后继续；拒绝=放弃对该文件的修改";
+		opts.audit({ kind: "approval.request", actor, callId: call.id, rule: "edit-cas-conflict", summary: `审批 CAS 冲突升级 ${action.path}`, argsHash, ...(r.baseHash ? { baseHash: r.baseHash } : {}) });
+		const approved = await opts.approvals().request(call.id, { tool: action.tool, path: action.path }, "edit-cas-conflict", reason, actor, opts.approvalTimeoutMs, signal ?? new AbortController().signal, context, principal, isProd);
+		if (!approved) return { block: "未获批准（edit-cas-conflict）：放弃对该文件的修改" };
+		opts.cas!.reset(r.path);
+		return { block: "已获人工批准继续（edit-cas-conflict）：请先重新 read 该文件，再基于最新内容 edit" };
 	};
 	const beforeTool: ToolHooks["beforeTool"] = async (call, _api, ctx) => {
 		const action = toActionDescriptor(call.name, call.arguments);
@@ -127,7 +149,23 @@ export function perimeterExtension(opts: PerimeterOptions) {
 
 		opts.audit({ kind: "policy.verdict", actor, callId: call.id, summary: `策略 ${effective.decision} ${action.path ?? action.command ?? action.tool}`, verdict: effective.decision,
 			...(effective.decision === "allow" ? {} : { rule: effective.rule }) });
-		if (effective.decision === "allow") return undefined;
+		// 编辑 CAS：read 记基线（读前哈希，成功后落库）；edit/write 校验基线（拒绝/升级见 casGate）
+		const casEdit = opts.cas !== undefined && CAS_TOOLS.has(action.tool) && action.path !== undefined && effective.decision !== "deny";
+		let casBase: { path: string; baseHash: string } | undefined;
+		if (opts.cas && action.tool === "read" && action.path !== undefined && effective.decision === "allow") {
+			await opts.cas.beginRead(call.id, action.path, ctx.abortSignal).catch(() => undefined); // 取不到哈希=无基线，之后 edit 会要求重读
+		}
+		if (casEdit) {
+			const g = await casGate(call, actor, action, ctx.abortSignal, contentHash(call.arguments), await opts.actorPrincipal?.(_api));
+			if ("block" in g) return g;
+			casBase = g;
+		}
+		const armCas = () => {
+			if (!casBase) return;
+			opts.cas!.arm(casBase.path, casBase.baseHash);
+			opts.audit({ kind: "policy.verdict", actor, callId: call.id, tool: action.tool, path: action.path, summary: `CAS 通过 ${action.path}`, verdict: "allow", baseHash: casBase.baseHash });
+		};
+		if (effective.decision === "allow") { armCas(); return undefined; }
 		if (effective.decision === "deny") {
 			opts.emit({ type: "policy.denied", callId: call.id, action: { tool: action.tool, path: action.path, command: action.command }, rule: effective.rule, reason: effective.reason });
 			return { block: `策略拒绝（${effective.rule}）：${effective.reason}` };
@@ -149,10 +187,16 @@ export function perimeterExtension(opts: PerimeterOptions) {
 		const approved = await opts.approvals().request(
 			call.id, action, effective.rule, effective.reason, actor,
 			opts.approvalTimeoutMs, ctx.abortSignal ?? new AbortController().signal,
-			context, principal, isProd
+			context, principal, isProd, casBase?.baseHash
 		);
 		if (!approved) return { block: `未获批准（${effective.rule}）` };
-		const verified = await opts.approvals().verifyApproved(call.id, action, await opts.getContext?.(), isProd);
+		// 获批后重验基线：等待期间文件被改 → CAS 拒绝；基线与审批时一致才继续（verifyApproved 绑定 baseHash）
+		if (casBase) {
+			const g2 = await casGate(call, actor, action, ctx.abortSignal, argsHash, principal);
+			if ("block" in g2) return g2;
+			casBase = g2;
+		}
+		const verified = await opts.approvals().verifyApproved(call.id, action, await opts.getContext?.(), isProd, casBase?.baseHash);
 		if (!verified.ok) return { block: `审批失效（${effective.rule}）：${verified.reason}` };
 		// 方案B 漂移复检：获批后目标以新一次受控 helper 阶段复检（原 args/审批四眼绑定不变），
 		// 防等待期 symlink/目标漂移复用。不声称消除检查-使用间全部竞态：仅覆盖本次等待窗口内的目标漂移。
@@ -169,12 +213,23 @@ export function perimeterExtension(opts: PerimeterOptions) {
 			opts.emit({ type: "policy.denied", callId: call.id, action: { tool: action.tool, path: action.path, command: action.command }, rule: "audit-unavailable", reason: "审批后审计写入不可用，fail-closed 拒绝执行（固定类别）" });
 			return { block: "策略阻断（audit-unavailable）：审批后审计不可用，fail-closed" };
 		}
+		armCas();
 		return undefined;
 	};
 	return defineExtension({
 		name: "perimeter",
 		sections: [section("perimeter", () => `你是代码助手。每次工具调用必须经过策略。repo=${opts.repo}\nteam=${opts.team}`)],
 		hooks: [hook(ToolTask, { beforeTool, afterTool: async (call, result, api) => {
+			const cas = opts.cas;
+			const path = (call.arguments as { path?: unknown } | undefined)?.path;
+			if (cas && call.name === "read") cas.endRead(call.id, !result.isError);
+			else if (cas && CAS_TOOLS.has(call.name) && typeof path === "string") {
+				const abs = await cas.absolute(path).catch(() => undefined);
+				if (abs && cas.endWrite(abs, !result.isError).atomicConflict) {
+					opts.audit({ kind: "policy.verdict", actor: await opts.actor(api), callId: call.id, tool: call.name, path, summary: `CAS 原子比较失败 ${path}`, verdict: "deny", rule: "edit-cas-conflict" });
+					opts.emit({ type: "policy.denied", callId: call.id, action: { tool: call.name, path }, rule: "edit-cas-conflict", reason: "写入瞬间文件已被修改，请重新 read 后再改" });
+				}
+			}
 			opts.audit({ kind: "tool.result", actor: await opts.actor(api), callId: call.id, tool: call.name, ok: !result.isError, summary: `工具结果 ${call.name}` });
 			return undefined;
 		} }), hook(GenerationTask, { afterResponse: async (message, api) => {
