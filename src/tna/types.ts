@@ -258,7 +258,7 @@ export interface ReviewComment {
 	text: string;
 	/** 直接操作：锚定到产物的某一行/段落/元素（R-8） */
 	anchor?: { artifactId: string; path?: string; line?: number; selector?: string; quote?: string };
-	status: "open" | "addressed";
+	status: "open" | "addressed" | "withdrawn";
 	/** 要求修改的归因，用于「上下文相关返工占比」 */
 	cause?: "context_missing" | "context_wrong" | "execution" | "contract" | "taste";
 }
@@ -353,6 +353,7 @@ export type TaskEventBody =
 	| { type: "self_check.failed"; reason: string }
 	| { type: "review.ready" }
 	| { type: "comment.added"; comment: ReviewComment }
+	| { type: "comment.withdrawn"; commentId: string }
 	| { type: "changes.requested"; summary: string; commentIds: string[]; cause?: ReviewComment["cause"] }
 	| { type: "review.confirmed"; by: string }
 	| { type: "task.accepted"; policyId?: string; confirmations: string[] }
@@ -555,6 +556,8 @@ export interface InboxItem {
 	ask: string;
 	since: number;
 	decision?: DecisionRequest;
+	/** 有这个字段 = 需要人处理的交付：可重试或放弃 */
+	delivery?: { repo: string; status: "conflict" | "failed" | "manual" };
 	/** 可并入定时摘要（R-12）；R3 与已阻塞下游的决策恒为 false */
 	digestible: boolean;
 }

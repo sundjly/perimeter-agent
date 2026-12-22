@@ -323,6 +323,8 @@ export interface Snapshot {
 	/** 把快照内容做成起点之上的单个提交（agent 的中间提交不外发：没审过） */
 	commit(message: string, date: number): Promise<string>;
 	push(commit: string, branch: string): Promise<void>;
+	/** 远端分支当前内容的树 id */
+	remoteTree(branch: string): Promise<string>;
 }
 
 /**
@@ -445,6 +447,16 @@ export class WorkspaceGit {
 					// 不带 --force：分支被别人动过就让它失败
 					const r = await shell.run(["push", "--no-verify", "--porcelain", "--", dest, `${commit}:${branch}`], bare, true);
 					if (r.code !== 0) throw new TnaError("unavailable", "推送被拒绝或失败");
+				},
+				remoteTree: async (branch) => {
+					const dest = source ?? record.originUrl;
+					if (!dest) throw new TnaError("unavailable", "仓库没有可推送的远端");
+					// 取进一个不借用任何对象库的空仓库：工作区里伪造的同名对象骗不到它
+					const probe = { GIT_DIR: `${shell.dir}/probe.git` };
+					await git(["init", "--bare", "--quiet", "--template=", "-b", "main", probe.GIT_DIR], {});
+					const r = await shell.run(["fetch", "--quiet", "--no-tags", "--depth=1", "--", dest, branch], probe, true);
+					if (r.code !== 0) throw new TnaError("unavailable", "读取远端分支失败");
+					return git(["rev-parse", "FETCH_HEAD^{tree}"], probe);
 				},
 			});
 		} finally {

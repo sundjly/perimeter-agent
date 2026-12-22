@@ -46,8 +46,17 @@ export class GitBranchDeliverer implements Deliverer {
 			}
 			const commit = await snapshot.commit(input.message, input.date);
 			this.#git.saveDelivery(input.taskId, { key: this.#key(input), commit });
-			if (await this.#git.remoteHead(input.sessionRef, branch) === commit) return commit;
-			await snapshot.push(commit, branch);
+			const before = await this.#git.remoteHead(input.sessionRef, branch);
+			if (before === commit) return commit;
+			// 别人已经把同样的内容推上去了：就是交付到了
+			if (before !== undefined && await snapshot.remoteTree(branch) === snapshot.diff.tree) return before;
+			try {
+				await snapshot.push(commit, branch);
+			} catch (err) {
+				const now = await this.#git.remoteHead(input.sessionRef, branch);
+				if (now !== undefined && now !== commit) throw new TnaError("conflict", "推送被拒绝：远端分支已有别的内容");
+				throw err;
+			}
 			if (await this.#git.remoteHead(input.sessionRef, branch) !== commit) throw new TnaError("unavailable", "推送后远端分支不是预期提交");
 			return commit;
 		});
@@ -59,11 +68,14 @@ export class GitBranchDeliverer implements Deliverer {
 			const head = await this.#git.remoteHead(input.sessionRef, branch);
 			if (head === undefined) return { happened: false };
 			const saved = this.#git.delivery(input.taskId);
-			const expected = saved?.key === this.#key(input)
-				? saved.commit
-				: await this.#git.withSnapshot(input.sessionRef, async (snapshot) => snapshot.commit(input.message, input.date));
-			// 分支存在但指向别的提交：说不清是谁推的，交给人
-			return head === expected ? { happened: true, result: head } : { happened: "unknown" };
+			const known = saved?.key === this.#key(input) ? saved.commit : undefined;
+			if (head === known) return { happened: true, result: head };
+			return await this.#git.withSnapshot(input.sessionRef, async (snapshot): Promise<ReconcileResult> => {
+				const same = head === (known ?? await snapshot.commit(input.message, input.date))
+					|| (input.expectedTree !== undefined && await snapshot.remoteTree(branch) === input.expectedTree);
+				// 分支上是别的内容：说不清是谁推的，交给人
+				return same ? { happened: true, result: head } : { happened: "unknown" };
+			});
 		} catch {
 			return { happened: "unknown" };
 		}

@@ -48,7 +48,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 
 	"plan.updated": { from: OPEN_STATES, actors: HAS },
 	"checkpoint.saved": { from: OPEN_STATES, actors: ["agent", "system"] },
-	"decision.recorded": { from: OPEN_STATES, actors: HAS },
+	"decision.recorded": { from: EVERY, actors: HAS },
 	"usage.recorded": { from: OPEN_STATES, actors: ["agent", "system", "verifier"] },
 	"budget.extended": { from: LIVE_STATES, actors: H },
 	"artifact.attached": { from: OPEN_STATES, actors: HAS },
@@ -58,6 +58,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"risk.assessed": { from: OPEN_STATES, actors: ["system"] },
 	"autonomy.changed": { from: LIVE_STATES, actors: HS },
 	"ownership.changed": { from: OPEN_STATES, actors: HS },
+	"comment.withdrawn": { from: OPEN_STATES, actors: HS },
 	"intent.revised": { from: ["draft", "clarifying"], actors: H },
 	"utterance.attached": { from: OPEN_STATES, actors: HS },
 	"utterance.detached": { from: OPEN_STATES, actors: HS },
@@ -237,7 +238,7 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 	"review.ready": (t) => need(t.risk, "尚未评估风险，不能进入审阅", "invalid_transition"),
 	"changes.requested": (t, b) => {
 		need(text(b.summary) && Array.isArray(b.commentIds), "要求修改需要说明");
-		need(b.commentIds.every((id) => t.comments.some((c) => c.id === id)), "引用了不存在的评论");
+		need(b.commentIds.every((id) => t.comments.some((c) => c.id === id && c.status !== "withdrawn")), "引用了不存在或已撤回的评论");
 	},
 	"review.confirmed": (_t, b, actor) => need(b.by === actor.id, "只能以本人身份确认", "forbidden"),
 	"task.accepted": (t, b, actor, opts) => {
@@ -289,7 +290,12 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 	"attention.recorded": (_t, b) => need(amount(b.ms), "耗时必须是非负数"),
 	"plan.updated": (_t, b) => need(Array.isArray(b.plan), "计划必须是数组"),
 	"checkpoint.saved": (_t, b) => need(text(b.checkpoint?.id) && typeof b.checkpoint.summary === "string", "检查点缺少 id 或摘要"),
-	"decision.recorded": (_t, b) => need(text(b.decision?.id) && text(b.decision.question), "决定记录缺少字段"),
+	"decision.recorded": (t, b, actor) => {
+		need(text(b.decision?.id) && text(b.decision.question), "决定记录缺少字段");
+		// 任务结束后只有人还能补记（如放弃交付）
+		need((t.state !== "accepted" && t.state !== "cancelled") || actor.kind === "human", "任务已结束", "invalid_transition");
+	},
+	"comment.withdrawn": (t, b) => need(t.comments.some((c) => c.id === b.commentId && c.status === "open"), "只能撤回未处理的评论", "invalid_transition"),
 	"effect.intended": (_t, b) => need(text(b.effect?.key) && EFFECTS.includes(b.effect.class) && text(b.effect.argsHash), "副作用登记缺少字段"),
 	"effect.settled": (_t, b) => need(["done", "failed", "not_executed"].includes(b.outcome), "未知的结算结果"),
 	"delivery.recorded": (_t, b) => need(text(b.delivery?.repo) && text(b.delivery.commit), "交付记录缺少仓库或提交"),
@@ -409,7 +415,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			delete t.verifier;
 			delete t.reviewConfirmations;
 			for (const c of t.contract?.criteria ?? []) { c.status = "pending"; c.evidenceRefs = []; }
-			for (const c of t.comments) if (t.reworkCommentIds?.includes(c.id)) c.status = "addressed";
+			for (const c of t.comments) if (c.status === "open" && t.reworkCommentIds?.includes(c.id)) c.status = "addressed";
 			delete t.reworkCommentIds;
 			break;
 		case "criteria.evaluated":
@@ -423,6 +429,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "risk.assessed": t.risk = b.risk; break;
 		case "self_check.failed": break;
 		case "review.ready": t.submissions++; break;
+		case "comment.withdrawn": t.comments.find((c) => c.id === b.commentId)!.status = "withdrawn"; break;
 		case "intent.revised":
 			t.intent = { ...t.intent, goal: b.goal, ...(b.background === undefined ? {} : { background: b.background }) };
 			break;

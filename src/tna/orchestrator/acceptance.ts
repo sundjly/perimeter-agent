@@ -98,22 +98,25 @@ export function release(core: Core, task: Task): void {
 			const { db } = core.settings;
 			const session = sessionRefOf(tenantId, id, repo);
 			if (core.stopped || db.get("SELECT 1 AS ok FROM tna_orch_released WHERE tenant_id=? AND session=?", tenantId, session)) return;
-			if (db.get("SELECT 1 AS ok FROM tna_orch_delivery WHERE tenant_id=? AND task_id=? AND repo=? AND status!='done'", tenantId, id, repo)) return;
+			if (db.get("SELECT 1 AS ok FROM tna_orch_delivery WHERE tenant_id=? AND task_id=? AND repo=? AND status NOT IN ('done','abandoned')", tenantId, id, repo)) return;
 			await core.settings.executor.release(session);
 			if (!core.stopped) db.run("INSERT OR IGNORE INTO tna_orch_released (tenant_id, session) VALUES (?,?)", tenantId, session);
 		});
 	}
 }
 
-interface DeliveryRow { tenant_id: string; task_id: string; repo: string; submission: number; tree: string }
+export interface DeliveryRow extends Record<string, unknown> { tenant_id: string; task_id: string; repo: string; submission: number; tree: string; status: string }
+export const DELIVERY_COLUMNS = "tenant_id, task_id, repo, submission, tree, status";
+export const deliveryJob = (tenantId: string, taskId: string, repo: string): string => `deliver\0${tenantId}\0${taskId}\0${repo}`;
+export const startDelivery = (core: Core, row: DeliveryRow): Promise<void> => core.job(deliveryJob(row.tenant_id, row.task_id, row.repo), () => deliver(core, row));
 
 /** 启动待交付与退避到点的项。冲突（远端内容不同）不自动重试 */
 export function startDeliveries(core: Core): void {
 	if (!core.started || core.stopped) return;
-	const rows = core.settings.db.all<DeliveryRow & Record<string, unknown>>(
-		"SELECT tenant_id, task_id, repo, submission, tree FROM tna_orch_delivery WHERE status='pending' OR (status IN ('failed','manual') AND next_at<=?)", core.now());
+	const rows = core.settings.db.all<DeliveryRow>(
+		`SELECT ${DELIVERY_COLUMNS} FROM tna_orch_delivery WHERE status='pending' OR (status IN ('failed','manual') AND next_at<=?)`, core.now());
 	for (const row of rows) {
-		if (core.tenant(row.tenant_id)) void core.job(`deliver\0${row.tenant_id}\0${row.task_id}\0${row.repo}`, () => deliver(core, row));
+		if (core.tenant(row.tenant_id)) void startDelivery(core, row);
 	}
 }
 
@@ -133,7 +136,8 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 		const match = "WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?";
 		const { attempts } = core.settings.db.get<{ attempts: number }>(`SELECT attempts FROM tna_orch_delivery ${match}`, ...where)!;
 		const wait = DELIVERY_BACKOFF_MIN[Math.min(attempts, DELIVERY_BACKOFF_MIN.length - 1)]! * 60_000;
-		core.settings.db.run(`UPDATE tna_orch_delivery SET status=?, detail=?, attempts=?, next_at=? ${match}`, status, detail, attempts + 1, core.now() + wait, ...where);
+		const escalate = status === "conflict" || (status !== "done" && attempts >= 1) ? 1 : 0;
+		core.settings.db.run(`UPDATE tna_orch_delivery SET status=?, detail=?, attempts=?, next_at=?, escalated=MAX(escalated, ?) ${match}`, status, detail, attempts + 1, core.now() + wait, escalate, ...where);
 	});
 	try {
 		const commit = await core.tasks.effects.perform(ctx, taskId,
@@ -151,6 +155,8 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 		if (core.stopped) return;
 		// 验收不回退；交付问题进收件箱。unavailable = 查不清推没推出去，要人看
 		const code = err instanceof TnaError ? err.code : undefined;
-		mark(code === "unavailable" ? "manual" : code === "conflict" ? "conflict" : "failed", clip(errorText(err), 300));
+		// 冲突项重试时账本对账仍说不清 = 远端还是对不上
+		const status = code === "conflict" || (code === "unavailable" && row.status === "conflict") ? "conflict" : code === "unavailable" ? "manual" : "failed";
+		mark(status, clip(errorText(err), 300));
 	}
 }

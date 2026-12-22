@@ -10,7 +10,7 @@ import type { TaskStore } from "../task/store.ts";
 import type {
 	AutonomyLevel, Budget, Ctx, Criterion, InboxItem, MemoryEntry, PolicyProposal, ReviewCard, ReviewComment, Task, TaskEvent, TaskEventBody,
 } from "../types.ts";
-import { cardFor, childrenOf, finishAccepted, isSampledNow, liveChildren, recordOutcome, release, startDeliveries, unitsOf } from "./acceptance.ts";
+import { cardFor, childrenOf, DELIVERY_COLUMNS, type DeliveryRow, deliveryJob, finishAccepted, isSampledNow, liveChildren, recordOutcome, release, startDeliveries, startDelivery, unitsOf } from "./acceptance.ts";
 import type {
 	AcceptInput, ConfirmInput, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
 } from "./commands.ts";
@@ -406,7 +406,8 @@ export class TnaApp implements TnaCommands {
 		const mine = (t: Task) => t.ownership.delegator === actor || t.ownership.reviewers.includes(actor);
 
 		const extras: InboxItem[] = [];
-		const extra = (task: Task, category: InboxItem["category"], id: string, ask: string, since: number) => extras.push({
+		const extra = (task: Task, category: InboxItem["category"], id: string, ask: string, since: number, delivery?: InboxItem["delivery"]) => extras.push({
+			...(delivery ? { delivery } : {}),
 			id, category, taskId: task.id, title: task.title, project: task.project, blocking: 0, score: category === "exception" ? 4 : 1, ask, since,
 			digestible: category !== "exception", ...(task.risk ? { risk: task.risk.level } : {}),
 		});
@@ -415,14 +416,14 @@ export class TnaApp implements TnaCommands {
 			if (t.state === "in_review" && isSampledNow(core, t)) notices.push({ id: `spot:${t.id}`, taskId: t.id, kind: "spot_check", ask: "抽中复核：请仔细审阅", since: t.enteredAt.in_review ?? t.updatedAt });
 			if ((t.state === "ready" || t.state === "changes_requested") && t.contract?.autonomy === "L0" && !isParent(t) && mine(t)) extra(t, "exception", `exception:${t.id}`, L0_WAIT, t.updatedAt);
 		}
-		for (const row of db.all<{ task_id: string; repo: string; status: string; detail: string | null; attempts: number; at: number }>(
-			"SELECT task_id, repo, status, detail, attempts, at FROM tna_orch_delivery WHERE tenant_id=? AND (status='conflict' OR (status IN ('failed','manual') AND attempts>=2))", ctx.tenantId)) {
+		for (const row of db.all<{ task_id: string; repo: string; status: NonNullable<InboxItem["delivery"]>["status"]; detail: string | null; attempts: number; at: number }>(
+			"SELECT task_id, repo, status, detail, attempts, at FROM tna_orch_delivery WHERE tenant_id=? AND escalated=1 AND status IN ('conflict','failed','manual')", ctx.tenantId)) {
 			const t = core.store.find(ctx, row.task_id);
 			if (!t || !projects.has(t.project) || !mine(t)) continue;
-			const ask = row.status === "conflict" ? `交付分支 tna/${t.id} 与远端内容冲突，不会自动重试，请人工处理：${row.detail ?? ""}`
+			const ask = row.status === "conflict" ? `交付分支 tna/${t.id} 与远端内容冲突，不会自动重试；处理远端后点重试，或放弃：${row.detail ?? ""}`
 				: row.status === "manual" ? `无法确认分支 tna/${t.id} 是否已推送：系统不会重复推送，会继续核对，也请到远端看一下`
 				: `分支 tna/${t.id} 还没推上去（已尝试 ${row.attempts} 次，稍后自动重试；任务仍是已验收）：${row.detail ?? ""}`;
-			extra(t, "exception", `delivery:${t.id}:${row.repo}`, ask, row.at);
+			extra(t, "exception", `delivery:${t.id}:${row.repo}`, ask, row.at, { repo: row.repo, status: row.status });
 		}
 		for (const p of core.autonomy.listProposals(ctx, "open")) {
 			const project = core.projectOfRepo(ctx.tenantId, p.repo);
@@ -528,13 +529,15 @@ export class TnaApp implements TnaCommands {
 			const card = cardFor(core, plain, task);
 			const sampled = isSampledNow(core, task);
 			const parent = isParent(task);
-			const targets = parent ? this.#reworkTargets(task, commentIds) : [task];
+			const withdrawn = new Set([task, ...liveChildren(core, task)].flatMap((t) => t.comments).filter((c) => c.status === "withdrawn").map((c) => c.id));
+			const targets = parent ? this.#reworkTargets(task, commentIds.filter((id) => !withdrawn.has(id))) : [task];
 			this.#seen(plain, task, card, "request_changes", millis(input.attentionMs));
 			const all = [task, ...(parent ? liveChildren(core, task) : [])];
-			const picked = all.flatMap((t) => t.comments.filter((c) => commentIds.includes(c.id) && !core.state(t.tenantId, t.id).retracted?.includes(c.id)));
+			const picked = all.flatMap((t) => t.comments.filter((c) => commentIds.includes(c.id)));
 			if (commentIds.some((id) => !all.some((t) => t.comments.some((c) => c.id === id)))) throw new TnaError("invalid_input", "引用了不存在的评论");
-			const comments = picked.map((c) => c.text);
-			const own = (t: Task) => commentIds.filter((id) => t.comments.some((c) => c.id === id));
+			const standing = picked.filter((c) => c.status !== "withdrawn");
+			const comments = standing.map((c) => c.text);
+			const own = (t: Task) => standing.filter((c) => t.comments.some((x) => x.id === c.id)).map((c) => c.id);
 			const changes = (ids: string[]): TaskEventBody => ({ type: "changes.requested", summary, commentIds: ids, ...(input.cause ? { cause: input.cause } : {}) });
 			core.store.append(plain, taskId, [changes(own(task))]);
 			for (const target of targets) {
@@ -585,6 +588,68 @@ export class TnaApp implements TnaCommands {
 		return this.#core.once(ctx, "comment", { taskId, input }, (plain) => {
 			this.#core.readable(plain, taskId);
 			return this.#comment(plain, taskId, input.text, input.anchor, input.cause);
+		});
+	}
+
+	/** taskId 可以是父任务：审阅卡上的评论包含子任务的 */
+	withdrawComment(ctx: Ctx, taskId: string, commentId: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "withdrawComment", { taskId, commentId }, (plain) => {
+			const task = core.readable(plain, taskId);
+			const holder = [task, ...childrenOf(core, task)].find((t) => t.comments.some((c) => c.id === commentId));
+			if (!holder) throw new TnaError("not_found", "评论不存在");
+			const author = holder.comments.find((c) => c.id === commentId)!.by;
+			if (author !== plain.actor.id && !core.mayAct(plain, holder)) throw new TnaError("forbidden", "只有评论作者或能操作任务的人可以撤回");
+			core.store.append(plain, holder.id, [{ type: "comment.withdrawn", commentId }]);
+			return core.store.get(plain, taskId);
+		});
+	}
+
+	// ───────────────────────────── 交付 ─────────────────────────────
+
+	/** 需要人处理的交付项 */
+	#stuckDeliveries(ctx: Ctx, taskId: string, repo?: string): DeliveryRow[] {
+		const task = this.#core.actable(ctx, taskId);
+		const rows = this.#core.settings.db.all<DeliveryRow>(
+			`SELECT ${DELIVERY_COLUMNS} FROM tna_orch_delivery WHERE tenant_id=? AND task_id=? AND status IN ('conflict','failed','manual')`, ctx.tenantId, taskId)
+			.filter((r) => repo === undefined || r.repo === repo);
+		if (task.state !== "accepted" || rows.length === 0) throw new TnaError("invalid_transition", "没有需要处理的交付");
+		return rows;
+	}
+
+	/** 立即再试并重置退避；冲突项只对账或普通推送，远端不同仍回到冲突 */
+	async retryDelivery(ctx: Ctx, taskId: string, repo?: string): Promise<Task> {
+		const core = this.#core;
+		const repos = core.once(ctx, "retryDelivery", { taskId, repo }, (plain) => {
+			const rows = this.#stuckDeliveries(plain, taskId, repo);
+			for (const row of rows) {
+				core.settings.db.run("UPDATE tna_orch_delivery SET attempts=0, next_at=0, escalated=1 WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?",
+					row.tenant_id, row.task_id, row.repo, row.submission);
+				core.settings.db.afterCommit(() => void startDelivery(core, row));
+			}
+			return rows.map((r) => r.repo);
+		});
+		await Promise.all(repos.map((r) => core.jobs.get(deliveryJob(ctx.tenantId, taskId, r))));
+		return core.readable(ctx, taskId);
+	}
+
+	/** 人已经自己处理掉了：不再尝试，原因记进任务日志 */
+	abandonDelivery(ctx: Ctx, taskId: string, repo: string, reason: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "abandonDelivery", { taskId, repo, reason }, (plain) => {
+			const rows = this.#stuckDeliveries(plain, taskId, repo);
+			const why = text(reason, "放弃原因");
+			if (core.jobs.has(deliveryJob(plain.tenantId, taskId, repo))) throw new TnaError("conflict", "正在尝试交付，请稍后再试");
+			for (const row of rows) {
+				core.settings.db.run("UPDATE tna_orch_delivery SET status='abandoned' WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?",
+					row.tenant_id, row.task_id, row.repo, row.submission);
+			}
+			const task = core.store.append(plain, taskId, [{
+				type: "decision.recorded",
+				decision: { id: core.newId("dec"), at: core.now(), by: plain.actor, question: `分支 tna/${taskId}（${repo}）的交付`, choice: "放弃自动交付", rationale: why, alternatives: ["重试"] },
+			}]);
+			core.settings.db.afterCommit(() => release(core, task));
+			return task;
 		});
 	}
 

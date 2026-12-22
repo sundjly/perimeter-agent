@@ -298,9 +298,8 @@ export function cancelTask(core: Core, ctx: Ctx, task: Task, reason: string): vo
 	core.update(task.tenantId, task.id, (s) => { delete s.activeRun; });
 }
 
-/** 解除消息与任务的关系；为它新建的任务一并取消。返回撤不掉的评论数 */
-function detach(core: Core, ctx: Ctx, messageId: string, record: MessageRecord): number {
-	let comments = 0;
+/** 解除消息与任务的关系；为它新建的任务一并取消 */
+function detach(core: Core, ctx: Ctx, messageId: string, record: MessageRecord): void {
 	if (record.taskId) {
 		const primary = core.actable(ctx, record.taskId);
 		const others = primary.intent.utteranceRefs.filter((id) => id !== messageId);
@@ -316,8 +315,8 @@ function detach(core: Core, ctx: Ctx, messageId: string, record: MessageRecord):
 			for (const { taskId, commentId } of targets) {
 				const task = core.store.get(ctx, taskId);
 				if (commentId) {
-					core.update(ctx.tenantId, taskId, (s) => { (s.retracted ??= []).push(commentId); });
-					comments++;
+					// 已经处理过的、任务已结束的评论留作历史
+					if (!terminal(task) && task.comments.some((c) => c.id === commentId && c.status === "open")) core.store.append(ctx, taskId, [{ type: "comment.withdrawn", commentId }]);
 				} else if (!terminal(task) && task.intent.utteranceRefs.includes(messageId)) {
 					core.store.append(ctx, taskId, [{ type: "utterance.detached", utteranceId: messageId }]);
 					// 正在跑的运行拿着这段话
@@ -328,16 +327,15 @@ function detach(core: Core, ctx: Ctx, messageId: string, record: MessageRecord):
 		}
 	}
 	dropLearned(core, ctx.tenantId, { message: messageId });
-	return comments;
 }
 
 export function undoMessage(core: Core, ctx: Ctx, messageId: string): MessageResult {
 	return core.once(ctx, "undoMessage", messageId, (plain) => {
 		const record = load(core, plain, messageId);
 		if (record.action === "undone") throw new TnaError("conflict", "已经撤销过了");
-		const reason = detach(core, plain, messageId, record) ? "已撤销；当时记下的评论删不掉（仍显示为未处理），但不会再带给 agent" : "已撤销";
+		detach(core, plain, messageId, record);
 		save(core, plain, messageId, { ...record, action: "undone" });
-		return { messageId, action: "undone", ...(record.taskId ? { taskId: record.taskId } : {}), reason } satisfies MessageResult;
+		return { messageId, action: "undone", ...(record.taskId ? { taskId: record.taskId } : {}), reason: "已撤销" } satisfies MessageResult;
 	});
 }
 

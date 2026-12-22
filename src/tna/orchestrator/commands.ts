@@ -138,4 +138,10 @@ export interface TnaCommands {
 	removeFromManifest(ctx: Ctx, manifestId: string, memoryId: string): { rerun: boolean };
 
 	resolveProposal(ctx: Ctx, proposalId: string, confirm: boolean): PolicyProposal;
+
+	/** 评论作者或能操作任务的人；只限未处理的评论 */
+	withdrawComment(ctx: Ctx, taskId: string, commentId: string): Task;
+	/** 已验收任务上卡住的交付：立即再试（缺省全部仓库），从不强推 */
+	retryDelivery(ctx: Ctx, taskId: string, repo?: string): Promise<Task>;
+	abandonDelivery(ctx: Ctx, taskId: string, repo: string, reason: string): Task;
 }

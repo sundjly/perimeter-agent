@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TnaError } from "../src/tna/db.ts";
+import { TnaError, type TnaErrorCode } from "../src/tna/db.ts";
 import type { ModelClient } from "../src/tna/orchestrator/ports.ts";
 import { createTna } from "../src/tna/orchestrator/wiring.ts";
 import { alice, as, harness, latch, type FakeRun, type Harness, type HarnessOptions } from "./fixtures/tna-fakes.ts";
+
+const code = (expected: TnaErrorCode) => (err: unknown) => err instanceof TnaError && err.code === expected;
 
 const it = (name: string, body: (h: Harness) => Promise<void>, options: HarnessOptions = {}) => test(name, async () => {
 	const h = harness(options);
@@ -440,4 +442,126 @@ it("行评论的引文进入提示词", async (h) => {
 	h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "改" });
 	await h.idle();
 	assert.match(prompts(h, id)[1]!, /validateToken\(user\)/);
+});
+
+// ───────────── 评论撤回 ─────────────
+
+it("撤销消息会撤回它记下的评论：状态可见、不进提示词、不能再点名返工", async (h) => {
+	const id = await h.run();
+	const result = await post(h, id, "按钮改成蓝色");
+	const commentId = h.task(id).comments[0]!.id;
+	const undone = await h.app.undoMessage(alice, result.messageId);
+	assert.equal(undone.reason, "已撤销");
+	assert.equal(h.task(id).comments[0]!.status, "withdrawn");
+	assert.equal(h.app.card(alice, id).card.comments[0]!.status, "withdrawn");
+	h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "换个实现", commentIds: [commentId] });
+	await h.idle();
+	assert.doesNotMatch(prompts(h, id)[1]!, /蓝色/);
+	assert.equal(h.task(id).comments[0]!.status, "withdrawn");
+});
+
+it("撤回评论：作者或可操作者；父任务上可撤子任务的评论；只限未处理且任务未结束", async (h) => {
+	const parent = await h.run("暗色模式", { project: "multi", kind: "requirement" });
+	const child = h.task(parent).relations.children[0]!;
+	const own = h.app.comment(as("wendy"), child, { text: "我看看" }).commentId;
+	const other = h.app.comment(as("wendy"), child, { text: "再看看" }).commentId;
+	assert.throws(() => h.app.withdrawComment(as("bob"), child, own), code("forbidden"));
+	assert.throws(() => h.app.withdrawComment(as("mallory"), child, own), code("not_found"));
+	assert.throws(() => h.app.withdrawComment(alice, child, "cmt_nope"), code("not_found"));
+	h.app.withdrawComment(as("wendy"), parent, own);
+	h.app.withdrawComment(as("olivia"), child, other);
+	assert.deepEqual(h.task(child).comments.map((c) => c.status), ["withdrawn", "withdrawn"]);
+	assert.throws(() => h.app.withdrawComment(as("wendy"), child, own), code("invalid_transition"));
+	const late = h.app.comment(alice, parent, { text: "x" }).commentId;
+	h.accept(parent);
+	assert.throws(() => h.app.withdrawComment(alice, parent, late), code("invalid_transition"));
+});
+
+/** 造出让单元得到 R0 的历史与 L4 授权 */
+function trust(h: Harness) {
+	for (let i = 0; i < 20; i++) h.db.run("INSERT INTO tna_orch_outcomes (tenant_id,task_type,repo,task_id,outcome) VALUES ('t1','bug-fix','site',?,'accepted_as_is')", `old${i}`);
+	h.db.run("INSERT INTO tna_orch_extensions (tenant_id,repo,ext) VALUES ('t1','site','ts')");
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0 });
+}
+
+it("撤回的评论不挡策略自动验收", async (h) => {
+	trust(h);
+	const gate = latch();
+	h.verifyGate = gate.opened;
+	const id = await h.delegate("修复登录");
+	h.confirm(id, { autonomy: "L4" });
+	await h.until(() => h.verifications.length === 1, "验证中");
+	const { commentId } = h.app.comment(as("wendy"), id, { text: "随口一说" });
+	h.app.withdrawComment(as("wendy"), id, commentId);
+	gate.open();
+	await h.idle();
+	assert.equal(h.task(id).state, "accepted", JSON.stringify(h.task(id).risk));
+	assert.equal(h.task(id).acceptedBy!.actor.kind, "policy");
+});
+
+// ───────────── 人工处理交付 ─────────────
+
+/** 远端分支上是别的内容 */
+async function conflicted(h: Harness) {
+	h.deliverer.fail = new TnaError("conflict", "远端分支已有别的内容");
+	h.deliverer.unknown = true;
+	return accepted(h);
+}
+const decisions = (h: Harness, id: string) => h.task(id).decisions.map((d) => [d.by.id, d.choice, d.rationale]);
+
+it("重试冲突的交付：远端仍不同则保持冲突且不推送；远端已是审过的内容则记账并释放", async (h) => {
+	const id = await conflicted(h);
+	assert.deepEqual(deliveryItem(h)!.delivery, { repo: "site", status: "conflict" });
+	assert.equal(deliveryItem(h)!.taskId, id);
+	await assert.rejects(h.app.retryDelivery(as("wendy"), id), code("forbidden"));
+	await h.app.retryDelivery(alice, id);
+	assert.equal(h.deliverer.attempts, 1, "查不清时不重放");
+	assert.equal(deliveryItem(h)!.delivery!.status, "conflict");
+	assert.equal(h.executor.released.length, 0);
+
+	// 有人把分支改成了审过的那份内容
+	h.deliverer.unknown = false;
+	const tree = h.task(id).artifacts[0]!.meta!.tree;
+	h.deliverer.pushed.set(`${id}/site/${tree}`, "abc123");
+	const task = await h.app.retryDelivery(alice, id, "site");
+	assert.equal(task.delivery[0]!.commit, "abc123");
+	assert.equal(h.deliverer.pushes.length, 0);
+	await h.idle();
+	assert.equal(deliveryItem(h), undefined);
+	assert.equal(h.executor.released.length, 1);
+	await assert.rejects(h.app.retryDelivery(alice, id), code("invalid_transition"));
+});
+
+it("手动重试立即执行并重置退避", async (h) => {
+	h.deliverer.fail = new Error("远端拒绝");
+	const id = await accepted(h);
+	await elapse(h, 2);
+	await elapse(h, 6);
+	assert.equal(h.deliverer.attempts, 3);
+	await h.app.retryDelivery(alice, id);
+	assert.equal(h.deliverer.attempts, 4);
+	assert.equal(deliveryItem(h)!.delivery!.status, "failed", "仍然可见");
+	await elapse(h, 1.1);
+	assert.equal(h.deliverer.attempts, 5, "退避从头开始");
+	h.deliverer.fail = undefined;
+	await h.app.retryDelivery(alice, id);
+	assert.equal(h.task(id).delivery.length, 1);
+});
+
+it("放弃交付：离开收件箱、释放工作区、任务日志里留下决定，重启不再尝试", async (h) => {
+	const id = await conflicted(h);
+	assert.throws(() => h.app.abandonDelivery(as("wendy"), id, "site", "x"), code("forbidden"));
+	assert.throws(() => h.app.abandonDelivery(alice, id, "site", " "), code("invalid_input"));
+	assert.throws(() => h.app.abandonDelivery(alice, id, "nope", "x"), code("invalid_transition"));
+	h.app.abandonDelivery(alice, id, "site", "已手工合并");
+	await h.idle();
+	assert.equal(deliveryItem(h), undefined);
+	assert.equal(h.executor.released.length, 1);
+	assert.deepEqual(decisions(h, id), [["alice", "放弃自动交付", "已手工合并"]]);
+	await h.app.stop();
+	h.db.close();
+	await h.restart();
+	await elapse(h, 1000);
+	assert.equal(h.deliverer.attempts, 1);
+	assert.equal(h.executor.released.length, 1);
 });

@@ -58,7 +58,7 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 	const answer = unconsumedAnswer(task, state);
 	const feedback = [
 		state.feedback,
-		...task.comments.filter((c) => c.status === "open" && !state.retracted?.includes(c.id)).map((c) => `评论（${c.by}）：${c.text}${
+		...task.comments.filter((c) => c.status === "open").map((c) => `评论（${c.by}）：${c.text}${
 			c.anchor?.path ? ` @${c.anchor.path}:${c.anchor.line ?? ""}` : ""}${c.anchor?.quote ? `（所指原文：${c.anchor.quote}）` : ""}`),
 		...attachedMessages(core, task).map((m) => `补充说明：${m.text}`),
 	].filter(Boolean).join("\n");

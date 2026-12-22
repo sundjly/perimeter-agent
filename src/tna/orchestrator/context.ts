@@ -58,8 +58,6 @@ export interface OrchState {
 	seen?: string[];
 	/** 当前契约草案考虑过的补充消息 */
 	drafted?: string[];
-	/** 发话人撤销了的评论：事件里删不掉，只是不再带给 agent */
-	retracted?: string[];
 	progress?: string;
 	commandsDropped?: boolean;
 }
@@ -105,6 +103,12 @@ const DELIVERY_RETRY = `
 ALTER TABLE tna_orch_delivery ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tna_orch_delivery ADD COLUMN next_at INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX tna_orch_delivery_due ON tna_orch_delivery (status, next_at);
+`;
+
+/** escalated = 已经出现在收件箱，手动重置退避后也不再藏起来 */
+const DELIVERY_ESCALATION = `
+ALTER TABLE tna_orch_delivery ADD COLUMN escalated INTEGER NOT NULL DEFAULT 0;
+UPDATE tna_orch_delivery SET escalated=1 WHERE status='conflict' OR attempts>=2;
 `;
 
 export const L0_WAIT = "自主等级为 L0，agent 不执行；请接管或调高等级";
@@ -153,7 +157,7 @@ export class Core {
 		this.memory = new MemoryService(db, { authority: this.#authority() });
 		this.autonomy = new AutonomyService(db);
 		this.pace = new PaceMonitor(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }]);
 	}
 
 	#authority(): MemoryAuthority {
