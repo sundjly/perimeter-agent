@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { type Authenticator, AuthError, BrowserSessions, csrfTokenOk, issueCsrfToken, type Principal } from "../../gateway/auth.ts";
 import { hostAllowed, originAllowed } from "../../gateway/transport.ts";
@@ -26,7 +26,7 @@ export type AuthConfig =
 
 export interface Caller {
 	ctx: Ctx;
-	/** token = demo 共享 token；access = 访问令牌 */
+	/** token = demo 共享 token（或用它换来的本机 cookie，这时有 sid）；access = 访问令牌 */
 	via: "token" | "bearer" | "cookie" | "access";
 	/** via=access 时：用的是哪把令牌 */
 	access?: AccessToken;
@@ -41,6 +41,8 @@ export interface Caller {
 /** 与网关同名：两边共享会话表时同一个 cookie 即可 */
 export const SESSION_COOKIE = "__Host-perimeter_session";
 export const sessionCookie = (id: string, maxAgeSec: number): string => `${SESSION_COOKIE}=${id}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=Strict`;
+/** 本机模式登录一次管多久 */
+const LOCAL_LOGIN_MS = 30 * 86_400_000;
 const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i;
 const ACTOR = /^[^\p{Cc}\p{Cf}\u2028\u2029]{1,128}$/u;
 
@@ -68,6 +70,8 @@ export class Gate {
 	#hosts: ReadonlySet<string> | undefined;
 	#demoToken: Buffer | undefined;
 	#csrfKey = randomBytes(32);
+	/** 本机模式：名字里带令牌指纹，同一台机器开几个 TNA 互不顶掉（cookie 不按端口隔离） */
+	#localCookie = "";
 
 	constructor(config: AuthConfig, allowedOrigins: readonly string[] = [], tokens?: AccessTokens) {
 		this.config = config;
@@ -76,6 +80,9 @@ export class Gate {
 		if (config.mode === "demo") {
 			if (!config.token || !config.tenantId) throw new Error("demo 模式必须提供共享 token 与租户");
 			this.#demoToken = createHash("sha256").update(config.token).digest();
+			// 都从令牌推出来：重启后浏览器不用重新登录，换掉令牌就全部作废
+			this.#csrfKey = this.#localMac("csrf");
+			this.#localCookie = `tna_local_${this.#localMac("cookie").toString("hex", 0, 6)}`;
 			this.sessions = new BrowserSessions();
 		} else if (config.mode === "production") {
 			if (allowedOrigins.length === 0) throw new Error("production 模式必须显式配置 allowedOrigins");
@@ -91,6 +98,37 @@ export class Gate {
 			}
 			if (config.allowedHosts) this.#hosts = new Set(config.allowedHosts.map((h) => h.toLowerCase()));
 		} else throw new Error("mode 必须显式指定为 demo 或 production");
+	}
+
+	#localMac(text: string): NonSharedBuffer {
+		return createHmac("sha256", this.#demoToken!).update(text).digest();
+	}
+
+	/** 本机模式的登录 cookie 自带签名，服务端不存 */
+	#localSession(actor: string, expiresAt: number): string {
+		const body = `${expiresAt}.${encodeURIComponent(actor)}`;
+		return `${body}.${this.#localMac(`session:${body}`).toString("base64url")}`;
+	}
+
+	#localCaller(req: IncomingMessage, tenantId: string, write: boolean): Caller {
+		const sid = cookie(req, this.#localCookie);
+		const [, exp = "", name = ""] = /^(\d{13})\.(.+)\.[\w-]{43}$/.exec(sid ?? "") ?? [];
+		const expiresAt = Number(exp);
+		if (!sid || !(expiresAt > Date.now())) throw unauthenticated();
+		let actor: string;
+		try {
+			actor = decodeURIComponent(name);
+		} catch {
+			throw unauthenticated();
+		}
+		if (!timingSafeEqual(createHash("sha256").update(sid).digest(), createHash("sha256").update(this.#localSession(actor, expiresAt)).digest())) throw unauthenticated();
+		if (write) this.#checkWrite(req, sid);
+		return { ctx: { tenantId, actor: { kind: "human", id: actor } }, via: "token", sid, csrfToken: issueCsrfToken(this.#csrfKey, sid), expiresAt, stillValid: () => expiresAt > Date.now() };
+	}
+
+	#checkWrite(req: IncomingMessage, sid: string): void {
+		if (!this.#originOk(req.headers.origin)) throw new HttpError(403, "forbidden", "来源不被允许");
+		if (!csrfTokenOk(this.#csrfKey, sid, header(req, "x-csrf-token"))) throw new HttpError(403, "forbidden", "CSRF 令牌缺失或不匹配，请刷新页面");
 	}
 
 	/** demo 只认回环 Host：否则恶意网页可用 DNS 重绑定把自己的域名指到本机 */
@@ -125,7 +163,9 @@ export class Gate {
 		const credential = bearer(req);
 		if (credential !== undefined && looksLikeToken(credential)) return this.#access(credential);
 		if (config.mode === "demo") {
-			const token = bearer(req);
+			// 带了 Authorization 就只认它，不回落到 cookie
+			if (req.headers.authorization === undefined) return this.#localCaller(req, config.tenantId, write);
+			const token = credential;
 			if (!token || !timingSafeEqual(createHash("sha256").update(token).digest(), this.#demoToken!)) throw unauthenticated();
 			let actor = "";
 			try {
@@ -155,10 +195,7 @@ export class Gate {
 			if (!found) throw unauthenticated();
 			principal = found;
 			via = "cookie";
-			if (write) {
-				if (!this.#originOk(req.headers.origin)) throw new HttpError(403, "forbidden", "来源不被允许");
-				if (!csrfTokenOk(this.#csrfKey, sid!, header(req, "x-csrf-token"))) throw new HttpError(403, "forbidden", "CSRF 令牌缺失或不匹配，请刷新页面");
-			}
+			if (write) this.#checkWrite(req, sid!);
 		}
 		if (!(principal.expiresAt > Date.now())) throw unauthenticated();
 		const tenantId = config.tenantOf(principal);
@@ -187,9 +224,13 @@ export class Gate {
 		}
 	}
 
-	/** 浏览器登录：已验签的 Bearer 换同源会话 cookie。Origin 必须精确命中，防登录 CSRF */
+	/** 浏览器登录：已验过的 Bearer 换同源会话 cookie。Origin 必须精确命中，防登录 CSRF */
 	login(req: IncomingMessage, caller: Caller): string {
-		if (this.config.mode !== "production") throw new HttpError(404, "not_found", "对象不存在或无权查看");
+		if (this.config.mode === "demo") {
+			if (caller.via !== "token" || caller.sid !== undefined || !this.#originOk(req.headers.origin)) throw new HttpError(403, "forbidden", "登录必须用 Bearer 凭证并来自本站");
+			// 只发给 /api：同一台机器上别的端口的页面少一次拿到它的机会
+			return `${this.#localCookie}=${this.#localSession(caller.ctx.actor.id, Date.now() + LOCAL_LOGIN_MS)}; Path=/api/; Max-Age=${LOCAL_LOGIN_MS / 1000}; HttpOnly; SameSite=Strict`;
+		}
 		if (caller.via !== "bearer" || !this.#originOk(req.headers.origin)) throw new HttpError(403, "forbidden", "登录必须用 Bearer 凭证并来自本站");
 		let session: { id: string; expiresAt: number };
 		try {
@@ -202,6 +243,7 @@ export class Gate {
 
 	logout(caller: Caller): string {
 		if (caller.sid === undefined) throw new HttpError(404, "not_found", "对象不存在或无权查看");
+		if (this.config.mode === "demo") return `${this.#localCookie}=; Path=/api/; Max-Age=0; HttpOnly; SameSite=Strict`;
 		this.sessions.delete(caller.sid);
 		this.oidc?.end(caller.sid);
 		return `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`;

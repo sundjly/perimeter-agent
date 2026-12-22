@@ -264,12 +264,12 @@ export async function harness(options: Partial<TnaServerOptions> = {}, clock?: {
 }
 
 /** fetch 不让改 Host，这里用裸请求 */
-export function rawRequest(port: number, options: { method?: string; path: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; body: string }> {
+export function rawRequest(port: number, options: { method?: string; path: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; body: string; headers: Record<string, string | string[] | undefined> }> {
 	return new Promise((resolve, reject) => {
 		const req = request({ host: "127.0.0.1", port, method: options.method ?? "GET", path: options.path, headers: options.headers }, (res) => {
 			let body = "";
 			res.on("data", (c) => (body += c));
-			res.on("end", () => resolve({ status: res.statusCode!, body }));
+			res.on("end", () => resolve({ status: res.statusCode!, body, headers: res.headers }));
 		});
 		req.on("error", reject);
 		req.end(options.body);

@@ -18,6 +18,13 @@ export function parseCommand(hash) {
 	return COMMANDS.includes(name) ? name : undefined;
 }
 
+/** `tna` 启动时打开的链接：#login=<令牌>&actor=<名字> */
+export function parseLogin(hash) {
+	const params = new URLSearchParams(String(hash).replace(/^#/, ""));
+	const token = params.get("login");
+	return token ? { token, actor: params.get("actor") ?? "" } : undefined;
+}
+
 export function parseHash(hash) {
 	const [view = "", id = "", extra = ""] = String(hash).replace(/^#\/?/, "").split("/").map(decode);
 	if (!VIEWS.includes(view) || (NEEDS_ID.has(view) && !id)) return { view: "inbox" };

@@ -6,7 +6,7 @@ import { createAppearance, MODES, THEMES } from "./appearance.js";
 import { createReminders } from "./notify.js";
 import { createPalette } from "./palette.js";
 import { railItems } from "./rail.js";
-import { formatHash, parseCommand, parseHash } from "./router.js";
+import { formatHash, parseCommand, parseHash, parseLogin } from "./router.js";
 import { createSide } from "./side.js";
 import { connectStream } from "./sse.js";
 import { createTip } from "./tip.js";
@@ -36,8 +36,13 @@ const latest = createLatest();
 const after = [];
 const attention = createAttention(Date.now);
 
-// 令牌只在内存里：web/ 不写任何浏览器存储，刷新后重新登录（production 走会话 cookie，不受影响）
-let auth = {};
+/** 启动链接里带的登录信息。先从地址栏拿掉再做别的：地址会被截图、分享、留在历史里 */
+function takeLogin() {
+	const link = parseLogin(location.hash);
+	if (link) history.replaceState(history.state, "", location.pathname);
+	return link;
+}
+let linkLogin = takeLogin();
 // 上一页退出时只留下原因，记在本条历史记录上：不写浏览器存储，也不拼地址跳转
 const left = history.state?.signout;
 /** 登录前在这一页选的语言；登录后存到服务端 */
@@ -63,7 +68,7 @@ let waitingCount = 0;
 
 const api = createApi({
 	fetch: (url, init) => fetch(url, init),
-	auth: () => ({ ...auth, csrfToken: me?.csrfToken }),
+	auth: () => ({ csrfToken: me?.csrfToken }),
 	uuid: () => crypto.randomUUID(),
 	onUnauthenticated: () => signOut(),
 });
@@ -228,7 +233,6 @@ function paint() {
 	$("login").hidden = Boolean(me);
 	if (!me) return;
 	$("who").textContent = me.actor;
-	// 只有 cookie 会话可以登出；共享令牌模式关掉标签页即可
 	$("logout").hidden = !me.csrfToken;
 	for (const link of document.querySelectorAll("#nav a")) {
 		link.ariaCurrent = link.dataset.view === route.view ? "page" : "false";
@@ -298,6 +302,12 @@ function release() {
 }
 
 function onRoute() {
+	// 已经开着页面时又点了启动链接：换成链接里的人重新登录，整页重来
+	const link = takeLogin();
+	if (link) {
+		void api.login(link.token, link.actor).then(() => location.reload(), (err) => ctx.say(err.message, "bad"));
+		return;
+	}
 	const command = parseCommand(location.hash);
 	if (command) {
 		// 动作不留在地址里：刷新不该再执行一次
@@ -444,7 +454,6 @@ async function start() {
 	} catch (err) {
 		me = undefined;
 		if (err.status !== 401) $("login-error").textContent = err.message;
-		else if (auth.token) $("login-error").textContent = tr`访问令牌无效，请重新输入。`;
 		paint();
 		return;
 	}
@@ -496,27 +505,31 @@ $("logout").addEventListener("click", async () => {
 	}
 });
 
-$("credential-form").addEventListener("submit", async (e) => {
-	e.preventDefault();
-	const input = $("credential");
-	const credential = input.value.trim();
-	input.value = "";
-	auth = {};
+/** 凭证只用来换会话 cookie，换完就丢：页面里不留，刷新也不用重输 */
+async function login(credential, actor, invalid) {
 	$("login-error").textContent = "";
 	try {
-		await api.login(credential);
+		await api.login(credential, actor);
 	} catch (err) {
-		$("login-error").textContent = err.status === 401 ? tr`凭证无效或已过期。` : err.message;
+		$("login-error").textContent = err.status === 401 ? invalid : err.message;
+		paint();
 		return;
 	}
 	await start();
+}
+
+$("credential-form").addEventListener("submit", (e) => {
+	e.preventDefault();
+	const credential = $("credential").value.trim();
+	$("credential").value = "";
+	void login(credential, undefined, tr`凭证无效或已过期。`);
 });
 
 $("login-form").addEventListener("submit", (e) => {
 	e.preventDefault();
-	auth = { token: $("token").value.trim(), actor: $("actor").value.trim() };
+	const token = $("token").value.trim();
 	$("token").value = "";
-	void start();
+	void login(token, $("actor").value.trim(), tr`访问令牌无效，请重新输入。`);
 });
 
 window.addEventListener("hashchange", onRoute);
@@ -594,4 +607,6 @@ new ResizeObserver(([entry]) => {
 }).observe($("delegate"));
 
 if (left) $("login-error").textContent = left === "user" ? tr`已退出。` : tr`登录已失效，请重新登录。`;
-void start();
+if (linkLogin) void login(linkLogin.token, linkLogin.actor, tr`这个登录链接已经失效，请重新运行 tna。`);
+else void start();
+linkLogin = undefined;

@@ -9,7 +9,7 @@ export interface Api {
 	text(path: string): Promise<{ text: string; truncated: boolean }>;
 	blob(path: string): Promise<Blob>;
 	stream(since: number, signal: AbortSignal): Promise<Response>;
-	login(credential: string): Promise<void>;
+	login(credential: string, actor?: string): Promise<void>;
 	write(path: string, payload?: unknown, method?: string, init?: RequestInit): Promise<any>;
 }
 export function createApi(options: {

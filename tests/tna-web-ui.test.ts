@@ -66,7 +66,8 @@ async function open(options: { fixture?: Record<string, unknown>; viewport?: { w
 		async reload() {
 			signedIn = false;
 			await page.reload();
-			await signIn();
+			await page.locator("#view[data-view]").waitFor();
+			signedIn = true;
 		},
 		async close() {
 			await context.close();
@@ -543,6 +544,29 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.locator("#login-error", { hasText: "登录已失效" }).waitFor();
 		assert.deepEqual(s.problems, []);
 		await s.close();
+	});
+
+	test("启动链接：直接进来，地址里不留令牌，刷新不用重登；换人的链接换成那个人", async () => {
+		const s = await open({ login: false, hash: `#login=demo-token&actor=${encodeURIComponent("王小明")}` });
+		const { page, fx } = s;
+		await page.locator(".item-row").first().waitFor();
+		assert.equal(await page.innerText("#who"), "王小明");
+		assert.equal(page.url(), `${fx.url}/`);
+		assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie, history.state]).includes("demo-token")), false);
+		await s.reload();
+		assert.equal(await page.innerText("#who"), "王小明");
+		assert.equal(fx.log.filter((e: any) => e.headers.authorization).every((e: any) => e.path === "/session"), true, "令牌只用来登录");
+
+		await page.evaluate(() => (location.hash = "#login=demo-token&actor=lin"));
+		await until(async () => (await page.locator("#who").textContent().catch(() => "")) === "lin", "换人");
+		assert.doesNotMatch(page.url(), /demo-token/);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+
+		const stale = await open({ login: false, hash: "#login=old&actor=lin", allow: [401] });
+		await stale.page.locator("#login-error", { hasText: "重新运行 tna" }).waitFor();
+		assert.doesNotMatch(stale.page.url(), /old/);
+		await stale.close();
 	});
 
 	test("驾驶舱：非负责人没有授权与提议两块；需求进度把待审的子任务算完成", async () => {

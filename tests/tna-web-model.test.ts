@@ -149,7 +149,7 @@ test("结果不明时重试复用幂等键和请求体，明确拒绝后换新�
 	const replies = [0, 503, 200, 409, 200];
 	let n = 0;
 	const api = createApi({
-		auth: () => ({ token: "t", actor: "小林", csrfToken: "c" }),
+		auth: () => ({ csrfToken: "c" }),
 		uuid: () => `k${++n}`,
 		fetch: async (_url, init) => {
 			sent.push({ key: init.headers["idempotency-key"], body: init.body, headers: init.headers });
@@ -166,8 +166,10 @@ test("结果不明时重试复用幂等键和请求体，明确拒绝后换新�
 	await call(5);
 	assert.deepEqual(sent.map((s) => s.key), ["k1", "k1", "k1", "k2", "k3"]);
 	assert.equal(sent[2]!.body, sent[0]!.body);
-	assert.equal(sent[0]!.headers["x-actor"], encodeURIComponent("小林"));
-	assert.equal(sent[0]!.headers["x-csrf-token"], undefined, "Bearer 请求不需要 CSRF");
+	assert.equal(sent[0]!.headers["x-csrf-token"], "c");
+	replies.push(200);
+	await api.login("t", "小林");
+	assert.deepEqual(sent.at(-1)!.headers, { authorization: "Bearer t", "x-actor": encodeURIComponent("小林") } as never, "头只能是 Latin-1");
 });
 
 test("SSE 解析与带游标续传、reset", async () => {

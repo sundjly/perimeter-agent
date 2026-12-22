@@ -278,7 +278,44 @@ describe("demo 模式", () => {
 			{ ...good, authorization: "Bearer d" }, { ...good, "x-actor": "%E0%A4%A" }, { ...good, "x-actor": "a%0Ab" }, { ...good, "x-actor": "%20alice" },
 		] as Record<string, string>[]) assert.equal((await me(headers)).status, 401, JSON.stringify(headers));
 		assert.equal((await rawRequest(h.server.port, { path: "/api/v1/me", headers: { cookie: "__Host-perimeter_session=x" } })).status, 401);
-		assert.equal((await rawRequest(h.server.port, { method: "POST", path: "/api/v1/session", headers: good })).status, 404);
+		assert.equal((await rawRequest(h.server.port, { method: "POST", path: "/api/v1/session", headers: good })).status, 403, "登录要带本站 Origin");
+	});
+
+	test("共享 token 换本机 cookie：写要 CSRF 与本站 Origin，重启后仍有效，换令牌就作废", async () => {
+		const session = (over = {}) => rawRequest(h.server.port, { method: "POST", path: "/api/v1/session", headers: { ...good, "x-actor": encodeURIComponent("王.小明"), origin: h.base, ...over } });
+		assert.equal((await session({ origin: "https://evil.example" })).status, 403);
+		const set = String((await session()).headers["set-cookie"]);
+		assert.match(set, /^tna_local_[0-9a-f]{12}=[^;]+; Path=\/api\/; Max-Age=2592000; HttpOnly; SameSite=Strict$/);
+		assert.doesNotMatch(set, /demo-shared-token/);
+		const cookie = set.split(";")[0]!;
+		const body = JSON.parse((await me({ cookie })).body);
+		assert.deepEqual([body.actor, body.mode], ["王.小明", "demo"]);
+
+		const write = (headers: Record<string, string>) => rawRequest(h.server.port, {
+			method: "POST", path: "/api/v1/memories", body: JSON.stringify({ layer: "user", namespace: "user:王.小明", content: "x" }), headers: { cookie, "content-type": "application/json", ...headers },
+		});
+		const csrf = { "x-csrf-token": body.csrfToken };
+		assert.equal((await write({ origin: h.base })).status, 403, "缺 CSRF");
+		assert.equal((await write(csrf)).status, 403, "缺 Origin");
+		assert.equal((await write({ ...csrf, origin: "https://evil.example" })).status, 403);
+		assert.equal((await write({ ...csrf, origin: h.base })).status, 200);
+		assert.equal((await session({ cookie, authorization: "Bearer x" })).status, 401, "带了 Authorization 就只认它");
+
+		const [name, value] = cookie.split("=") as [string, string];
+		const [exp, actor, mac] = [value.slice(0, 13), value.slice(14, value.lastIndexOf(".")), value.slice(value.lastIndexOf(".") + 1)];
+		for (const forged of [`${exp}.alice.${mac}`, `${Number(exp) + 1}.${actor}.${mac}`, `1000000000000.${actor}.${mac}`, `${exp}.${actor}.${mac.slice(1)}x`, `${exp}.%E0%A4%A.${mac}`, value.slice(0, -44), ""]) {
+			assert.equal((await me({ cookie: `${name}=${forged}` })).status, 401, forged);
+		}
+
+		const again = await harness({ auth: DEMO });
+		assert.equal((await rawRequest(again.server.port, { path: "/api/v1/me", headers: { cookie } })).status, 200, "重启不用重新登录");
+		await again.close();
+		const rotated = await harness({ auth: { ...DEMO, token: "another-token" } as never });
+		assert.equal((await rawRequest(rotated.server.port, { path: "/api/v1/me", headers: { cookie } })).status, 401);
+		await rotated.close();
+
+		const out = await rawRequest(h.server.port, { method: "DELETE", path: "/api/v1/session", headers: { cookie, ...csrf, origin: h.base } });
+		assert.match(String(out.headers["set-cookie"]), /Path=\/api\/; Max-Age=0/);
 	});
 
 	test("Host 必须是回环（防 DNS 重绑定），写请求的外站 Origin 被拒", async () => {

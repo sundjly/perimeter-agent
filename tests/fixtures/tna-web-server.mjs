@@ -830,7 +830,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 
 	const pollute = (value, key) => {
 		if (!hostile) return value;
-		if (typeof value === "string") return key === "mode" || key === "code" || (hostile === "text" && ENUMS.has(key)) ? value : value + HOSTILE;
+		if (typeof value === "string") return key === "mode" || key === "csrfToken" || key === "code" || (hostile === "text" && ENUMS.has(key)) ? value : value + HOSTILE;
 		if (Array.isArray(value)) return value.map((v) => pollute(v, key));
 		if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, pollute(v, k)]));
 		return value;
@@ -862,21 +862,21 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 			const chunks = [];
 			for await (const chunk of req) chunks.push(chunk);
 			const raw = Buffer.concat(chunks).toString("utf8");
-			const cookie = mode === "production" && req.headers.cookie?.includes(`tna_session=${session}`);
+			const cookie = new RegExp(`tna_session=${session}\\.([^;]+)`).exec(req.headers.cookie ?? "")?.[1];
 			const bearer = req.headers.authorization === `Bearer ${token}`;
 			const entry = { method: req.method, path, body: raw ? JSON.parse(raw) : undefined, headers: req.headers };
 			log.push(entry);
 			if (!cookie && !bearer) throw new Fail(401, "unauthenticated", "请先登录");
-			if (path === "/session" && mode === "production") {
+			if (path === "/session") {
 				const sameOrigin = req.headers.origin === `http://${req.headers.host}`;
 				if (req.method === "POST") {
 					if (!bearer || !sameOrigin || raw) throw new Fail(403, "forbidden", "登录必须用 Bearer 凭证并来自本站");
-					return reply(res, 200, {}, { "set-cookie": `tna_session=${session}; Path=/; HttpOnly; SameSite=Strict` });
+					return reply(res, 200, {}, { "set-cookie": `tna_session=${session}.${req.headers["x-actor"] ?? "lin"}; Path=/; HttpOnly; SameSite=Strict` });
 				}
 				if (!cookie || !sameOrigin || req.headers["x-csrf-token"] !== csrfToken) throw new Fail(403, "forbidden", "CSRF 校验失败");
 				return reply(res, 200, {}, { "set-cookie": "tna_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict" });
 			}
-			const actor = bearer ? decodeURIComponent(req.headers["x-actor"] ?? "lin") : "lin";
+			const actor = decodeURIComponent(bearer ? req.headers["x-actor"] ?? "lin" : cookie);
 			const write = req.method !== "GET";
 			if (write && !bearer && (req.headers["x-csrf-token"] !== csrfToken || req.headers.origin !== `http://${req.headers.host}`)) throw new Fail(403, "forbidden", "CSRF 校验失败");
 			await hooks.delay?.(entry);
