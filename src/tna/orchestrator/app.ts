@@ -17,7 +17,7 @@ import type {
 	AcceptInput, ConfirmInput, WorkspaceRef, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
 } from "./commands.ts";
 import { Core, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
-import { evidenceConfig } from "./evidence.ts";
+import { anchorText, evidenceConfig } from "./evidence.ts";
 import * as messages from "./messages.ts";
 import { rerunAffected, restartRun } from "./rerun.ts";
 import { askDecision, deliverApprovals, needsPlan, repoOf, resolveSkipped, sameMessages } from "./run-loop.ts";
@@ -565,7 +565,7 @@ export class TnaApp implements TnaCommands {
 	#reworkTargets(task: Task, commentIds: string[]): Task[] {
 		const children = liveChildren(this.#core, task).filter((c) => c.state === "in_review");
 		const anchored = new Set(task.comments.filter((c) => commentIds.includes(c.id) && c.anchor).map((c) => c.anchor!.artifactId));
-		const hit = children.filter((c) => c.artifacts.some((a) => anchored.has(a.id)) || c.comments.some((x) => commentIds.includes(x.id)));
+		const hit = children.filter((c) => c.artifacts.some((a) => anchored.has(a.id)) || c.evidence.some((e) => anchored.has(e.id)) || c.comments.some((x) => commentIds.includes(x.id)));
 		return hit.length ? hit : children;
 	}
 
@@ -587,7 +587,6 @@ export class TnaApp implements TnaCommands {
 			const picked = all.flatMap((t) => t.comments.filter((c) => commentIds.includes(c.id)));
 			if (commentIds.some((id) => !all.some((t) => t.comments.some((c) => c.id === id)))) throw new TnaError("invalid_input", "引用了不存在的评论");
 			const standing = picked.filter((c) => c.status !== "withdrawn");
-			const comments = standing.map((c) => c.text);
 			const own = (t: Task) => standing.filter((c) => t.comments.some((x) => x.id === c.id)).map((c) => c.id);
 			const changes = (ids: string[]): TaskEventBody => ({ type: "changes.requested", summary, commentIds: ids, ...(input.cause ? { cause: input.cause } : {}) });
 			core.store.append(plain, taskId, [changes(own(task))]);
@@ -595,7 +594,8 @@ export class TnaApp implements TnaCommands {
 				if (parent) core.store.append(plain, target.id, [changes(own(target))]);
 				core.update(plain.tenantId, target.id, (s) => {
 					s.nextReason = "changes";
-					s.feedback = [summary, ...comments].join("\n");
+					// 记在父任务上的评论，子任务自己的评论里没有，位置得在这里带上
+					s.feedback = [summary, ...standing.map((c) => (own(target).includes(c.id) ? c.text : c.text + anchorText(c.anchor)))].join("\n");
 					if (input.commentIds) s.ignoredComments = target.comments.filter((c) => c.status === "open" && !commentIds.includes(c.id)).map((c) => c.id);
 					s.reworked = true;
 					s.selfRetries = s.formatRepairs = 0;
