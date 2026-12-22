@@ -732,13 +732,15 @@ test("modelgw 同卷停止→重启成功；SIGKILL 崩溃后内核释放锁，�
 });
 
 test("audit-verify CLI 进程级：通过 0 / 篡改 1 / 带 expected-head 截尾 1 / 参数错误 2", async () => {
-	const run = (args: string[]): Promise<{ code: number; out: string }> =>
+	const run = (args: string[]): Promise<{ code: number; out: string; json: string }> =>
 		new Promise((resolve) => {
 			const c = spawn(process.execPath, [join(REPO, "scripts", "audit-verify.ts"), ...args], { cwd: REPO, stdio: ["ignore", "pipe", "pipe"] });
 			let out = "";
-			c.stdout!.on("data", (d) => (out += d));
+			// 结果只在 stdout；stderr 可能有 Node 自己的警告，只用于失败时的说明
+			let json = "";
+			c.stdout!.on("data", (d) => { out += d; json += d; });
 			c.stderr!.on("data", (d) => (out += d));
-			c.once("exit", (code) => resolve({ code: code ?? -1, out }));
+			c.once("close", (code) => resolve({ code: code ?? -1, out, json }));
 		});
 	const newAudit = (entries: number): { file: string; head: string } => {
 		const dir = mkdtempSync(join(tmpdir(), "w12-auditcli-"));
@@ -753,7 +755,7 @@ test("audit-verify CLI 进程级：通过 0 / 篡改 1 / 带 expected-head 截�
 	const good = newAudit(2);
 	const ok = await run(["--file", good.file]);
 	assert.equal(ok.code, 0, ok.out);
-	assert.equal(JSON.parse(ok.out).ok, true);
+	assert.equal(JSON.parse(ok.json).ok, true);
 	// 参数错误 → 2（重复 flag / 游离参数 / 缺值 / 未知 flag / 空 argv）
 	assert.equal((await run(["--file", good.file, "--file", good.file])).code, 2);
 	assert.equal((await run(["--file", good.file, "stray-positional"])).code, 2);
@@ -771,7 +773,7 @@ test("audit-verify CLI 进程级：通过 0 / 篡改 1 / 带 expected-head 截�
 	}
 	const t = await run(["--file", tampered.file]);
 	assert.equal(t.code, 1, t.out);
-	assert.equal(JSON.parse(t.out).ok, false);
+	assert.equal(JSON.parse(t.json).ok, false);
 	// 截尾 + 旧锚点 → 1（无锚点时截尾验不出，锚点是唯一防线）
 	const trunc = newAudit(2);
 	{
@@ -780,7 +782,7 @@ test("audit-verify CLI 进程级：通过 0 / 篡改 1 / 带 expected-head 截�
 	}
 	const tr = await run(["--file", trunc.file, "--expected-head", trunc.head]);
 	assert.equal(tr.code, 1, tr.out);
-	const trJson = JSON.parse(tr.out) as { ok: boolean; reason: string };
+	const trJson = JSON.parse(tr.json) as { ok: boolean; reason: string };
 	assert.equal(trJson.ok, false);
 	assert.match(trJson.reason, /截断/);
 });

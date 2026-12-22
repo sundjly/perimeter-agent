@@ -101,7 +101,7 @@ async function connectProd(port: number, token: string, session?: string): Promi
 async function waitFor(client: Client, pred: (e: ClientEvent[]) => boolean, ms = 20_000, label = ""): Promise<void> {
 	const deadline = Date.now() + ms;
 	while (!pred(client.events)) {
-		if (Date.now() > deadline) throw new Error(`${label} 等待超时；已收到 ${client.events.map((e) => e.type).join(",")}`);
+		if (Date.now() > deadline) throw new Error(`${label} 等待超时；已收到 ${client.events.map((e) => e.type === "policy.denied" ? `policy.denied(${e.rule}: ${e.reason})` : e.type).join(",")}`);
 		await new Promise((r) => setTimeout(r, 25));
 	}
 }

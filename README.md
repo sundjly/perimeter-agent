@@ -10,6 +10,7 @@
 
 ```bash
 npm install
+node scripts/pi-env-patch.ts apply   # 运行时要求这份 pi-env 补丁
 npm run demo
 ```
 

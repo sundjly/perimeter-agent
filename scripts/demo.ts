@@ -121,7 +121,7 @@ if (!real) {
 	writeFileSync(join(seed, "src.txt"), "登录超时目前写死 5 秒\n");
 	g(["add", "."], seed);
 	g(["commit", "-qm", "初始提交"], seed);
-	g(["init", "-q", "--bare", upstreamRepo], scmRoot);
+	g(["init", "-q", "--bare", "-b", "main", upstreamRepo], scmRoot);
 	g(["remote", "add", "origin", upstreamRepo], seed);
 	g(["push", "-q", "origin", "main"], seed);
 

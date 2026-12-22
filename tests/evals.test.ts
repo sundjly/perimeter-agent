@@ -339,7 +339,7 @@ test("验收命令超时时整个进程组被杀 —— 孙进程不能留下", 
 		Number(
 			(
 				await new Promise<string>((res) => {
-					execFile("/bin/sh", ["-c", `pgrep -f ${tag} | wc -l`], (_e, out) => res(out || "0"));
+					execFile("/bin/sh", ["-c", `pgrep -f "[e]${tag.slice(1)}" | wc -l`], (_e, out) => res(out || "0"));
 				})
 			).trim(),
 		);

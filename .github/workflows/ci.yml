@@ -30,6 +30,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - run: npm ci
+      - run: node scripts/pi-env-patch.ts apply
       - run: npm run typecheck
 
   test:
@@ -73,6 +74,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - run: npm ci
+      - run: node scripts/pi-env-patch.ts apply
       # Playwright 不是项目依赖，只在这里装
       - run: npm install --no-save --no-package-lock playwright@1.63.0
       - run: npx playwright install --with-deps --only-shell chromium
