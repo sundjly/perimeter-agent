@@ -31,7 +31,7 @@ export function field(labelText, control, hint) {
 }
 
 /** 输入框绑定到草稿：重绘、刷新、409 之后文字都还在 */
-export function input(ctx, key, { tagName = "input", initial = "", onInput, ...props } = {}) {
+export function input(ctx, key, { tagName = "input", initial = "", onInput, onKeydown, ...props } = {}) {
 	return h(tagName, {
 		...(tagName === "input" ? { type: "text", autocomplete: "off" } : {}),
 		maxLength: 4000,
@@ -43,6 +43,7 @@ export function input(ctx, key, { tagName = "input", initial = "", onInput, ...p
 				ctx.setDraft(key, e.target.value);
 				onInput?.(e.target.value);
 			},
+			...(onKeydown ? { keydown: onKeydown } : {}),
 		},
 	});
 }
@@ -74,6 +75,9 @@ export function checkbox(ctx, key, text, initial = false) {
 	});
 	return h("label", { className: "check" }, box, h("span", null, text));
 }
+
+/** 标题前带上所在项目，像路径一样读 */
+export const heading = (ctx, project, title) => [h("span", { className: "crumb" }, ctx.project(project)?.name ?? project), h("h1", null, title)];
 
 export const section = (title, ...children) => h("section", { className: "section" }, h("h2", null, title), children);
 export const empty = (text) => h("p", { className: "empty" }, text);

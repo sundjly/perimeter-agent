@@ -55,3 +55,12 @@ export function confirmRequest(task: object, form: ContractForm, tookMs: number)
 export function contractProblem(task: object, form: ContractForm): string;
 export function describeEvent(event: object): { at: number; who: string; text: string };
 export function createAttention(now: () => number, idleMs?: number): { setActive(value: boolean): void; touch(): void; take(): number };
+export type FoldedEvent =
+	| { kind: "event"; seq: number; type: string; human: boolean; at: number; who: string; text: string }
+	| { kind: "steps"; seq: number; label: string; events: object[] };
+export function foldEvents(events: object[]): FoldedEvent[];
+export interface SideRow { id: string; title: string; project: string; status: string; route: { view: string; id: string }; moving?: boolean; at?: number }
+export function inboxRoute(item: { id: string; category: string; taskId: string }): { view: string; id: string };
+export function sidebarGroups(tasks: object[], items: object[], project?: string): { needs: SideRow[]; working: SideRow[]; settled: SideRow[]; waiting: Set<string> };
+export function formatWhen(ts: number, now: number): string;
+export function searchEntries<T extends { title: string; hint?: string; keywords?: string }>(query: string, entries: T[]): T[];

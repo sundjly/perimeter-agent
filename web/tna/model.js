@@ -369,6 +369,102 @@ export function describeEvent(event) {
 	return { at: event.at, who, text };
 }
 
+/** 过程细节默认折叠：审决策，不审过程。出了问题的（证据失败、外部操作失败、验证没过）不折 */
+const QUIET = {
+	"run.started": ["运行", "次"], "plan.updated": ["更新计划", "次"], "checkpoint.saved": ["保存进度", "次"], "artifact.attached": ["产出", "项"],
+	"evidence.attached": ["收集证据", "条"], "criteria.evaluated": ["检查标准", "次"], "verifier.reported": ["独立验证", "次"], "risk.assessed": ["评估风险", "次"],
+	"effect.intended": ["外部操作", "次"], "effect.settled": ["", ""],
+	"waiting.entered": ["", ""], "waiting.left": ["", ""], "utterance.attached": ["补充消息", "条"],
+	"relation.added": ["关联任务", "个"],
+};
+/** 每次模型调用、每次看卡都会记一条；合计在「用量与预算」里，不进过程 */
+const BOOKKEEPING = ["usage.recorded", "attention.recorded"];
+const isQuiet = ({ body }) => Object.hasOwn(QUIET, body?.type)
+	&& !(body.type === "evidence.attached" && body.evidence?.ok === false)
+	&& !(body.type === "effect.settled" && body.outcome === "failed")
+	&& !(body.type === "verifier.reported" && body.report?.conclusion !== "pass");
+
+function stepsLabel(events) {
+	const counts = new Map();
+	for (const { body } of events) {
+		const [name, unit] = QUIET[body.type];
+		if (name) counts.set(name, [(counts.get(name)?.[0] ?? 0) + 1, unit]);
+	}
+	const parts = [...counts].map(([name, [n, unit]]) => `${name} ${n} ${unit}`);
+	return parts.length ? parts.join("，") : describeEvent(events.at(-1)).text;
+}
+
+/** 时间线（旧 → 新）：关键节点单列，连着的过程步骤折成一行 */
+export function foldEvents(events) {
+	const out = [];
+	for (const event of events) {
+		if (BOOKKEEPING.includes(event.body?.type)) continue;
+		if (!isQuiet(event)) {
+			out.push({ kind: "event", seq: event.seq, type: event.body?.type, human: event.actor.kind === "human", ...describeEvent(event) });
+			continue;
+		}
+		const last = out.at(-1);
+		if (last?.kind === "steps") last.events.push(event);
+		else out.push({ kind: "steps", seq: event.seq, events: [event] });
+	}
+	for (const item of out) if (item.kind === "steps") item.label = stepsLabel(item.events);
+	return out;
+}
+
+// ── 侧栏与搜索 ────────────────────────────────────────
+
+/** 收件箱条目该打开哪一页 */
+export const inboxRoute = (item) =>
+	item.category === "review" ? { view: "review", id: item.taskId }
+		: item.id.startsWith("contract:") ? { view: "contract", id: item.taskId }
+			: { view: "task", id: item.taskId };
+
+const askLabel = (item) => (item.id.startsWith("contract:") ? "待确认" : item.category === "decision" ? "等你决定" : categoryLabel(item.category));
+const SETTLED = ["accepted", "cancelled", "failed"];
+
+/**
+ * 侧栏三组。「需要你」完全跟收件箱走（内容和顺序都是服务端定的），通知不算；
+ * 子任务并在父任务里，只有收件箱点名时才单独出现。
+ */
+export function sidebarGroups(tasks, items, project = "") {
+	const byId = new Map(tasks.map((t) => [t.id, t]));
+	const asked = new Map();
+	for (const item of items) if (item.category !== "notice" && !asked.has(item.taskId)) asked.set(item.taskId, item);
+	const mine = (x) => !project || x.project === project;
+	const rest = tasks.filter((t) => !asked.has(t.id) && !t.parent && mine(t)).sort((a, b) => b.updatedAt - a.updatedAt);
+	return {
+		needs: [...asked.values()].filter(mine).map((item) => ({ id: item.taskId, title: byId.get(item.taskId)?.title ?? item.title, project: item.project, status: askLabel(item), route: inboxRoute(item) })),
+		working: rest.filter((t) => !SETTLED.includes(t.state)).map((t) => ({
+			id: t.id, title: t.title, project: t.project, status: stateLabel(t.state), moving: t.ball === "agent" || t.ball === "system", route: { view: "task", id: t.id },
+		})),
+		settled: rest.filter((t) => SETTLED.includes(t.state)).map((t) => ({
+			id: t.id, title: t.title, project: t.project, status: stateLabel(t.state), at: t.updatedAt, route: { view: "task", id: t.id },
+		})),
+		/** 有事等人的项目：不受当前筛选影响 */
+		waiting: new Set([...asked.values()].map((i) => i.project)),
+	};
+}
+
+/** 列表里的时间：今天写钟点，昨天写昨天，再早写日期 */
+export function formatWhen(ts, now) {
+	const d = new Date(ts);
+	const today = new Date(now);
+	const days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86_400_000);
+	if (days <= 0) return `${two(d.getHours())}:${two(d.getMinutes())}`;
+	return days === 1 ? "昨天" : `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+/** 空格分开的每个词都要出现；标题开头就命中的排前面，其余保持原顺序 */
+export function searchEntries(query, entries) {
+	const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	if (words.length === 0) return entries;
+	return entries
+		.filter((e) => words.every((w) => `${e.title} ${e.hint ?? ""} ${e.keywords ?? ""}`.toLowerCase().includes(w)))
+		.map((e, i) => [e, e.title.toLowerCase().startsWith(words[0]) ? 0 : 1, i])
+		.sort((a, b) => a[1] - b[1] || a[2] - b[2])
+		.map(([e]) => e);
+}
+
 // ── 注意力计时 ────────────────────────────────────────
 
 /** 只在页面可见且聚焦时计时；超过 idleMs 没有操作就停 */

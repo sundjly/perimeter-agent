@@ -1,7 +1,10 @@
 import { createApi } from "./api.js";
-import { h } from "./dom.js";
+import { h, icon } from "./dom.js";
 import { createAttention, createInspection, createLatest, isStale } from "./model.js";
+import { createPalette } from "./palette.js";
+import { railItems } from "./rail.js";
 import { formatHash, parseHash } from "./router.js";
+import { createSide } from "./side.js";
 import { connectStream } from "./sse.js";
 import { delegateBar } from "./views/delegate.js";
 import { cockpitView } from "./views/cockpit.js";
@@ -14,6 +17,9 @@ import { taskView } from "./views/task.js";
 
 const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView };
 const SURFACE = { review: "review", contract: "contract" };
+const TITLES = { inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单" };
+/** 委派框常驻在这些页的底部；其余页的底部留给操作条，按需弹出 */
+const DOCKED = ["inbox", "task"];
 
 const $ = (id) => document.getElementById(id);
 const drafts = new Map();
@@ -41,6 +47,8 @@ let stream;
 let composing = false;
 let frame = 0;
 let reloadTimer;
+let sheetOpen = false;
+let waitingCount = 0;
 
 const api = createApi({
 	fetch: (url, init) => fetch(url, init),
@@ -59,6 +67,8 @@ const ctx = {
 	get data() { return data; },
 	get notice() { return notice; },
 	project: (id) => projects.find((p) => p.id === id),
+	/** 侧栏读到过的任务才知道标题；更早结束的退回编号 */
+	titleOf: (id) => side.titleOf(id) ?? id,
 	draft(key, initial) {
 		if (!drafts.has(key)) drafts.set(key, initial);
 		return drafts.get(key);
@@ -73,6 +83,14 @@ const ctx = {
 	isBusy: (key) => busy.has(key),
 	render,
 	reload,
+	get sheetOpen() { return sheetOpen; },
+	compose,
+	closeSheet() {
+		sheetOpen = false;
+		render();
+	},
+	/** 收件箱页读到的内容同时喂给侧栏 */
+	shareInbox: (items) => side.setInbox(items),
 	go(next) {
 		// 刚弹出的提示是说给跳转后的页面看的
 		if (flash && Date.now() - flash.at < 1000) flash.carry = true;
@@ -80,7 +98,7 @@ const ctx = {
 		if (location.hash === hash) void reload();
 		else location.hash = hash;
 	},
-	/** 渲染完成后执行（挂观察器、移动焦点） */
+	/** 下一次渲染完成后执行（挂观察器、移动焦点、滚到可见处）；渲染中和操作里都能登记 */
 	afterRender: (fn) => after.push(fn),
 	say(text, tone = "") {
 		flash = { text, tone, at: Date.now() };
@@ -137,6 +155,7 @@ const ctx = {
 			return undefined;
 		} finally {
 			busy.delete(key);
+			side.refresh();
 			render();
 		}
 	},
@@ -174,6 +193,7 @@ async function reload() {
 }
 
 function scheduleReload() {
+	side.refresh();
 	clearTimeout(reloadTimer);
 	reloadTimer = setTimeout(() => (composing ? scheduleReload() : void reload()), 150);
 }
@@ -192,7 +212,6 @@ function paint() {
 	const focusKey = active?.dataset?.key;
 	const caret = focusKey && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : undefined;
 	const scrolls = new Map([...document.querySelectorAll("[data-scroll]")].map((el) => [el.dataset.scroll, [el.scrollLeft, el.scrollTop]]));
-	after.length = 0;
 
 	$("shell").hidden = !me;
 	$("login").hidden = Boolean(me);
@@ -203,7 +222,13 @@ function paint() {
 	for (const link of document.querySelectorAll("#nav a")) {
 		link.ariaCurrent = link.dataset.view === route.view ? "page" : "false";
 	}
-	$("delegate").replaceChildren(delegateBar(ctx));
+	const docked = DOCKED.includes(route.view);
+	const composer = $("delegate");
+	composer.hidden = !docked && !sheetOpen;
+	composer.className = !docked ? "sheet" : route.view === "task" ? "docked on-task" : "docked";
+	composer.replaceChildren(...(composer.hidden ? [] : [delegateBar(ctx)]));
+	$("rail").replaceChildren(...railItems(ctx, data));
+	setTitle();
 
 	const view = VIEWS[route.view];
 	const children = [];
@@ -268,15 +293,75 @@ function onRoute() {
 	notice = undefined;
 	release();
 	window.scrollTo(0, 0);
+	sheetOpen = false;
+	$("shell").dataset.side = narrow() ? "" : $("shell").dataset.side ?? "";
 	render();
+	side.render();
 	void reload();
 }
+
+const narrow = () => window.matchMedia("(max-width: 900px)").matches;
+const sideVisible = () => getComputedStyle($("side")).display !== "none";
+let wasLive = false;
+
+function toggleSide() {
+	$("shell").dataset.side = sideVisible() ? "closed" : "open";
+}
+
+function setTitle() {
+	const name = TITLES[route.view] ?? data?.task?.title ?? "任务";
+	document.title = `${waitingCount ? `(${waitingCount}) ` : ""}${name} · TNA`;
+}
+
+/** 从任何一页开始交办：常驻的直接聚焦，其余页弹出来 */
+function compose() {
+	if (!me) return;
+	sheetOpen = !DOCKED.includes(route.view);
+	if (narrow()) $("shell").dataset.side = "";
+	ctx.afterRender(() => document.querySelector(".delegate-text")?.focus());
+	render();
+}
+
+const side = createSide(ctx, {
+	box: $("tasks"),
+	count: $("nav-count"),
+	onCount: (n) => {
+		waitingCount = n;
+		setTitle();
+	},
+});
+
+function paletteEntries() {
+	const { needs, working, settled } = side.rows();
+	const project = (id) => ctx.project(id)?.name ?? id;
+	const tasks = (group, rows) => rows.map((t) => ({ group, title: t.title, hint: `${project(t.project)} · ${t.status}`, keywords: t.id, run: () => ctx.go(t.route) }));
+	const page = (view, keywords) => ({ group: "页面", title: TITLES[view], keywords, run: () => ctx.go({ view }) });
+	return [
+		...tasks("需要你", needs),
+		{ group: "操作", title: "交办新任务", hint: "C", keywords: "new compose 委派", run: compose },
+		{ group: "操作", title: "记一条记忆", keywords: "memory 规范", run: () => {
+			openState.set("mem:add", true);
+			ctx.go({ view: "memory" });
+		} },
+		{ group: "操作", title: sideVisible() ? "收起侧栏" : "展开侧栏", hint: "⌘B", keywords: "sidebar", run: toggleSide },
+		page("inbox", "inbox 待办"), page("memory", "memory"), page("cockpit", "cockpit 指标 花费 授权"),
+		...tasks("进行中", working),
+		...tasks("已结束", settled),
+	];
+}
+const palette = createPalette($("palette"), paletteEntries);
+
+for (const el of document.querySelectorAll("[data-icon]")) el.prepend(icon(el.dataset.icon));
+const DO = { side: toggleSide, search: () => palette.toggle(), compose, back: () => history.back(), forward: () => history.forward() };
+for (const el of document.querySelectorAll("[data-do]")) el.addEventListener("click", DO[el.dataset.do]);
 
 function setStatus(status) {
 	const el = $("conn");
 	el.dataset.status = status;
 	el.title = status === "live" ? "实时更新中" : "连接断开，正在重连";
 	$("conn-text").textContent = status === "live" ? "实时" : "重连中";
+	$("offline").hidden = status === "live" || !wasLive;
+	if (status === "live") wasLive = true;
 }
 
 async function start() {
@@ -291,6 +376,7 @@ async function start() {
 		return;
 	}
 	render();
+	side.refresh();
 	await reload();
 	stream?.stop();
 	stream = connectStream({
@@ -377,10 +463,43 @@ for (const type of ["pointerdown", "keydown", "scroll", "pointermove"]) {
 	document.addEventListener(type, () => attention.touch(), { passive: true, capture: true });
 }
 
+const typing = (el) => el.matches?.("input, textarea, select");
+
+document.addEventListener("keydown", (e) => {
+	if (!me || e.isComposing) return;
+	const mod = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
+	const key = e.key.toLowerCase();
+	if (mod && key === "k") palette.toggle();
+	else if (mod && key === "b") toggleSide();
+	else if (e.key === "Escape" && sheetOpen && !$("palette").open) ctx.closeSheet();
+	else if (key === "c" && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target) && !$("palette").open) compose();
+	else return;
+	e.preventDefault();
+});
+
+/**
+ * 决策选项的键盘操作：数字只把焦点移过去，回车才生效 —— 决定不能撤销，按错一个键不该算数。
+ * 焦点在哪一条就认哪一条；页面上只有一条决策时不用先选中它。
+ */
+document.addEventListener("keydown", (e) => {
+	if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+	const lists = [...document.querySelectorAll("#view .options")];
+	const list = document.activeElement?.closest("#view li.item, #view .decision")?.querySelector(".options") ?? (lists.length === 1 ? lists[0] : undefined);
+	if (!list) return;
+	const options = [...list.querySelectorAll("button")];
+	const at = options.indexOf(document.activeElement);
+	let next;
+	if (/^[1-9]$/.test(e.key)) next = options[Number(e.key) - 1];
+	else if (at >= 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) next = options[at + (e.key === "ArrowDown" ? 1 : -1)];
+	if (!next) return;
+	next.focus();
+	e.preventDefault();
+});
+
 /** j / k 在列表行之间移动，Enter 由按钮原生处理 */
 document.addEventListener("keydown", (e) => {
 	if ((e.key !== "j" && e.key !== "k") || e.ctrlKey || e.metaKey || e.altKey) return;
-	if (e.target.matches("input, textarea, select")) return;
+	if (typing(e.target) || $("palette").open) return;
 	const rows = [...document.querySelectorAll("#view [data-row]")];
 	if (rows.length === 0) return;
 	const at = rows.findIndex((r) => r === document.activeElement || r.closest("li")?.contains(document.activeElement));
@@ -389,6 +508,11 @@ document.addEventListener("keydown", (e) => {
 	rows[next].scrollIntoView({ block: "nearest" });
 	e.preventDefault();
 });
+
+// 底部委派框的高度会变，决策卡要停在它上面
+new ResizeObserver(([entry]) => {
+	document.documentElement.style.setProperty("--dock", `${$("delegate").classList.contains("docked") ? Math.ceil(entry.target.offsetHeight) : 0}px`);
+}).observe($("delegate"));
 
 if (left) $("login-error").textContent = left === "user" ? "已退出。" : "登录已失效，请重新登录。";
 void start();

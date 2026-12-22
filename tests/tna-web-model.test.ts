@@ -5,7 +5,8 @@ import { createApi } from "../web/tna/api.js";
 import { groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
 import {
 	acceptState, batchEligibility, confirmRequest, contractForm, contractEdited, contractProblem, rebaseContract, createAttention, createInspection, createLatest,
-	decisionTiming, describeChanges, describeEvent, formatMetric, formatSample, formatUsd, isStale, progressText, riskInfo, verdictView,
+	decisionTiming, describeChanges, describeEvent, foldEvents, formatMetric, formatSample, formatUsd, formatWhen, inboxRoute, isStale, progressText, riskInfo, searchEntries,
+	sidebarGroups, verdictView,
 } from "../web/tna/model.js";
 import { formatHash, parseHash } from "../web/tna/router.js";
 import { backoffDelay, connectStream, createSseParser } from "../web/tna/sse.js";
@@ -282,4 +283,52 @@ test("保留我的修改：只套人改过的部分；复用的判据 id 不会�
 	const request = confirmRequest(next, rebaseContract(base, budgetOnly, next), 1);
 	assert.deepEqual(Object.keys(request).sort(), ["budget", "expectedVersion", "tookMs"]);
 	assert.equal(batchEligibility({ risk: "R0", sampled: true, actions: ["accept"], mustInspect: [] }), "抽中复核，要单独审阅");
+});
+
+test("时间线：过程步骤折成一行，出问题的那条不折", () => {
+	const at = 1;
+	const ev = (seq: number, kind: string, body: Record<string, unknown>) => ({ seq, at, taskId: "t1", actor: { kind, id: "x" }, body }) as any;
+	const items = foldEvents([
+		ev(1, "human", { type: "contract.confirmed", contract: { criteria: [{}] } }),
+		ev(2, "system", { type: "run.started" }),
+		ev(3, "agent", { type: "evidence.attached", evidence: { ok: true } }),
+		ev(4, "agent", { type: "evidence.attached", evidence: { ok: true } }),
+		ev(5, "agent", { type: "evidence.attached", evidence: { ok: false, title: "回归", kind: "test" } }),
+		ev(6, "system", { type: "usage.recorded" }),
+		ev(7, "system", { type: "effect.settled", outcome: "done" }),
+	]);
+	assert.deepEqual(items.map((i: any) => [i.kind, i.seq]), [["event", 1], ["steps", 2], ["event", 5], ["steps", 7]], "用量流水不进过程");
+	assert.equal((items[1] as any).label, "运行 1 次，收集证据 2 条");
+	assert.equal((items[3] as any).label, "外部操作已完成", "没有可数的名目时直接写内容");
+	const verifier = (conclusion: string) => foldEvents([ev(1, "verifier", { type: "verifier.reported", report: { conclusion, findings: [] } })])[0]!.kind;
+	assert.deepEqual([verifier("pass"), verifier("reject")], ["steps", "event"], "独立验证没过必须单列");
+});
+
+test("侧栏：需要你跟收件箱走，子任务并在父任务里，项目筛选不藏起等人的提示", () => {
+	const task = (id: string, over: Record<string, unknown> = {}) => ({ id, title: id, project: "p", state: "running", ball: "agent", updatedAt: 1, version: 1, ...over }) as any;
+	const item = (id: string, taskId: string, category: string, over: Record<string, unknown> = {}) => ({ id, taskId, category, title: taskId, project: "p", ask: "", since: 0, ...over }) as any;
+	const tasks = [
+		task("a", { updatedAt: 1 }), task("b", { updatedAt: 2 }), task("child", { parent: "a" }), task("asked-child", { parent: "a", state: "waiting" }),
+		task("done", { state: "accepted" }), task("r", { state: "in_review", project: "q" }), task("n"),
+	];
+	const items = [item("review:r", "r", "review", { project: "q" }), item("decision:asked-child:d", "asked-child", "decision"), item("notice:n", "n", "notice")];
+	const all = sidebarGroups(tasks, items);
+	assert.deepEqual(all.needs.map((t) => t.id), ["r", "asked-child"], "顺序照收件箱");
+	assert.deepEqual(all.working.map((t) => t.id), ["b", "a", "n"], "最近更新的在前；通知不算等你");
+	assert.deepEqual(all.settled.map((t) => t.id), ["done"]);
+	const only = sidebarGroups(tasks, items, "p");
+	assert.deepEqual(only.needs.map((t) => t.id), ["asked-child"]);
+	assert.deepEqual([...only.waiting].sort(), ["p", "q"]);
+	assert.deepEqual(items.map((i) => inboxRoute(i).view), ["review", "task", "task"]);
+	assert.deepEqual(inboxRoute(item("contract:c", "c", "decision")), { view: "contract", id: "c" });
+});
+
+test("搜索：每个词都要命中，标题开头的在前；列表时间按天写", () => {
+	const entries = [{ title: "修复登录表单", hint: "账户体系" }, { title: "登录加设备指纹", hint: "账户体系" }, { title: "对账单导出", hint: "支付中台", keywords: "Orders" }];
+	assert.deepEqual(searchEntries("登录", entries).map((e) => e.title), ["登录加设备指纹", "修复登录表单"]);
+	assert.deepEqual(searchEntries("账户 指纹", entries).map((e) => e.title), ["登录加设备指纹"]);
+	assert.deepEqual(searchEntries(" orders ", entries).map((e) => e.title), ["对账单导出"]);
+	assert.equal(searchEntries("", entries).length, 3);
+	const now = new Date(2026, 2, 1, 0, 30).getTime();
+	assert.deepEqual([formatWhen(new Date(2026, 2, 1, 0, 5).getTime(), now), formatWhen(new Date(2026, 1, 28, 23, 59).getTime(), now), formatWhen(new Date(2026, 1, 27, 9).getTime(), now)], ["00:05", "昨天", "2月27日"]);
 });

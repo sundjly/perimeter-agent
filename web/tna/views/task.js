@@ -1,12 +1,15 @@
-import { h } from "../dom.js";
-import { AUTONOMY_LABELS, describeChanges, describeEvent, doneCount, formatDuration, formatTime, formatUsd, progressText, stateLabel, STATE_LABELS } from "../model.js";
-import { button, copyable, empty, field, input, lazyBlock, riskChip, section, select, tag } from "../ui.js";
+import { h, icon } from "../dom.js";
+import { AUTONOMY_LABELS, describeChanges, describeEvent, doneCount, foldEvents, formatDuration, formatTime, formatUsd, progressText, stateLabel, STATE_LABELS, toneOf } from "../model.js";
+import { button, copyable, field, heading, input, lazyBlock, riskChip, section, select, tag } from "../ui.js";
 import { decisionPanel } from "./decision.js";
 
 const path = (id, action) => `/tasks/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
 const BALL = { agent: "Agent 在做", human: "等人处理", system: "系统处理中", external: "等外部" };
 const ENDED = ["accepted", "cancelled"];
 const PLAN = { pending: "未开始", active: "进行中", done: "完成", skipped: "跳过" };
+const MOVING = ["draft", "ready", "running", "verifying", "changes_requested"];
+/** 默认只展开最近这些节点 */
+const RECENT = 14;
 const OPEN_STATES = ["draft", "clarifying", "ready", "running", "waiting", "verifying", "in_review", "changes_requested"];
 
 /** 需要一两个字段的操作：点开 → 填 → 确定 */
@@ -59,8 +62,6 @@ function actions(ctx, task) {
 	].filter(Boolean);
 	return h("div", null,
 		h("div", { className: "row" },
-			task.state === "in_review" && button(ctx, "去审阅", () => ctx.go({ view: "review", id: task.id }), { kind: "primary" }),
-			task.state === "clarifying" && button(ctx, "确认契约", () => ctx.go({ view: "contract", id: task.id }), { kind: "primary" }),
 			["clarifying", "ready", "running", "waiting", "verifying", "changes_requested"].includes(task.state) && !mine && button(ctx, "接管", () => ctx.act(`task:${task.id}`, async () => {
 				await post("takeover");
 				ctx.say("已接管，自动运行停止。做完后在这里提交。");
@@ -87,7 +88,7 @@ function spotCheck(ctx, task) {
 		field("说明", input(ctx, noteKey)),
 		h("div", { className: "row" },
 			button(ctx, "没问题", () => send(true), { busyKey: `task:${task.id}` }),
-			button(ctx, "有问题", () => send(false), { kind: "danger", busyKey: `task:${task.id}` })));
+			button(ctx, "有问题", () => send(false), { busyKey: `task:${task.id}` })));
 }
 
 function usage(task, { activeMs, costUsd, interruptsUsed }) {
@@ -104,6 +105,63 @@ function usage(task, { activeMs, costUsd, interruptsUsed }) {
 	])));
 }
 
+/** 过程：从交办的那句话开始，关键节点单列，中间步骤折成一行；太早的先收着 */
+function timeline(ctx, task, events) {
+	// 创建那条的内容就是开头的原话，不再重复一行
+	const created = events.find((e) => e.body?.type === "task.created");
+	const items = foldEvents(events.filter((e) => e !== created));
+	const allKey = `timeline:${task.id}:all`;
+	const from = ctx.isOpen(allKey) ? 0 : Math.max(0, items.length - RECENT);
+	const line = (e) => {
+		const item = describeEvent(e);
+		return h("li", null, h("span", null, item.who && `${item.who} `, item.text), h("time", null, formatTime(item.at)));
+	};
+	const birth = created && describeEvent(created);
+	return h("ol", { className: "timeline" },
+		h("li", { className: "origin-line" }, h("p", { className: "goal bubble" }, task.intent.goal),
+			birth && h("span", null, `${birth.who} 创建任务 · ${formatTime(birth.at)}`)),
+		from > 0 && h("li", null, button(ctx, `更早的 ${from} 条`, () => ctx.setOpen(allKey, true), { kind: "quiet", key: allKey })),
+		items.slice(from).map((item) => {
+			if (item.kind === "event") {
+				return h("li", { className: item.human ? "event by-human" : "event" },
+					h("span", { className: "event-text" }, item.who && h("strong", null, `${item.who} `), item.text), h("time", null, formatTime(item.at)));
+			}
+			const key = `steps:${task.id}:${item.seq}`;
+			const open = ctx.isOpen(key);
+			return h("li", { className: "steps" },
+				h("button", { type: "button", className: "steps-head", ariaExpanded: String(open), data: { key }, on: { click: () => ctx.setOpen(key, !open) } }, item.label, icon("forward")),
+				open && h("ol", { className: "steps-body" }, item.events.map(line)));
+		}));
+}
+
+/** 最后一行说清现在怎样：在做哪一步、在等什么、为什么失败、或者一共做了多久 */
+function nowLine(task, total) {
+	if (task.failure) return h("p", { className: "notice bad" }, `失败原因：${task.failure.reason}`);
+	if (task.waitingOn) return h("p", { className: "now" }, h("span", { className: "needs-dot" }), `在等：${task.waitingOn.reason}`);
+	if (MOVING.includes(task.state)) {
+		const step = task.plan.find((p) => p.status === "active");
+		return h("p", { className: "now" }, h("span", { className: "spinner" }), step && task.state === "running" ? `正在做：${step.text}` : stateLabel(task.state));
+	}
+	return total.activeMs >= 60_000 && h("p", { className: "now" }, icon("work"), `一共工作了 ${formatDuration(total.activeMs)}`);
+}
+
+/** 要人做的事停靠在底部，滚到哪里都看得见 */
+function askDock(ctx, task) {
+	const open = task.decisionRequests.filter((r) => r.status === "open");
+	const view = (name) => () => ctx.go({ view: name, id: task.id });
+	const retry = () => {
+		ctx.setOpen(`task:${task.id}:retry`, true);
+		ctx.afterRender(() => document.querySelector(`[data-key="${CSS.escape(`task:${task.id}:retry:reason`)}"]`)?.focus());
+	};
+	const next = task.state === "in_review" ? ["结果已经准备好，等你审阅。", "去审阅", view("review")]
+		: task.state === "clarifying" ? ["契约草案写好了，确认后开始执行。", "确认契约", view("contract")]
+			: task.state === "failed" ? ["它停在这里了，重试还是放弃由你定。", "写明原因再试", retry] : undefined;
+	if (open.length === 0 && !next) return null;
+	return h("section", { className: "ask-dock", ariaLabel: "需要你决定" },
+		open.map((r) => h("div", { className: "ask-card" }, h("h2", null, r.question), decisionPanel(ctx, task.id, r))),
+		next && h("div", { className: "ask-card ask-next" }, h("p", null, next[0]), button(ctx, next[1], next[2], { kind: "primary" })));
+}
+
 export const taskView = {
 	async load(ctx, route) {
 		const [detail, events] = await Promise.all([ctx.api.get(path(route.id)), ctx.api.get(path(route.id, "events"))]);
@@ -114,23 +172,22 @@ export const taskView = {
 	render(ctx, { task, progress, children, rollup, events }) {
 		const briefKey = `brief:${task.id}`;
 		const brief = ctx.isOpen(briefKey) && ctx.lazy(`${briefKey}:${task.version}`, () => ctx.api.get(path(task.id, "brief")));
-		const open = task.decisionRequests.filter((r) => r.status === "open");
 		// 有子任务时看合计：预算是分下去花的，决定也多半在子任务里做
 		const total = rollup ?? { ...task.usage, interruptsUsed: task.interruptsUsed, decisions: task.decisions };
-		const links = (title, ids) => ids.length > 0 && h("p", null, `${title}：`, ids.map((id) => button(ctx, id, () => ctx.go({ view: "task", id }), { kind: "link" })));
+		const links = (title, ids) => ids.length > 0 && h("p", null, `${title}：`, ids.map((id) => button(ctx, ctx.titleOf(id), () => ctx.go({ view: "task", id }), { kind: "link" })));
 		const relations = [links("依赖", task.relations.dependsOn), links("父任务", task.relations.parent ? [task.relations.parent] : []), links("相关", task.relations.related), links("已并入", task.relations.duplicateOf ? [task.relations.duplicateOf] : [])].filter(Boolean);
 		return h("div", { className: "task" },
-			h("div", { className: "page-head" }, h("h1", null, task.title),
-				h("span", { className: "item-meta" }, tag(stateLabel(task.state), "accent"), task.risk && riskChip(task.risk.level), h("span", null, BALL[task.ball] ?? task.ball), h("span", null, ctx.project(task.project)?.name ?? task.project), h("span", null, `委派人 ${task.ownership.delegator}`))),
-			h("p", { className: "goal" }, task.intent.goal),
-			task.waitingOn && h("p", { className: "notice warn" }, `在等：${task.waitingOn.reason}`),
-			task.failure && h("p", { className: "notice bad" }, `失败原因：${task.failure.reason}`),
-			actions(ctx, task),
-			open.map((r) => section("需要你决定", h("p", null, r.question), decisionPanel(ctx, task.id, r))),
-			spotCheck(ctx, task),
+			h("div", { className: "page-head" }, heading(ctx, task.project, task.title),
+				h("span", { className: "item-meta" }, tag(stateLabel(task.state), "accent"), task.risk && riskChip(task.risk.level), h("span", null, BALL[task.ball] ?? task.ball), h("span", null, `委派人 ${task.ownership.delegator}`))),
 			h("div", { className: "task-grid" },
-				h("div", null,
-					task.plan.length > 0 && section("计划", h("ol", { className: "plan" }, task.plan.map((p) => h("li", { className: p.status === "done" ? "done" : "" }, p.text, " ", tag(PLAN[p.status] ?? p.status))))),
+				h("div", { className: "thread" },
+					timeline(ctx, task, events),
+					nowLine(task, total),
+					spotCheck(ctx, task),
+					askDock(ctx, task)),
+				h("aside", { className: "facts-col", ariaLabel: "任务信息" },
+					task.plan.length > 0 && section("计划", h("ol", { className: "plan" }, task.plan.map((p) => h("li", { className: `step-${toneOf(p.status, Object.keys(PLAN))}` },
+						h("span", { className: "step-mark", ariaHidden: "true" }), h("span", null, p.text), h("span", { className: "hint" }, PLAN[p.status] ?? p.status))))),
 					children.length > 0 && section("子任务",
 						progress && h("p", null, `${progressText(progress)} · `,
 							Object.entries(progress.byState).map(([s, n]) => `${STATE_LABELS[s] ?? s} ${n}`).join("，")),
@@ -138,16 +195,13 @@ export const taskView = {
 						h("ul", { className: "plain" }, children.map((c) => h("li", null,
 							button(ctx, c.title, () => ctx.go({ view: "task", id: c.id }), { kind: "link" }), " ", tag(stateLabel(c.state)),
 							progress?.blocked.filter((b) => b.taskId === c.id).map((b) => h("span", { className: "hint" }, ` ${b.reason}`)))))),
-					relations.length > 0 && section("关联", relations),
-					section("决定记录", total.decisions.length === 0 ? empty("还没有记录。") : h("ul", { className: "plain" }, total.decisions.map((d) => h("li", null,
-						h("strong", null, d.question), ` → ${d.choice}`, h("span", { className: "hint" }, ` ${d.rationale}（${d.by.id}，${formatTime(d.at)}）`))))),
 					usage(task, total),
+					total.decisions.length > 0 && section("决定记录", h("ul", { className: "plain" }, total.decisions.map((d) => h("li", null,
+						h("strong", null, d.question), ` → ${d.choice}`, h("span", { className: "hint" }, ` ${d.rationale}（${d.by.id}，${formatTime(d.at)}）`))))),
+					relations.length > 0 && section("关联", relations),
 					section("任务简报",
 						button(ctx, ctx.isOpen(briefKey) ? "收起简报" : "查看简报", () => ctx.setOpen(briefKey, !ctx.isOpen(briefKey)), { key: briefKey }),
-						brief && lazyBlock(brief, (v) => copyable(ctx, v.markdown, `${briefKey}:text`)))),
-				h("div", null, section("时间线", h("ol", { className: "timeline" }, [...events].reverse().map((e) => {
-					const item = describeEvent(e);
-					return h("li", null, h("time", null, formatTime(item.at)), h("span", null, item.who && h("strong", null, `${item.who} `), item.text));
-				}))), h("p", { className: "hint" }, `创建于 ${formatDuration(Date.now() - task.createdAt)}前`))));
+						brief && lazyBlock(brief, (v) => copyable(ctx, v.markdown, `${briefKey}:text`))),
+					section("操作", actions(ctx, task)))));
 	},
 };

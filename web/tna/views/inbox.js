@@ -1,14 +1,9 @@
 import { h } from "../dom.js";
-import { batchEligibility, categoryLabel, formatDuration, verdictView } from "../model.js";
-import { button, empty, field, input, riskChip, tag } from "../ui.js";
+import { batchEligibility, categoryLabel, CATEGORY_LABELS, formatDuration, inboxRoute, toneOf, verdictView } from "../model.js";
+import { button, empty, field, input, riskChip } from "../ui.js";
 import { decisionPanel } from "./decision.js";
 
 const batches = new Map();
-
-const openRoute = (item) =>
-	item.category === "review" ? { view: "review", id: item.taskId }
-		: item.id.startsWith("contract:") ? { view: "contract", id: item.taskId }
-			: { view: "task", id: item.taskId };
 
 const RETRY_FAILED = { conflict: "远端内容有冲突", failed: "分支还没推上去", manual: "无法确认有没有推上去，请到远端看一下" };
 
@@ -53,11 +48,11 @@ function row(ctx, item) {
 	const titleFirst = item.category === "review" || item.id.startsWith("contract:");
 	const [lead, sub] = titleFirst ? [item.title, item.ask] : [item.ask, item.title];
 	return h("li", { className: "item", data: { id: item.id } },
-		h("button", { type: "button", className: "item-row", data: { row: "1", key: `row:${item.id}` }, on: { click: () => ctx.go(openRoute(item)) } },
+		h("button", { type: "button", className: "item-row", data: { row: "1", key: `row:${item.id}` }, on: { click: () => ctx.go(inboxRoute(item)) } },
 			h("span", { className: "item-ask" }, lead),
 			h("span", { className: "item-title" }, sub),
 			h("span", { className: "item-meta" },
-				tag(categoryLabel(item.category), item.category === "exception" ? "strong" : ""),
+				h("span", { className: `ask ask-${toneOf(item.category, ["decision", "review", "exception", "notice"])}` }, categoryLabel(item.category)),
 				item.risk && riskChip(item.risk),
 				h("span", null, project),
 				item.blocking > 0 && h("strong", null, `阻塞 ${item.blocking} 个任务`),
@@ -110,9 +105,33 @@ function batchPanel(ctx, group) {
 			button(ctx, `接受这 ${eligible.length} 个`, accept, { kind: "primary", busyKey: `batch:${key}`, disabled: eligible.length === 0 })));
 }
 
+/** 按类别看；只有一类时不出现 */
+function categoryChips(ctx, items, picked) {
+	const counts = Object.keys(CATEGORY_LABELS).map((c) => [c, items.filter((i) => i.category === c).length]).filter(([, n]) => n > 0);
+	if (counts.length < 2) return null;
+	const chip = (value, text, n) => h("button", {
+		type: "button", className: "chip", ariaPressed: String(picked === value), data: { key: `inbox:only:${value}` },
+		on: {
+			click: () => {
+				ctx.setDraft("inbox:only", value);
+				ctx.render();
+			},
+		},
+	}, text, h("span", { className: "chip-count" }, n));
+	return h("div", { className: "chips", role: "group", ariaLabel: "按类别看" }, chip("", "全部", items.length), counts.map(([c, n]) => chip(c, categoryLabel(c), n)));
+}
+
 export const inboxView = {
-	load: (ctx) => ctx.api.get("/inbox"),
+	async load(ctx) {
+		const data = await ctx.api.get("/inbox");
+		if (ctx.route.view === "inbox") ctx.shareInbox(data.items);
+		return data;
+	},
 	render(ctx, data) {
+		const only = ctx.draft("inbox:only", "");
+		// 选中的那一类处理完了就回到全部
+		const picked = data.items.some((i) => i.category === only) ? only : "";
+		const items = data.items.filter((i) => !picked || i.category === picked);
 		const done = [...batches].filter(([key, b]) => b.results && !data.groups.some((g) => JSON.stringify(g.taskIds) === key));
 		const groups = [
 			...data.groups.map((g) => batchPanel(ctx, g)),
@@ -123,9 +142,10 @@ export const inboxView = {
 			h("div", { className: "page-head" },
 				h("h1", null, "收件箱"),
 				h("span", { className: "hint" }, `${data.items.length} 件等你 · 今日打断 ${data.interruptsToday}/${data.interruptLimit}`)),
+			categoryChips(ctx, data.items, picked),
 			data.items.length === 0
-				? empty("没有要你处理的事。在上面写一句话可以交办新任务。")
-				: h("ul", { className: "items" }, data.items.map((i) => row(ctx, i))),
+				? empty("没有要你处理的事。在下面写一句话可以交办新任务。")
+				: h("ul", { className: "items" }, items.map((i) => row(ctx, i))),
 			groups.length > 0 && h("section", { className: "section" }, h("h2", null, "可以一起处理"), h("ul", { className: "batches" }, groups)),
 			data.digest.length > 0 && h("details", {
 				className: "digest", open: ctx.isOpen("digest"),

@@ -1,9 +1,9 @@
 /** 审阅卡。第一屏回答「能不能接受」：结论、风险、标准、未验证项、操作。 */
-import { h } from "../dom.js";
+import { h, icon } from "../dom.js";
 import {
 	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, EFFECT_LABELS, formatTime, label, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
 } from "../model.js";
-import { button, checkbox, empty, field, input, lazyBlock, riskChip, select, tag } from "../ui.js";
+import { button, checkbox, empty, field, heading, input, lazyBlock, riskChip, select, tag } from "../ui.js";
 import { diffView, loadDiffs } from "./diffview.js";
 
 /** 第二步出现后的最短停留，防止连着第一下点过去 */
@@ -38,7 +38,7 @@ function block(ctx, card, id, { extra, peek, body, ready = true, defaultOpen = f
 			h("span", { className: "block-title" }, BLOCK_LABELS[id]),
 			extra,
 			must && (seen ? tag("已查看", "quiet") : tag("接受前要看", "accent")),
-			h("span", { className: "chevron", ariaHidden: "true" }, open ? "收起" : "展开")),
+			h("span", { className: "chevron", ariaHidden: "true" }, icon("down"))),
 		open
 			? h("div", { className: "block-body", data: { inspect: id, ready: ready ? "1" : "0" } }, body())
 			: peek && h("div", { className: "block-peek" }, peek()));
@@ -368,10 +368,9 @@ export const reviewView = {
 		ctx.afterRender(() => watchBlocks(ctx, card));
 		return h("article", { className: "review" },
 			h("div", { className: "review-head" },
-				button(ctx, "← 收件箱", () => ctx.go({ view: "inbox" }), { kind: "link" }),
-				h("h1", null, card.title),
+				heading(ctx, task.project, card.title),
 				riskChip(card.risk),
-				button(ctx, "任务详情", () => ctx.go({ view: "task", id: card.taskId }), { kind: "link" })),
+				button(ctx, "看过程", () => ctx.go({ view: "task", id: card.taskId }), { kind: "link" })),
 			h("p", { className: `verdict ${verdict.tone}` }, verdict.text),
 			card.sampled && h("p", { className: "notice warn" }, "抽中复核：这个任务本可自动验收，请仔细审阅后再决定。"),
 			card.paceWarning && h("p", { className: "notice warn" }, card.paceWarning),

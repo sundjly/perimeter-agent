@@ -1,9 +1,11 @@
 /** 契约确认：先看待澄清的问题，再看验收标准，一个主按钮确认。 */
 import { h } from "../dom.js";
 import { AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, rebaseContract, restoreSubtask, stateLabel } from "../model.js";
-import { button, empty, field, input, section, select, tag } from "../ui.js";
+import { button, empty, field, heading, input, section, select, tag } from "../ui.js";
 
 const openedAt = new Map();
+/** 校验没过时该看哪一栏；按提示里的词找，顺序有意义（子任务在前，免得被别的词抢走） */
+const PLACES = [["子任务", ".subtasks-edit"], ["标准", ".criteria-edit"], ["预算", ".grid-fields"], ["规模", ".sizes"]];
 const path = (id, action) => `/tasks/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
 
 const stampOf = (task) => JSON.stringify([task.intent.goal, task.intent.background, task.draft]);
@@ -68,7 +70,14 @@ function renderForm(ctx, task) {
 	const busyKey = `confirm:${task.id}`;
 	const confirm = () => {
 		const problem = contractProblem(task, form);
-		if (problem) return ctx.say(problem, "bad");
+		if (problem) {
+			// 缺的那一栏多半在屏幕外：带过去，不让人自己找
+			const [, where] = PLACES.find(([word]) => problem.includes(word)) ?? [];
+			const el = where && document.querySelector(`#view ${where}`);
+			el?.scrollIntoView({ block: "center" });
+			el?.querySelector("input, textarea")?.focus({ preventScroll: true });
+			return ctx.say(problem, "bad");
+		}
 		return ctx.act(busyKey, async () => {
 			await ctx.api.write(path(task.id, "confirm"), confirmRequest(task, form, Date.now() - openedAt.get(task.id)));
 			ctx.attention.take();
@@ -172,9 +181,9 @@ export const contractView = {
 	describe: describeChanges,
 	render(ctx, { task }) {
 		if (!openedAt.has(task.id)) openedAt.set(task.id, Date.now());
-		return h("div", null,
-			h("div", { className: "page-head" }, h("h1", null, task.title), h("span", { className: "hint" }, ctx.project(task.project)?.name ?? task.project)),
-			h("p", { className: "goal" }, task.intent.goal),
+		return h("div", { className: "contract-page" },
+			h("div", { className: "page-head" }, heading(ctx, task.project, task.title)),
+			h("p", { className: "goal bubble" }, task.intent.goal),
 			task.state === "clarifying" && task.draft
 				? renderForm(ctx, task)
 				: h("div", { className: "empty" }, h("p", null, `现在不需要确认契约（${stateLabel(task.state)}）。`), button(ctx, "查看任务", () => ctx.go({ view: "task", id: task.id }))));

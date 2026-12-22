@@ -27,3 +27,12 @@ export function append(el, children) {
 		}
 	}
 }
+
+/** 图标是页面里写死的 SVG，按名字克隆；对读屏隐藏，含义由旁边的文字或 aria-label 说明 */
+export function icon(name) {
+	const source = document.getElementById("icons").content.querySelector(`[data-name="${name}"]`);
+	const svg = document.importNode(source, true);
+	svg.classList.add("icon");
+	svg.ariaHidden = "true";
+	return svg;
+}

@@ -1,18 +1,25 @@
-/** 顶部常驻的委派框：说一句话，看到归到了哪里，一步改正。 */
-import { h } from "../dom.js";
+/** 委派框：说一句话，看到归到了哪里，一步改正。在任务页里默认是对这个任务说。 */
+import { h, icon } from "../dom.js";
 import { button, field, input, select, tag } from "../ui.js";
 
-const state = { result: undefined, moving: false, targets: [], needProject: false };
+const state = { result: undefined, direct: false, moving: false, targets: [], needProject: false };
 const HEAD = { attached: "归到已有任务", created: "新建了任务", undone: "已撤销", chat: "没有建任务", ask: "归到哪里？" };
 
+/** 还能收消息的任务；其余的（已验收、已取消）说了也没人处理 */
+const LISTENING = ["draft", "clarifying", "ready", "running", "waiting", "verifying", "in_review", "changes_requested", "failed"];
+
 export function delegateBar(ctx) {
+	const task = ctx.route.view === "task" && LISTENING.includes(ctx.data?.task?.state) ? ctx.data.task : undefined;
+	const toKey = `delegate:to:${task?.id}`;
+	const direct = task && ctx.draft(toKey, "this") === "this" ? task : undefined;
 	const fallback = ctx.projects.length === 1 ? ctx.projects[0].id : "";
 	const send = () => ctx.act("delegate", async () => {
 		const text = ctx.draft("delegate:text", "").trim();
 		if (!text) return;
 		const project = ctx.draft("delegate:project", fallback);
 		const kind = ctx.draft("delegate:kind", "");
-		state.result = await ctx.api.write("/messages", { text, ...(project ? { project } : {}), ...(kind ? { kind } : {}) });
+		state.result = await ctx.api.write("/messages", direct ? { text, taskId: direct.id } : { text, ...(project ? { project } : {}), ...(kind ? { kind } : {}) });
+		state.direct = Boolean(direct);
 		state.moving = false;
 		state.needProject = false;
 		ctx.clearDraft("delegate:text");
@@ -28,11 +35,28 @@ export function delegateBar(ctx) {
 			},
 		},
 	},
-		input(ctx, "delegate:text", { placeholder: "交给它一件事…", ariaLabel: "要委派的事", className: "delegate-text" }),
-		select(ctx, "delegate:project", [["", "项目自动判断"], ...ctx.projects.map((p) => [p.id, p.name])], { initial: fallback, ariaLabel: "项目" }),
-		select(ctx, "delegate:kind", [["", "类型自动"], ["task", "任务"], ["requirement", "需求"]], { ariaLabel: "类型" }),
-		h("button", { type: "submit", className: "btn primary", disabled: ctx.isBusy("delegate") }, ctx.isBusy("delegate") ? "发送中" : "发送"));
-	return h("div", null, form, state.result && resultPanel(ctx, state.result));
+		input(ctx, "delegate:text", {
+			tagName: "textarea", rows: 1, placeholder: direct ? "给这个任务补充一句…" : "交给它一件事…", ariaLabel: direct ? "给这个任务的补充" : "要委派的事", className: "delegate-text",
+			onKeydown: (e) => {
+				// 组字时的回车是选字；229 是部分浏览器在组字结束那一下给的键值
+				if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+				e.preventDefault();
+				e.target.form.requestSubmit();
+			},
+		}),
+		h("div", { className: "delegate-tools" },
+			task && select(ctx, toKey, [["this", "发给这个任务"], ["auto", "交办别的事"]], { initial: "this", ariaLabel: "发给谁" }),
+			!direct && [
+				select(ctx, "delegate:project", [["", "项目自动判断"], ...ctx.projects.map((p) => [p.id, p.name])], { initial: fallback, ariaLabel: "项目" }),
+				select(ctx, "delegate:kind", [["", "类型自动"], ["task", "任务"], ["requirement", "需求"]], { ariaLabel: "类型" }),
+			],
+			h("span", { className: "hint keys" }, "回车发送，Shift+回车换行"),
+			h("button", { type: "submit", className: "send", disabled: ctx.isBusy("delegate"), ariaLabel: ctx.isBusy("delegate") ? "发送中" : "发送", title: "发送" },
+				ctx.isBusy("delegate") ? h("span", { className: "spinner" }) : icon("send"))));
+	return h("div", { className: "composer" },
+		ctx.sheetOpen && h("div", { className: "sheet-head" }, h("strong", null, "交办新任务"),
+			h("button", { type: "button", className: "icon-btn", ariaLabel: "关闭", title: "关闭（Esc）", on: { click: ctx.closeSheet } }, icon("close"))),
+		state.result && resultPanel(ctx, state.result), form);
 }
 
 function resultPanel(ctx, result) {
@@ -47,6 +71,7 @@ function resultPanel(ctx, result) {
 		}
 		state.moving = false;
 		state.needProject = false;
+		state.direct = false;
 		await ctx.reload();
 	});
 	const newTask = () => {
@@ -76,7 +101,7 @@ function resultPanel(ctx, result) {
 	if (result.action === "chat") actions.push(button(ctx, "仍然建任务", newTask, { busyKey: "delegate" }));
 	return h("div", { className: "delegate-result", role: "status" },
 		h("div", { className: "delegate-line" },
-			tag(HEAD[result.action] ?? String(result.action)),
+			tag(state.direct && result.action === "attached" ? "已补充给" : HEAD[result.action] ?? String(result.action)),
 			result.task && h("strong", null, result.task.title),
 			h("span", { className: "hint" }, result.reason),
 			h("button", { type: "button", className: "link close", on: { click: close } }, "关闭")),
