@@ -89,12 +89,12 @@ function spotCheck(ctx, task) {
 			button(ctx, "有问题", () => send(false), { kind: "danger", busyKey: `task:${task.id}` })));
 }
 
-function usage(task) {
+function usage(task, { activeMs, costUsd, interruptsUsed }) {
 	const budget = task.contract?.budget;
 	const rows = [
-		["时长", task.usage.activeMs / 60_000, budget?.timeMin, (v) => (v > 0 && v < 1 ? "不到 1 分钟" : `${Math.round(v)} 分钟`)],
-		["费用", task.usage.costUsd, budget?.costUsd, formatUsd],
-		["打断", task.interruptsUsed, budget?.interrupts, (v) => `${v} 次`],
+		["时长", activeMs / 60_000, budget?.timeMin, (v) => (v > 0 && v < 1 ? "不到 1 分钟" : `${Math.round(v)} 分钟`)],
+		["费用", costUsd, budget?.costUsd, formatUsd],
+		["打断", interruptsUsed, budget?.interrupts, (v) => `${v} 次`],
 	];
 	return section("用量与预算", h("dl", { className: "usage" }, rows.map(([name, used, limit, format]) => [
 		h("dt", null, name),
@@ -110,10 +110,12 @@ export const taskView = {
 	},
 	snapshot: (data) => data?.task,
 	describe: describeChanges,
-	render(ctx, { task, progress, children, events }) {
+	render(ctx, { task, progress, children, rollup, events }) {
 		const briefKey = `brief:${task.id}`;
 		const brief = ctx.isOpen(briefKey) && ctx.lazy(`${briefKey}:${task.version}`, () => ctx.api.get(path(task.id, "brief")));
 		const open = task.decisionRequests.filter((r) => r.status === "open");
+		// 有子任务时看合计：预算是分下去花的，决定也多半在子任务里做
+		const total = rollup ?? { ...task.usage, interruptsUsed: task.interruptsUsed, decisions: task.decisions };
 		const links = (title, ids) => ids.length > 0 && h("p", null, `${title}：`, ids.map((id) => button(ctx, id, () => ctx.go({ view: "task", id }), { kind: "link" })));
 		const relations = [links("依赖", task.relations.dependsOn), links("父任务", task.relations.parent ? [task.relations.parent] : []), links("相关", task.relations.related), links("已并入", task.relations.duplicateOf ? [task.relations.duplicateOf] : [])].filter(Boolean);
 		return h("div", { className: "task" },
@@ -136,9 +138,9 @@ export const taskView = {
 							button(ctx, c.title, () => ctx.go({ view: "task", id: c.id }), { kind: "link" }), " ", tag(stateLabel(c.state)),
 							progress?.blocked.filter((b) => b.taskId === c.id).map((b) => h("span", { className: "hint" }, ` ${b.reason}`)))))),
 					relations.length > 0 && section("关联", relations),
-					section("决定记录", task.decisions.length === 0 ? empty("还没有记录。") : h("ul", { className: "plain" }, task.decisions.map((d) => h("li", null,
+					section("决定记录", total.decisions.length === 0 ? empty("还没有记录。") : h("ul", { className: "plain" }, total.decisions.map((d) => h("li", null,
 						h("strong", null, d.question), ` → ${d.choice}`, h("span", { className: "hint" }, ` ${d.rationale}（${d.by.id}，${formatTime(d.at)}）`))))),
-					usage(task),
+					usage(task, total),
 					section("任务简报",
 						button(ctx, ctx.isOpen(briefKey) ? "收起简报" : "查看简报", () => ctx.setOpen(briefKey, !ctx.isOpen(briefKey)), { key: briefKey }),
 						brief && lazyBlock(brief, (v) => copyable(ctx, v.markdown, `${briefKey}:text`)))),

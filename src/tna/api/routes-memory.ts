@@ -6,6 +6,7 @@ import type { TnaAppPort } from "./app-port.ts";
 import { notFound } from "./http.ts";
 import { route, type ApiRequest, type Route } from "./router.ts";
 import { ID } from "./routes-common.ts";
+import { readableChildren } from "./routes-tasks.ts";
 import { arr, bool, invalid, obj, oneOf, opt, str } from "./schema.ts";
 import type { View } from "./views.ts";
 
@@ -20,6 +21,17 @@ function orHidden<T>(read: () => T): T | undefined {
 		if (err instanceof TnaError && err.code === "not_found") return undefined;
 		throw err;
 	}
+}
+
+/** 父任务自己不执行：它清单里的记忆是哪些子任务引用的（记忆 id → 子任务标题） */
+function citedByChildren(app: TnaAppPort, view: View, manifest: ContextManifest): Record<string, string[]> {
+	const visible = new Set(manifest.items.filter((i) => i.content !== HIDDEN).map((i) => i.memoryId));
+	const out: Record<string, string[]> = {};
+	for (const child of readableChildren(view, view.task(manifest.taskId))) {
+		const cited = new Set(child.manifests.flatMap((id) => app.memory.manifest(view.ctx, id).items.filter((i) => i.usage?.cited).map((i) => i.memoryId)));
+		for (const id of cited) if (visible.has(id)) (out[id] ??= []).push(child.title);
+	}
+	return out;
 }
 
 /** 清单只能经由一个看得见的任务读取 */
@@ -113,7 +125,7 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 		route("GET", "/manifests/:id", {}, (r) => {
 			const manifest = manifestOf(app, r.view, r.params.id!);
 			const removed = app.memory.store.removals(r.ctx.tenantId, manifest.taskId).filter((id) => orHidden(() => r.view.memory(id)) !== undefined);
-			return { manifest, removed };
+			return { manifest, removed, citedBy: citedByChildren(app, r.view, manifest) };
 		}),
 		route("POST", "/manifests/:id/remove", { body: obj({ memoryId: ID }) }, (r) => {
 			manifestOf(app, r.view, r.params.id!);

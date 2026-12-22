@@ -50,6 +50,16 @@ export function messageView(view: View, result: MessageResult) {
 }
 
 /** 只由看得见的子任务构成的聚合进度 */
+/** 子任务里花掉的预算和做过的决定，在父任务上看合计 */
+function rollupOf(view: View, task: Task, children: Task[]) {
+	const all = [task, ...children].map((t) => view.publicTask(t));
+	const sum = (pick: (t: Task) => number) => all.reduce((n, t) => n + pick(t), 0);
+	return {
+		activeMs: sum((t) => t.usage.activeMs), costUsd: sum((t) => t.usage.costUsd), interruptsUsed: sum((t) => t.interruptsUsed),
+		decisions: all.flatMap((t) => t.decisions).sort((a, b) => a.at - b.at),
+	};
+}
+
 export function progressOf(view: View, parentId: string, children: Task[]): AggregateProgress {
 	const out: AggregateProgress = { total: children.length, byState: {}, blocked: [] };
 	for (const c of children) out.byState[c.state] = (out.byState[c.state] ?? 0) + 1;
@@ -163,7 +173,7 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 			const children = readableChildren(r.view, task);
 			return {
 				task: r.view.publicTask(task), summary: r.view.summary(task),
-				...(children.length > 0 ? { progress: progressOf(r.view, task.id, children) } : {}),
+				...(children.length > 0 ? { progress: progressOf(r.view, task.id, children), rollup: rollupOf(r.view, task, children) } : {}),
 				children: children.map((c) => r.view.summary(c)),
 			};
 		}),

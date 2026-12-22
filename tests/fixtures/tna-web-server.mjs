@@ -388,6 +388,10 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 		size: t.size, createdAt: t.createdAt, updatedAt: t.updatedAt, version: t.version, risk: t.risk?.level, parent: t.relations.parent,
 		children: childrenOf(t.id).length, blocking: blocking(t.id), autonomy: t.contract?.autonomy, costUsd: t.usage.costUsd, delegator: t.ownership.delegator,
 	});
+	const rollup = (all) => {
+		const sum = (pick) => all.reduce((n, t) => n + pick(t), 0);
+		return { activeMs: sum((t) => t.usage.activeMs), costUsd: sum((t) => t.usage.costUsd), interruptsUsed: sum((t) => t.interruptsUsed), decisions: all.flatMap((t) => t.decisions).sort((a, b) => a.at - b.at) };
+	};
 	const progress = (id) => {
 		const list = childrenOf(id);
 		const byState = {};
@@ -500,7 +504,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 	route("GET", "/tasks/:id", ({ params: [id] }) => {
 		const t = get(id);
 		const children = childrenOf(id).map(summary);
-		return { task: t, summary: summary(t), children, ...(children.length ? { progress: progress(id) } : {}) };
+		return { task: t, summary: summary(t), children, ...(children.length ? { progress: progress(id), rollup: rollup([t, ...childrenOf(id)]) } : {}) };
 	});
 	route("GET", "/tasks/:id/events", ({ params: [id] }) => ({ events: taskEvents(id) }));
 	route("GET", "/tasks/:id/brief", ({ params: [id] }) => {
@@ -744,7 +748,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 		return {};
 	});
 	const manifest = (id) => db.manifests.get(id) ?? (() => { throw missing(); })();
-	route("GET", "/manifests/:id", ({ params: [id] }) => ({ manifest: manifest(id), removed: [...(db.removals.get(manifest(id).taskId) ?? [])] }));
+	route("GET", "/manifests/:id", ({ params: [id] }) => ({ manifest: manifest(id), removed: [...(db.removals.get(manifest(id).taskId) ?? [])], citedBy: {} }));
 	route("POST", "/manifests/:id/remove", ({ params: [id], body }) => {
 		const { taskId } = manifest(id);
 		db.removals.set(taskId, (db.removals.get(taskId) ?? new Set()).add(body.memoryId));

@@ -59,6 +59,7 @@ function verdict(state: TaskState, criteria: Criterion[], risk: RiskAssessment, 
 	const clean = total > 0 && passed === total && unverified.length === 0 && verifier?.conclusion === "pass" && !blocked;
 
 	const parts: string[] = [];
+	if (state === "accepted") return total === 0 ? "已验收" : `已验收：验收标准 ${passed}/${total} 条由检查通过${pending > 0 ? `，${pending} 条由人判断` : ""}`;
 	if (state === "failed") parts.push("任务执行失败");
 	if (total === 0) parts.push("没有验收标准，结果需要你判断");
 	else if (clean && state !== "failed") parts.push(`${total} 条验收标准全部通过`);

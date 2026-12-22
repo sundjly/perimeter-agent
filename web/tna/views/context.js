@@ -11,7 +11,7 @@ function afterChange(ctx, rerun, message) {
 	ctx.say(rerun ? "已纠正，任务正带着修正后的上下文重跑。" : message);
 }
 
-function item(ctx, manifest, i, memory, memories, { removed, taskType }) {
+function item(ctx, manifest, i, memory, memories, { removed, taskType, citedBy }) {
 	const key = `item:${manifest.id}:${i.memoryId}`;
 	const busyKey = key;
 	const gone = removed.includes(i.memoryId);
@@ -39,7 +39,7 @@ function item(ctx, manifest, i, memory, memories, { removed, taskType }) {
 			stale && tag("已过期", "strong"),
 			outdated && tag("有新版本", "strong"),
 			i.addedMidRun && tag("运行中追加"),
-			h("span", { className: i.usage?.cited ? "used" : "hint" }, i.usage?.cited ? `被引用${i.usage.influencedSteps.length ? `，影响：${i.usage.influencedSteps.join("、")}` : ""}` : "本次未引用")),
+			h("span", { className: i.usage?.cited || citedBy.length ? "used" : "hint" }, i.usage?.cited ? `被引用${i.usage.influencedSteps.length ? `，影响：${i.usage.influencedSteps.join("、")}` : ""}` : citedBy.length ? `被子任务引用：${citedBy.join("、")}` : "本次未引用")),
 		h("p", { className: "memory-content" }, i.content),
 		i.form === "summary_with_pointer" && h("p", { className: "hint" }, "这里装的是摘要。"),
 		h("dl", { className: "facts" },
@@ -98,11 +98,11 @@ function whySection(ctx, manifest, memories) {
 
 export const contextView = {
 	async load(ctx, route) {
-		const [{ manifest, removed }, { memories }] = await Promise.all([ctx.api.get(`/manifests/${mem(route.id)}`), ctx.api.get("/memories")]);
+		const [{ manifest, removed, citedBy }, { memories }] = await Promise.all([ctx.api.get(`/manifests/${mem(route.id)}`), ctx.api.get("/memories")]);
 		const { task } = await ctx.api.get(`/tasks/${mem(manifest.taskId)}`);
-		return { manifest, removed, memories, task };
+		return { manifest, removed, citedBy, memories, task };
 	},
-	render(ctx, { manifest, removed, memories, task }) {
+	render(ctx, { manifest, removed, citedBy, memories, task }) {
 		const latest = task.manifests.at(-1);
 		const byId = new Map(memories.map((m) => [m.id, m]));
 		const counts = Object.entries(manifest.excludedCounts).filter(([, n]) => n > 0);
@@ -117,7 +117,7 @@ export const contextView = {
 				button(ctx, "看最新的", () => ctx.go({ view: "context", id: latest, task: ctx.route.task }))),
 			changed === "rerun" && h("div", { className: "notice", role: "status" }, "任务正在重跑，新一次运行会生成新的清单。"),
 			manifest.items.length === 0 ? empty("这次运行没有装载任何记忆。")
-				: h("ul", { className: "memory-list" }, manifest.items.map((i) => item(ctx, manifest, i, byId.get(i.memoryId), memories, { removed, taskType: task.taskType }))),
+				: h("ul", { className: "memory-list" }, manifest.items.map((i) => item(ctx, manifest, i, byId.get(i.memoryId), memories, { removed, taskType: task.taskType, citedBy: citedBy[i.memoryId] ?? [] }))),
 			section(`没带上 ${total} 条`,
 				h("p", null, counts.length ? counts.map(([c, n]) => tag(`${EXCLUSION_LABELS[c] ?? c} ${n}`)) : "没有被排除的记忆。"),
 				manifest.excludedSample.length > 0 && h("ul", { className: "plain" }, manifest.excludedSample.map((e) => h("li", null,

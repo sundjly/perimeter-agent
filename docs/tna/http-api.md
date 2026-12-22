@@ -65,7 +65,7 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
 | `GET /tasks?project=&state=a,b&parent=&kind=&limit=&before=` | — | `{ tasks: TaskSummary[], next?: string }` |
-| `GET /tasks/:id` | — | `{ task: Task, summary: TaskSummary, progress?: AggregateProgress, children: TaskSummary[] }` |
+| `GET /tasks/:id` | — | `{ task: Task, summary: TaskSummary, progress?: AggregateProgress, rollup?: { activeMs, costUsd, interruptsUsed, decisions }, children: TaskSummary[] }`（`rollup`：有子任务时，父子合计） |
 | `GET /tasks/:id/events?from=` | — | `{ events: TaskEvent[] }` |
 | `GET /tasks/:id/brief` | — | `{ brief: TaskBrief, markdown: string }` |
 | `GET /tasks/:id/artifacts/:artifactId` | — | `text/plain`，强制 `nosniff`、`Content-Disposition: attachment`；正文超过 1 MiB（截图 8 MiB）时截断并带 `X-Truncated: 1`；父任务路径也能取到可见的直接子任务的产物，同号不同内容返回 409 |
@@ -132,7 +132,7 @@ ConfirmRequest = {
 | `GET /memories/export` | — | `{ owner, entries, history }` |
 | `GET /memories/notices` | — | `{ notices: MemoryNotice[] }` |
 | `GET /memories/review-queue?project=` | — | `{ items: { entry, reason }[] }`；不带 `project` = 本人负责的全部项目 |
-| `GET /manifests/:id` | — | `{ manifest: ContextManifest, removed: string[] }`（`removed`：本任务内已被人剔除的记忆 id，只含看得见的） |
+| `GET /manifests/:id` | — | `{ manifest: ContextManifest, removed: string[], citedBy: Record<string, string[]> }`（`removed`：本任务内已被人剔除的记忆 id，只含看得见的；`citedBy`：记忆 id 到引用过它的子任务标题） |
 | `POST /manifests/:id/remove` | `{ memoryId }` | `{ rerun: boolean }` |
 | `POST /manifests/:id/pin` | `{ memoryId, on: boolean }` | `{ memory }` |
 | `GET /manifests/:id/why/:memoryId` | — | `{ included, cause?, detail }` |
