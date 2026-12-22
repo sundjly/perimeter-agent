@@ -9,7 +9,7 @@ export interface Api {
 	blob(path: string): Promise<Blob>;
 	stream(since: number, signal: AbortSignal): Promise<Response>;
 	login(credential: string): Promise<void>;
-	write(path: string, payload?: unknown, method?: string): Promise<any>;
+	write(path: string, payload?: unknown, method?: string, init?: RequestInit): Promise<any>;
 }
 export function createApi(options: {
 	fetch: (url: string, init: any) => Promise<Response>;

@@ -57,6 +57,10 @@ export function formatMetric(item) {
 	return String(v);
 }
 
+/** 子任务和父任务一起验收，所以待审的子任务就算做完了 */
+export const doneCount = (progress) => (progress.byState.accepted ?? 0) + (progress.byState.in_review ?? 0);
+export const progressText = (progress) => `${doneCount(progress)}/${progress.total} 已完成${progress.blocked.length ? ` · ${progress.blocked.length} 个在等处理` : ""}`;
+
 /** 乱序保护：同一 key 只有最后一次发起的请求算数 */
 export function createLatest() {
 	const seq = new Map();
@@ -84,7 +88,7 @@ export function blockSignature(card, block) {
 	const data = {
 		criteria: [card.criteria, card.evidence],
 		unverified: [card.unverified],
-		risk: [card.risk, card.riskReasons, card.sensitiveSurfaces],
+		risk: [card.risk, card.riskReasons, card.sensitiveSurfaces, card.irreversible],
 		notes: [card.agentNotes],
 		changes: [card.changeGroups, card.artifacts, card.batch ?? null],
 		verifier: [card.verifier ?? null],

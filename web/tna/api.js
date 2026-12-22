@@ -71,7 +71,8 @@ export function createApi({ fetch, auth, uuid, onUnauthenticated = () => {} }) {
 		async login(credential) {
 			await send("/session", { method: "POST", headers: { authorization: `Bearer ${credential}` } });
 		},
-		async write(path, payload, method = "POST") {
+		/** init 透传给 fetch，例如页面卸载时的 keepalive */
+		async write(path, payload, method = "POST", init = {}) {
 			const stable = payload === undefined ? "" : JSON.stringify(payload, (k, v) => (VOLATILE.includes(k) ? undefined : v));
 			const intent = `${method} ${path} ${stable}`;
 			let entry = pending.get(intent);
@@ -81,6 +82,7 @@ export function createApi({ fetch, auth, uuid, onUnauthenticated = () => {} }) {
 			}
 			try {
 				const res = await send(path, {
+					...init,
 					method,
 					headers: { ...headers(true), "idempotency-key": entry.key, ...(entry.raw === undefined ? {} : { "content-type": "application/json" }) },
 					body: entry.raw,

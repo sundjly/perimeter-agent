@@ -246,6 +246,7 @@ describe("请求解析与错误映射", () => {
 		assert.equal(index.headers.get("content-type"), "text/html; charset=utf-8");
 		assert.match(index.headers.get("content-security-policy")!, /^default-src 'self';.*frame-ancestors 'none'$/);
 		assert.ok(!index.headers.get("content-security-policy")!.includes("unsafe"));
+		assert.ok(!index.headers.get("content-security-policy")!.includes("blob:"));
 		assert.equal(index.headers.get("x-content-type-options"), "nosniff");
 		assert.equal(index.headers.get("referrer-policy"), "no-referrer");
 		assert.equal(index.headers.get("cache-control"), "no-cache");

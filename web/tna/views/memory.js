@@ -58,6 +58,45 @@ function row(ctx, m) {
 			h("strong", null, `第 ${x.version} 版`), ` ${x.content}`, h("span", { className: "hint" }, ` ${formatTime(x.updatedAt)} · ${MEMORY_STATUS_LABELS[x.status] ?? x.status}`))))));
 }
 
+const ADD_LAYERS = [["user", "我的"], ["project", "项目"], ["procedural", "做法"]];
+
+/** 手工记一条。能否直接生效由服务端按权限决定，结果如实告诉人 */
+function addForm(ctx) {
+	const projects = ctx.projects.map((p) => [p.id, p.name]);
+	const layers = projects.length ? ADD_LAYERS : ADD_LAYERS.slice(0, 1);
+	const layer = ctx.draft("mem:add:layer", "user");
+	const result = ctx.draft("mem:add:result", "");
+	const save = () => {
+		const content = ctx.draft("mem:add:content", "").trim();
+		if (!content) return ctx.say("先写要记的内容", "bad");
+		const namespace = layer === "user" ? `user:${ctx.me.actor}` : `${layer}:${ctx.draft("mem:add:project", projects[0][0])}`;
+		return ctx.act("mem:add", async () => {
+			const { memory, superseded } = await ctx.api.write("/memories", { layer, namespace, content });
+			ctx.clearDraft("mem:add:content");
+			ctx.setDraft("mem:add:result", memory.status === "active"
+				? `已记下，现在就生效。${superseded ? "原来的旧内容已被它取代。" : ""}`
+				: "已记为提议，还没有生效，等负责人确认。");
+			await ctx.reload();
+		});
+	};
+	return section("记一条",
+		h("form", {
+			className: "add-memory",
+			on: {
+				submit: (e) => {
+					e.preventDefault();
+					save();
+				},
+			},
+		},
+			h("div", { className: "filters" },
+				select(ctx, "mem:add:layer", layers, { initial: "user", ariaLabel: "记到哪里" }),
+				layer !== "user" && select(ctx, "mem:add:project", projects, { initial: projects[0][0], ariaLabel: "记到哪个项目" })),
+			input(ctx, "mem:add:content", { tagName: "textarea", rows: 2, ariaLabel: "要记的内容", placeholder: "要记的内容" }),
+			h("button", { type: "submit", className: "btn", disabled: ctx.isBusy("mem:add") }, "记下")),
+		result && h("p", { className: "answer", role: "status" }, result));
+}
+
 function query(ctx) {
 	const params = new URLSearchParams();
 	for (const name of ["layer", "status", "q"]) {
@@ -89,6 +128,7 @@ export const memoryView = {
 				select(ctx, "mem:layer", [["", "所有层级"], ...Object.entries(LAYER_LABELS)], { ariaLabel: "层级", onChange: refilter }),
 				select(ctx, "mem:status", [["", "所有状态"], ...Object.entries(MEMORY_STATUS_LABELS)], { ariaLabel: "状态", onChange: refilter }),
 				h("button", { type: "submit", className: "btn" }, "筛选")),
+			addForm(ctx),
 			notices.length > 0 && section("通知", h("ul", { className: "plain" }, notices.map((n) => h("li", null, n.message, h("span", { className: "hint" }, ` ${formatTime(n.at)}`))))),
 			queue.length > 0 && section(`待清理（${queue.length}）`, h("ul", { className: "plain" }, queue.map((i) => h("li", null,
 				tag(i.reason), " ", i.entry.content, " ",

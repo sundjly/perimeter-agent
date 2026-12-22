@@ -9,8 +9,7 @@ const MIME: Readonly<Record<string, string>> = {
 	".webmanifest": "application/manifest+json",
 };
 
-/** img-src 放开 blob:：截图证据要带鉴权头下载，只能转成本源 blob URL 显示 */
-const CSP = "default-src 'self'; img-src 'self' blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+const CSP = "default-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 function locate(root: string, pathname: string): string | undefined {
 	let rel: string;

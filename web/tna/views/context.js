@@ -3,7 +3,6 @@ import { h } from "../dom.js";
 import { EXCLUSION_LABELS, formatTime, layerLabel, SOURCE_LABELS } from "../model.js";
 import { button, empty, field, input, lazyBlock, section, select, tag } from "../ui.js";
 
-const removed = new Set();
 const done = new Map();
 const mem = (id) => encodeURIComponent(id);
 
@@ -12,10 +11,10 @@ function afterChange(ctx, rerun, message) {
 	ctx.say(rerun ? "已纠正，任务正带着修正后的上下文重跑。" : message);
 }
 
-function item(ctx, manifest, i, memory, memories) {
+function item(ctx, manifest, i, memory, memories, { removed, taskType }) {
 	const key = `item:${manifest.id}:${i.memoryId}`;
 	const busyKey = key;
-	const gone = removed.has(key);
+	const gone = removed.includes(i.memoryId);
 	const stale = memory?.status === "stale";
 	const outdated = i.supersededBy ?? memory?.supersededBy;
 	const panel = ctx.draft(`${key}:panel`, "");
@@ -28,7 +27,8 @@ function item(ctx, manifest, i, memory, memories) {
 		ctx.setDraft(`${key}:panel`, "");
 		await ctx.reload();
 	});
-	const pinned = memory ? memory.pinnedFor.length > 0 : i.pinned;
+	// 置顶按任务类型生效：为别的类型置顶的，这里不算
+	const pinned = memory ? memory.pinnedFor.includes(taskType) : i.pinned;
 	const url = `/manifests/${mem(manifest.id)}`;
 	return h("li", { className: gone ? "memory-item removed" : "memory-item" },
 		h("div", { className: "memory-head" },
@@ -49,7 +49,6 @@ function item(ctx, manifest, i, memory, memories) {
 		!gone && h("div", { className: "row" },
 			button(ctx, "剔除", () => run(async () => {
 				const { rerun } = await ctx.api.write(`${url}/remove`, { memoryId: i.memoryId });
-				removed.add(key);
 				afterChange(ctx, rerun, "已剔除，本任务不再使用这一条。");
 			}), { busyKey, key: `${key}:remove` }),
 			button(ctx, pinned ? "取消置顶" : "置顶", () => run(async () => {
@@ -99,14 +98,12 @@ function whySection(ctx, manifest, memories) {
 
 export const contextView = {
 	async load(ctx, route) {
-		const [{ manifest }, { memories }, detail] = await Promise.all([
-			ctx.api.get(`/manifests/${mem(route.id)}`),
-			ctx.api.get("/memories"),
-			route.task ? ctx.api.get(`/tasks/${mem(route.task)}`) : undefined,
-		]);
-		return { manifest, memories, title: detail?.task.title, latest: detail?.task.manifests.at(-1) };
+		const [{ manifest, removed }, { memories }] = await Promise.all([ctx.api.get(`/manifests/${mem(route.id)}`), ctx.api.get("/memories")]);
+		const { task } = await ctx.api.get(`/tasks/${mem(manifest.taskId)}`);
+		return { manifest, removed, memories, task };
 	},
-	render(ctx, { manifest, memories, title, latest }) {
+	render(ctx, { manifest, removed, memories, task }) {
+		const latest = task.manifests.at(-1);
 		const byId = new Map(memories.map((m) => [m.id, m]));
 		const counts = Object.entries(manifest.excludedCounts).filter(([, n]) => n > 0);
 		const changed = done.get(manifest.id);
@@ -115,12 +112,12 @@ export const contextView = {
 			h("div", { className: "page-head" },
 				ctx.route.task && button(ctx, "← 回任务", () => ctx.go({ view: "task", id: ctx.route.task }), { kind: "link" }),
 				h("h1", null, "上下文清单"),
-				h("span", { className: "hint" }, `${title ? `${title} · ` : ""}带了 ${manifest.items.length} 条 · ${manifest.tokensUsed}/${manifest.tokenBudget} 令牌`)),
+				h("span", { className: "hint" }, `${task.title} · 带了 ${manifest.items.length} 条 · ${manifest.tokensUsed}/${manifest.tokenBudget} 令牌`)),
 			latest && latest !== manifest.id && h("div", { className: "notice warn" }, "这是之前一次运行的清单。",
 				button(ctx, "看最新的", () => ctx.go({ view: "context", id: latest, task: ctx.route.task }))),
 			changed === "rerun" && h("div", { className: "notice", role: "status" }, "任务正在重跑，新一次运行会生成新的清单。"),
 			manifest.items.length === 0 ? empty("这次运行没有装载任何记忆。")
-				: h("ul", { className: "memory-list" }, manifest.items.map((i) => item(ctx, manifest, i, byId.get(i.memoryId), memories))),
+				: h("ul", { className: "memory-list" }, manifest.items.map((i) => item(ctx, manifest, i, byId.get(i.memoryId), memories, { removed, taskType: task.taskType }))),
 			section(`没带上 ${total} 条`,
 				h("p", null, counts.length ? counts.map(([c, n]) => tag(`${EXCLUSION_LABELS[c] ?? c} ${n}`)) : "没有被排除的记忆。"),
 				manifest.excludedSample.length > 0 && h("ul", { className: "plain" }, manifest.excludedSample.map((e) => h("li", null,

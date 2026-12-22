@@ -332,6 +332,14 @@ describe("各接口的正常路径", () => {
 		assert.equal((await h.call("root", "GET", `/memories/${w.secretTaskMem}/history`)).status, 404);
 	});
 
+	test("清单返回本任务已剔除的记忆", async () => {
+		const { h } = w;
+		const get = async () => (await h.call("alice", "GET", `/manifests/${w.manifest}`)).body;
+		assert.equal((await h.call("alice", "POST", `/manifests/${w.manifest}/remove`, { memoryId: w.mem })).status, 200);
+		// 世界是整组测试共用的，前面的用例可能已经剔除过；重复剔除结果不变
+		assert.deepEqual((await get()).removed, [w.mem]);
+	});
+
 	test("治理：只有受影响范围的负责人或管理员", async () => {
 		const { h } = w;
 		const grant = (actor: string, repo: string, level = "L2") => h.call(actor, "POST", "/grants", { taskType: "bug-fix", repo, level, sampleRate: 0 });

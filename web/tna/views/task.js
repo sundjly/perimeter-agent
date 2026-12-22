@@ -1,10 +1,11 @@
 import { h } from "../dom.js";
-import { AUTONOMY_LABELS, describeChanges, describeEvent, formatDuration, formatTime, formatUsd, stateLabel, STATE_LABELS } from "../model.js";
+import { AUTONOMY_LABELS, describeChanges, describeEvent, doneCount, formatDuration, formatTime, formatUsd, progressText, stateLabel, STATE_LABELS } from "../model.js";
 import { button, copyable, empty, field, input, lazyBlock, riskChip, section, select, tag } from "../ui.js";
 import { decisionPanel } from "./decision.js";
 
 const path = (id, action) => `/tasks/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
 const BALL = { agent: "Agent 在做", human: "等人处理", system: "系统处理中", external: "等外部" };
+const ENDED = ["accepted", "cancelled"];
 const PLAN = { pending: "未开始", active: "进行中", done: "完成", skipped: "跳过" };
 const OPEN_STATES = ["draft", "clarifying", "ready", "running", "waiting", "verifying", "in_review", "changes_requested"];
 
@@ -32,6 +33,13 @@ function formAction(ctx, task, id, title, fields, run) {
 	};
 }
 
+/** 可并入的目标：同一项目、还没结束的其他任务 */
+function mergeTargets(ctx, task, key) {
+	const res = ctx.lazy(`merge:${task.id}:${task.version}`, () => ctx.api.get(`/tasks?project=${encodeURIComponent(task.project)}&limit=200`));
+	return lazyBlock(res, ({ tasks }) => select(ctx, key, [["", "选一个任务"],
+		...tasks.filter((t) => t.id !== task.id && !ENDED.includes(t.state)).map((t) => [t.id, `${t.title}（${stateLabel(t.state)}）`])]));
+}
+
 function actions(ctx, task) {
 	const post = (action, body) => ctx.api.write(path(task.id, action), body);
 	const open = OPEN_STATES.includes(task.state);
@@ -40,6 +48,8 @@ function actions(ctx, task) {
 		task.state === "failed" && formAction(ctx, task, "retry", "重试", [["reason", "重试原因"]], (v) => post("retry", v)),
 		mine && task.state === "running" && formAction(ctx, task, "submit", "提交结果", [["summary", "做了什么"]], (v) => post("submit", v)),
 		open && formAction(ctx, task, "handoff", "移交", [["to", "交给谁"], ["note", "交接说明"]], (v) => post("handoff", v)),
+		!ENDED.includes(task.state) && !task.relations.parent && task.relations.children.length === 0
+			&& formAction(ctx, task, "merge", "并入另一个任务", [["into", "并入哪个任务", (k) => mergeTargets(ctx, task, k)]], (v) => post("merge", v)),
 		task.state === "accepted" && formAction(ctx, task, "defect", "报告缺陷", [["description", "验收后发现了什么问题"]], (v) => post("defects", v)),
 		(open || task.state === "failed") && formAction(ctx, task, "cancel", "取消任务", [["reason", "取消原因"]], (v) => post("cancel", v)),
 		open && task.contract && formAction(ctx, task, "autonomy", "改自主程度", [
@@ -105,7 +115,7 @@ export const taskView = {
 		const brief = ctx.isOpen(briefKey) && ctx.lazy(`${briefKey}:${task.version}`, () => ctx.api.get(path(task.id, "brief")));
 		const open = task.decisionRequests.filter((r) => r.status === "open");
 		const links = (title, ids) => ids.length > 0 && h("p", null, `${title}：`, ids.map((id) => button(ctx, id, () => ctx.go({ view: "task", id }), { kind: "link" })));
-		const relations = [links("依赖", task.relations.dependsOn), links("父任务", task.relations.parent ? [task.relations.parent] : []), links("相关", task.relations.related)].filter(Boolean);
+		const relations = [links("依赖", task.relations.dependsOn), links("父任务", task.relations.parent ? [task.relations.parent] : []), links("相关", task.relations.related), links("已并入", task.relations.duplicateOf ? [task.relations.duplicateOf] : [])].filter(Boolean);
 		return h("div", { className: "task" },
 			h("div", { className: "page-head" }, h("h1", null, task.title),
 				h("span", { className: "item-meta" }, tag(stateLabel(task.state), "accent"), task.risk && riskChip(task.risk.level), h("span", null, BALL[task.ball] ?? task.ball), h("span", null, ctx.project(task.project)?.name ?? task.project), h("span", null, `委派人 ${task.ownership.delegator}`))),
@@ -119,9 +129,9 @@ export const taskView = {
 				h("div", null,
 					task.plan.length > 0 && section("计划", h("ol", { className: "plan" }, task.plan.map((p) => h("li", { className: p.status === "done" ? "done" : "" }, p.text, " ", tag(PLAN[p.status] ?? p.status))))),
 					children.length > 0 && section("子任务",
-						progress && h("p", null, `${progress.byState.accepted ?? 0}/${progress.total} 已验收 · `,
+						progress && h("p", null, `${progressText(progress)} · `,
 							Object.entries(progress.byState).map(([s, n]) => `${STATE_LABELS[s] ?? s} ${n}`).join("，")),
-						progress && h("progress", { max: progress.total || 1, value: (progress.byState.accepted ?? 0) + (progress.byState.in_review ?? 0), ariaLabel: "已完成或待审的子任务" }),
+						progress && h("progress", { max: progress.total || 1, value: doneCount(progress), ariaLabel: "子任务完成进度" }),
 						h("ul", { className: "plain" }, children.map((c) => h("li", null,
 							button(ctx, c.title, () => ctx.go({ view: "task", id: c.id }), { kind: "link" }), " ", tag(stateLabel(c.state)),
 							progress?.blocked.filter((b) => b.taskId === c.id).map((b) => h("span", { className: "hint" }, ` ${b.reason}`)))))),

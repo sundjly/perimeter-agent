@@ -188,6 +188,8 @@ summary { cursor: pointer; padding: var(--s1) 0; }
 .panel-wrap { flex-basis: 100%; }
 .second-step { flex-basis: 100%; border: 2px solid var(--r3); border-radius: var(--radius); padding: var(--s3) var(--s4); }
 .second-step h3 { color: var(--r3); }
+.second-step .irreversible { font-weight: 600; }
+.add-memory textarea { margin-bottom: var(--s2); }
 
 /* 审阅卡 */
 .review-head { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); align-items: center; }

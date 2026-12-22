@@ -5,13 +5,13 @@ import { createApi } from "../web/tna/api.js";
 import { groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
 import {
 	acceptState, batchEligibility, confirmRequest, contractForm, contractProblem, createAttention, createInspection, createLatest,
-	decisionTiming, describeChanges, describeEvent, formatMetric, isStale, riskInfo, verdictView,
+	decisionTiming, describeChanges, describeEvent, formatMetric, isStale, progressText, riskInfo, verdictView,
 } from "../web/tna/model.js";
 import { formatHash, parseHash } from "../web/tna/router.js";
 import { backoffDelay, connectStream, createSseParser } from "../web/tna/sse.js";
 
 const card = (over: Record<string, unknown> = {}) => ({
-	taskId: "t1", risk: "R2", riskReasons: ["鉴权"], sensitiveSurfaces: [], unverified: ["并发"], mustInspect: ["risk", "unverified"],
+	taskId: "t1", risk: "R2", riskReasons: ["鉴权"], sensitiveSurfaces: [], irreversible: [] as string[], unverified: ["并发"], mustInspect: ["risk", "unverified"],
 	criteria: [{ id: "c1", status: "pass" }], evidence: [], changeGroups: [], artifacts: [], agentNotes: {},
 	verifier: { conclusion: "pass", findings: [] }, verdictLine: "1 条验收标准全部通过", actions: ["accept"], confirmations: { required: 1, by: [] as string[] }, ...over,
 });
@@ -199,4 +199,22 @@ test("SSE 解析与带游标续传、reset", async () => {
 	assert.deepEqual(cursors, [0, 7, 7]);
 	assert.deepEqual([events, resets], [1, 1]);
 	assert.deepEqual(statuses.slice(0, 3), ["live", "retrying", "live"]);
+});
+
+test("进度把待审算完成；不可逆类别变了要重看风险区块", () => {
+	assert.equal(progressText({ total: 3, byState: { accepted: 1, in_review: 1, running: 1 }, blocked: [{}] }), "2/3 已完成 · 1 个在等处理");
+	const inspection = createInspection();
+	inspection.record(card(), "risk");
+	assert.equal(inspection.has(card({ irreversible: ["payment"] }), "risk"), false);
+});
+
+test("写请求可以带 keepalive 透传给 fetch", async () => {
+	const inits: any[] = [];
+	const api = createApi({
+		fetch: (async (_: string, init: any) => (inits.push(init), new Response("{}"))) as any,
+		auth: () => ({ token: "t" }), uuid: () => "k",
+	});
+	await api.write("/attention", { ms: 1 }, "POST", { keepalive: true });
+	assert.equal(inits[0].keepalive, true);
+	assert.equal(inits[0].method, "POST");
 });

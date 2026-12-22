@@ -1,7 +1,7 @@
 /** 审阅卡。第一屏回答「能不能接受」：结论、风险、标准、未验证项、操作。 */
 import { h } from "../dom.js";
 import {
-	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, formatTime, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
+	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, EFFECT_LABELS, formatTime, label, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
 } from "../model.js";
 import { button, checkbox, empty, field, input, lazyBlock, riskChip, select, tag } from "../ui.js";
 import { diffView, loadDiffs } from "./diffview.js";
@@ -286,10 +286,12 @@ function actionBar(ctx, card, version) {
 			setTimeout(ctx.render, ARM_MS + 20);
 		}
 		second = h("div", { className: "second-step", role: "group", ariaLabel: "第二次确认" },
-			h("h3", null, "第 2 步：确认不可撤销的操作"),
+			h("h3", null, "第 2 步：核对不可逆内容"),
 			h("p", null, state.confirmedByMe ? "第 1 次确认是你做的。任务还没有验收。" : `${card.confirmations.by.join("、")} 已确认过一次。任务还没有验收。`),
+			card.irreversible.length > 0 && h("ul", { className: "irreversible", ariaLabel: "不可逆操作" }, card.irreversible.map((e) => h("li", null, label(EFFECT_LABELS, e)))),
 			h("ul", null, card.riskReasons.map((r) => h("li", null, r))),
-			checkbox(ctx, ackKey, "我知道确认后会执行上述操作，无法撤销"),
+			h("p", { className: "hint" }, "在这里验收只会推送分支，不会替你执行这些操作。"),
+			checkbox(ctx, ackKey, "我已核对上述不可逆内容，确认验收"),
 			button(ctx, "确认并验收", accept, {
 				kind: "danger", busyKey, key: "confirm-final",
 				disabled: !state.ready || waiting || !ctx.draft(ackKey, false) || Date.now() < armed.get(ackKey),

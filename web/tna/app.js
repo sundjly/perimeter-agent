@@ -244,10 +244,10 @@ function renderFlash() {
 }
 
 /** 离开审阅或契约页时，把没有随操作提交的查看时间记下来 */
-function flushAttention(from) {
+function flushAttention(from, init) {
 	const ms = attention.take();
 	const surface = SURFACE[from.view];
-	if (surface && me && ms >= 1000) api.write("/attention", { taskId: from.id, surface, ms }).catch(() => {});
+	if (surface && me && ms >= 1000) api.write("/attention", { taskId: from.id, surface, ms }, "POST", init).catch(() => {});
 }
 
 /** 丢掉缓存的只读资源；解码过的截图要显式释放 */
@@ -358,6 +358,8 @@ $("login-form").addEventListener("submit", (e) => {
 });
 
 window.addEventListener("hashchange", onRoute);
+// 关页面、刷新、跳走时路由不变，看卡的时长在这里补发；keepalive 让请求在页面卸载后仍能送达
+window.addEventListener("pagehide", () => flushAttention(route, { keepalive: true }));
 document.addEventListener("compositionstart", () => (composing = true));
 document.addEventListener("compositionend", () => {
 	composing = false;

@@ -110,7 +110,11 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 			return {};
 		}),
 
-		route("GET", "/manifests/:id", {}, (r) => ({ manifest: manifestOf(app, r.view, r.params.id!) })),
+		route("GET", "/manifests/:id", {}, (r) => {
+			const manifest = manifestOf(app, r.view, r.params.id!);
+			const removed = app.memory.store.removals(r.ctx.tenantId, manifest.taskId).filter((id) => orHidden(() => r.view.memory(id)) !== undefined);
+			return { manifest, removed };
+		}),
 		route("POST", "/manifests/:id/remove", { body: obj({ memoryId: ID }) }, (r) => {
 			manifestOf(app, r.view, r.params.id!);
 			r.view.memory(r.body.memoryId);

@@ -300,6 +300,7 @@ function seed(now) {
 			{ tenantId: "demo", id: "pr-2", kind: "auto_accept", taskType: "bug-fix", repo: "web-help", evidenceTaskIds: ["t-auto"], summary: "连续 20 次原样接受，建议升为自动验收", payload: { level: "L4", sampleRate: 0.2 }, status: "open", createdAt: now - 30 * HOUR },
 		],
 		messages: new Map(),
+		removals: new Map(),
 		events: new Map(),
 	};
 }
@@ -320,11 +321,12 @@ const conflict = (message = "任务已经有了新版本") => new Fail(409, "con
 const missing = () => new Fail(404, "not_found", "对象不存在");
 const invalid = (message) => new Fail(400, "invalid_input", message);
 
-const CSP = "default-src 'self'; img-src 'self' blob:; form-action 'none'; base-uri 'none'";
+const CSP = "default-src 'self'; form-action 'none'; base-uri 'none'";
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml" };
 const TERMINAL = new Set(["accepted", "cancelled"]);
 
-export async function startFixture({ mode = "demo", token = "demo-token", port = 0, hostile } = {}) {
+/** governor=false：本人既不是任何项目的负责人也不是管理员 */
+export async function startFixture({ mode = "demo", token = "demo-token", port = 0, hostile, governor = true } = {}) {
 	const db = seed(Date.now());
 	const streams = new Set();
 	const idempotency = new Map();
@@ -444,7 +446,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 	const routes = [];
 	const route = (method, pattern, fn) => routes.push({ method, pattern: new RegExp(`^${pattern.replace(/:\w+/g, "([^/]+)")}$`), fn });
 
-	route("GET", "/me", ({ actor, cookie }) => ({ actor, tenantId: "demo", mode, admin: true, ...(cookie ? { csrfToken } : {}) }));
+	route("GET", "/me", ({ actor, cookie }) => ({ actor, tenantId: "demo", mode, admin: governor, ...(cookie ? { csrfToken } : {}) }));
 	route("GET", "/projects", () => ({ projects: PROJECTS }));
 
 	route("POST", "/messages", ({ body }) => {
@@ -485,7 +487,8 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 	route("GET", "/tasks", ({ query }) => {
 		const states = query.get("state")?.split(",");
 		const parent = query.get("parent");
-		return { tasks: [...db.tasks.values()].filter((t) => (!states || states.includes(t.state)) && (!parent || t.relations.parent === parent)).map(summary) };
+		const project = query.get("project");
+		return { tasks: [...db.tasks.values()].filter((t) => (!states || states.includes(t.state)) && (!parent || t.relations.parent === parent) && (!project || t.project === project)).map(summary) };
 	});
 	route("GET", "/tasks/:id", ({ params: [id] }) => {
 		const t = get(id);
@@ -531,6 +534,19 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 		t.draft = { ...t.draft, openQuestions: [], contract: { ...t.draft.contract, constraints: [...t.draft.contract.constraints, body.background ?? ""] } };
 		emit(id, { type: "contract.drafted", draft: t.draft });
 		return { task: t };
+	});
+
+	route("POST", "/tasks/:id/merge", ({ params: [id], body, actor }) => {
+		const source = get(id);
+		const target = get(body.into);
+		if (source.id === target.id || source.project !== target.project) throw invalid("只能合并到同一项目的另一个任务");
+		if (TERMINAL.has(source.state) || TERMINAL.has(target.state) || source.relations.parent || childrenOf(id).length) throw new Fail(409, "invalid_transition", "当前状态不能合并");
+		source.relations.duplicateOf = target.id;
+		target.relations.related.push(source.id);
+		move(source, "cancelled", { cancelReason: `已并入任务 ${target.id}` });
+		emit(id, { type: "task.cancelled", reason: source.cancelReason }, actor);
+		emit(target.id);
+		return { task: target };
 	});
 
 	const simple = (action, states, fn) => route("POST", `/tasks/:id/${action}`, ({ params: [id], body, actor }) => {
@@ -652,6 +668,18 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 	route("GET", "/memories", ({ query }) => ({
 		memories: [...db.memories.values()].filter((m) => (!query.get("layer") || m.layer === query.get("layer")) && (!query.get("status") || m.status === query.get("status")) && (!query.get("q") || m.content.includes(query.get("q")))),
 	}));
+	route("POST", "/memories", ({ body, actor }) => {
+		const content = text(body.content, "内容");
+		// 与真实门控一致：只有自己的记忆和自己负责项目的记忆直接生效
+		const owned = body.namespace === `user:${actor}` || PROJECTS.some((p) => p.isOwner && body.namespace.endsWith(`:${p.id}`));
+		const id = `mem-new-${db.memories.size}`;
+		const entry = {
+			...db.memories.get("mem-gray"), id, content, layer: body.layer, namespace: body.namespace, status: owned ? "active" : "proposed",
+			source: { kind: "human_stated", ref: `api:${actor}`, author: actor }, updatedAt: Date.now(), stats: { loaded: 0, cited: 0, removed: 0 },
+		};
+		db.memories.set(id, entry);
+		return { memory: entry };
+	});
 	route("GET", "/memories/export", () => ({ owner: "lin", entries: [...db.memories.values()].filter((m) => m.proposedBy === "lin"), history: [] }));
 	route("GET", "/memories/notices", () => ({ notices: db.notices }));
 	route("GET", "/memories/review-queue", () => ({ items: db.memories.has("mem-old") ? [{ entry: db.memories.get("mem-old"), reason: "长期未命中" }] : [] }));
@@ -673,14 +701,16 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 		return {};
 	});
 	const manifest = (id) => db.manifests.get(id) ?? (() => { throw missing(); })();
-	route("GET", "/manifests/:id", ({ params: [id] }) => ({ manifest: manifest(id) }));
+	route("GET", "/manifests/:id", ({ params: [id] }) => ({ manifest: manifest(id), removed: [...(db.removals.get(manifest(id).taskId) ?? [])] }));
 	route("POST", "/manifests/:id/remove", ({ params: [id], body }) => {
-		manifest(id);
+		const { taskId } = manifest(id);
+		db.removals.set(taskId, (db.removals.get(taskId) ?? new Set()).add(body.memoryId));
 		return { rerun: rerun(body.memoryId) };
 	});
 	route("POST", "/manifests/:id/pin", ({ params: [id], body }) => {
-		manifest(id);
-		return { memory: Object.assign(memory(body.memoryId), { pinnedFor: body.on ? ["feature"] : [] }) };
+		const { taskType } = get(manifest(id).taskId);
+		const others = memory(body.memoryId).pinnedFor.filter((t) => t !== taskType);
+		return { memory: Object.assign(memory(body.memoryId), { pinnedFor: body.on ? [...others, taskType] : others }) };
 	});
 	route("GET", "/manifests/:id/why/:memoryId", ({ params: [id, memoryId] }) => {
 		const hit = manifest(id).items.find((i) => i.memoryId === memoryId);
@@ -688,14 +718,17 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 		return memory(memoryId).status === "stale" ? { included: false, cause: "stale", detail: "这条记忆已标为过期" } : { included: false, cause: "relevance", detail: "和这个任务的关键词不匹配" };
 	});
 
-	route("GET", "/grants", () => ({ grants: db.grants }));
+	const governed = () => {
+		if (!governor) throw new Fail(403, "forbidden", "只有项目负责人或管理员可以管理授权");
+	};
+	route("GET", "/grants", () => (governed(), { grants: db.grants }));
 	route("POST", "/grants/rollback", ({ body }) => {
 		text(body.reason, "原因");
 		const hit = db.grants.filter((g) => g.status === "active" && (body.by === "all" || (body.by === "confirmer" ? g.confirmedBy === body.confirmer : g.taskType === body.taskType && g.repo === body.repo)));
 		for (const g of hit) Object.assign(g, { status: "revoked", statusReason: body.reason });
 		return { grants: hit };
 	});
-	route("GET", "/proposals", () => ({ proposals: db.proposals }));
+	route("GET", "/proposals", () => (governed(), { proposals: db.proposals }));
 	for (const [action, status] of [["confirm", "confirmed"], ["dismiss", "dismissed"]]) {
 		route("POST", `/proposals/:id/${action}`, ({ params: [id], actor }) => {
 			const p = db.proposals.find((x) => x.id === id) ?? (() => { throw missing(); })();

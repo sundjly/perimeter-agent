@@ -107,6 +107,7 @@ ConfirmRequest = {
 - R3 的 `accept` 第一次只记确认（`confirmed: 1, required: 2`，任务仍在 `in_review`），第二次才验收。前端必须把两次操作做成两个明确动作，不得自动补发。
 - `inspected` 必须包含 `card.mustInspect` 的全部区块，否则 403。区块 id：`criteria`、`unverified`、`risk`、`notes`、`changes`、`verifier`。
 - 批量接受逐条校验、逐条生效；R3 不允许进批量。
+- `card.irreversible: EffectClass[]`：本次改动里的不可逆操作类别（父任务为子任务的并集），供第二步确认逐项列出。验收本身只推送分支，不执行这些操作。
 
 ## 6. 记忆与上下文清单
 
@@ -122,7 +123,7 @@ ConfirmRequest = {
 | `GET /memories/export` | — | `{ owner, entries, history }` |
 | `GET /memories/notices` | — | `{ notices: MemoryNotice[] }` |
 | `GET /memories/review-queue?project=` | — | `{ items: { entry, reason }[] }`；不带 `project` = 本人负责的全部项目 |
-| `GET /manifests/:id` | — | `{ manifest: ContextManifest }` |
+| `GET /manifests/:id` | — | `{ manifest: ContextManifest, removed: string[] }`（`removed`：本任务内已被人剔除的记忆 id，只含看得见的） |
 | `POST /manifests/:id/remove` | `{ memoryId }` | `{ rerun: boolean }` |
 | `POST /manifests/:id/pin` | `{ memoryId, on: boolean }` | `{ memory }` |
 | `GET /manifests/:id/why/:memoryId` | — | `{ included, cause?, detail }` |
@@ -178,4 +179,4 @@ data: { "gseq", "taskId", "type", "state", "version", "at" }
 
 ## 10. 静态页面
 
-`GET /` 与 `/tna/*` 提供 `web/tna/`，带同源 CSP（`default-src 'self'`，图片另放开 `blob:`，无内联脚本与样式）、`nosniff`、`Referrer-Policy: no-referrer`、`frame-ancestors 'none'`。
+`GET /` 与 `/tna/*` 提供 `web/tna/`，带同源 CSP（`default-src 'self'`，无内联脚本与样式）、`nosniff`、`Referrer-Policy: no-referrer`、`frame-ancestors 'none'`。

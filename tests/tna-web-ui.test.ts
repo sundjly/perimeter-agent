@@ -59,6 +59,11 @@ async function open(options: { fixture?: Record<string, unknown>; viewport?: { w
 }
 
 const go = async (page: any, hash: string) => {
+	// 同名视图之间切换时旧内容还在，会让下面的等待提前通过；先离开再进
+	if (await page.locator(`#view[data-view="${hash.split("/")[1]}"]`).count()) {
+		await page.evaluate(() => (location.hash = "#/inbox"));
+		await page.locator('#view[data-view="inbox"]').waitFor();
+	}
 	await page.evaluate((h: string) => (location.hash = h), hash);
 	await page.locator(`#view[data-view="${hash.split("/")[1]}"] > :not(p.empty)`).first().waitFor();
 };
@@ -198,7 +203,9 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.locator(".second-step").waitFor();
 		assert.equal(writes(fx, "t-purge/accept").length, 1);
 		assert.equal(state(fx, "t-purge"), "in_review");
-		assert.match(await page.locator(".second-step").innerText(), /无法恢复[\s\S]*无法撤销/);
+		const step = await page.locator(".second-step").innerText();
+		assert.match(step, /删除数据[\s\S]*无法恢复[\s\S]*只会推送分支/, "不可逆类别排在最前");
+		assert.doesNotMatch(step, /会执行上述操作/);
 		const final = page.getByRole("button", { name: "确认并验收" });
 		assert.equal(await final.isDisabled(), true);
 		assert.equal(await acceptButton(page).count(), 0, "第一步按钮不留在原处");
@@ -355,6 +362,9 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.locator(".item-row").first().waitFor();
 		assert.equal(await overflow(page), 0);
 		assert.deepEqual(await smallTargets(page), []);
+		// 事件流接通后会重读一次并重绘；点按落在重绘当中会丢，等它过去
+		await until(() => fx.log.filter((e: any) => e.path === "/inbox").length >= 2, "接通后的重读");
+		await page.waitForTimeout(100);
 		await page.locator('li[data-id="decision:t-decide:d-1"] .btn.option').first().tap();
 		await until(() => state(fx, "t-decide") === "running", "手机决策");
 
@@ -409,9 +419,93 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 
 		await signIn();
 		await page.context().clearCookies();
-		await page.locator('#nav a[data-view="memory"]').click();
+		// 直接改地址而不是点导航：后台请求可能先一步收到 401，导航栏随之消失
+		await page.evaluate(() => (location.hash = "#/memory"));
 		await page.locator("#login-error", { hasText: "登录已失效" }).waitFor();
 		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("驾驶舱：非负责人没有授权与提议两块；需求进度把待审的子任务算完成", async () => {
+		const s = await open({ fixture: { governor: false }, hash: "#/cockpit", allow: [403] });
+		const { page } = s;
+		await page.locator(".requirement").first().waitFor();
+		const text = await page.locator("#view").innerText();
+		assert.match(text, /3\/3 已完成/);
+		assert.match(text, /指标/);
+		assert.doesNotMatch(text, /自主授权|待确认的提议|读取失败/);
+		await page.getByRole("button", { name: "多个站点登录页接入新验证码组件" }).click();
+		await page.locator('#view[data-view="task"] h2', { hasText: "子任务" }).waitFor();
+		assert.match(await page.locator("#view").innerText(), /3\/3 已完成/);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("清单：剔除记录刷新后还在；置顶只认本任务类型", async () => {
+		const s = await open({ hash: "#/context/m-auth/t-auth" });
+		const { page, fx } = s;
+		fx.db.memories.get("mem-gray").pinnedFor = ["bug-fix"];
+		await page.reload();
+		const first = page.locator(".memory-item").first();
+		await first.getByRole("button", { name: "置顶", exact: true }).click();
+		await first.getByRole("button", { name: "取消置顶" }).waitFor();
+		assert.deepEqual(fx.db.memories.get("mem-gray").pinnedFor, ["bug-fix", "feature"]);
+		await first.getByRole("button", { name: "剔除" }).click();
+		await page.locator(".memory-item.removed").waitFor();
+		await page.reload();
+		await page.locator(".memory-item.removed").waitFor();
+		assert.match(await page.locator(".memory-item.removed").innerText(), /已剔除/);
+		assert.equal(await page.locator(".memory-item.removed").getByRole("button", { name: "剔除" }).count(), 0);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("记一条：如实说明生效还是提议；任务并入另一个任务", async () => {
+		const s = await open({ hash: "#/memory" });
+		const { page, fx } = s;
+		const content = page.getByLabel("要记的内容");
+		const save = page.getByRole("button", { name: "记下" });
+		await content.fill("周五不发布");
+		await save.click();
+		await page.locator(".answer", { hasText: "现在就生效" }).waitFor();
+		await page.getByLabel("记到哪里").selectOption("procedural");
+		await page.getByLabel("记到哪个项目").selectOption("pay");
+		await content.fill("对账脚本先跑演练");
+		await save.click();
+		await page.locator(".answer", { hasText: "还没有生效" }).waitFor();
+		assert.deepEqual(writes(fx, "/memories").map((e: any) => [e.body.layer, e.body.namespace]), [["user", "user:lin"], ["procedural", "procedural:pay"]]);
+		assert.equal(await content.inputValue(), "");
+
+		for (const id of ["t-login", "t-site-a"]) {
+			await go(page, `#/task/${id}`);
+			assert.equal(await page.getByRole("button", { name: "并入另一个任务" }).count(), 0, id);
+		}
+		await go(page, "#/task/t-gray");
+		await page.getByRole("button", { name: "并入另一个任务" }).click();
+		const into = page.getByLabel("并入哪个任务");
+		await into.waitFor();
+		const offered = await into.locator("option").evaluateAll((all: HTMLOptionElement[]) => all.map((o) => o.value));
+		assert.ok(offered.includes("t-track") && !offered.includes("t-gray") && !offered.includes("t-auto") && !offered.includes("t-failed"), offered.join());
+		await into.selectOption("t-track");
+		await page.getByRole("button", { name: "确定并入另一个任务" }).click();
+		await until(() => state(fx, "t-gray") === "cancelled", "并入");
+		await page.getByRole("button", { name: "t-track" }).waitFor();
+		assert.equal(writes(fx, "/merge")[0].body.into, "t-track");
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("离开页面时补发看卡时长", async () => {
+		const s = await open({ hash: "#/review/t-auth" });
+		const { page, fx } = s;
+		await page.locator(".verdict").waitFor();
+		await page.waitForTimeout(1100);
+		await page.goto("about:blank");
+		await until(() => writes(fx, "/attention").length === 1, "keepalive 上报");
+		const sent = writes(fx, "/attention")[0].body;
+		assert.equal(sent.taskId, "t-auth");
+		assert.equal(sent.surface, "review");
+		assert.ok(sent.ms >= 1000);
 		await s.close();
 	});
 
@@ -437,8 +531,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 			await inert("delegate");
 			const views = [`#/review/${id("t-auth")}`, `#/review/${id("t-login")}`, `#/contract/${id("t-contract")}`, `#/task/${id("t-decide")}`, `#/context/${id("m-auth")}/${id("t-auth")}`, "#/memory", "#/cockpit"];
 			for (const hash of views) {
-				await page.evaluate((h: string) => (location.hash = h), hash);
-				await page.locator(`#view[data-view="${hash.split("/")[1]}"] > :not(p.empty)`).first().waitFor();
+				await go(page, hash);
 				// 把能展开的都展开
 				await page.evaluate(async () => {
 					for (let i = 0; i < 12; i++) {

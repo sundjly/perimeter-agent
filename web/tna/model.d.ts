@@ -22,6 +22,8 @@ export function formatDuration(ms: number): string;
 export function formatTime(ts: number): string;
 export function formatUsd(n: number): string;
 export function formatMetric(item: { value: number | null; unit: string }): string;
+export function doneCount(progress: { total: number; byState: Partial<Record<string, number>>; blocked: unknown[] }): number;
+export function progressText(progress: { total: number; byState: Partial<Record<string, number>>; blocked: unknown[] }): string;
 export function createLatest(): (key: string) => () => boolean;
 export function isStale(current: number | undefined, next: number | undefined): boolean;
 export function decisionTiming(request: { timeout: { afterMin: number; defaultOption: number | "keep_waiting" }; options: { label: string }[]; createdAt: number }, now: number): string;
