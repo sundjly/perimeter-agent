@@ -82,7 +82,11 @@ describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwri
 		await page.locator(".verdict.bad", { hasText: "先别接受" }).waitFor();
 		assert.deepEqual((await facts(page)).map((t: string) => t.replace(/^\S+\n/, "")), ["1 项性能变差", "1 项未验证", "2 个画面有变化", "1 条标准全部通过", "独立验证通过"]);
 		// 未验证的和绿勾一样大
-		const size = (cls: string) => page.locator(`.fact-${cls}`).first().evaluate((e: HTMLElement) => [e.offsetHeight, getComputedStyle(e).fontSize, getComputedStyle(e).fontWeight]);
+		const size = (cls: string) => page.evaluate((c: string) => {
+			// 在页面里现取：先定位再求值，中间可能正好重绘
+			const e = document.querySelector<HTMLElement>(`.fact-${c}`)!;
+			return [e.offsetHeight, getComputedStyle(e).fontSize, getComputedStyle(e).fontWeight];
+		}, cls);
 		assert.deepEqual(await size("ask"), await size("ok"));
 		await page.locator(".fact-ask").first().click();
 		await page.locator('[data-block="unverified"] .block-head[aria-expanded="true"]').waitFor();

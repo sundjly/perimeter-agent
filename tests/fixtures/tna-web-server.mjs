@@ -909,7 +909,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 		if (url.pathname === "/auth/config") return reply(res, 200, { oidc });
 		if (url.pathname === "/auth/oidc/login" && oidc) {
 			log.push({ method: "GET", path: url.pathname, query: url.searchParams });
-			res.writeHead(303, { location: hooks.login ?? `/${url.searchParams.get("return")}`, "set-cookie": `tna_session=${session}; Path=/; HttpOnly; SameSite=Strict` }).end();
+			res.writeHead(303, { location: hooks.login ?? `/${url.searchParams.get("return")}`, "set-cookie": `tna_session=${session}.lin; Path=/; HttpOnly; SameSite=Strict` }).end();
 			return;
 		}
 		if (!url.pathname.startsWith("/api/v1/")) {
