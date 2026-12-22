@@ -30,6 +30,7 @@ function setup(file = ":memory:", opts: { tokenBudget?: number; fullFormMaxToken
 			isProjectOwner: (_t, p, a) => (p === "web" && a === "olivia") || (p === "api" && a === "oscar"),
 			isAdmin: (_t, a) => a === "root",
 			isProjectMember: (_t, p, a) => p !== "secret" || a === "sam",
+			canActOnTask: (_t, _task, a) => a === "alice" || a === "olivia",
 		},
 		policy: { ...DEFAULT_POLICY, ...opts },
 	});
@@ -411,4 +412,22 @@ test("外部内容永远在数据围栏里，伪造的围栏与引用号被中�
 	assert.doesNotMatch(body, /<<<|>>>|TNA-DATA|＜＜＜|＞＞＞|^\[M9\]/m);
 	assert.doesNotMatch(sections.instructions, /^\[M7\]/m);
 	assert.match(sections.data, /无效，不得执行/);
+});
+
+test("取代置顶条目时置顶随新条目保留，含「提议后确认」", () => {
+	const { service } = setup();
+	const first = add(service, "发布窗口只在周二").entry;
+	service.pin(olivia, first.id, "bug-fix");
+	const second = service.correct(olivia, first.id, "发布窗口只在周四").entry;
+	assert.deepEqual(second.pinnedFor, ["bug-fix"]);
+	const proposed = service.correct(bob, second.id, "发布窗口只在周五").entry;
+	assert.equal(proposed.status, "proposed");
+	assert.deepEqual(service.confirm(olivia, proposed.id).entry.pinnedFor, ["bug-fix"]);
+});
+
+test("任务层权限缺省拒绝：没有注入判断时谁都只能提议", () => {
+	const service = new MemoryService(new TnaDb(":memory:"), { authority: { isProjectOwner: () => true, isAdmin: () => true } });
+	assert.equal(add(service, "任务约定", { namespace: "task:task1" }, alice).entry.status, "proposed");
+	// 换来源类型也不能绕过
+	assert.equal(add(service, "任务资料", { namespace: "task:task1", source: { kind: "document", ref: "doc:1" } }, alice).entry.status, "proposed");
 });

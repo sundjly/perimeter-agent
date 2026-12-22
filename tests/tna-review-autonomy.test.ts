@@ -118,6 +118,18 @@ test("拒绝与降级清零连续次数；抽检失败和逃逸缺陷立即降�
 	}
 });
 
+test("降级后旧的 L4 提议作废；同一任务的第二个逃逸缺陷照样降级", () => {
+	const { svc } = setup();
+	const [proposal] = accept(svc, 0, 20);
+	const escaped = () => svc.recordOutcome(system, { ...unit, taskId: "bad", outcome: "escaped", by: "u1" }).downgraded;
+	assert.equal(escaped(), true);
+	assert.equal(svc.listProposals(ctx(), "open").length, 0);
+	assert.throws(() => svc.confirm(ctx(), proposal!.id), (e: TnaError) => e.code === "conflict");
+	svc.grant(ctx(), { ...unit, level: "L4", sampleRate: 0 });
+	assert.equal(escaped(), true);
+	assert.equal(svc.effective(ctx(), "bug-fix", "app", "L4"), "L3");
+});
+
 test("自动验收的每一项前提缺一不可", () => {
 	const { svc } = setup();
 	const { task, card } = ready();

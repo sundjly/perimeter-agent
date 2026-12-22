@@ -296,6 +296,23 @@ test("接管：执行权归人，自动运行停止，决策撤回，交还后�
 	assert.equal(h.add(id, system, started).state, "running");
 });
 
+test("接管的任务失败后重试直接回到执行中；再次进入某状态时刷新起算时间", () => {
+	const h = harness();
+	const id = inState(h, "running");
+	h.add(id, alice, { type: "task.taken_over", by: "alice" });
+	h.add(id, system, { type: "task.failed", reason: "x" });
+	const t = h.add(id, alice, { type: "task.retried", reason: "再来" });
+	assert.deepEqual([t.state, t.ball], ["running", "human"]);
+	assert.equal(h.add(id, alice, submitted).state, "verifying");
+
+	const reviewed = reviewing(h);
+	const first = h.store.get(as(alice), reviewed).stateSince!;
+	h.add(reviewed, alice, { type: "changes.requested", summary: "改", commentIds: [] });
+	const again = h.add(reviewed, system, started, submitted, risk("R1"), { type: "review.ready" });
+	assert.ok(again.stateSince! > first);
+	assert.equal(again.enteredAt.in_review, first);
+});
+
 test("scopeWithin 只能收窄，路径按段匹配", () => {
 	const repo = (id: string, access: "read" | "write" = "write") => scope({ resources: [{ kind: "repo", id, access }] });
 	const path = (id: string, access: "read" | "write" = "write") => scope({ resources: [{ kind: "path", id, access }] });

@@ -314,12 +314,16 @@ export interface Task {
 	delivery: Delivery[];
 	attentionMs: number;
 	escapedDefects: number;
+	/** 本次运行开始后又重新提交过的上游任务标题：当前结果基于它们的旧版 */
+	staleUpstream?: string[];
 	failure?: { reason: string; at: number };
 	cancelReason?: string;
 	createdAt: number;
 	updatedAt: number;
 	/** 首次进入各状态的时间，用于周期与审阅时长指标 */
 	enteredAt: Partial<Record<TaskState, number>>;
+	/** 最近一次进入当前状态的时间：收件箱的等待时长从这里算 */
+	stateSince?: number;
 	acceptedBy?: { actor: Actor; policyId?: string; confirmations: string[] };
 	/** 本轮审阅里已记录的 review.confirmed；离开本轮即清空。与 acceptedBy 分开，避免被读成「已验收」 */
 	reviewConfirmations?: string[];
@@ -377,7 +381,8 @@ export type TaskEventBody =
 	| { type: "effect.settled"; key: string; outcome: "done" | "failed" | "not_executed"; result?: string }
 	| { type: "delivery.recorded"; delivery: Delivery }
 	| { type: "attention.recorded"; actor: string; surface: "contract" | "decision" | "review" | "other"; ms: number }
-	| { type: "defect.escaped"; description: string; reportedBy: string };
+	| { type: "defect.escaped"; description: string; reportedBy: string }
+	| { type: "dependency.resubmitted"; taskId: string; title: string };
 
 export type TaskEventType = TaskEventBody["type"];
 

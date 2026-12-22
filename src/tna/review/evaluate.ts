@@ -26,8 +26,11 @@ export function baselineInput(commands: string[] = [], files: NonNullable<EvalCa
 		interruptsUsed: 0, runs: 1, submissions: 1, delivery: [], attentionMs: 0, escapedDefects: 0,
 		createdAt: 0, updatedAt: 0, enteredAt: {}, version: 1,
 	};
-	const text = files.map((f) =>
-		`diff --git a/${f.path} b/${f.path}\nindex 1111111..2222222 100644\n--- a/${f.path}\n+++ b/${f.path}\n@@ -0,0 +1,${f.added.length} @@\n${f.added.map((l) => `+${l}`).join("\n")}\n`).join("");
+	const text = files.map((f) => {
+		const context = f.context ?? [];
+		const body = [...context.map((l) => ` ${l}`), ...f.added.map((l) => `+${l}`)];
+		return `diff --git a/${f.path} b/${f.path}\nindex 1111111..2222222 100644\n--- a/${f.path}\n+++ b/${f.path}\n@@ -${context.length ? 1 : 0},${context.length} +1,${body.length} @@\n${body.join("\n")}\n`;
+	}).join("");
 	return {
 		task,
 		diffs: text ? [{ repo: "app", text }] : [],

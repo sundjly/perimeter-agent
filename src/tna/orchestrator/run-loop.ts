@@ -131,7 +131,7 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		}
 		const run: ActiveRun = {
 			runId, repo, sessionRef: core.sessionOf(tenantId, id, repo), manifestId: manifest.id, purpose, approvers: approversOf(task),
-			promptBlob: core.settings.db.putBlob(tenantId, prompt),
+			promptBlob: core.memory.store.linkPrompt(tenantId, manifest.id, core.settings.db.putBlob(tenantId, prompt)),
 			// 只重写报告块的运行沿用原运行带过的内容
 			messageIds: repair?.messageIds ?? attachedMessages(core, task).map((m) => m.id),
 			answered: repair?.answered ?? answers.map((a) => a.id),

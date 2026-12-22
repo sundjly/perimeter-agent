@@ -72,6 +72,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"delivery.recorded": { from: EVERY, actors: HS },
 	"attention.recorded": { from: EVERY, actors: HS },
 	"defect.escaped": { from: EVERY, actors: HS },
+	"dependency.resubmitted": { from: OPEN_STATES, actors: HS },
 };
 
 const AUTONOMY = ["L0", "L1", "L2", "L3", "L4"];
@@ -356,7 +357,7 @@ function createTask(e: TaskEvent, b: Extract<TaskEventBody, { type: "task.create
 		ownership: b.ownership,
 		usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, activeMs: 0 },
 		interruptsUsed: 0, runs: 0, submissions: 0, delivery: [], attentionMs: 0, escapedDefects: 0,
-		createdAt: e.at, updatedAt: e.at, enteredAt: { draft: e.at }, version: e.seq,
+		createdAt: e.at, updatedAt: e.at, enteredAt: { draft: e.at }, stateSince: e.at, version: e.seq,
 	};
 }
 
@@ -375,6 +376,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			break;
 		case "run.started":
 			t.currentRunId = b.runId;
+			delete t.staleUpstream;
 			t.runs++;
 			t.manifests.push(b.manifestId);
 			break;
@@ -413,6 +415,8 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "work.submitted":
 			t.changeGroups = b.changeGroups;
 			t.submissionRunId = b.runId;
+			// 人工提交没有 run.started；agent 运行中途上游变了的标记则要保留到下一次运行
+			if (humanExecutor(t)) delete t.staleUpstream;
 			t.agentNotes = b.notes;
 			// 上一版产出的结论不能沿用到新版本上
 			delete t.risk;
@@ -465,6 +469,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			withdrawOpen(t, e.at, e.actor);
 			break;
 		case "task.retried": delete t.failure; break;
+		case "dependency.resubmitted": addUnique((t.staleUpstream ??= []), b.title); break;
 		case "task.cancelled":
 			t.cancelReason = b.reason;
 			delete t.reviewConfirmations;
@@ -504,6 +509,9 @@ export function applyEvent(task: Task | undefined, e: TaskEvent): Task {
 		project(next, e, body);
 		const to = RULES[body.type].to;
 		if (to) next.state = to;
+		// 接管的任务没有调度器会推进，回到 ready 就停死了
+		if (body.type === "task.retried" && humanExecutor(next)) next.state = "running";
+		if (next.state !== task.state) next.stateSince = e.at;
 		if (next.state !== "waiting") delete next.waitingOn;
 		next.enteredAt[next.state] ??= e.at;
 		next.updatedAt = e.at;

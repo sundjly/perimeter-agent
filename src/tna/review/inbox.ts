@@ -64,18 +64,18 @@ export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: Inb
 			push(task, r.kind === "budget" ? "exception" : "decision", `decision:${task.id}:${r.id}`, r.question, r.createdAt, r);
 		}
 		if (open.length === 0 && task.waitingOn?.kind === "budget") {
-			push(task, "exception", `exception:${task.id}`, `预算用尽：${task.waitingOn.reason}`, task.enteredAt.waiting ?? task.updatedAt);
+			push(task, "exception", `exception:${task.id}`, `预算用尽：${task.waitingOn.reason}`, task.stateSince ?? task.updatedAt);
 		}
 		// 等人处理但没有决策单（如缺凭据）：不提示就会一直静默等下去
 		if (open.length === 0 && task.waitingOn?.kind === "human") {
-			push(task, "exception", `exception:${task.id}`, `等待你处理：${task.waitingOn.reason}`, task.enteredAt.waiting ?? task.updatedAt);
+			push(task, "exception", `exception:${task.id}`, `等待你处理：${task.waitingOn.reason}`, task.stateSince ?? task.updatedAt);
 		}
 		if (task.state === "clarifying" && !open.some((r) => r.kind === "contract")) {
-			push(task, "decision", `contract:${task.id}`, "确认验收契约", task.enteredAt.clarifying ?? task.createdAt);
+			push(task, "decision", `contract:${task.id}`, "确认验收契约", task.stateSince ?? task.createdAt);
 		}
 		// 只聚合审阅；契约待确认的子任务若也隐藏，没人会知道它停着
 		if (task.state === "in_review" && !aggregated) {
-			push(task, "review", `review:${task.id}`, "审阅结果并决定是否接受", task.enteredAt.in_review ?? task.updatedAt);
+			push(task, "review", `review:${task.id}`, "审阅结果并决定是否接受", task.stateSince ?? task.updatedAt);
 		}
 	}
 

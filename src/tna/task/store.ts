@@ -184,6 +184,14 @@ export class TaskStore {
 		if (body.type === "task.created" && body.parent !== undefined) {
 			this.#appendOne(ctx, body.parent, this.get(ctx, body.parent), { type: "relation.added", relation: "child", taskId });
 		}
+		// 返工后重新提交：已经基于旧版动过手的下游要在审阅时看得见。不自动重做
+		if (body.type === "work.submitted" && task!.submissionRunId !== undefined) {
+			const system: Ctx = { tenantId: t, actor: { kind: "system", id: "task-store" } };
+			for (const d of this.dependents(ctx, taskId)) {
+				if (d.state === "accepted" || d.state === "cancelled" || (d.runs === 0 && d.submissionRunId === undefined)) continue;
+				this.#appendOne(system, d.id, d, { type: "dependency.resubmitted", taskId, title: next.title });
+			}
+		}
 		return next;
 	}
 

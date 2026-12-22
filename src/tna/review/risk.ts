@@ -3,7 +3,7 @@
  * 不可逆模式匹配是启发式的提示手段，**不是安全边界**（见 commands.ts）。
  */
 import { IRREVERSIBLE_EFFECTS, type EffectClass, type RiskAssessment, type RiskLevel, type Task, type VerifierReport } from "../types.ts";
-import { analyzeCommand, type CommandHit, destructiveCode, destructiveSql } from "./commands.ts";
+import { analyzeCommand, type CommandHit, destructiveCode, destructiveSql, destructiveSqlAll } from "./commands.ts";
 import { type DiffFile, parseDiff } from "./diff.ts";
 
 export const ENGINE_VERSION = "risk-1";
@@ -33,18 +33,34 @@ export interface RiskInput {
 export type FileKind = "doc" | "test" | "dependency" | "sql" | "migration" | "script" | "source";
 
 const DEPENDENCY = /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|Pipfile(\.lock)?|go\.(mod|sum)|Cargo\.(toml|lock)|pom\.xml|build\.gradle(\.kts)?|Gemfile(\.lock)?|composer\.(json|lock))$/i;
-const TEST_PATH = /(^|\/)(tests?|__tests__|spec|e2e|fixtures|testdata)\/|[._-](test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/i;
+const TEST_DIR = /(^|\/)(tests?|__tests__|spec|e2e|fixtures|testdata)\//i;
+// 只认代码文件的后缀：unit-test.yml、0042_drop_test.sql 这类 CI 与迁移文件不是测试
+const TEST_NAME = /[._-](test|spec)\.(ts|tsx|js|jsx|mjs|cjs|py|go|rb|java|kt|rs|php|cs|swift|scala|c|cc|cpp)$|(^|\/)test_[^/]+\.py$/i;
+const PROSE = /\.(md|mdx|rst|adoc|txt)$|(^|\/)(LICENSE|CHANGELOG)$/i;
+const CI_PATH = /(^|\/)\.(github|circleci)\/|(^|\/)(\.gitlab-ci\.yml|Jenkinsfile)$/i;
+const MIGRATION_DIR = /(^|\/)(migrations?|migrate)\//i;
+const SECRET_PATH = /(^|\/)\.env(\.[^/]*)?$|(^|[/_.-])(secrets?|credentials?|keys?|keystore|vault)([/_.-]|$)|\.(pem|key|p12|pfx)$/i;
 const SCRIPT_PATH = /\.(sh|bash|zsh|ps1|tf|tfvars)$|(^|\/)(Makefile|Dockerfile[^/]*|Jenkinsfile|Procfile|justfile|\.gitlab-ci\.yml|docker-compose[^/]*\.ya?ml)$|(^|\/)\.(github|circleci)\/|(^|\/)(k8s|kubernetes|helm|charts|deploy|infra|terraform|ansible)\/|(^|\/)[^/]*(deploy|release|publish)[^/]*\.(ya?ml|py|js|mjs|ts|rb)$/i;
 
 export function classifyFile(path: string): FileKind {
 	if (DEPENDENCY.test(path)) return "dependency";
-	if (TEST_PATH.test(path)) return "test";
-	if (/\.(md|mdx|rst|adoc|txt)$/i.test(path) || /(^|\/)(LICENSE|CHANGELOG)$/i.test(path)) return "doc";
-	if (/\.sql$/i.test(path)) return "sql";
-	if (/(^|\/)(migrations?|migrate)\//i.test(path)) return "migration";
+	const inTestDir = TEST_DIR.test(path);
+	// 文字文件不会被执行；.txt 里放密钥的例外
+	if (PROSE.test(path) && !(/\.txt$/i.test(path) && SECRET_PATH.test(path))) return inTestDir ? "test" : "doc";
+	// 迁移、SQL、CI 会被直接执行，必须先于测试豁免判断
+	const testNamed = TEST_NAME.test(path);
+	if (/\.sql$/i.test(path)) return inTestDir && !MIGRATION_DIR.test(path) ? "test" : "sql";
+	if (MIGRATION_DIR.test(path) && !testNamed) return "migration";
+	if (CI_PATH.test(path)) return "script";
+	if (inTestDir || testNamed) return "test";
 	if (SCRIPT_PATH.test(path)) return "script";
 	return "source";
 }
+
+const exempt = (kind: FileKind): boolean => kind === "doc" || kind === "test";
+/** 重命名、删除要连旧路径一起看：把鉴权代码挪进 docs/ 等于删掉它。复制的来源没有被改动 */
+const touchedPaths = (file: DiffFile): string[] =>
+	[...new Set([file.status === "copied" ? null : file.oldPath, file.newPath])].filter((p): p is string => p !== null);
 
 const PATH_SURFACES: [string, RegExp][] = [
 	["鉴权", /(^|[/_.-])(auth|authn|authz|authentication|authorization|login|logout|session|permissions?|rbac|acl|oauth2?|jwt|sso|passwords?)([/_.-]|$)/i],
@@ -53,7 +69,7 @@ const PATH_SURFACES: [string, RegExp][] = [
 	["公共接口", /(^|\/)(api|routes?|routers?|controllers?|handlers?|proto|graphql)(\/|\.[a-z]+$)|\.(proto|graphql)$|(^|\/)(openapi|swagger)[^/]*$/i],
 	["CI 与发布", /(^|\/)\.(github|circleci)\/|(^|\/)(\.gitlab-ci\.yml|Jenkinsfile|Dockerfile[^/]*|docker-compose[^/]*|Makefile|Procfile)$|(^|\/)(k8s|kubernetes|helm|charts|deploy|infra|terraform|ansible)\/|\.tf$|(^|\/)[^/]*(deploy|release|publish)[^/]*\.(sh|ya?ml|py|js|mjs|ts|rb)$/i],
 	["依赖", DEPENDENCY],
-	["密钥处理", /(^|\/)\.env(\.[^/]*)?$|(^|[/_.-])(secrets?|credentials?|keys?|keystore|vault)([/_.-]|$)|\.(pem|key|p12|pfx)$/i],
+	["密钥处理", SECRET_PATH],
 ];
 
 const CONTENT_SURFACES: [string, RegExp][] = [
@@ -98,12 +114,15 @@ function contentHits(path: string, kind: FileKind, file: DiffFile): CommandHit[]
 			const dropsWhere = hunk.lines.some((l) => l.kind === "del" && /\bwhere\b/i.test(l.text));
 			const uncomment = (t: string) => (kind === "sql" ? t.replace(/--.*$/, "") : t.replace(/^\s*(\/\/|#|\*|--).*$/, ""));
 			const whole = after.map((l) => uncomment(l.text)).join("\n");
-			let sql = destructiveSql(whole);
+			let found = destructiveSqlAll(whole);
 			// 源码里 truncate 多是样式类名或字符串处理，只认明确的 SQL 写法
-			if (sql === "SQL TRUNCATE" && kind === "source" && !/\bTRUNCATE\s|\btruncate\s+table\b/.test(whole)) sql = undefined;
-			if (sql) {
-				const unchanged = after.map((l) => (l.kind === "add" ? "" : uncomment(l.text))).join("\n");
-				if (dropsWhere || destructiveSql(unchanged) !== sql) hits.push({ effect: "data_delete", why: sql });
+			if (kind === "source" && !/\bTRUNCATE\s|\btruncate\s+table\b/.test(whole)) found = found.filter((s) => s !== "SQL TRUNCATE");
+			if (found.length > 0) {
+				const before = destructiveSqlAll(after.map((l) => (l.kind === "add" ? "" : uncomment(l.text))).join("\n"));
+				const count = (list: string[], name: string) => list.filter((s) => s === name).length;
+				for (const sql of new Set(found)) {
+					if (dropsWhere || count(found, sql) > count(before, sql)) hits.push({ effect: "data_delete", why: sql });
+				}
 			}
 		}
 		if (added.length === 0) continue;
@@ -115,19 +134,25 @@ function contentHits(path: string, kind: FileKind, file: DiffFile): CommandHit[]
 	return hits;
 }
 
-function inspectFile(path: string, file: DiffFile, out: Findings): void {
-	const kind = classifyFile(path);
-	if (kind === "doc" || kind === "test") {
+function inspectFile(file: DiffFile, out: Findings): void {
+	const path = (file.newPath ?? file.oldPath)!;
+	const live = touchedPaths(file).filter((p) => !exempt(classifyFile(p)));
+	if (live.length === 0) {
 		const text = file.hunks.flatMap((h) => h.lines.filter((l) => l.kind === "add").map((l) => l.text)).join("\n");
 		if (destructiveSql(text) || destructiveCode(text).length > 0) out.reasons.add(`提示：${path}（文档或测试）提及了不可逆操作`);
 		return;
 	}
-	for (const [surface, re] of PATH_SURFACES) {
-		if (re.test(path) || (file.oldPath !== null && re.test(file.oldPath))) {
-			out.surfaces.add(surface);
-			out.reasons.add(`改动触及${surface}：${path}`);
+	for (const p of live) {
+		// 驼峰命名（authService、PaymentController）也要能按词匹配
+		const words = p.replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2");
+		for (const [surface, re] of PATH_SURFACES) {
+			if (re.test(p) || re.test(words)) {
+				out.surfaces.add(surface);
+				out.reasons.add(`改动触及${surface}：${p}`);
+			}
 		}
 	}
+	const kind = classifyFile(file.newPath !== null && live.includes(file.newPath) ? file.newPath : live[0]!);
 	const changed = file.hunks.flatMap((h) => h.lines.filter((l) => l.kind !== "context").map((l) => l.text)).join("\n");
 	for (const [surface, re] of CONTENT_SURFACES) {
 		if (re.test(changed)) {
@@ -218,23 +243,20 @@ function analyze(input: RiskInput): RiskAssessment {
 	for (const { repo, text } of input.diffs) {
 		for (const file of parseDiff(text)) {
 			const path = (file.newPath ?? file.oldPath)!;
-			const paths = [...new Set([file.oldPath, file.newPath])].filter((p): p is string => p !== null);
+			const paths = touchedPaths(file);
 			fileCount++;
 			for (const h of file.hunks) changedLines += h.lines.filter((l) => l.kind !== "context").length;
-			inspectFile(path, file, out);
+			inspectFile(file, out);
 			for (const p of paths) {
-				// 复制的来源没有被改动
-				if (file.status === "copied" && p === file.oldPath) continue;
 				if (!inScope(task, repo, p)) raise(`超出授权范围的改动：${repo}:${p}`);
 				if (input.criteriaCommandFiles.some((e) => matchesCriteriaFile(e, repo, p))) {
 					raise(`改动了判据涉及的文件：${p}`);
 					out.unverified.add(`判据涉及的文件被本次改动修改，通过结论不可靠：${p}`);
 				}
 			}
-			const kind = classifyFile(path);
 			if (file.newPath !== null && !known.has(extensionOf(path))) novelty.push(`新的文件类型：${extensionOf(path)}（${path}）`);
 			if (file.binary) out.unverified.add(`二进制文件无法逐行审阅：${path}`);
-			if (kind !== "doc" && kind !== "test") {
+			if (paths.some((p) => !exempt(classifyFile(p)))) {
 				if (!machine.some((c) => c.repo === undefined || c.repo === repo)) uncovered.add(repo);
 				if (UI_PATH.test(path)) touchesUi = true;
 			}

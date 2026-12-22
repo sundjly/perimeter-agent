@@ -138,6 +138,9 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 		const source = row ?? this.#applicable(ctx.tenantId, unit);
 		this.#db.run("INSERT INTO review_outcomes (tenant_id,task_type,repo,task_id,outcome,by_id,at) VALUES (?,?,?,?,?,?,?)",
 			ctx.tenantId, unit.taskType, unit.repo, "", "downgrade", ctx.actor.id, this.#db.clock.now());
+		// 降级前攒出的提议已经不成立：留着可以一键把授权改回 L4
+		this.#db.run("UPDATE review_proposals SET status='dismissed', resolved_by=?, resolved_at=?, watermark=? WHERE tenant_id=? AND kind='auto_accept' AND status='open' AND task_type=? AND (?='*' OR repo=?)",
+			ctx.actor.id, this.#db.clock.now(), this.#outcomeSeq(), ctx.tenantId, unit.taskType, unit.repo, unit.repo);
 		return this.#save(ctx, unit, {
 			id: row?.id ?? this.#db.newId("grant"),
 			level: minLevel(source?.level ?? this.#defaultMax, "L3", this.#defaultMax),
@@ -204,8 +207,8 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 		const { taskType, repo, taskId, outcome, by } = input;
 		if (!taskType || !repo || repo === "*" || !taskId) throw new TnaError("invalid_input", "审阅结果必须落在具体单元上");
 		return this.#db.tx(() => {
-			// 重试的重复记录不能凑出连续次数
-			if (this.#db.get("SELECT 1 AS ok FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND task_id=? AND outcome=?", ctx.tenantId, taskType, repo, taskId, outcome)) {
+			// 重试的重复记录不能凑出连续次数。负面结果不去重：同一任务的第二个缺陷照样要收回授权
+			if (["accepted_as_is", "auto_accepted", "spot_check_pass"].includes(outcome) && this.#db.get("SELECT 1 AS ok FROM review_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND task_id=? AND outcome=?", ctx.tenantId, taskType, repo, taskId, outcome)) {
 				return { downgraded: false };
 			}
 			this.#db.run("INSERT INTO review_outcomes (tenant_id,task_type,repo,task_id,outcome,by_id,at) VALUES (?,?,?,?,?,?,?)", ctx.tenantId, taskType, repo, taskId, outcome, by, this.#db.clock.now());

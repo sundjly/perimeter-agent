@@ -67,6 +67,8 @@ export function makeApp(db: TnaDb) {
 
 	const app: TnaAppPort = {
 		tasks, store, memory, autonomy, pace,
+		confirmMemory: (ctx, id) => ({ memory: memory.confirm(ctx, id).entry, rerun: false }),
+		writeMemory: (ctx, input) => ({ memory: memory.write(ctx, input).entry, rerun: false }),
 		async start() {}, async stop() {}, async idle() {},
 		slots: () => ({ used: 1, total: 8 }),
 		projects: (ctx) => tenant(ctx.tenantId)?.projects.filter((p) => p.members.includes(ctx.actor.id)) ?? [],

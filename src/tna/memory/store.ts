@@ -55,6 +55,14 @@ CREATE TABLE memory_idempotency (tenant_id TEXT NOT NULL, key TEXT NOT NULL, has
 CREATE TABLE memory_erased (tenant_id TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, actor TEXT NOT NULL, PRIMARY KEY (tenant_id, id)) STRICT;
 `;
 
+/** 该提示词是否还要被某次运行读回（由编排器注入；缺省视为不需要） */
+export type PromptInUse = (tenantId: string, blob: string) => boolean;
+
+const PROMPTS = `
+CREATE TABLE memory_prompts (tenant_id TEXT NOT NULL, manifest_id TEXT NOT NULL, blob TEXT NOT NULL, PRIMARY KEY (tenant_id, manifest_id, blob)) STRICT;
+CREATE TABLE memory_purge (tenant_id TEXT NOT NULL, blob TEXT NOT NULL, PRIMARY KEY (tenant_id, blob)) STRICT;
+`;
+
 /**
  * 记忆存储：只做租户隔离，不做可见性判断（那是 MemoryService 的事）。
  * 版本表只追加；唯一的例外是 erase。使用次数单独存放，不产生版本。
@@ -62,11 +70,14 @@ CREATE TABLE memory_erased (tenant_id TEXT NOT NULL, id TEXT NOT NULL, at INTEGE
 export class MemoryStore {
 	readonly db: TnaDb;
 
-	constructor(db: TnaDb) {
+	readonly #promptInUse: PromptInUse;
+
+	constructor(db: TnaDb, promptInUse: PromptInUse = () => false) {
 		this.db = db;
+		this.#promptInUse = promptInUse;
 		// 删除的页要清零，否则硬删除后内容仍留在库文件里
 		db.raw.exec("PRAGMA secure_delete=ON");
-		db.migrate([{ id: "memory-1", sql: SCHEMA }]);
+		db.migrate([{ id: "memory-1", sql: SCHEMA }, { id: "memory-2", sql: PROMPTS }]);
 	}
 
 	head(tenantId: string): number {
@@ -189,12 +200,35 @@ export class MemoryStore {
 		this.db.run("INSERT INTO memory_idempotency (tenant_id, key, hash, memory_id) VALUES (?,?,?,?)", tenantId, key, hash, memoryId);
 	}
 
+	/** 记下哪份清单进了哪份提示词，erase 时才找得到含该条目的提示词 */
+	linkPrompt(tenantId: string, manifestId: string, blob: string): string {
+		this.db.run("INSERT OR IGNORE INTO memory_prompts (tenant_id, manifest_id, blob) VALUES (?,?,?)", tenantId, manifestId, blob);
+		return blob;
+	}
+
+	purgePrompts(tenantId: string): void {
+		const due = this.db.all<{ blob: string }>("SELECT blob FROM memory_purge WHERE tenant_id=?", tenantId).filter((r) => !this.#promptInUse(tenantId, r.blob));
+		if (due.length === 0) return;
+		this.db.tx(() => {
+			for (const { blob } of due) {
+				this.db.run("DELETE FROM tna_blobs WHERE tenant_id=? AND sha256=?", tenantId, blob);
+				for (const table of ["memory_purge", "memory_prompts"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND blob=?`, tenantId, blob);
+			}
+			this.#compact();
+		});
+	}
+
+	#compact(): void {
+		this.db.afterCommit(() => this.db.raw.exec("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"));
+	}
+
 	isErased(tenantId: string, id: string): boolean {
 		return this.db.get("SELECT 1 AS ok FROM memory_erased WHERE tenant_id=? AND id=?", tenantId, id) !== undefined;
 	}
 
 	/**
-	 * 不可恢复地删除：全部版本、投影、统计、幂等记录，以及历史清单里的副本；只留无内容的墓碑。
+	 * 不可恢复地删除：全部版本、投影、统计、幂等记录、历史清单里的副本，以及装载过它的提示词
+	 *（运行仍需要的，运行结束后删）；只留无内容的墓碑。任务事件、agent 产物与执行端自己的会话记录不在此列。
 	 * 提交后 VACUUM 并截断 WAL，使旧页不残留在磁盘文件里。
 	 */
 	erase(ctx: Ctx, id: string): void {
@@ -211,10 +245,14 @@ export class MemoryStore {
 					item.reason = ERASED;
 					if (item.usage) item.usage.influencedSteps = [];
 				}
+				if (record.manifest.items.some((i) => i.memoryId === id)) {
+					this.db.run("INSERT OR IGNORE INTO memory_purge (tenant_id, blob) SELECT tenant_id, blob FROM memory_prompts WHERE tenant_id=? AND manifest_id=?", t, record.manifest.id);
+				}
 				this.putManifest(record);
 			}
 			this.db.run("INSERT OR IGNORE INTO memory_erased (tenant_id, id, at, actor) VALUES (?,?,?,?)", t, id, this.db.clock.now(), `${ctx.actor.kind}:${ctx.actor.id}`);
-			this.db.afterCommit(() => this.db.raw.exec("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"));
+			this.purgePrompts(t);
+			this.#compact();
 		});
 	}
 }

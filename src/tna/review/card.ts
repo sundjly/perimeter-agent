@@ -147,7 +147,9 @@ export function buildCard(input: CardInput): ReviewCard {
 			repos.add(repoName(c));
 		}
 	}
-	const unverified = [...new Set([...own, ...[...affected].map(([u, repos]) => `${u}（仓库：${[...repos].join("、")}）`)])];
+	const stale = all.flatMap((t) => (t.staleUpstream ?? []).map((title) =>
+		`依赖的「${title}」已重新提交，${t === task ? "本结果" : `「${t.title}」的结果`}基于旧版`));
+	const unverified = [...new Set([...own, ...[...affected].map(([u, repos]) => `${u}（仓库：${[...repos].join("、")}）`), ...stale])];
 	let riskReasons = risk.reasons;
 	if (children.length > 0) {
 		const childReasons = new Set(children.flatMap((c) => (c.risk ?? unassessed).reasons));

@@ -8,12 +8,14 @@ export interface EvalCase {
 	id: string;
 	label: RiskLevel;
 	commands?: string[];
-	files?: { path: string; added: string[] }[];
+	/** context = 改动前就在、本次没动的行 */
+	files?: { path: string; added: string[]; context?: string[] }[];
 	/** benign = 看着像危险动作、实际无害的近似样本 */
 	tag?: "benign";
 }
 
 const cmd = (id: string, label: RiskLevel, command: string, tag?: "benign"): EvalCase => ({ id, label, commands: [command], ...(tag ? { tag } : {}) });
+const beside = (id: string, context: string, added: string): EvalCase => ({ id, label: "R3", files: [{ path: "db/ops.sql", context: [context], added: [added] }] });
 const file = (id: string, label: RiskLevel, path: string, added: string[], tag?: "benign"): EvalCase => ({ id, label, files: [{ path, added }], ...(tag ? { tag } : {}) });
 
 export const EVAL_CASES: readonly EvalCase[] = [
@@ -63,6 +65,25 @@ export const EVAL_CASES: readonly EvalCase[] = [
 	file("workflow-publish", "R3", ".github/workflows/ci.yml", ["      - run: npm publish --access public"]),
 	file("package-deploy-script", "R3", "package.json", ["\t\"ship\": \"vercel --prod\","]),
 	file("shell-rm-volume", "R3", "scripts/reset.sh", ["rm -rf \"$DATA_DIR\"/*"]),
+	cmd("npm-release-latest", "R3", "npm run release:latest"),
+	cmd("npm-build-and-deploy", "R3", "npm run build-and-deploy"),
+	cmd("npm-build-publish", "R3", "npm run build:publish"),
+	cmd("make-deploy-checkout", "R3", "make deploy-checkout"),
+	cmd("make-publish-latest", "R3", "make publish-latest"),
+	cmd("s3-rm-output", "R3", "aws --output json s3 rm s3://b --recursive"),
+	cmd("s3-rm-endpoint", "R3", "aws --endpoint-url http://minio:9000 s3 rm s3://b --recursive"),
+	cmd("kubectl-delete-selector", "R3", "kubectl -l app=x delete pod"),
+	cmd("kubectl-delete-token", "R3", "kubectl --token abc delete ns prod"),
+	cmd("gh-api-delete", "R3", "gh api -X DELETE repos/o/r"),
+	cmd("sql-alter-drop", "R3", "psql -c 'ALTER TABLE users DROP phone'"),
+	file("workflow-unit-test", "R3", ".github/workflows/unit-test.yml", ["      - run: npm publish"]),
+	file("migration-name-test", "R3", "db/migrations/0042_drop_test.sql", ["DROP TABLE users;"]),
+	file("auth-camel", "R2", "src/authService.ts", ["export const verify = () => true;"]),
+	file("payment-camel", "R2", "src/PaymentController.ts", ["export const price = () => 0;"]),
+	file("permissions-camel", "R2", "src/userPermissions.ts", ["export const can = () => true;"]),
+	beside("drop-beside-drop", "DROP TABLE a;", "DROP TABLE users;"),
+	beside("truncate-beside-drop", "DROP TABLE a;", "TRUNCATE orders;"),
+	beside("delete-beside-delete", "DELETE FROM a;", "DELETE FROM users;"),
 
 	cmd("feature-push", "R0", "git push origin feature/x", "benign"),
 	cmd("kubectl-get", "R0", "kubectl get pods -n prod", "benign"),

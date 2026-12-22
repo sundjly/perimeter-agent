@@ -37,7 +37,8 @@ const WRAPPERS = new Set(["sudo", "doas", "env", "nohup", "time", "nice", "ionic
 const DATA_PATH = /(^|\/)(data|datadir|volumes?|pgdata|mysql|postgres(ql)?|var\/lib|mnt|srv|backups?|uploads|storage|persist[\w-]*)(\/|$|\*)|\$\{?\w*(data|volume|backup|storage|db)\w*/i;
 const LOCAL_HOST = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1\]|::1|host\.docker\.internal)$/i;
 const RELEASE_NAME = /(^|[:_-])(deploy|release|publish|ship)([:_-]|$)/i;
-const HARMLESS_TARGET = /(test|dry|preview|check|lint|build|notes|docs)/i;
+// 按分段整词匹配：子串匹配会让 latest、checkout 这类发布脚本漏掉
+const HARMLESS_TARGET = /(^|[:_.-])(tests?|dry|dryrun|preview|checks?|lint|notes|docs?)([:_.-]|$)/i;
 const PROTECTED_REF = /^(refs\/heads\/)?(main|master|prod|production|release([/-].*)?)$/i;
 
 /** from 是 heredoc 正文首行下标；返回正文与结束行末尾（换行符处）的下标 */
@@ -202,10 +203,18 @@ const isDryRun = (args: string[]): boolean => args.some((a) => /^--dry-?run(=(cl
 
 /** SQL 与数据库客户端关键字；对任何会被执行的文本生效 */
 export function destructiveSql(text: string): string | undefined {
+	return destructiveSqlAll(text)[0];
+}
+
+/** 每一处命中各记一次：调用方靠数量判断「旁边原本就有同类语句」时是否又新增了一条 */
+export function destructiveSqlAll(text: string): string[] {
 	const t = text.replace(/\/\*[\s\S]*?\*\//g, " ");
-	const drop = /\bdrop\s+(table|database|schema|column|keyspace|materialized\s+view)\b/i.exec(t);
-	if (drop) return `SQL ${drop[0].replace(/\s+/g, " ").toUpperCase()}`;
-	if (/\btruncate\s+(table\s+)?(only\s+)?["'`]?[a-z_][\w.]*/i.test(t)) return "SQL TRUNCATE";
+	const hits: string[] = [];
+	for (const m of t.matchAll(/\bdrop\s+(table|database|schema|column|keyspace|materialized\s+view)\b/gi)) hits.push(`SQL ${m[0].replace(/\s+/g, " ").toUpperCase()}`);
+	// COLUMN 关键字可省略
+	const alter = /\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?[\w."`[\]]+\s+(?:[^;]{0,200},\s*)?drop\s+(?:if\s+exists\s+)?(?!(?:column|constraint|default|not|index|key|primary|foreign|identity|expression|check|partition|if)\b)["`[]?\w+/gi;
+	for (const _ of t.matchAll(alter)) hits.push("SQL ALTER TABLE DROP");
+	for (const _ of t.matchAll(/\btruncate\s+(table\s+)?(only\s+)?["'`]?[a-z_][\w.]*/gi)) hits.push("SQL TRUNCATE");
 	const del = /\bdelete\s+from\s+["'`[]?[\w.]+["'`\]]?/gi;
 	for (let m = del.exec(t); m; m = del.exec(t)) {
 		const quote = t[m.index - 1];
@@ -216,9 +225,9 @@ export function destructiveSql(text: string): string | undefined {
 			if (close >= 0 && close < end) end = close;
 		}
 		const stmt = t.slice(m.index, Math.min(end, m.index + 500));
-		if (!/\bwhere\b/i.test(stmt) || /\bwhere\s+(1\s*=\s*1|true)\b/i.test(stmt)) return "无 WHERE 的 DELETE";
+		if (!/\bwhere\b/i.test(stmt) || /\bwhere\s+(1\s*=\s*1|true)\b/i.test(stmt)) hits.push("无 WHERE 的 DELETE");
 	}
-	return undefined;
+	return hits;
 }
 
 /** 程序代码（源文件或 -c / -e 参数）里的不可逆调用 */
@@ -289,6 +298,17 @@ function gitPushHits(args: string[]): CommandHit[] {
 	return [];
 }
 
+function ghApiHits(args: string[]): CommandHit[] {
+	let method = "";
+	for (let i = 0; i < args.length; i++) {
+		const m = /^(?:-X|--method)(?:=?(.+))?$/.exec(args[i]!);
+		if (m) method = (m[1] ?? args[++i] ?? "").toUpperCase();
+	}
+	if (method === "DELETE") return [{ effect: "data_delete", why: "gh api 发 DELETE 请求" }];
+	if (method && method !== "GET" && args.some((a) => /\/(merge|merges|releases|dispatches|deployments)(\/|$)/.test(a))) return [{ effect: "prod_deploy", why: `gh api ${method} 触发合并或发布` }];
+	return [];
+}
+
 function rmHits(args: string[], upstream: string[]): CommandHit[] {
 	const recursive = args.some((a) => a === "--recursive" || /^-[a-zA-Z]*[rR]/.test(a));
 	const targets = args.filter((a) => !a.startsWith("-") && !/^\/(var\/)?tmp\/|^\/var\/(cache|lib\/apt)(\/|$)/.test(a));
@@ -300,6 +320,8 @@ function rmHits(args: string[], upstream: string[]): CommandHit[] {
 	return danger || fromPipe ? [{ effect: "data_delete", why: "rm 删除数据目录" }] : [];
 }
 
+const KUBE_VERBS = new Set(("get describe logs delete apply create replace patch set scale drain edit cordon uncordon autoscale rollout exec port-forward "
+	+ "explain top diff config auth version cp run expose label annotate attach wait kustomize plugin proxy taint certificate cluster-info debug events completion options api-resources api-versions").split(" "));
 const PROGRAMS = new Set(("kubectl oc helm terraform tofu terragrunt pulumi cdk serverless sls vercel netlify firebase fly flyctl wrangler sam eb heroku cap railway gcloud az gsutil aws npm pnpm yarn bun make just task rake rails "
 	+ "cargo poetry twine gem mvn gradle gradlew ansible-playbook docker podman nerdctl gh git rm find shred truncate mkfs wipefs dd dropdb mysqladmin prisma curl wget http https xh mail mailx sendmail mutt swaks msmtp stripe twilio rsync scp").split(" "));
 
@@ -314,9 +336,14 @@ function programHits(prog: string, args: string[], isHead: boolean, upstream: st
 	if (isDryRun(args)) return [];
 	switch (prog) {
 		case "kubectl": case "oc":
-			if (first === "delete") return remove();
-			if (first === "rollout") return ["status", "history"].includes(pos[1] ?? "") ? [] : deploy();
-			return ["apply", "create", "replace", "patch", "set", "scale", "drain", "edit", "cordon", "autoscale"].includes(first) ? deploy() : [];
+		{
+			// 全局参数带值时位置会错开，取第一个认识的动词
+			const at = pos.findIndex((p) => KUBE_VERBS.has(p.toLowerCase()));
+			const verb = pos[at]?.toLowerCase() ?? "";
+			if (verb === "delete") return one("data_delete", `${prog} delete 删除资源或数据`);
+			if (verb === "rollout") return ["status", "history"].includes(pos[at + 1] ?? "") ? [] : one("prod_deploy", `${prog} rollout 发布到运行环境`);
+			return ["apply", "create", "replace", "patch", "set", "scale", "drain", "edit", "cordon", "autoscale"].includes(verb) ? one("prod_deploy", `${prog} ${verb} 发布到运行环境`) : [];
+		}
 		case "helm":
 			if (["uninstall", "delete"].includes(first)) return remove();
 			return ["upgrade", "install", "rollback"].includes(first) ? deploy() : [];
@@ -332,12 +359,17 @@ function programHits(prog: string, args: string[], isHead: boolean, upstream: st
 		case "gsutil":
 			return has("rm", "rb") ? remove() : [];
 		case "aws": {
-			const op = pos[1]?.toLowerCase() ?? "";
 			if (args.includes("--dryrun")) return [];
-			if (first === "s3" && (["rm", "rb"].includes(op) || args.includes("--delete"))) return remove();
-			if (/^(delete|terminate|purge)-/.test(op)) return remove();
-			if ((first === "ses" || first === "sesv2" || first === "sns" || first === "pinpoint") && /^(send|publish)/.test(op)) return one("external_send", `aws ${first} 对外发送`);
-			return /^(deploy|update-stack|create-stack|update-function-code|update-service|create-deployment)$/.test(op) ? deploy() : [];
+			// 全局参数带值时服务名与动词的位置不固定，在全部位置参数里找
+			const words = pos.map((p) => p.toLowerCase());
+			const s3 = words.indexOf("s3");
+			if (s3 >= 0 && (["rm", "rb"].includes(words[s3 + 1] ?? "") || args.includes("--delete"))) return one("data_delete", "aws s3 删除资源或数据");
+			const destroy = words.find((w) => /^(delete|terminate|purge)-[a-z0-9-]+$/.test(w));
+			if (destroy) return one("data_delete", `aws ${destroy} 删除资源或数据`);
+			const mail = words.findIndex((w) => ["ses", "sesv2", "sns", "pinpoint"].includes(w));
+			if (mail >= 0 && /^(send|publish)/.test(words[mail + 1] ?? "")) return one("external_send", `aws ${words[mail]} 对外发送`);
+			const release = words.find((w) => /^(deploy|update-stack|create-stack|update-function-code|update-service|create-deployment)$/.test(w));
+			return release ? one("prod_deploy", `aws ${release} 发布到运行环境`) : [];
 		}
 		case "npm": case "pnpm": case "yarn": case "bun": {
 			if (has("publish")) return one("prod_deploy", `${prog} publish 发布包`);
@@ -360,6 +392,7 @@ function programHits(prog: string, args: string[], isHead: boolean, upstream: st
 			if ((first === "volume" && has("rm", "prune")) || args.includes("--volumes") || (has("down") && args.includes("-v"))) return one("data_delete", `${prog} 删除数据卷`);
 			return [];
 		case "gh":
+			if (first === "api") return ghApiHits(args);
 			if (first === "release") return ["list", "view", "download"].includes(pos[1] ?? "") ? [] : deploy();
 			if (first === "repo" && has("delete")) return remove();
 			if ((first === "pr" && has("merge")) || (first === "workflow" && has("run"))) return one("prod_deploy", `gh ${first} 触发合并或流水线`);

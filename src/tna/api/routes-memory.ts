@@ -91,9 +91,9 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 		}, (r) => {
 			requireNamespace(r, r.body.namespace);
 			const actor = r.ctx.actor.id;
-			const out = app.memory.write(r.ctx, { ...r.body, source: { kind: "human_stated", ref: `api:${actor}`, author: actor, quote: r.body.content } });
+			const out = app.writeMemory(r.ctx, { ...r.body, source: { kind: "human_stated", ref: `api:${actor}`, author: actor, quote: r.body.content } });
 			// 去重可能命中一条本人看不见的既有条目
-			const entry = r.view.memory(out.entry.id);
+			const entry = r.view.memory(out.memory.id);
 			return { memory: r.view.memoryView(entry), ...(out.superseded === undefined ? {} : { superseded: out.superseded }) };
 		}),
 		route("GET", "/memories/export", {}, (r) => {
@@ -113,7 +113,7 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 			const { id } = r.view.memory(r.params.id!);
 			return { versions: app.memory.history(r.ctx, id).filter((v) => r.view.memoryVisible(v)) };
 		}),
-		route("POST", "/memories/:id/confirm", {}, (r) => ({ memory: r.view.memoryView(app.memory.confirm(r.ctx, r.view.memory(r.params.id!).id).entry) })),
+		route("POST", "/memories/:id/confirm", {}, (r) => ({ memory: r.view.memoryView(app.confirmMemory(r.ctx, r.view.memory(r.params.id!).id).memory) })),
 		route("POST", "/memories/:id/reject", {}, (r) => ({ memory: r.view.memoryView(app.memory.reject(r.ctx, r.view.memory(r.params.id!).id)) })),
 		route("POST", "/memories/:id/correct", { body: obj({ content: CONTENT }) }, (r) => {
 			const out = app.correctMemory(r.ctx, r.view.memory(r.params.id!).id, r.body.content);

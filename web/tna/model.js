@@ -353,6 +353,7 @@ const EVENTS = {
 	"delivery.recorded": (b) => `已交付到 ${b.delivery.repo} 的 ${b.delivery.branch}`,
 	"attention.recorded": (b) => `查看了 ${formatDuration(b.ms)}`,
 	"defect.escaped": (b) => `验收后发现缺陷：${b.description}`,
+	"dependency.resubmitted": (b) => `依赖的「${b.title}」已重新提交，现有结果基于旧版`,
 };
 const ACTOR = { human: "", agent: "Agent", verifier: "验证器", system: "系统", policy: "策略" };
 

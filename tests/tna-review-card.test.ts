@@ -132,6 +132,11 @@ test("没有决策单的等人任务、契约待确认的子任务都不能静�
 	assert.match(items.find((i) => i.taskId === "k2")!.ask, /缺少测试账号/);
 });
 
+test("等待时长从最近一次进入当前状态算起", () => {
+	const t = reviewed("r", (x) => { x.enteredAt = { in_review: 10 }; x.stateSince = 900; });
+	assert.equal(inbox([t]).items[0]!.since, 900);
+});
+
 test("排序、摘要与打断上限", () => {
 	const r0 = reviewed("a");
 	const r3 = reviewed("z", (t) => { t.scope!.effects.push("payment"); });

@@ -206,10 +206,12 @@ export class Core {
 		this.#tenants = new Map(settings.tenants.map((t) => [t.id, t]));
 		this.store = new TaskStore(db, { requireTwoPeople: settings.requireTwoPeople });
 		this.tasks = new TaskService(this.store, db);
-		this.memory = new MemoryService(db, { authority: this.#authority() });
+		this.memory = new MemoryService(db, { authority: this.#authority(), promptInUse: (tenantId, blob) => this.#promptInUse(tenantId, blob) });
 		this.autonomy = new AutonomyService(db);
 		this.pace = new PaceMonitor(db);
 		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }]);
+		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
+		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));
 	}
 
 	#authority(): MemoryAuthority {
@@ -217,7 +219,20 @@ export class Core {
 			isAdmin: (tenantId, actorId) => this.#tenants.get(tenantId)?.admins.includes(actorId) ?? false,
 			isProjectOwner: (tenantId, projectId, actorId) => this.project(tenantId, projectId)?.owners.includes(actorId) ?? false,
 			isProjectMember: (tenantId, projectId, actorId) => this.isMember(tenantId, projectId, actorId),
+			canActOnTask: (tenantId, taskId, actorId) => {
+				const task = this.store.find(this.sys(tenantId), taskId);
+				return !!task && this.mayAct({ tenantId, actor: { kind: "human", id: actorId } }, task);
+			},
 		};
+	}
+
+	/** 与 launchRun 接回旧运行的条件一致：还会读回提示词的运行 */
+	#promptInUse(tenantId: string, blob: string): boolean {
+		return this.settings.db.all<{ task_id: string }>("SELECT task_id FROM tna_orch_state WHERE tenant_id=? AND instr(data, ?)>0", tenantId, blob).some(({ task_id }) => {
+			const run = this.state(tenantId, task_id).activeRun;
+			const task = this.store.find(this.sys(tenantId), task_id);
+			return !!run && run.promptBlob === blob && run.runId === task?.currentRunId && ["ready", "running", "waiting"].includes(task.state);
+		});
 	}
 
 	// ───────────── 配置与权限 ─────────────

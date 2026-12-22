@@ -6,7 +6,7 @@ import {
 	DEFAULT_POLICY, compileContext, estimateTokens, fenceData, isData, isPenalized, loadForm, neutralize, ngramVectorizer, permissionBlock,
 	renderItem, routeEntries, tokenize, type CompileInput, type CompileResult, type CompileTask, type Vectorizer,
 } from "./compiler.ts";
-import { MemoryStore, type ManifestRecord, type MemoryFilter, type MemoryNotice } from "./store.ts";
+import { MemoryStore, type ManifestRecord, type MemoryFilter, type MemoryNotice, type PromptInUse } from "./store.ts";
 
 export const HIDDEN = "[无权查看]";
 const HIDDEN_DETAIL = "无权限查看或条目不存在";
@@ -19,6 +19,8 @@ export interface WriteResult {
 	entry: MemoryEntry;
 	/** 被本次写入取代的条目 id */
 	superseded?: string;
+	/** 全部被取代的条目（superseded 只是第一个） */
+	replaced?: string[];
 	notice?: MemoryNotice;
 }
 
@@ -50,6 +52,9 @@ export interface ExpandResult {
 
 const normalizeForDedupe = (s: string): string => s.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").replace(/[\s.。!！;；,，]+$/u, "").trim();
 
+/** 取代不能顺带丢掉置顶，否则纠正一条置顶规则后新旧两条都不在上下文里 */
+const mergedPins = (entry: MemoryEntry, victims: MemoryEntry[]): string[] => [...new Set([entry, ...victims].flatMap((e) => e.pinnedFor))];
+
 export class MemoryService {
 	readonly store: MemoryStore;
 	readonly authority: MemoryAuthority;
@@ -57,9 +62,9 @@ export class MemoryService {
 	readonly #vectorizer: Vectorizer;
 	readonly #policy: RoutingPolicy;
 
-	constructor(db: TnaDb, opts: { authority: MemoryAuthority; vectorizer?: Vectorizer; policy?: RoutingPolicy }) {
+	constructor(db: TnaDb, opts: { authority: MemoryAuthority; vectorizer?: Vectorizer; policy?: RoutingPolicy; promptInUse?: PromptInUse }) {
 		this.#db = db;
-		this.store = new MemoryStore(db);
+		this.store = new MemoryStore(db, opts.promptInUse);
 		this.authority = opts.authority;
 		this.#vectorizer = opts.vectorizer ?? ngramVectorizer;
 		this.#policy = opts.policy ?? DEFAULT_POLICY;
@@ -84,7 +89,7 @@ export class MemoryService {
 		if ((e.layer === "project" || e.layer === "procedural") && !this.#canReadProject(ctx.tenantId, namespaceOwner(e.namespace), id)) return false;
 		if (e.visibleTo.length > 0 && !e.visibleTo.includes(id) && e.proposedBy !== id) return false;
 		// 从未确认过的内容（提议、被拒、确认前就作废）始终只对提议相关人可见
-		if (e.status !== "active" && e.confirmedAt === undefined) return e.proposedBy === id || e.source.author === id || (e.layer !== "task" && e.layer !== "working" && this.#authorityOver(ctx, e));
+		if (e.status !== "active" && e.confirmedAt === undefined) return e.proposedBy === id || e.source.author === id || (e.layer !== "working" && this.#authorityOver(ctx, e));
 		return true;
 	}
 
@@ -172,9 +177,9 @@ export class MemoryService {
 				return done({ entry: held, notice });
 			}
 			if (verdict === "active" && victims.length > 0) {
-				const entry = this.store.save({ ...draft, supersedes: victims[0]!.id }, ctx.actor);
+				const entry = this.store.save({ ...draft, supersedes: victims[0]!.id, pinnedFor: mergedPins(draft, victims) }, ctx.actor);
 				const notice = this.#supersede(ctx, victims, entry.id);
-				return done({ entry, superseded: victims[0]!.id, ...(notice ? { notice } : {}) });
+				return done({ entry, superseded: victims[0]!.id, replaced: victims.map((v) => v.id), ...(notice ? { notice } : {}) });
 			}
 			return done({ entry: this.store.save(draft, ctx.actor) });
 		});
@@ -221,9 +226,9 @@ export class MemoryService {
 			trust: e.source.kind === "external" || (!long && e.source.kind !== "human_stated") ? "data" : "instruction",
 		};
 		const victims = this.#victims(ctx, next);
-		const entry = this.store.save(victims.length > 0 ? { ...next, supersedes: e.supersedes ?? victims[0]!.id } : next, ctx.actor);
+		const entry = this.store.save(victims.length > 0 ? { ...next, supersedes: e.supersedes ?? victims[0]!.id, pinnedFor: mergedPins(next, victims) } : next, ctx.actor);
 		const notice = this.#supersede(ctx, victims, entry.id);
-		return { entry, ...(victims[0] ? { superseded: victims[0].id } : {}), ...(notice ? { notice } : {}) };
+		return { entry, ...(victims[0] ? { superseded: victims[0].id, replaced: victims.map((v) => v.id) } : {}), ...(notice ? { notice } : {}) };
 	}
 
 	#requireAuthority(ctx: Ctx, e: MemoryEntry): void {
@@ -311,6 +316,11 @@ export class MemoryService {
 		const self: Ctx = { tenantId: ctx.tenantId, actor: { kind: "human", id: opts.owner } };
 		const entries = this.list(self).filter((e) => e.namespace === `user:${opts.owner}` || e.proposedBy === opts.owner);
 		return { owner: opts.owner, entries, history: Object.fromEntries(entries.map((e) => [e.id, this.history(self, e.id)])) };
+	}
+
+	/** 删掉已 erase 条目的提示词里、此刻不再被运行需要的那些 */
+	purgePrompts(tenantId: string): void {
+		this.store.purgePrompts(tenantId);
 	}
 
 	// ───────────── 编译与清单 ─────────────

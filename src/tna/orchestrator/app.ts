@@ -1,6 +1,7 @@
 /** 编排器门面：实现 TnaCommands，组合任务、记忆、审阅三个模块。 */
 import { TnaError } from "../db.ts";
-import type { MemoryService } from "../memory/service.ts";
+import type { MemoryInput } from "../memory/gate.ts";
+import type { MemoryService, WriteResult } from "../memory/service.ts";
 import type { AutonomyService } from "../review/autonomy.ts";
 import { checkInspection, groupHomogeneous } from "../review/card.ts";
 import { buildInbox, type InboxInput } from "../review/inbox.ts";
@@ -707,6 +708,20 @@ export class TnaApp implements TnaCommands {
 			const rerun = superseded ? rerunAffected(core, plain.actor, plain.tenantId, [memoryId, superseded]) : false;
 			return { memory: entry, ...(superseded ? { superseded } : {}), rerun };
 		});
+	}
+
+	/** 确认一条提议或同主题新写同样可能取代旧条目，引用过它的结果要重做 */
+	confirmMemory(ctx: Ctx, memoryId: string): { memory: MemoryEntry; superseded?: string; rerun: boolean } {
+		return this.#core.once(ctx, "confirmMemory", { memoryId }, (plain) => this.#afterReplace(plain, this.#core.memory.confirm(plain, memoryId)));
+	}
+
+	writeMemory(ctx: Ctx, input: MemoryInput): { memory: MemoryEntry; superseded?: string; rerun: boolean } {
+		return this.#core.once(ctx, "writeMemory", input, (plain) => this.#afterReplace(plain, this.#core.memory.write(plain, input)));
+	}
+
+	#afterReplace(ctx: Ctx, { entry, superseded, replaced }: WriteResult): { memory: MemoryEntry; superseded?: string; rerun: boolean } {
+		const rerun = replaced ? rerunAffected(this.#core, ctx.actor, ctx.tenantId, replaced) : false;
+		return { memory: entry, ...(superseded ? { superseded } : {}), rerun };
 	}
 
 	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string): { memory: MemoryEntry; rerun: boolean } {

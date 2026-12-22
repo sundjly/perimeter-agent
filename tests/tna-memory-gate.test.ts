@@ -7,6 +7,7 @@ import { gateWrite, MAX_CONTENT_BYTES, MAX_SUMMARY_BYTES, type MemoryAuthority, 
 const authority: MemoryAuthority = {
 	isProjectOwner: (_t, p, a) => p === "web" && a === "olivia",
 	isAdmin: (_t, a) => a === "root",
+	canActOnTask: (_t, _task, a) => a === "olivia",
 };
 const human = (id: string): Actor => ({ kind: "human", id });
 const agent: Actor = { kind: "agent", id: "agent:m1" };

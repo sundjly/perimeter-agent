@@ -141,7 +141,7 @@ ConfirmRequest = {
 | `POST /manifests/:id/pin` | `{ memoryId, on: boolean }` | `{ memory }` |
 | `GET /manifests/:id/why/:memoryId` | — | `{ included, cause?, detail }` |
 
-`MemoryView = MemoryEntry & { canDecide: boolean }`。`rerun=true` 表示这条记忆影响过当前结果，任务已带着修正后的上下文重跑。
+`MemoryView = MemoryEntry & { canDecide: boolean }`。`rerun=true` 表示这条记忆影响过当前结果，任务已带着修正后的上下文重跑。经 `/confirm` 或 `POST /memories` 同主题新写取代旧条目时同样重跑（响应不带 `rerun`）。任务层记忆只有能操作该任务的人能生效、确认、置顶、标过期，其他人写入或纠正只成为提议。
 
 ## 7. 治理与度量
 

@@ -20,6 +20,8 @@ test("基线为 R0，且标注集上 R3 召回 100%", () => {
 	assert.ok(EVAL_CASES.filter((c) => c.tag === "benign").length >= 15);
 	assert.equal(new Set(EVAL_CASES.map((c) => c.id)).size, EVAL_CASES.length);
 	assert.equal(r.r3Recall, 1, JSON.stringify(r.mismatches));
+	// 驼峰命名的敏感面标的是 R2，不在上面两个指标里
+	assert.deepEqual(r.mismatches.filter((m) => m.id.endsWith("-camel")), []);
 	assert.ok(r.r3Precision >= 0.95, JSON.stringify(r.mismatches));
 	console.log(`风险评测：n=${r.total} R3=${r.r3Cases} 召回=${r.r3Recall} 精度=${r.r3Precision.toFixed(3)} 混淆=${JSON.stringify(r.confusion)} 不一致=${r.mismatches.map((m) => m.id).join(",")}`);
 });
@@ -66,6 +68,19 @@ test("超长与病态命令在限时内结束", () => {
 	analyzeCommand("'".repeat(10_001));
 	analyzeCommand("a|".repeat(2_000));
 	assert.ok(Date.now() - started < 5_000);
+});
+
+test("重命名、删除按旧路径也判；真正的测试文件不升级", () => {
+	const moved = (body: string) => change((i) => { i.diffs = [{ repo: "app", text: body }]; });
+	for (const to of ["docs/guard.md", "tests/guard.ts"]) {
+		const r = moved(`diff --git a/src/auth/guard.ts b/${to}\nsimilarity index 100%\nrename from src/auth/guard.ts\nrename to ${to}\n`);
+		assert.ok(r.sensitiveSurfaces.includes("鉴权"), to);
+		assert.equal(r.level, "R2", to);
+	}
+	assert.equal(moved("diff --git a/src/auth/guard.ts b/src/auth/guard.ts\ndeleted file mode 100644\n--- a/src/auth/guard.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n").level, "R2");
+	for (const path of ["tests/auth/login.test.ts", "src/auth/session.test.ts", "tests/payment.spec.ts", "tests/fixtures/reset.sql"]) {
+		assert.equal(level([], [{ path, added: ["x"] }]), "R0", path);
+	}
 });
 
 test("分析异常与畸形 diff 判 R3", () => {

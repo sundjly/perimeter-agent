@@ -8,6 +8,8 @@ export interface MemoryAuthority {
 	isAdmin(tenantId: string, actorId: string): boolean;
 	/** 可选：项目读权限。不提供则同租户成员都可读项目记忆 */
 	isProjectMember?(tenantId: string, projectId: string, actorId: string): boolean;
+	/** 能否操作该任务（与任务接口同一把尺子）；不提供则无人能为任务层记忆拍板 */
+	canActOnTask?(tenantId: string, taskId: string, actorId: string): boolean;
 }
 
 export interface MemoryInput {
@@ -76,6 +78,7 @@ export function hasAuthority(authority: MemoryAuthority, tenantId: string, actor
 		case "procedural": return authority.isProjectOwner(tenantId, owner, actor.id);
 		case "user": return owner === actor.id;
 		case "org": return authority.isAdmin(tenantId, actor.id);
+		case "task": return authority.canActOnTask?.(tenantId, owner, actor.id) ?? false;
 		default: return true;
 	}
 }
@@ -153,6 +156,9 @@ export function gateWrite(input: MemoryInput, context: GateContext): GateResult 
 			trust = "instruction";
 			confidence = "high";
 		}
+	} else if (layer === "task" && actor.kind === "human" && !hasAuthority(authority, ctx.tenantId, actor, layer, namespace)) {
+		// 换个来源类型也不能绕过任务的操作权限
+		verdict = "proposed";
 	} else if (src.kind === "document") {
 		// 6. 文档只有经确认才算指令
 		verdict = local ? "active" : "proposed";
