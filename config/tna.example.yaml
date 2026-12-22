@@ -80,7 +80,26 @@ tenants:
             source: /srv/git/web-shop     # 本机 git 仓库：从它 clone，验收后向它推 tna/<任务号>
             checks:
               - { id: test, label: 单元测试, command: node --test }
+            # 证据包（可省）。命令和判据命令一样要先过策略；都在独立的临时检出里跑，不碰任务工作区。
+            # setup: npm ci                       # 改动前后两份检出各跑一次
+            # preview:                            # 改了界面时，改动前后各起一次、逐页截图比对；审阅人也能一键打开活预览
+            #   command: npm run dev -- --port {port} --host 127.0.0.1    # 只许监听回环；端口也会放进 PORT
+            #   url: http://127.0.0.1:{port}
+            #   readyPath: /healthz                # 可省：缺省等首页有应答
+            #   paths: ["/", "/login"]
+            #   viewports: [{ width: 1280, height: 800 }, { width: 390, height: 844 }]
+            #   waitMs: 500                        # 加载完再等多久截图
+            #   always: false                      # true：没碰界面文件也截
+            # perf:                               # 改动前后各跑一次，变差超过容差就是未通过
+            #   - { id: bundle, label: 包体积, size: dist, tolerancePct: 2 }      # 数目录字节，需要 setup 里先构建
+            #   - { id: p99, label: 接口延迟, command: node bench.mjs, parse: { regex: "p99 ([\\d.]+)" }, unit: ms, better: lower, tolerancePct: 10 }
 
+# 手机推送（可省）：有决策或审阅等你时通知到手机。推送经过浏览器厂商的服务器，缺省只发「有一项决策」这样的类别。
+# push:
+#   subject: mailto:ops@example.internal
+#   privateKeyEnv: TNA_PUSH_KEY          # 用 node src/tna/push/keygen.ts 生成
+#   includeTitle: false                  # true 会把任务标题也发出去
+# previews: { max: 3, idleMinutes: 15 }  # 活预览同时开几个、闲置多久自动停
 # webhooks:
 #   alerts: { secretEnv: TNA_HOOK_ALERTS, tenant: acme, project: account }
 # schedules:

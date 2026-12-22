@@ -95,6 +95,40 @@ describe("TNA 服务端配置", () => {
 		rejects("schedules[0].project", /没有这个项目/, (c) => { c.schedules = [{ id: "a", tenant: "acme", project: "x", title: "t", everyMinutes: 5 }]; });
 	});
 
+	test("证据包：预览只能在回环上，命令先过策略，性能取数的写法要能用", () => {
+		const at = "tenants[0].projects[0].repos[0]";
+		const repo = (c: any) => c.tenants[0].projects[0].repos[0];
+		const preview = { command: "npm run dev -- --port {port}", url: "http://127.0.0.1:{port}", paths: ["/", "/login"], viewports: [{ width: 390, height: 844 }], waitMs: 200 };
+		const perf = [{ id: "size", size: "dist" }, { id: "p99", label: "延迟", command: "node bench.mjs", parse: { regex: "p99 (\\d+)" }, unit: "ms", tolerancePct: 10 }];
+		const config = load((c) => Object.assign(repo(c), { setup: "npm ci", preview, perf }));
+		assert.deepEqual(config.tenants[0]!.projects[0]!.repos[0]!.evidence, {
+			setup: "npm ci", preview,
+			perf: [{ id: "size", label: "size", unit: "B", better: "lower", tolerancePct: 5, size: "dist" }, { id: "p99", label: "延迟", unit: "ms", better: "lower", tolerancePct: 10, command: "node bench.mjs", parse: { regex: "p99 (\\d+)" } }],
+		});
+		assert.equal(load().tenants[0]!.projects[0]!.repos[0]!.evidence, undefined);
+		for (const [field, pattern, change] of [
+			["url", /回环/, { url: "http://10.0.0.1:{port}" }], ["url", /回环/, { url: "https://127.0.0.1:{port}" }], ["url", /paths/, { url: "http://127.0.0.1:{port}/app" }],
+			["command", /策略拦截/, { command: "git push origin main" }], ["paths[0]", /以 \/ 开头/, { paths: ["//evil.example"] }], ["paths", /至少/, { paths: [] }], ["viewports[0].height", /缺失/, { viewports: [{ width: 390 }] }],
+		] as const) rejects(`${at}.preview.${field}`, pattern, (c) => { repo(c).preview = { ...preview, ...change }; });
+		for (const [field, pattern, item] of [
+			["", /至少要有一个/, { id: "a", unit: "ms" }], [".size", /相对目录/, { id: "a", size: "../x" }], [".better", /lower/, { id: "a", size: "dist", better: "less" }],
+			[".parse.regex", /括号/, { id: "a", command: "ls", unit: "ms", parse: { regex: "\\d+" } }], [".parse.regex", /正则/, { id: "a", command: "ls", unit: "ms", parse: { regex: "(" } }],
+			[".command", /策略拦截/, { id: "a", command: "git push origin main", unit: "ms" }],
+		] as const) rejects(`${at}.perf[0]${field}`, pattern, (c) => { repo(c).perf = [item]; });
+	});
+
+	test("推送：私钥只从环境变量来，格式不对就不启动", () => {
+		const push = { subject: "mailto:ops@example.internal", privateKeyEnv: "PUSH" };
+		const PUSH = Buffer.alloc(32, 7).toString("base64url");
+		const config = load((c) => { c.push = { ...push, includeTitle: true }; c.previews = { max: 2, idleMinutes: 5 }; }, { ...ENV, PUSH });
+		assert.equal(config.push!.includeTitle, true);
+		assert.equal(Buffer.from(config.push!.vapid.publicKey, "base64url").length, 65);
+		assert.deepEqual(config.previews, { max: 2, idleMs: 300_000 });
+		rejects("push.privateKeyEnv", /VAPID/, (c) => { c.push = push; }, { ...ENV, PUSH: "短" });
+		rejects("push.subject", /mailto/, (c) => { c.push = { ...push, subject: "ops" }; }, { ...ENV, PUSH });
+		rejects("push.privateKey", /./, (c) => { c.push = { ...push, privateKey: "x" }; }, { ...ENV, PUSH });
+	});
+
 	test("文件缺失、解析失败时不回显原文；入口以非零码退出", () => {
 		assert.throws(() => loadServerConfig(join(dir, "none.yaml"), ENV), /文件不存在/);
 		const broken = join(dir, "broken.yaml");

@@ -23,6 +23,8 @@ const SURFACE = oneOf(["contract", "decision", "review", "other"]);
 const MS = int(0, 24 * 3600_000);
 const VERSION = int(0, Number.MAX_SAFE_INTEGER);
 const INSPECTED = arr(str(64), 16);
+/** 截图上框选的范围，相对图片宽高 */
+const REGION = obj({ x: num(0, 1), y: num(0, 1), w: num(0, 1), h: num(0, 1) });
 const REASON = obj({ reason: TEXT });
 
 const CONFIRM = obj({
@@ -253,7 +255,10 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 		route("POST", "/tasks/:id/comments", {
 			body: obj({
 				text: TEXT, cause: opt(CAUSE),
-				anchor: opt(obj({ artifactId: ID, path: opt(str(1024)), line: opt(int(0, 1e9)), selector: opt(str(1024)), quote: opt(str(4000, 0)) })),
+				anchor: opt(obj({
+					artifactId: ID, path: opt(str(1024)), line: opt(int(0, 1e9)), selector: opt(str(1024)), quote: opt(str(4000, 0)),
+					region: opt(REGION), viewport: opt(obj({ width: int(1, 10_000), height: int(1, 10_000) })),
+				})),
 			}),
 		}, (r) => {
 			r.view.task(r.params.id!);

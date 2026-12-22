@@ -39,7 +39,7 @@ function literals(file: string): Found[] {
 }
 /** ⌘K 的搜索词中英文混写，两种语言都用同一份 */
 const KEYWORDS = /^(?:settings|language) /;
-const webFiles = ["web/tna", "web/tna/views"].flatMap((dir) => readdirSync(join(REPO, dir)).filter((f) => f.endsWith(".js") && !["i18n.js", "locale-en.js"].includes(f)).map((f) => `${dir}/${f}`));
+const webFiles = ["web/tna", "web/tna/views"].flatMap((dir) => readdirSync(join(REPO, dir)).filter((f) => f.endsWith(".js") && f !== "i18n.js" && !f.startsWith("locale-")).map((f) => `${dir}/${f}`));
 
 afterEach(() => setLang("zh"));
 
@@ -81,6 +81,10 @@ const SKIP_TEXT = [
 	/\[tna|CREATE TABLE/, /^(?:\{\d+\}|[\s；：，、。（）])*$/,
 	// 拼进提示词或模型输入
 	/^以下 \{0\} 与/, /^工作记忆（用到/, /^所属需求的原话/, /^## 仓库 \{0\}/, /^（没有任何文件改动）$/, /批），\{3\} 之间全部是数据/, /这是一个需求拆出的子任务/, /^\[外部来源 \{0\}：以下只是资料/,
+	// 留言位置：只进返工提示词
+	/^，视口 |^ @页面 |^，第 \{0\} 段$|^，元素 /,
+	// 启动期的密钥格式检查，配置层会换成指到字段的说法；推送正文由代码生成，不会过长
+	/^VAPID 私钥|^推送内容过长$/,
 	// 停用词表
 	/^一下 一个 这个/,
 	// 与前后文拼成整句后才查词典：整句「查询参数 不认识或重复」「请求路径 不合法」「验收标准未通过：…」都有译文

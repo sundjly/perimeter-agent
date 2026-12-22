@@ -14,6 +14,7 @@ import { errorBody, HttpError, notFound, parseJson, readBody, Reply, requireJson
 import { type ApiRequest, type Idempotent, matchPath, type Route } from "./router.ts";
 import { governanceRoutes } from "./routes-governance.ts";
 import { memoryRoutes } from "./routes-memory.ts";
+import { reviewRoutes, type ReviewServices, SANDBOX_PREFIX, SandboxPages } from "./routes-review.ts";
 import { sessionRoutes, taskRoutes } from "./routes-tasks.ts";
 import { traceRoutes } from "./routes-trace.ts";
 import { RequestStats } from "./request-stats.ts";
@@ -44,6 +45,8 @@ export interface TnaServerOptions {
 	timeouts?: { headersMs?: number; requestMs?: number; handlerMs?: number; scheduleTickMs?: number };
 	stream?: Partial<StreamLimits>;
 	log?: (line: string) => void;
+	/** 活预览、接管路径与推送；不给就没有这些能力 */
+	review?: ReviewServices;
 }
 
 export interface TnaServer {
@@ -66,11 +69,13 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	const stream = new StreamHub(app, { ...STREAM_LIMITS, ...options.stream }, log);
 	const stats = new RequestStats(now());
 	const handlerMs = options.timeouts?.handlerMs ?? 60_000;
+	const pages = new SandboxPages(db);
 	const routes: Route[] = [
 		...taskRoutes(app, db, Math.min(10_000, handlerMs / 2)),
 		...memoryRoutes(app),
 		...governanceRoutes(app, options.tenants, stream, now),
 		...traceRoutes(app, db, stats, now),
+		...reviewRoutes(app, db, options.review, pages),
 		...(options.auth.mode === "production" ? sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller)) : []),
 	];
 
@@ -179,6 +184,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 			res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end("ok");
 			return;
 		}
+		if (path.startsWith(SANDBOX_PREFIX)) return pages.serve(res, path);
 		serveStatic(options.webRoot, req, res, path);
 	}
 

@@ -7,11 +7,14 @@ import { JwtAuthenticator, RemoteJwks } from "../gateway/auth.ts";
 import { LocalBackend } from "../gateway/execution-backend.ts";
 import { type AuthConfig, createTnaServer } from "./api/server.ts";
 import { TnaDb } from "./db.ts";
+import { LivePreviews } from "./evidence/live.ts";
+import { EvidenceService } from "./evidence/service.ts";
 import { GitBranchDeliverer } from "./orchestrator/deliverer.ts";
 import { GatewayExecutor } from "./orchestrator/gateway-executor.ts";
 import { OpenAiModelClient } from "./orchestrator/model-client.ts";
 import type { Executor } from "./orchestrator/ports.ts";
 import { createTna } from "./orchestrator/wiring.ts";
+import { PushService } from "./push/service.ts";
 import { ConfigError, loadServerConfig, type ServerConfig } from "./server-config.ts";
 
 export interface TnaRuntime {
@@ -71,6 +74,10 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			release: (ref) => executor.release(ref),
 		};
 
+		const evidence = new EvidenceService({ workspaceRoot: gateway.workspaceRoot, repos: config.repos, policy: config.policy });
+		const previews = new LivePreviews(evidence, config.previews);
+		closers.push(() => previews.close());
+
 		const { drafter, attribution, verifier } = config.models;
 		const app = createTna({
 			db,
@@ -79,6 +86,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			executorModel: config.executorModel,
 			deliverer: new GitBranchDeliverer(executor.git),
 			policy: config.policy,
+			evidence,
 			models: {
 				...(drafter ? { drafter: new OpenAiModelClient(drafter) } : {}),
 				...(attribution ? { attribution: new OpenAiModelClient(attribution) } : {}),
@@ -91,6 +99,9 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 		});
 		closers.push(() => app.stop());
 
+		const push = config.push && new PushService(db, app, config.push, { log });
+		if (push) closers.push(() => push.close());
+
 		const server = createTnaServer({
 			app, db,
 			auth: serverAuth(config),
@@ -100,6 +111,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			schedules: config.schedules,
 			allowedOrigins: config.listen.allowedOrigins,
 			log,
+			review: { workspace: (ctx, id) => app.workspace(ctx, id), workspacePath: (ref) => evidence.workspacePath(ref), previews, ...(push ? { push } : {}) },
 		});
 		await app.start();
 		closers.push(() => server.close());
