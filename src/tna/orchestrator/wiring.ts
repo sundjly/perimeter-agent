@@ -1,0 +1,54 @@
+/** 用模型客户端装配起草、归属与独立验证，服务端与演示共用。 */
+import { decide, scoreAttribution, breakTie } from "./attribution.ts";
+import { draftContract } from "./drafter.ts";
+import { TnaApp } from "./app.ts";
+import type { ModelClient } from "./ports.ts";
+import type { DraftFn, RouteFn, TnaAppOptions, VerifyFn } from "./settings.ts";
+import { verify } from "./verifier.ts";
+
+export interface TnaModels {
+	/** 起草契约；缺省时起草器走规则模板 */
+	drafter?: ModelClient;
+	/** 只在归属候选分不开时做裁决 */
+	attribution?: ModelClient;
+	/** 独立验证；高风险任务要求与执行模型不同的那个 */
+	verifier?: { same?: ModelClient; different?: ModelClient };
+}
+
+export interface CreateTnaOptions extends Omit<TnaAppOptions, "draft" | "route" | "verify"> {
+	models?: TnaModels;
+	attribution?: { threshold: number; margin: number };
+}
+
+export function createTna(options: CreateTnaOptions): TnaApp {
+	const { models = {}, attribution = { threshold: 0.5, margin: 0.15 }, ...rest } = options;
+	const timeout = options.modelTimeoutMs === undefined ? {} : { timeoutMs: options.modelTimeoutMs };
+
+	const draft: DraftFn = (request) => draftContract({ ...request, ...timeout, ...(models.drafter ? { model: models.drafter } : {}) });
+
+	const route: RouteFn = async (text, actor, tasks, projects, confirmationsLeft) => {
+		const scores = scoreAttribution({ text, actor, tasks, projects, now: options.db.clock.now() });
+		const decision = decide(scores, { ...attribution, confirmationsLeft });
+		const reasons = (taskId: string) => scores.candidates.find((c) => c.taskId === taskId)?.reasons.join("；") ?? "";
+		switch (decision.action) {
+			case "chat": return { action: "chat", reason: "看起来不是在交代工作" };
+			case "attach": return { action: "attach", taskId: decision.taskId, reason: reasons(decision.taskId) };
+			case "new": return { action: "new", taskType: decision.taskType, reason: "没有足够接近的进行中任务", ...(decision.project ? { project: decision.project } : {}) };
+			case "ask": {
+				const picked = models.attribution && await breakTie({ text, options: decision.options, tasks, model: models.attribution, ...timeout });
+				if (picked) return { action: "attach", taskId: picked, reason: reasons(picked) };
+				return {
+					action: "ask", reason: "几个任务都可能相关",
+					options: decision.options.map((taskId) => ({
+						taskId, title: tasks.find((t) => t.id === taskId)!.title,
+						confidence: scores.candidates.find((c) => c.taskId === taskId)!.confidence, reason: reasons(taskId),
+					})),
+				};
+			}
+		}
+	};
+
+	const check: VerifyFn = (request) => verify({ ...request, ...timeout, clients: models.verifier ?? {}, now: options.db.clock.now() });
+
+	return new TnaApp({ ...rest, draft, route, verify: check });
+}

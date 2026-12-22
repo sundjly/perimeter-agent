@@ -1,0 +1,437 @@
+/** 一次 agent 运行的生命周期（技术方案 §6.1、§6.2、§6.5）。 */
+import { TnaError } from "../db.ts";
+import type { BudgetDimension } from "../task/service.ts";
+import { IRREVERSIBLE_EFFECTS, type ChangeGroup, type DecisionRequest, type Task, type TaskEventBody } from "../types.ts";
+import { type ActiveRun, approversOf, clip, type Core, type Driver, errorText, type OrchState, sessionRefOf, writableRepos } from "./context.ts";
+import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
+import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
+import { type AgentReport, parseReport } from "./report.ts";
+import { AGENT_DECISION_TIMEOUT_MIN, MAX_COMMANDS_PER_TASK, MAX_LOST_RUNS, PLAN_TIMEOUT_MIN } from "./settings.ts";
+
+export function repoOf(core: Core, task: Task): string {
+	const repo = writableRepos(task.scope)[0]
+		?? task.scope?.resources.find((r) => r.kind === "repo")?.id
+		?? core.project(task.tenantId, task.project)?.repos[0]?.id;
+	if (!repo) throw new TnaError("invalid_input", "任务没有可用的仓库");
+	return repo;
+}
+
+const planApproved = (task: Task): boolean =>
+	task.decisionRequests.some((r) => r.kind === "plan_approval" && r.status === "resolved" && r.resolution?.option === 0);
+
+/** 时长与费用超限即停；打断次数只在要再打断人时才算数 */
+export const spendExceeded = (core: Core, task: Task): BudgetDimension[] => core.tasks.checkBudget(task).exceeded.filter((d) => d !== "interrupts");
+
+export function compileManifest(core: Core, task: Task, state: OrchState, runId: string, repo: string) {
+	const intent = core.intentOf(task, state);
+	return core.memory.compileFor(core.sys(task.tenantId), {
+		id: task.id, taskType: task.taskType, project: task.project, goal: intent.goal,
+		...(intent.background ? { background: intent.background } : {}),
+		criteria: (task.contract?.criteria ?? []).map((c) => c.text),
+		constraints: task.contract?.constraints ?? [],
+		namespaces: ["org", `user:${task.ownership.delegator}`, `project:${task.project}`, `procedural:${task.project}`],
+		delegator: task.ownership.delegator, repos: [repo],
+	}, { runId, model: core.settings.executorModel });
+}
+
+/** 归到本任务、但建任务之后才说的话：撤销归属后自然从提示词里消失 */
+function attachedMessages(core: Core, task: Task): string[] {
+	return task.intent.utteranceRefs.flatMap((id) => {
+		const row = core.settings.db.get<{ data: string }>("SELECT data FROM tna_orch_messages WHERE tenant_id=? AND id=?", task.tenantId, id);
+		const data = row && JSON.parse(row.data) as { text: string; createdTaskId?: string };
+		return data && data.createdTaskId !== task.id ? [data.text] : [];
+	});
+}
+
+function unconsumedAnswer(task: Task, state: OrchState): DecisionRequest | undefined {
+	return task.decisionRequests.findLast((r) => (r.kind === "choice" || r.kind === "plan_approval")
+		&& (r.status === "resolved" || r.status === "expired") && !state.answered.includes(r.id));
+}
+
+function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason, purpose: ActiveRun["purpose"], sections: RunPromptInput["sections"]): string {
+	const answer = unconsumedAnswer(task, state);
+	const feedback = [
+		state.feedback,
+		...task.comments.filter((c) => c.status === "open").map((c) => `评论（${c.by}）：${c.text}${c.anchor?.path ? ` @${c.anchor.path}:${c.anchor.line ?? ""}` : ""}`),
+		...attachedMessages(core, task).map((m) => `补充说明：${m}`),
+	].filter(Boolean).join("\n");
+	const prior = [task.checkpoints.at(-1)?.summary, state.progress].filter(Boolean).join("\n");
+	const intent = core.intentOf(task, state);
+	const input = {
+		task: {
+			id: task.id, title: task.title, taskType: task.taskType, project: task.project,
+			intent: { goal: intent.goal, ...(intent.background ? { background: intent.background } : {}), utteranceRefs: [] },
+			...(task.contract ? { contract: task.contract } : {}),
+		},
+		sections,
+		...(feedback ? { feedback } : {}),
+		...(reason !== "first" && prior ? { priorSummary: prior } : {}),
+	};
+	if (purpose === "plan") return buildPlanPrompt(input);
+	const approved = task.plan.length > 0 && planApproved(task) ? `\n已批准的计划：\n${task.plan.map((p) => `- ${p.text}`).join("\n")}` : "";
+	return buildRunPrompt({
+		...input, reason,
+		...(approved ? { priorSummary: `${input.priorSummary ?? ""}${approved}`.trim() } : {}),
+		...(answer?.resolution ? {
+			decisionAnswer: {
+				question: answer.question, choice: answer.options[answer.resolution.option]!.label,
+				...(answer.resolution.note ? { note: answer.resolution.note } : {}),
+			},
+		} : {}),
+	});
+}
+
+/** 记下 run.started 与本次运行的全部输入；返回 undefined = 预算已超，转入等待 */
+function prepareRun(core: Core, task: Task): ActiveRun | undefined {
+	const { tenantId, id } = task;
+	return core.tx(() => {
+		const state = core.state(tenantId, id);
+		const repo = repoOf(core, task);
+		const runId = core.newId("run");
+		const purpose = state.repair?.purpose ?? (task.contract!.autonomy === "L2" && !planApproved(task) ? "plan" : "work");
+		const reason: RunReason = state.nextReason ?? (task.state === "changes_requested" ? "changes" : task.runs === 0 ? "first" : "resumed");
+		const { manifest, sections } = compileManifest(core, task, state, runId, repo);
+		const prompt = state.repair ? buildFormatRepairPrompt(state.repair.reason) : buildPrompt(core, task, state, reason, purpose, sections);
+		const agent = core.agent(tenantId).actor;
+		const started = core.append(tenantId, agent, id, { type: "run.started", runId, manifestId: manifest.id, model: core.settings.executorModel, reason });
+		const exceeded = spendExceeded(core, started);
+		if (exceeded.length > 0) {
+			core.tasks.enterBudgetWait(core.sys(tenantId), id, exceeded);
+			return undefined;
+		}
+		const run: ActiveRun = {
+			runId, repo, sessionRef: sessionRefOf(tenantId, id, repo), manifestId: manifest.id, purpose, approvers: approversOf(task),
+			promptBlob: core.settings.db.putBlob(tenantId, prompt),
+		};
+		core.update(tenantId, id, (s) => { s.activeRun = run; });
+		return run;
+	});
+}
+
+export function launchRun(core: Core, tenantId: string, taskId: string): void {
+	const task = core.store.get(core.sys(tenantId), taskId);
+	const previous = core.state(tenantId, taskId).activeRun;
+	const run = previous && previous.runId === task.currentRunId ? previous : prepareRun(core, task);
+	if (!run) return;
+	core.drive(tenantId, taskId, { runId: run.runId, parked: task.state === "waiting" }, async (driver) => {
+		const prompt = core.settings.db.getBlob(tenantId, run.promptBlob);
+		const spec: RunSpec = {
+			runId: run.runId, tenantId, taskId, repo: run.repo, sessionRef: run.sessionRef, model: core.settings.executorModel,
+			prompt: Buffer.from(prompt!.bytes).toString("utf8"), approvers: run.approvers,
+		};
+		let handle;
+		try {
+			handle = core.settings.executor.start(spec, hooksFor(core, driver));
+		} catch (err) {
+			core.fail(tenantId, taskId, `执行端无法启动：${errorText(err)}`);
+			return;
+		}
+		driver.handle = handle;
+		// start 内部就触发了中止（如首个用量即超预算）
+		if (driver.dead === "abort") core.stopHandle(driver);
+		// 接回旧运行时预算可能早已用完
+		const attached = current(core, driver);
+		const exceeded = attached ? spendExceeded(core, attached) : [];
+		if (exceeded.length > 0) stopForBudget(core, driver, exceeded);
+		const outcome = await handle.result;
+		if (!driver.dead) await settleRun(core, driver, outcome);
+	});
+}
+
+/** 本驱动的结果是否还作数 */
+function current(core: Core, driver: Driver): Task | undefined {
+	if (driver.dead) return undefined;
+	const task = core.store.find(core.sys(driver.tenantId), driver.taskId);
+	return task && task.currentRunId === driver.runId && (task.state === "running" || task.state === "waiting") ? task : undefined;
+}
+
+function recordCommand(core: Core, driver: Driver, command: string): void {
+	const { db } = core.settings;
+	const { tenantId, taskId } = driver;
+	const count = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tna_orch_commands WHERE tenant_id=? AND task_id=?", tenantId, taskId)!.n;
+	if (count < MAX_COMMANDS_PER_TASK) db.run("INSERT INTO tna_orch_commands (tenant_id, task_id, command) VALUES (?,?,?)", tenantId, taskId, command);
+	else core.update(tenantId, taskId, (s) => { s.commandsDropped = true; });
+}
+
+function hooksFor(core: Core, driver: Driver): RunHooks {
+	const { tenantId, taskId, runId } = driver;
+	const live = () => driver.dead !== "stop";
+	return {
+		onUsage: (delta) => {
+			if (!live()) return;
+			core.tx(() => {
+				const task = core.store.get(core.sys(tenantId), taskId);
+				if (task.state === "accepted" || task.state === "cancelled") return;
+				const next = core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "usage.recorded", usage: delta, runId });
+				if (!current(core, driver)) return;
+				const exceeded = spendExceeded(core, next);
+				if (exceeded.length > 0) stopForBudget(core, driver, exceeded);
+			});
+		},
+		onCommand: (command) => { if (live()) recordCommand(core, driver, command); },
+		onToolDenied: (denial) => { if (live() && denial.command) recordCommand(core, driver, denial.command); },
+		onApproval: (request) => { if (current(core, driver)) requestApproval(core, driver, request); },
+		onProgress: (text) => {
+			// 只为换实例续跑留个摘要，不必每条都写
+			if (!live() || core.now() - driver.progressAt < 2000) return;
+			driver.progressAt = core.now();
+			core.update(tenantId, taskId, (s) => { s.progress = clip(text, 500); });
+		},
+	};
+}
+
+function stopForBudget(core: Core, driver: Driver, exceeded: BudgetDimension[]): void {
+	const { tenantId, taskId } = driver;
+	core.withdrawApprovals(tenantId, taskId);
+	core.tasks.enterBudgetWait(core.sys(tenantId), taskId, exceeded);
+	core.update(tenantId, taskId, (s) => {
+		delete s.activeRun;
+		s.nextReason = "resumed";
+	});
+	core.settings.db.afterCommit(() => core.abort(tenantId, taskId));
+}
+
+function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest): void {
+	const { db } = core.settings;
+	const { tenantId, taskId, runId } = driver;
+	const known = core.tx(() => {
+		const row = db.get<{ request_id: string }>("SELECT request_id FROM tna_orch_approvals WHERE tenant_id=? AND task_id=? AND run_id=? AND approval_id=?", tenantId, taskId, runId, approval.approvalId);
+		if (row) {
+			// 接回运行后再次上报：之前的批复可能没送到，重送
+			db.run("UPDATE tna_orch_approvals SET delivered=0 WHERE tenant_id=? AND task_id=? AND run_id=? AND approval_id=?", tenantId, taskId, runId, approval.approvalId);
+			return true;
+		}
+		const requestId = core.newId("approval");
+		core.append(tenantId, core.agent(tenantId).actor, taskId, {
+			type: "decision.requested",
+			request: {
+				id: requestId, taskId, runId, kind: "step_approval", executorApprovalId: approval.approvalId,
+				question: clip(`是否允许执行 ${approval.summary}`, 500),
+				options: [{ label: "允许", consequence: clip(`执行这一步（拦下原因：${approval.reason}）`, 500) }, { label: "拒绝", consequence: "跳过这一步，agent 另想办法" }],
+				recommended: 1,
+				timeout: { afterMin: Math.max(1, Math.ceil((approval.expiresAt - core.now()) / 60_000)), defaultOption: 1 },
+				createdAt: core.now(), status: "open",
+			},
+		});
+		db.run("INSERT INTO tna_orch_approvals (tenant_id, task_id, run_id, approval_id, request_id, delivered) VALUES (?,?,?,?,?,0)", tenantId, taskId, runId, approval.approvalId, requestId);
+		return false;
+	});
+	if (!known) driver.parked = true;
+	// 回调里可能还没拿到句柄
+	else queueMicrotask(() => deliverApprovals(core, driver));
+}
+
+/** 把已经结束的审批决策送回执行端；送达状态决定这个运行是否重新占槽 */
+export function deliverApprovals(core: Core, driver: Driver): void {
+	const task = current(core, driver);
+	const handle = driver.handle;
+	if (!task || !handle) return;
+	const { db } = core.settings;
+	const { tenantId, taskId, runId } = driver;
+	const rows = db.all<{ approval_id: string; request_id: string }>("SELECT approval_id, request_id FROM tna_orch_approvals WHERE tenant_id=? AND task_id=? AND run_id=? AND delivered=0", tenantId, taskId, runId);
+	for (const row of rows) {
+		const resolution = task.decisionRequests.find((r) => r.id === row.request_id);
+		if (!resolution?.resolution || resolution.status === "withdrawn") continue;
+		db.run("UPDATE tna_orch_approvals SET delivered=1 WHERE tenant_id=? AND task_id=? AND run_id=? AND approval_id=?", tenantId, taskId, runId, row.approval_id);
+		const { option, by } = resolution.resolution;
+		const allow = resolution.status === "resolved" && by.kind === "human" && option === 0;
+		void handle.resolveApproval(row.approval_id, allow, by.id).catch((err) => {
+			// 超时的拒绝执行端自己也会做；人的答复没生效必须让人知道
+			if (by.kind !== "human" || !current(core, driver)) return;
+			core.append(tenantId, core.sys(tenantId).actor, taskId, {
+				type: "comment.added",
+				comment: { id: core.newId("cmt"), at: core.now(), by: core.sys(tenantId).actor.id, text: clip(`审批答复没有送达执行端：${errorText(err)}`, 500), status: "open" },
+			});
+		});
+	}
+	driver.parked = task.state === "waiting";
+	core.kick();
+}
+
+async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promise<void> {
+	const { tenantId, taskId } = driver;
+	let task = current(core, driver);
+	if (!task) return;
+	if (task.state === "waiting") {
+		// 运行自己结束了（如网关侧审批过期）：撤掉悬着的审批
+		core.withdrawApprovals(tenantId, taskId);
+		task = current(core, driver);
+		if (!task || task.state !== "running") return;
+	}
+	if (outcome.kind === "lost") {
+		const state = core.update(tenantId, taskId, (s) => {
+			s.lost++;
+			s.nextReason = "recovered";
+			delete s.activeRun;
+		});
+		if (state.lost > MAX_LOST_RUNS) core.fail(tenantId, taskId, `连续接不回运行：${outcome.reason}`);
+		return;
+	}
+	if (outcome.kind !== "completed") {
+		core.fail(tenantId, taskId, outcome.kind === "failed" ? `运行失败：${outcome.reason}` : "执行端中止了运行");
+		return;
+	}
+
+	const state = core.state(tenantId, taskId);
+	const run = state.activeRun!;
+	const parsed = parseReport(outcome.finalText);
+	if (!parsed.ok && state.formatRepairs < core.settings.maxFormatRepairs) {
+		core.update(tenantId, taskId, (s) => {
+			s.formatRepairs++;
+			s.repair = { reason: parsed.reason, purpose: run.purpose };
+			delete s.activeRun;
+		});
+		return;
+	}
+	const report: AgentReport = parsed.ok ? parsed.report : { status: "done", summary: clip(outcome.finalText.trim() || "（无内容）", 1000) };
+
+	let diff: WorkspaceDiff | undefined;
+	if (report.status === "done" && run.purpose === "work") {
+		// 取不到 diff 不在这里失败：验证阶段会如实按「分析失败」处理
+		diff = await core.settings.executor.diff(run.sessionRef).catch(() => undefined);
+		if (!current(core, driver)) return;
+	}
+	core.tx(() => {
+		const fresh = current(core, driver)!;
+		writeBack(core, fresh, run, report);
+		const agent = core.agent(tenantId).actor;
+		const bodies: TaskEventBody[] = [{
+			type: "checkpoint.saved",
+			checkpoint: { id: core.newId("ckpt"), runId: run.runId, at: core.now(), executorRef: run.sessionRef, summary: report.summary },
+		}];
+		if (report.plan) bodies.push({ type: "plan.updated", plan: report.plan.map((text, i) => ({ id: `p${i + 1}`, text, status: report.status === "done" && run.purpose === "work" ? "done" : "pending" })) });
+		core.append(tenantId, agent, taskId, ...bodies);
+		core.update(tenantId, taskId, (s) => {
+			delete s.activeRun;
+			delete s.nextReason;
+			delete s.feedback;
+			delete s.repair;
+			s.lost = 0;
+			s.formatRepairs = 0;
+			// 只重写报告块的那次运行没带决定
+			if (!state.repair) s.answered = fresh.decisionRequests.filter((r) => r.status === "resolved" || r.status === "expired").map((r) => r.id);
+		});
+		if (report.status === "decision") askDecision(core, fresh, run, report.decision!);
+		else if (report.status === "blocked") askBlocked(core, fresh, run, report.summary);
+		else if (run.purpose === "plan") askPlan(core, fresh, run, report, !parsed.ok);
+		else submit(core, fresh, run, report, diff, !parsed.ok);
+	});
+}
+
+/** M3 归因与候选记忆。记忆写不进去（门控拒绝等）不能连累任务结果 */
+function writeBack(core: Core, task: Task, run: ActiveRun, report: AgentReport): void {
+	const { tenantId, id } = task;
+	const { memory } = core;
+	if (report.cited) memory.attribute(core.sys(tenantId), run.manifestId, report.cited);
+	for (const [i, item] of (report.learned ?? []).entries()) {
+		try {
+			const before = memory.store.head(tenantId);
+			const { entry } = memory.propose({ ...core.agent(tenantId), idempotencyKey: `learn:${run.runId}:${i}` }, {
+				namespace: `project:${task.project}`, layer: "project", content: item.content,
+				...(item.subject ? { subject: item.subject } : {}),
+				source: { kind: "agent_inferred", ref: `task:${id}#${run.runId}`, author: core.agent(tenantId).actor.id },
+				onBehalfOf: task.ownership.delegator,
+			});
+			if (memory.store.head(tenantId) === before) continue;
+			for (const message of ["", ...task.intent.utteranceRefs]) {
+				core.settings.db.run("INSERT OR IGNORE INTO tna_orch_learned (tenant_id, memory_id, task_id, message_id) VALUES (?,?,?,?)", tenantId, entry.id, id, message);
+			}
+		} catch (err) {
+			if (!(err instanceof TnaError) || (err.code !== "gate_rejected" && err.code !== "idempotency_mismatch")) throw err;
+		}
+	}
+}
+
+function ask(core: Core, task: Task, run: ActiveRun, request: Pick<DecisionRequest, "kind" | "question" | "options" | "recommended" | "timeout">, prefix: string): void {
+	core.append(task.tenantId, core.agent(task.tenantId).actor, task.id, {
+		type: "decision.requested",
+		request: { ...request, id: core.newId(prefix), taskId: task.id, runId: run.runId, createdAt: core.now(), status: "open" },
+	});
+}
+
+function askDecision(core: Core, task: Task, run: ActiveRun, decision: NonNullable<AgentReport["decision"]>): void {
+	const { exceeded } = core.tasks.checkBudget(core.store.get(core.sys(task.tenantId), task.id));
+	// 打断额度用完：不再拿 agent 的问题打扰人，先问要不要追加
+	if (exceeded.length > 0) {
+		core.tasks.enterBudgetWait(core.sys(task.tenantId), task.id, exceeded);
+		return;
+	}
+	const risky = task.scope?.effects.some((e) => IRREVERSIBLE_EFFECTS.has(e));
+	const autonomous = task.contract!.autonomy === "L3" || task.contract!.autonomy === "L4";
+	ask(core, task, run, {
+		kind: "choice", question: decision.question, options: decision.options, recommended: decision.recommended,
+		timeout: { afterMin: AGENT_DECISION_TIMEOUT_MIN, defaultOption: autonomous && !risky ? decision.recommended : "keep_waiting" },
+	}, "decision");
+}
+
+function askBlocked(core: Core, task: Task, run: ActiveRun, summary: string): void {
+	ask(core, task, run, {
+		kind: "choice", question: clip(`agent 被卡住了：${summary}`, 500),
+		options: [{ label: "已处理，继续", consequence: "agent 带着你的备注接着做" }, { label: "停止任务", consequence: "任务取消，已产出的内容保留" }],
+		recommended: 0, timeout: { afterMin: PLAN_TIMEOUT_MIN, defaultOption: "keep_waiting" },
+	}, "blocked");
+}
+
+function askPlan(core: Core, task: Task, run: ActiveRun, report: AgentReport, reportMissing: boolean): void {
+	const steps = report.plan?.join("；") ?? report.summary;
+	ask(core, task, run, {
+		kind: "plan_approval", question: clip(`${reportMissing || !report.plan ? "agent 没有给出结构化计划。" : ""}是否按此计划执行：${steps}`, 1000),
+		options: [{ label: "批准", consequence: "按计划开始执行" }, { label: "退回重做", consequence: "agent 按你的备注重新做计划" }],
+		recommended: 0, timeout: { afterMin: PLAN_TIMEOUT_MIN, defaultOption: "keep_waiting" },
+	}, "plan");
+}
+
+/** 变更分组与真实 diff 对账：没提到的单列，声称改了实际没改的剔除并记为未验证 */
+export function reconcileGroups(claimed: NonNullable<AgentReport["changeGroups"]>, files: string[], artifactRefs: string[]): { groups: ChangeGroup[]; unverified: string[] } {
+	const actual = new Set(files);
+	const covered = new Set<string>();
+	const phantom: string[] = [];
+	const groups = claimed.map((g) => {
+		const real: string[] = [];
+		for (const raw of g.files) {
+			const file = raw.replace(/^\.\//, "");
+			if (actual.has(file)) {
+				real.push(file);
+				covered.add(file);
+			} else phantom.push(file);
+		}
+		return { intent: g.intent, summary: g.summary, files: real, artifactRefs };
+	});
+	const rest = files.filter((f) => !covered.has(f));
+	if (rest.length > 0) groups.push({ intent: "未说明的改动", summary: "agent 的报告没有提到这些文件", files: rest, artifactRefs });
+	const unverified = phantom.slice(0, 20).map((f) => `agent 声称改动但实际未改动：${f}`);
+	if (phantom.length > 20) unverified.push(`另有 ${phantom.length - 20} 个声称改动实际未改动的文件`);
+	return { groups, unverified };
+}
+
+export function diffArtifact(core: Core, tenantId: string, repo: string, runId: string, diff: WorkspaceDiff): Extract<TaskEventBody, { type: "artifact.attached" }> {
+	return {
+		type: "artifact.attached",
+		artifact: {
+			id: core.newId("art"), kind: "diff", title: `${repo} 改动（${diff.files.length} 个文件）`, repo, runId,
+			blob: core.settings.db.putBlob(tenantId, diff.text, "text/x-diff; charset=utf-8"),
+			meta: { tree: diff.tree, baseCommit: diff.baseCommit, headCommit: diff.headCommit, files: diff.files.length, truncated: diff.truncated },
+		},
+	};
+}
+
+function submit(core: Core, task: Task, run: ActiveRun, report: AgentReport, diff: WorkspaceDiff | undefined, reportMissing: boolean): void {
+	const { tenantId, id } = task;
+	const artifact = diff && diffArtifact(core, tenantId, run.repo, run.runId, diff);
+	const refs = artifact ? [artifact.artifact.id] : [];
+	const { groups, unverified } = diff
+		? reconcileGroups(report.changeGroups ?? [], diff.files, refs)
+		: { groups: (report.changeGroups ?? []).map((g) => ({ ...g, artifactRefs: refs })), unverified: [] };
+	if (reportMissing) unverified.push("agent 报告缺失或格式错误：没有变更说明与自陈");
+	const agent = core.agent(tenantId).actor;
+	core.append(tenantId, agent, id, ...(artifact ? [artifact] : []), {
+		type: "work.submitted", runId: run.runId, changeGroups: groups,
+		notes: { tradeoffs: report.tradeoffs ?? [], rejectedOptions: report.rejectedOptions ?? [], uncertainties: report.uncertainties ?? [] },
+	});
+	core.update(tenantId, id, (s) => {
+		s.submission = {
+			seq: ++s.seq, runId: run.runId, repo: run.repo, manual: false, unverified,
+			...(diff ? { artifactId: refs[0]!, tree: diff.tree, files: diff.files } : {}),
+		};
+	});
+}

@@ -1,0 +1,377 @@
+/** 编排器各部分共享的上下文：配置查询、权限、编排自己的持久状态、在途工作登记。 */
+import { hashOf, sha256, TnaError } from "../db.ts";
+import type { MemoryAuthority } from "../memory/gate.ts";
+import { MemoryService } from "../memory/service.ts";
+import { AutonomyService } from "../review/autonomy.ts";
+import { PaceMonitor } from "../review/pace.ts";
+import { TaskService } from "../task/service.ts";
+import { TaskStore } from "../task/store.ts";
+import type { Actor, Ctx, Task, TaskEventBody } from "../types.ts";
+import type { ProjectConfig, TenantConfig } from "./commands.ts";
+import type { RunHandle } from "./ports.ts";
+import type { RunReason } from "./prompt.ts";
+import { ABORT_GRACE_MS, type Settings } from "./settings.ts";
+
+export interface ActiveRun {
+	runId: string;
+	repo: string;
+	sessionRef: string;
+	/** 提示词落库：崩在「记下 run.started」与「执行端收到」之间时，重启后发的必须是同一份 */
+	promptBlob: string;
+	manifestId: string;
+	purpose: "plan" | "work";
+	approvers: string[];
+}
+
+export interface Submission {
+	seq: number;
+	runId: string;
+	repo: string;
+	manual: boolean;
+	artifactId?: string;
+	tree?: string;
+	files?: string[];
+	/** 提交时就已确定的未验证项（报告缺失、声称与实际不符等） */
+	unverified: string[];
+}
+
+/** 任务事件表达不了、但重启后必须还在的编排状态 */
+export interface OrchState {
+	nextReason?: RunReason;
+	feedback?: string;
+	/** 非空：下一次运行只要求重写报告块 */
+	repair?: { reason: string; purpose: ActiveRun["purpose"] };
+	formatRepairs: number;
+	selfRetries: number;
+	lost: number;
+	seq: number;
+	activeRun?: ActiveRun;
+	submission?: Submission;
+	/** 被抽中人工复核的提交序号 */
+	sampled?: number;
+	reworked?: boolean;
+	/** 已经带进过提示词的决策请求 */
+	answered: string[];
+	/** 起草后人改过的目标与背景（事件里的 intent 不可变） */
+	intent?: { goal: string; background?: string };
+	progress?: string;
+	commandsDropped?: boolean;
+}
+
+export interface Driver {
+	key: string;
+	tenantId: string;
+	taskId: string;
+	runId: string;
+	/** 验证驱动对应的提交序号 */
+	seq: number;
+	handle?: RunHandle;
+	/** 在等人批复网关审批：不占执行槽 */
+	parked: boolean;
+	/** abort = 结果作废；stop = 进程要停，什么都别再写 */
+	dead?: "abort" | "stop";
+	released: Promise<void>;
+	release: () => void;
+	done?: Promise<void>;
+	progressAt: number;
+	/** 当前这一步没有任何副作用（等模型）：放弃时不必等它结束 */
+	discardable?: boolean;
+}
+
+const SCHEMA = `
+CREATE TABLE tna_orch_state (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (tenant_id, task_id)) STRICT;
+CREATE TABLE tna_orch_commands (seq INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, command TEXT NOT NULL) STRICT;
+CREATE INDEX tna_orch_commands_task ON tna_orch_commands (tenant_id, task_id);
+CREATE TABLE tna_orch_approvals (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT NOT NULL, approval_id TEXT NOT NULL, request_id TEXT NOT NULL, delivered INTEGER NOT NULL, PRIMARY KEY (tenant_id, task_id, run_id, approval_id)) STRICT;
+CREATE TABLE tna_orch_messages (tenant_id TEXT NOT NULL, id TEXT NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL, action TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (tenant_id, id)) STRICT;
+CREATE INDEX tna_orch_messages_actor ON tna_orch_messages (tenant_id, actor, at);
+CREATE TABLE tna_orch_learned (tenant_id TEXT NOT NULL, memory_id TEXT NOT NULL, task_id TEXT NOT NULL, message_id TEXT NOT NULL, PRIMARY KEY (tenant_id, memory_id, message_id)) STRICT;
+CREATE TABLE tna_orch_triggers (tenant_id TEXT NOT NULL, source TEXT NOT NULL, delivery_id TEXT NOT NULL, task_id TEXT NOT NULL, PRIMARY KEY (tenant_id, source, delivery_id)) STRICT;
+CREATE TABLE tna_orch_interrupts (tenant_id TEXT NOT NULL, actor TEXT NOT NULL, day INTEGER NOT NULL, item TEXT NOT NULL, PRIMARY KEY (tenant_id, actor, day, item)) STRICT;
+CREATE TABLE tna_orch_released (tenant_id TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (tenant_id, session)) STRICT;
+CREATE TABLE tna_orch_delivery (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, repo TEXT NOT NULL, submission INTEGER NOT NULL, tree TEXT NOT NULL, status TEXT NOT NULL, detail TEXT, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, task_id, repo, submission)) STRICT;
+CREATE TABLE tna_orch_outcomes (tenant_id TEXT NOT NULL, task_type TEXT NOT NULL, repo TEXT NOT NULL, task_id TEXT NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY (tenant_id, task_type, repo, task_id, outcome)) STRICT;
+CREATE TABLE tna_orch_extensions (tenant_id TEXT NOT NULL, repo TEXT NOT NULL, ext TEXT NOT NULL, PRIMARY KEY (tenant_id, repo, ext)) STRICT;
+CREATE TABLE tna_orch_idem (tenant_id TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL, hash TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (tenant_id, actor, key)) STRICT;
+`;
+
+export const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
+export const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+export const driverKey = (tenantId: string, taskId: string): string => `${tenantId}\0${taskId}`;
+/** 每任务每仓库稳定，且满足执行端 [A-Za-z0-9_-]{1,64} 的要求 */
+export const sessionRefOf = (tenantId: string, taskId: string, repo: string): string => `tna-${sha256(`${tenantId}\0${taskId}\0${repo}`).slice(0, 40)}`;
+
+export const humanExecuted = (task: Task): boolean => task.ownership.executor.startsWith("human:");
+export const isParent = (task: Task): boolean => task.relations.children.length > 0;
+export const approversOf = (task: Task): string[] => [...new Set([task.ownership.delegator, ...task.ownership.reviewers])];
+
+/** 任务会写哪些仓库（范围里没有可写仓库时为空） */
+export function writableRepos(scope: Task["scope"]): string[] {
+	const repos = (scope?.resources ?? [])
+		.filter((r) => r.access === "write" && r.kind !== "service")
+		.map((r) => (r.kind === "path" ? r.id.slice(0, r.id.indexOf(":")) : r.id));
+	return [...new Set(repos)];
+}
+
+export class Core {
+	readonly settings: Settings;
+	readonly store: TaskStore;
+	readonly tasks: TaskService;
+	readonly memory: MemoryService;
+	readonly autonomy: AutonomyService;
+	readonly pace: PaceMonitor;
+	readonly drivers = new Map<string, Driver>();
+	readonly jobs = new Map<string, Promise<void>>();
+	started = false;
+	stopped = false;
+	#tenants: Map<string, TenantConfig>;
+	#pumpQueued = false;
+	/** 由调度器装上 */
+	pump: () => void = () => {};
+
+	constructor(settings: Settings) {
+		this.settings = settings;
+		const { db } = settings;
+		this.#tenants = new Map(settings.tenants.map((t) => [t.id, t]));
+		this.store = new TaskStore(db, { requireTwoPeople: settings.requireTwoPeople });
+		this.tasks = new TaskService(this.store, db);
+		this.memory = new MemoryService(db, { authority: this.#authority() });
+		this.autonomy = new AutonomyService(db);
+		this.pace = new PaceMonitor(db);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }]);
+	}
+
+	#authority(): MemoryAuthority {
+		return {
+			isAdmin: (tenantId, actorId) => this.#tenants.get(tenantId)?.admins.includes(actorId) ?? false,
+			isProjectOwner: (tenantId, projectId, actorId) => this.project(tenantId, projectId)?.owners.includes(actorId) ?? false,
+			isProjectMember: (tenantId, projectId, actorId) => this.isMember(tenantId, projectId, actorId),
+		};
+	}
+
+	// ───────────── 配置与权限 ─────────────
+
+	now(): number {
+		return this.settings.db.clock.now();
+	}
+	newId(prefix: string): string {
+		return this.settings.db.newId(prefix);
+	}
+	tx<T>(fn: () => T): T {
+		return this.settings.db.tx(fn);
+	}
+
+	tenantIds(): string[] {
+		return [...this.#tenants.keys()];
+	}
+	tenant(tenantId: string): TenantConfig | undefined {
+		return this.#tenants.get(tenantId);
+	}
+	project(tenantId: string, projectId: string): ProjectConfig | undefined {
+		return this.#tenants.get(tenantId)?.projects.find((p) => p.id === projectId);
+	}
+	projectOfRepo(tenantId: string, repo: string): ProjectConfig | undefined {
+		return this.#tenants.get(tenantId)?.projects.find((p) => p.repos.some((r) => r.id === repo));
+	}
+	isMember(tenantId: string, projectId: string, actorId: string): boolean {
+		const p = this.project(tenantId, projectId);
+		return !!p && (p.members.includes("*") || p.members.includes(actorId) || p.owners.includes(actorId));
+	}
+	visibleProjects(ctx: Ctx): ProjectConfig[] {
+		if (ctx.actor.kind !== "human") return [];
+		return (this.#tenants.get(ctx.tenantId)?.projects ?? []).filter((p) => this.isMember(ctx.tenantId, p.id, ctx.actor.id));
+	}
+
+	/** 看不见与不存在同样是 not_found */
+	readable(ctx: Ctx, taskId: string): Task {
+		const task = this.#tenants.has(ctx.tenantId) ? this.store.find(ctx, taskId) : undefined;
+		if (!task || ctx.actor.kind !== "human" || !this.isMember(ctx.tenantId, task.project, ctx.actor.id)) throw new TnaError("not_found", "任务不存在");
+		return task;
+	}
+	mayAct(ctx: Ctx, task: Task): boolean {
+		const id = ctx.actor.id;
+		return task.ownership.delegator === id || task.ownership.reviewers.includes(id) || (this.project(task.tenantId, task.project)?.owners.includes(id) ?? false);
+	}
+	/** 可读且可操作；只读者得到 forbidden，看不见的人得到 not_found */
+	actable(ctx: Ctx, taskId: string): Task {
+		const task = this.readable(ctx, taskId);
+		if (!this.mayAct(ctx, task)) throw new TnaError("forbidden", "只有委派人、审阅人或项目负责人可以操作这个任务");
+		return task;
+	}
+
+	sys(tenantId: string): Ctx {
+		return { tenantId, actor: { kind: "system", id: "orchestrator" } };
+	}
+	agent(tenantId: string): Ctx {
+		return { tenantId, actor: { kind: "agent", id: `agent:${this.settings.executorModel}` } };
+	}
+
+	append(tenantId: string, actor: Actor, taskId: string, ...bodies: TaskEventBody[]): Task {
+		return this.store.append({ tenantId, actor }, taskId, bodies);
+	}
+
+	/**
+	 * 命令级幂等：同一 (租户, 人, 键) 重放返回首次结果。R3 的两步接受尤其需要：
+	 * 客户端重试第一次确认绝不能被当成第二次。
+	 */
+	once<T>(ctx: Ctx, command: string, args: unknown, fn: (plain: Ctx) => T): T {
+		const plain: Ctx = { tenantId: ctx.tenantId, actor: ctx.actor };
+		const key = ctx.idempotencyKey;
+		if (key === undefined) return this.tx(() => fn(plain));
+		return this.tx(() => {
+			const hash = hashOf({ command, args });
+			const seen = this.seen(ctx, hash);
+			if (seen !== undefined) return JSON.parse(seen) as T;
+			const result = fn(plain);
+			this.remember(ctx, hash, result);
+			return result;
+		});
+	}
+	seen(ctx: Ctx, hash: string): string | undefined {
+		if (ctx.idempotencyKey === undefined) return undefined;
+		const row = this.settings.db.get<{ hash: string; result: string }>("SELECT hash, result FROM tna_orch_idem WHERE tenant_id=? AND actor=? AND key=?", ctx.tenantId, ctx.actor.id, ctx.idempotencyKey);
+		if (row && row.hash !== hash) throw new TnaError("idempotency_mismatch", "同一幂等键对应了不同的内容");
+		return row?.result;
+	}
+	remember(ctx: Ctx, hash: string, result: unknown): void {
+		if (ctx.idempotencyKey === undefined) return;
+		this.settings.db.run("INSERT OR IGNORE INTO tna_orch_idem (tenant_id, actor, key, hash, result) VALUES (?,?,?,?,?)", ctx.tenantId, ctx.actor.id, ctx.idempotencyKey, hash, JSON.stringify(result ?? null));
+	}
+
+	// ───────────── 编排状态 ─────────────
+
+	state(tenantId: string, taskId: string): OrchState {
+		const row = this.settings.db.get<{ data: string }>("SELECT data FROM tna_orch_state WHERE tenant_id=? AND task_id=?", tenantId, taskId);
+		return row ? JSON.parse(row.data) as OrchState : { formatRepairs: 0, selfRetries: 0, lost: 0, seq: 0, answered: [] };
+	}
+	/** 读改写；fn 同步，事务内完成 */
+	update(tenantId: string, taskId: string, fn: (s: OrchState) => void): OrchState {
+		return this.tx(() => {
+			const s = this.state(tenantId, taskId);
+			fn(s);
+			this.settings.db.run(
+				"INSERT INTO tna_orch_state (tenant_id, task_id, data) VALUES (?,?,?) ON CONFLICT (tenant_id, task_id) DO UPDATE SET data=excluded.data",
+				tenantId, taskId, JSON.stringify(s),
+			);
+			return s;
+		});
+	}
+
+	intentOf(task: Task, state: OrchState): { goal: string; background?: string } {
+		return state.intent ?? task.intent;
+	}
+
+	// ───────────── 在途工作 ─────────────
+
+	usedSlots(): number {
+		let used = 0;
+		for (const d of this.drivers.values()) if (!d.parked) used++;
+		return used;
+	}
+
+	/** 合并成一次调度，避免每个事件都扫一遍任务表 */
+	kick(): void {
+		if (this.#pumpQueued || !this.started || this.stopped) return;
+		this.#pumpQueued = true;
+		setImmediate(() => {
+			this.#pumpQueued = false;
+			if (this.stopped) return;
+			try {
+				this.pump();
+			} catch (err) {
+				console.error("[tna] 调度失败", err);
+			}
+		});
+	}
+	get pumpQueued(): boolean {
+		return this.#pumpQueued;
+	}
+
+	/** 登记一个任务的独占驱动；work 结束或被放弃后才让位 */
+	drive(tenantId: string, taskId: string, init: { runId: string; seq?: number; parked?: boolean }, work: (d: Driver) => Promise<void>): void {
+		const key = driverKey(tenantId, taskId);
+		if (this.drivers.has(key)) return;
+		let resolve = () => {};
+		const promise = new Promise<void>((r) => { resolve = r; });
+		const driver: Driver = { key, tenantId, taskId, runId: init.runId, seq: init.seq ?? 0, parked: init.parked ?? false, released: promise, release: resolve, progressAt: 0 };
+		this.drivers.set(key, driver);
+		driver.done = Promise.race([work(driver), driver.released])
+			.catch((err) => {
+				if (!driver.dead) this.fail(tenantId, taskId, `编排内部错误：${errorText(err)}`);
+			})
+			.finally(() => {
+				this.drivers.delete(key);
+				this.kick();
+			});
+	}
+
+	/** 放弃任务当前的驱动（结果作废） */
+	abort(tenantId: string, taskId: string): void {
+		const d = this.drivers.get(driverKey(tenantId, taskId));
+		if (!d || d.dead) return;
+		d.dead = "abort";
+		const timer = setTimeout(d.release, ABORT_GRACE_MS);
+		timer.unref();
+		this.stopHandle(d);
+		if (d.discardable) d.release();
+	}
+	stopHandle(d: Driver): void {
+		void d.handle?.abort().catch((err) => console.error("[tna] 中止运行失败", err));
+	}
+
+	/** 模型类调用不许无限等 */
+	async withTimeout<T>(work: Promise<T>, ms = this.settings.modelTimeoutMs): Promise<T> {
+		let timer: NodeJS.Timeout | undefined;
+		const expired = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new TnaError("unavailable", "调用超时")), ms);
+			timer.unref();
+		});
+		try {
+			return await Promise.race([work, expired]);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	/** 不属于任务驱动的后台工作（起草、交付）；同一键同时只跑一个 */
+	job(key: string, work: () => Promise<void>): Promise<void> {
+		const current = this.jobs.get(key);
+		if (current) return current;
+		const promise = work()
+			.catch((err) => console.error(`[tna] 后台任务 ${key.replaceAll("\0", "/")} 失败`, err))
+			.finally(() => {
+				this.jobs.delete(key);
+				this.kick();
+			});
+		this.jobs.set(key, promise);
+		return promise;
+	}
+
+	/** 异步失败的唯一归宿：落一条事件。本身绝不抛错 */
+	fail(tenantId: string, taskId: string, reason: string): void {
+		if (this.stopped) return;
+		try {
+			this.tx(() => {
+				const task = this.store.find(this.sys(tenantId), taskId);
+				if (!task || task.state === "accepted" || task.state === "cancelled" || task.state === "failed") return;
+				this.append(tenantId, this.sys(tenantId).actor, taskId, { type: "task.failed", reason: clip(reason, 500) });
+				this.update(tenantId, taskId, (s) => { delete s.activeRun; });
+			});
+		} catch (err) {
+			console.error("[tna] 记录任务失败时出错", err);
+		}
+	}
+
+	/** 撤掉还挂着的网关审批：对应的运行已经不在了 */
+	withdrawApprovals(tenantId: string, taskId: string): void {
+		const ctx = this.sys(tenantId);
+		const task = this.store.get(ctx, taskId);
+		const open = task.decisionRequests.filter((r) => r.status === "open");
+		const stale = open.filter((r) => r.kind === "step_approval");
+		if (stale.length === 0) return;
+		const bodies: TaskEventBody[] = stale.map((r) => ({ type: "decision.resolved", requestId: r.id, option: r.recommended, by: ctx.actor, status: "withdrawn" }));
+		if (stale.length === open.length) bodies.push({ type: "waiting.left", to: "running", reason: "对应的运行已结束" });
+		this.store.append(ctx, taskId, bodies);
+	}
+}

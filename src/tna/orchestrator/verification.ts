@@ -1,0 +1,246 @@
+/** 自检、独立验证与风险评估（技术方案 §6.3、§6.4）。没有副作用，重启后整段重做。 */
+import { assessRisk, RISK_ORDER, type RiskInput } from "../review/risk.ts";
+import type { Criterion, EvidenceRef, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
+import { autoDecide } from "./acceptance.ts";
+import { clip, type Core, type Driver, errorText, humanExecuted, sessionRefOf, type Submission } from "./context.ts";
+import type { WorkspaceDiff } from "./ports.ts";
+import { diffArtifact } from "./run-loop.ts";
+import type { VerifyRequest } from "./settings.ts";
+
+const OUTPUT_LIMIT = 64 * 1024;
+const FEEDBACK_TAIL = 2000;
+
+const TEST_CONVENTIONS = [
+	"**/tests/**", "**/test/**", "**/__tests__/**", "**/spec/**", "**/e2e/**", "**/fixtures/**", "**/testdata/**",
+	"**/*.test.*", "**/*.spec.*", "**/*_test.*", "**/test_*.py", "**/conftest.py", "**/pytest.ini",
+	"**/jest.config.*", "**/vitest.config.*", "**/playwright.config.*", "**/.mocharc*",
+];
+const RUNNERS = /\b(npm|pnpm|yarn|bun|make|just|test|spec|jest|vitest|pytest|mocha|rspec|go|cargo|mvn|gradle|gradlew|check|verify|ci)\b/i;
+
+/** 判据命令「依赖」哪些文件：宁可多列，改到了只是让人多看一眼 */
+export function criteriaCommandFiles(commands: string[]): string[] {
+	const out = new Set<string>();
+	for (const command of commands) {
+		for (const raw of command.split(/[\s;&|()<>]+/)) {
+			const token = raw.replace(/^[^=]*=/, "").replace(/^["']+|["']+$/g, "").replace(/^\.\//, "");
+			if (!token || token.startsWith("-") || token === "." || token.startsWith("/")) continue;
+			if (token.includes("/") || /\.[a-z0-9]{1,6}$/i.test(token)) out.add(token);
+		}
+		if (!RUNNERS.test(command)) continue;
+		for (const entry of TEST_CONVENTIONS) out.add(entry);
+		for (const entry of ["**/package.json", "**/Makefile", "**/justfile", "**/tsconfig*.json", "scripts/**"]) out.add(entry);
+	}
+	return [...out];
+}
+
+export function launchVerification(core: Core, tenantId: string, taskId: string): void {
+	const submission = core.state(tenantId, taskId).submission;
+	if (!submission) {
+		core.fail(tenantId, taskId, "待验证的提交记录缺失");
+		return;
+	}
+	core.drive(tenantId, taskId, { runId: submission.runId, seq: submission.seq }, (driver) => verify(core, driver));
+}
+
+function current(core: Core, driver: Driver): Task | undefined {
+	if (driver.dead) return undefined;
+	const task = core.store.find(core.sys(driver.tenantId), driver.taskId);
+	return task?.state === "verifying" && core.state(driver.tenantId, driver.taskId).submission?.seq === driver.seq ? task : undefined;
+}
+
+interface Check {
+	criterion: Criterion;
+	status: "pass" | "fail" | "needs_judgment";
+	exitCode?: number;
+	timedOut?: boolean;
+	evidence: EvidenceRef;
+	output: string;
+}
+
+async function runCheck(core: Core, driver: Driver, submission: Submission, criterion: Criterion): Promise<Check> {
+	const { tenantId, taskId } = driver;
+	const command = criterion.command!;
+	const make = (status: Check["status"], output: string, extra: Partial<EvidenceRef> = {}): Check => ({
+		criterion, status, output,
+		evidence: {
+			id: core.newId("ev"), kind: "log", title: clip(criterion.text, 200), criterionIds: [criterion.id], collectedBy: "system", command,
+			runId: submission.runId, blob: core.settings.db.putBlob(tenantId, output.slice(-OUTPUT_LIMIT)), ...extra,
+		},
+	});
+	const verdict = core.settings.policy.evaluate({ tool: "bash", command }, { repo: submission.repo, team: tenantId });
+	// 判据命令不经执行端的策略引擎，只有明确放行的才跑
+	if (verdict.decision !== "allow") {
+		return make("needs_judgment", `策略不放行此命令，未执行：${verdict.rule}（${verdict.reason}）`, { ok: false });
+	}
+	try {
+		const result = await core.settings.executor.exec(sessionRefOf(tenantId, taskId, submission.repo), command, core.settings.checkTimeoutMs);
+		const passed = result.code === 0 && !result.timedOut;
+		const check = make(passed ? "pass" : "fail", `${result.stdout}\n${result.stderr}${result.timedOut ? "\n（超时）" : ""}`, { kind: "test_result", ok: passed, exitCode: result.code });
+		return { ...check, exitCode: result.code, timedOut: result.timedOut };
+	} catch (err) {
+		return make("needs_judgment", `命令无法执行：${errorText(err)}`, { ok: false });
+	}
+}
+
+async function verify(core: Core, driver: Driver): Promise<void> {
+	const { tenantId, taskId } = driver;
+	let task = current(core, driver);
+	if (!task) return;
+	const submission = core.state(tenantId, taskId).submission!;
+	const machine = (task.contract?.criteria ?? []).filter((c) => c.check === "machine" && (c.repo === undefined || c.repo === submission.repo));
+
+	const checks: Check[] = [];
+	for (const criterion of machine) {
+		const check = await runCheck(core, driver, submission, criterion);
+		if (!current(core, driver)) return;
+		checks.push(check);
+	}
+	// 在检查跑完之后取：审阅的、交付的必须是同一份工作区内容
+	const diff = await core.settings.executor.diff(sessionRefOf(tenantId, taskId, submission.repo)).catch(() => undefined);
+	task = current(core, driver);
+	if (!task) return;
+
+	const failed = checks.filter((c) => c.status === "fail");
+	const state = core.state(tenantId, taskId);
+	if (failed.length > 0 && state.selfRetries < core.settings.maxSelfCheckRetries && !humanExecuted(task)) {
+		retry(core, tenantId, taskId, checks, failed);
+		return;
+	}
+
+	const results = (task.contract?.criteria ?? []).map((criterion) => {
+		const check = checks.find((c) => c.criterion.id === criterion.id);
+		return { criterionId: criterion.id, status: check?.status ?? "needs_judgment" as const, evidenceRefs: check ? [check.evidence.id] : [] };
+	});
+
+	const changed = diff && submission.tree !== undefined && diff.tree !== submission.tree;
+	const artifact = diff && (changed || !submission.artifactId) ? diffArtifact(core, tenantId, submission.repo, submission.runId, diff) : undefined;
+	const unverified = [...submission.unverified];
+	if (changed) {
+		const added = diff.files.filter((f) => !submission.files?.includes(f));
+		unverified.push(`判据命令运行后工作区内容发生了变化${added.length ? `，新增：${added.slice(0, 10).join(", ")}` : ""}`);
+	}
+
+	const evidence = checks.map((c) => c.evidence);
+	const assessed: Task = {
+		...task,
+		evidence: [...task.evidence, ...evidence],
+		contract: task.contract && { ...task.contract, criteria: task.contract.criteria.map((c, i) => ({ ...c, status: results[i]!.status, evidenceRefs: results[i]!.evidenceRefs })) },
+	};
+	const input = riskInput(core, assessed, submission.repo, diff);
+	// 大 diff 的分析是同步计算，前后各让一次事件循环
+	await new Promise<void>((r) => setImmediate(r));
+	if (!current(core, driver)) return;
+	const preRisk = assessRisk(input);
+	await new Promise<void>((r) => setImmediate(r));
+	if (!current(core, driver)) return;
+
+	driver.discardable = true;
+	const report = await verifierReport(core, {
+		contract: assessed.contract!,
+		goal: core.intentOf(task, state).goal,
+		diffs: diff ? [{ repo: submission.repo, text: diff.text, files: diff.files, truncated: diff.truncated }] : [],
+		checkResults: checks.map((c) => ({
+			criterionId: c.criterion.id, status: c.status,
+			...(c.exitCode === undefined ? {} : { exitCode: c.exitCode }), ...(c.timedOut === undefined ? {} : { timedOut: c.timedOut }),
+		})),
+		executorModel: core.settings.executorModel,
+		risk: preRisk.level,
+	}, diff !== undefined);
+	await new Promise<void>((r) => setImmediate(r));
+	if (!current(core, driver)) return;
+
+	const risk = harden(assessRisk({ ...input, verifier: report }), diff, unverified, state.commandsDropped ?? false);
+	core.tx(() => {
+		if (!current(core, driver)) return;
+		core.append(tenantId, core.sys(tenantId).actor, taskId,
+			...evidence.map((e): TaskEventBody => ({ type: "evidence.attached", evidence: e })),
+			...(artifact ? [artifact] : []),
+			...(results.length ? [{ type: "criteria.evaluated" as const, results }] : []),
+			{ type: "verifier.reported", report },
+			{ type: "risk.assessed", risk },
+			{ type: "review.ready" },
+		);
+		core.update(tenantId, taskId, (s) => {
+			const sub = s.submission!;
+			if (artifact) sub.artifactId = artifact.artifact.id;
+			if (diff) {
+				sub.tree = diff.tree;
+				sub.files = diff.files;
+			}
+			s.selfRetries = 0;
+		});
+		// 子任务随父任务一起验收
+		if (!task!.relations.parent) autoDecide(core, tenantId, taskId);
+	});
+}
+
+function retry(core: Core, tenantId: string, taskId: string, checks: Check[], failed: Check[]): void {
+	const feedback = failed.map((c) => `判据「${c.criterion.text}」未通过（命令 ${c.criterion.command}，退出码 ${c.exitCode}）：\n${c.output.slice(-FEEDBACK_TAIL)}`).join("\n\n");
+	core.tx(() => {
+		core.append(tenantId, core.sys(tenantId).actor, taskId,
+			...checks.map((c): TaskEventBody => ({ type: "evidence.attached", evidence: c.evidence })),
+			{ type: "criteria.evaluated", results: checks.map((c) => ({ criterionId: c.criterion.id, status: c.status, evidenceRefs: [c.evidence.id] })) },
+			{ type: "self_check.failed", reason: clip(`机器判据未通过：${failed.map((c) => c.criterion.id).join(", ")}`, 500) },
+		);
+		core.update(tenantId, taskId, (s) => {
+			s.selfRetries++;
+			s.nextReason = "self_check_failed";
+			s.feedback = feedback;
+			delete s.submission;
+		});
+	});
+}
+
+function riskInput(core: Core, task: Task, repo: string, diff: WorkspaceDiff | undefined): RiskInput {
+	const { db } = core.settings;
+	const { tenantId, id, taskType } = task;
+	const commands = db.all<{ command: string }>("SELECT command FROM tna_orch_commands WHERE tenant_id=? AND task_id=? ORDER BY seq", tenantId, id).map((r) => r.command);
+	const count = (outcomes: string[]) => db.get<{ n: number }>(
+		`SELECT COUNT(DISTINCT task_id) AS n FROM tna_orch_outcomes WHERE tenant_id=? AND task_type=? AND repo=? AND outcome IN (${outcomes.map(() => "?").join(",")})`,
+		tenantId, taskType, repo, ...outcomes)!.n;
+	return {
+		task,
+		diffs: diff ? [{ repo, text: diff.text }] : [],
+		commands,
+		history: { accepted: count(["accepted_as_is", "accepted_after_changes", "auto_accepted"]), rejected: count(["rejected"]), escaped: count(["escaped"]) },
+		knownExtensions: db.all<{ ext: string }>("SELECT ext FROM tna_orch_extensions WHERE tenant_id=? AND repo=?", tenantId, repo).map((r) => r.ext),
+		criteriaCommandFiles: criteriaCommandFiles((task.contract?.criteria ?? []).flatMap((c) => c.command ?? [])),
+	};
+}
+
+async function verifierReport(core: Core, request: VerifyRequest, haveDiff: boolean): Promise<VerifierReport> {
+	const unavailable = (why: string): VerifierReport => ({
+		id: core.newId("vr"), model: "", independentModel: false, conclusion: "unavailable",
+		findings: [{ severity: "warn", text: `独立验证不可用：${why}` }], at: core.now(),
+	});
+	// 没有改动内容时让验证器判断，等于让它对空气下结论
+	if (!haveDiff) return unavailable("没有取到改动内容");
+	try {
+		return await core.withTimeout(core.settings.verify(request));
+	} catch (err) {
+		return unavailable(clip(errorText(err), 200));
+	}
+}
+
+/** 编排器自己知道的缺口并进风险结论：只能抬高 */
+function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverified: string[], commandsDropped: boolean): RiskAssessment {
+	const reasons = [...risk.reasons];
+	const gaps = [...unverified];
+	let level = risk.level;
+	const atLeast = (min: RiskLevel) => { if (RISK_ORDER[level] < RISK_ORDER[min]) level = min; };
+	if (!diff || diff.truncated) {
+		atLeast("R3");
+		reasons.push(`分析失败：${diff ? "diff 超过采集上限被截断" : "无法采集 diff"}`);
+		gaps.push(diff ? "diff 被截断，末尾的改动没有经过任何检查" : "没有取到改动内容，本次改动没有经过任何检查");
+	}
+	if (diff && /^[+-]Subproject commit /m.test(diff.text)) {
+		atLeast("R2");
+		gaps.push("改动包含子模块指针（gitlink），其指向的内容没有经过任何检查");
+	}
+	if (commandsDropped) {
+		atLeast("R2");
+		gaps.push("执行过的命令超出记录上限，之后的命令没有参与风险判断");
+	}
+	if (gaps.length > 0) atLeast("R1");
+	return { ...risk, level, reasons, unverified: [...new Set([...risk.unverified, ...gaps])] };
+}

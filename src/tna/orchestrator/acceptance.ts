@@ -1,0 +1,149 @@
+/** 审阅卡、自动验收、验收后的记账与交付（技术方案 §4.3、§7.2）。 */
+import { TnaError } from "../db.ts";
+import { buildCard } from "../review/card.ts";
+import type { Outcome } from "../review/autonomy.ts";
+import type { Ctx, ReviewCard, Task } from "../types.ts";
+import { type Core, clip, driverKey, errorText, isParent, sessionRefOf, writableRepos } from "./context.ts";
+import type { DeliverInput } from "./ports.ts";
+import { repoOf } from "./run-loop.ts";
+
+export const childrenOf = (core: Core, task: Task): Task[] => task.relations.children.map((id) => core.store.get(core.sys(task.tenantId), id));
+export const liveChildren = (core: Core, task: Task): Task[] => childrenOf(core, task).filter((c) => c.state !== "cancelled");
+
+/** 同一个人看卡片与点接受走的是同一个函数：mustInspect 与节奏提档不能两样 */
+export function cardFor(core: Core, ctx: Ctx, task: Task): ReviewCard {
+	const pace = ctx.actor.kind === "human" ? core.pace.assess(ctx, ctx.actor.id) : { depthBump: 0 as const };
+	return buildCard({
+		task,
+		...(isParent(task) ? { children: liveChildren(core, task) } : {}),
+		reviewDepthBump: pace.depthBump,
+		...(pace.warning ? { paceWarning: pace.warning } : {}),
+		requireTwoPeople: core.settings.requireTwoPeople,
+	});
+}
+
+/** 自主授权的单元：任务类型 × 仓库；父任务按子任务计 */
+export function unitsOf(core: Core, task: Task): { taskType: string; repo: string; taskId: string }[] {
+	return (isParent(task) ? liveChildren(core, task) : [task]).flatMap((t) => {
+		const repos = writableRepos(t.scope);
+		return (repos.length ? repos : [repoOf(core, t)]).map((repo) => ({ taskType: t.taskType, repo, taskId: t.id }));
+	});
+}
+
+export function recordOutcome(core: Core, ctx: Ctx, task: Task, outcome: Outcome): void {
+	for (const unit of unitsOf(core, task)) {
+		core.autonomy.recordOutcome(ctx, { ...unit, outcome, by: ctx.actor.id });
+		core.settings.db.run("INSERT OR IGNORE INTO tna_orch_outcomes (tenant_id, task_type, repo, task_id, outcome) VALUES (?,?,?,?,?)", ctx.tenantId, unit.taskType, unit.repo, unit.taskId, outcome);
+	}
+}
+
+export const isSampledNow = (core: Core, task: Task): boolean => {
+	const s = core.state(task.tenantId, task.id);
+	return s.sampled !== undefined && s.sampled === s.submission?.seq;
+};
+
+/** 在让任务进入 in_review 的同一事务里调用，因此不需要单独的恢复逻辑 */
+export function autoDecide(core: Core, tenantId: string, taskId: string): void {
+	const ctx: Ctx = { tenantId, actor: { kind: "policy", id: "auto-accept" } };
+	const task = core.store.get(ctx, taskId);
+	const card = buildCard({ task, ...(isParent(task) ? { children: liveChildren(core, task) } : {}), requireTwoPeople: core.settings.requireTwoPeople });
+	const decision = core.autonomy.decideAutoAccept(ctx, task, card);
+	if (decision.sampled) core.update(tenantId, taskId, (s) => { s.sampled = s.submission!.seq; });
+	if (!decision.accept) return;
+	try {
+		core.tx(() => {
+			if (isParent(task)) core.tasks.acceptWithChildren(ctx, taskId, { policyId: decision.policyId! });
+			else core.store.append(ctx, taskId, [{ type: "task.accepted", policyId: decision.policyId!, confirmations: [] }]);
+			finishAccepted(core, ctx, taskId, "auto_accepted");
+		});
+	} catch (err) {
+		// 状态机拒绝策略验收（如子任务有未处理评论）：留给人审
+		if (!(err instanceof TnaError) || (err.code !== "forbidden" && err.code !== "invalid_transition")) throw err;
+	}
+}
+
+/** 验收事务内：记结果、记见过的文件类型、登记待交付 */
+export function finishAccepted(core: Core, ctx: Ctx, taskId: string, outcome: Outcome): void {
+	const task = core.store.get(ctx, taskId);
+	recordOutcome(core, ctx, task, outcome);
+	const { db } = core.settings;
+	for (const t of [task, ...childrenOf(core, task).filter((c) => c.state === "accepted")]) {
+		const submission = core.state(t.tenantId, t.id).submission;
+		if (isParent(t) || !submission) continue;
+		if (!submission.tree || !submission.files?.length) {
+			db.afterCommit(() => release(core, t));
+			continue;
+		}
+		for (const file of submission.files) {
+			const name = file.slice(file.lastIndexOf("/") + 1).toLowerCase();
+			const dot = name.lastIndexOf(".");
+			db.run("INSERT OR IGNORE INTO tna_orch_extensions (tenant_id, repo, ext) VALUES (?,?,?)", t.tenantId, submission.repo, dot > 0 ? name.slice(dot + 1) : name);
+		}
+		db.run("INSERT OR IGNORE INTO tna_orch_delivery (tenant_id, task_id, repo, submission, tree, status, at) VALUES (?,?,?,?,?,'pending',?)",
+			t.tenantId, t.id, submission.repo, submission.seq, submission.tree, core.now());
+		db.afterCommit(() => startDeliveries(core));
+	}
+}
+
+/** 终态任务的工作区：有未完成交付的仓库先留着；成功释放后记账，启动时只补没记账的 */
+export function release(core: Core, task: Task): void {
+	const repos = writableRepos(task.scope);
+	for (const repo of repos.length ? repos : [repoOf(core, task)]) {
+		const { tenantId, id } = task;
+		void core.job(`release\0${tenantId}\0${id}\0${repo}`, async () => {
+			// 运行还没停稳就删工作区，会和它抢
+			const driver = core.drivers.get(driverKey(tenantId, id));
+			await driver?.done;
+			const { db } = core.settings;
+			const session = sessionRefOf(tenantId, id, repo);
+			if (core.stopped || db.get("SELECT 1 AS ok FROM tna_orch_released WHERE tenant_id=? AND session=?", tenantId, session)) return;
+			if (db.get("SELECT 1 AS ok FROM tna_orch_delivery WHERE tenant_id=? AND task_id=? AND repo=? AND status!='done'", tenantId, id, repo)) return;
+			await core.settings.executor.release(session);
+			if (!core.stopped) db.run("INSERT OR IGNORE INTO tna_orch_released (tenant_id, session) VALUES (?,?)", tenantId, session);
+		});
+	}
+}
+
+interface DeliveryRow { tenant_id: string; task_id: string; repo: string; submission: number; tree: string }
+
+/** 启动所有待交付项；失败过的只在启动时（retry=true）重试 */
+export function startDeliveries(core: Core, retry = false): void {
+	if (!core.started || core.stopped) return;
+	const rows = core.settings.db.all<DeliveryRow & Record<string, unknown>>(
+		`SELECT tenant_id, task_id, repo, submission, tree FROM tna_orch_delivery WHERE status IN (${retry ? "'pending','failed','manual'" : "'pending'"})`);
+	for (const row of rows) {
+		if (core.tenant(row.tenant_id)) void core.job(`deliver\0${row.tenant_id}\0${row.task_id}\0${row.repo}`, () => deliver(core, row));
+	}
+}
+
+async function deliver(core: Core, row: DeliveryRow): Promise<void> {
+	const { tenant_id: tenantId, task_id: taskId, repo, submission } = row;
+	const ctx = core.sys(tenantId);
+	const task = core.store.get(ctx, taskId);
+	const input: DeliverInput = {
+		tenantId, taskId, repo, sessionRef: sessionRefOf(tenantId, taskId, repo),
+		message: `tna: ${task.title}\n\nTNA-Task: ${taskId}`,
+		// 取自任务状态而非时钟：重试得到同一个提交
+		date: task.enteredAt.accepted!,
+		expectedTree: row.tree,
+	};
+	const mark = (status: string, detail: string | null) => core.settings.db.run(
+		"UPDATE tna_orch_delivery SET status=?, detail=? WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?", status, detail, tenantId, taskId, repo, submission);
+	try {
+		const commit = await core.tasks.effects.perform(ctx, taskId,
+			{ key: `deliver:${taskId}:${repo}:${submission}`, class: "branch_push", description: `推送 tna/${taskId}（${repo}）`, args: input },
+			{ execute: () => core.settings.deliverer.deliver(input), reconcile: () => core.settings.deliverer.reconcile(input) });
+		if (core.stopped) return;
+		core.tx(() => {
+			if (!core.store.get(ctx, taskId).delivery.some((d) => d.repo === repo && d.commit === commit)) {
+				core.append(tenantId, ctx.actor, taskId, { type: "delivery.recorded", delivery: { repo, branch: `tna/${taskId}`, commit, at: core.now() } });
+			}
+			mark("done", null);
+		});
+		release(core, task);
+	} catch (err) {
+		if (core.stopped) return;
+		// 验收不回退；交付问题进收件箱。unavailable = 查不清推没推出去，要人看
+		mark(err instanceof TnaError && err.code === "unavailable" ? "manual" : "failed", clip(errorText(err), 300));
+	}
+}

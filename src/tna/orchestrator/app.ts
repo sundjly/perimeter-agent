@@ -1,0 +1,635 @@
+/** 编排器门面：实现 TnaCommands，组合任务、记忆、审阅三个模块。 */
+import { TnaError } from "../db.ts";
+import type { MemoryService } from "../memory/service.ts";
+import type { AutonomyService } from "../review/autonomy.ts";
+import { checkInspection, groupHomogeneous } from "../review/card.ts";
+import { buildInbox, type InboxInput } from "../review/inbox.ts";
+import type { PaceMonitor } from "../review/pace.ts";
+import type { TaskService } from "../task/service.ts";
+import type { TaskStore } from "../task/store.ts";
+import type {
+	AutonomyLevel, Budget, Ctx, Criterion, InboxItem, MemoryEntry, PolicyProposal, ReviewCard, ReviewComment, Task, TaskEvent, TaskEventBody,
+} from "../types.ts";
+import { cardFor, childrenOf, finishAccepted, isSampledNow, liveChildren, recordOutcome, release, startDeliveries, unitsOf } from "./acceptance.ts";
+import type {
+	AcceptInput, ConfirmInput, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
+} from "./commands.ts";
+import { clip, Core, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
+import * as messages from "./messages.ts";
+import { rerunAffected, restartRun } from "./rerun.ts";
+import { deliverApprovals, repoOf } from "./run-loop.ts";
+import { pump } from "./scheduler.ts";
+import { type TnaAppOptions, withDefaults } from "./settings.ts";
+import { createChildren, planSubtasks, reopenParent } from "./subtasks.ts";
+
+const DAY = 86_400_000;
+const L0_WAIT = "自主等级为 L0，agent 不执行；请接管或调高等级";
+const SURFACES = ["contract", "decision", "review", "other"] as const;
+
+const settled = (task: Task): boolean => task.state === "accepted" || task.state === "cancelled";
+
+function text(value: unknown, name: string, max = 4000): string {
+	if (typeof value !== "string" || !value.trim() || value.length > max) throw new TnaError("invalid_input", `${name}为空或过长`);
+	return value.trim();
+}
+const millis = (value: number | undefined): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0);
+
+function expect(task: Task, version: number): void {
+	if (task.version !== version) throw new TnaError("conflict", "任务已被更新，请刷新后重试");
+}
+
+export class TnaApp implements TnaCommands {
+	#core: Core;
+	#timer: NodeJS.Timeout | undefined;
+
+	constructor(options: TnaAppOptions) {
+		this.#core = new Core(withDefaults(options));
+		this.#core.pump = () => pump(this.#core);
+		this.#core.store.subscribe((e) => this.#onEvent(e));
+	}
+
+	get store(): TaskStore { return this.#core.store; }
+	get tasks(): TaskService { return this.#core.tasks; }
+	get memory(): MemoryService { return this.#core.memory; }
+	get autonomy(): AutonomyService { return this.#core.autonomy; }
+	get pace(): PaceMonitor { return this.#core.pace; }
+
+	// ───────────────────────────── 生命周期 ─────────────────────────────
+
+	async start(): Promise<void> {
+		const core = this.#core;
+		if (core.started) return;
+		core.started = true;
+		core.stopped = false;
+		this.#timer = setInterval(() => this.#sweep(), core.settings.sweepMs);
+		this.#timer.unref();
+		// 运行与验证由调度器接回；这里只补不经调度器的两类：待交付与没起草完的
+		startDeliveries(core, true);
+		for (const tenantId of core.tenantIds()) {
+			// 崩溃可能发生在进入终态与释放工作区之间
+			for (const task of core.store.list(core.sys(tenantId), { states: ["accepted", "cancelled"] })) release(core, task);
+			for (const task of core.store.list(core.sys(tenantId), { states: ["draft"], parent: null })) void messages.draftTask(core, tenantId, task.id);
+		}
+		core.kick();
+	}
+
+	async stop(): Promise<void> {
+		const core = this.#core;
+		core.stopped = true;
+		core.started = false;
+		clearInterval(this.#timer);
+		const drivers = [...core.drivers.values()];
+		for (const d of drivers) {
+			// 只放手不中止：重启后凭同一 runId 接回
+			d.dead = "stop";
+			d.release();
+		}
+		await Promise.allSettled(drivers.map((d) => d.done));
+		let timer: NodeJS.Timeout | undefined;
+		await Promise.race([Promise.allSettled(core.jobs.values()), new Promise<void>((r) => { timer = setTimeout(r, 5000); })]);
+		clearTimeout(timer);
+	}
+
+	async idle(timeoutMs = 30_000): Promise<void> {
+		const core = this.#core;
+		const deadline = Date.now() + timeoutMs;
+		for (;;) {
+			await new Promise<void>((r) => setImmediate(r));
+			const busy = core.pumpQueued || core.jobs.size > 0 || [...core.drivers.values()].some((d) => !d.parked || d.dead);
+			if (!busy) return;
+			if (Date.now() > deadline) throw new TnaError("unavailable", "等待空闲超时");
+			await new Promise<void>((r) => setTimeout(r, 2));
+		}
+	}
+
+	slots(): { used: number; total: number } {
+		return { used: this.#core.usedSlots(), total: this.#core.settings.slots };
+	}
+
+	#sweep(): void {
+		const core = this.#core;
+		if (core.stopped) return;
+		try {
+			core.tasks.sweepDecisions(core.now());
+		} catch (err) {
+			console.error("[tna] 决策超时结算失败", err);
+		}
+		core.kick();
+	}
+
+	/** 事件提交之后的反应：送审批答复、丢弃作废的运行、记打断、调度 */
+	#onEvent(e: TaskEvent): void {
+		const core = this.#core;
+		const { tenantId, taskId, body } = e;
+		switch (body.type) {
+			case "decision.resolved": {
+				const driver = core.drivers.get(driverKey(tenantId, taskId));
+				if (driver) queueMicrotask(() => {
+					if (!core.stopped) deliverApprovals(core, driver);
+				});
+				break;
+			}
+			case "task.failed": case "task.taken_over":
+				core.abort(tenantId, taskId);
+				break;
+			case "task.cancelled": {
+				core.abort(tenantId, taskId);
+				const task = core.store.find(core.sys(tenantId), taskId);
+				if (task) release(core, task);
+				break;
+			}
+			case "decision.requested": this.#interrupt(tenantId, taskId, `decision:${taskId}:${body.request.id}`); break;
+			case "contract.drafted": this.#interrupt(tenantId, taskId, `contract:${taskId}`); break;
+			case "review.ready": this.#interrupt(tenantId, taskId, `review:${taskId}`); break;
+		}
+		if (body.type === "task.failed") this.#interrupt(tenantId, taskId, `exception:${taskId}`);
+		core.kick();
+	}
+
+	#interrupt(tenantId: string, taskId: string, item: string): void {
+		const core = this.#core;
+		const task = core.store.find(core.sys(tenantId), taskId);
+		// 子任务的验收并在父任务上，不单独打扰
+		if (!task || (item.startsWith("review:") && task.relations.parent)) return;
+		for (const person of new Set([task.ownership.delegator, ...task.ownership.reviewers])) {
+			core.settings.db.run("INSERT OR IGNORE INTO tna_orch_interrupts (tenant_id, actor, day, item) VALUES (?,?,?,?)", tenantId, person, Math.floor(core.now() / DAY), item);
+		}
+	}
+
+	// ───────────────────────────── 查询 ─────────────────────────────
+
+	projects(ctx: Ctx): ProjectConfig[] {
+		return this.#core.visibleProjects(ctx);
+	}
+	isAdmin(ctx: Ctx): boolean {
+		return ctx.actor.kind === "human" && (this.#core.tenant(ctx.tenantId)?.admins.includes(ctx.actor.id) ?? false);
+	}
+	isProjectOwner(ctx: Ctx, projectId: string): boolean {
+		return ctx.actor.kind === "human" && (this.#core.project(ctx.tenantId, projectId)?.owners.includes(ctx.actor.id) ?? false);
+	}
+	readableTask(ctx: Ctx, taskId: string): Task {
+		return this.#core.readable(ctx, taskId);
+	}
+
+	// ───────────────────────────── 委派 ─────────────────────────────
+
+	postMessage(ctx: Ctx, input: MessageInput): Promise<MessageResult> {
+		return messages.postMessage(this.#core, ctx, input);
+	}
+	reassignMessage(ctx: Ctx, messageId: string, to: { taskId: string } | { newTask: true }): Promise<MessageResult> {
+		return messages.reassignMessage(this.#core, ctx, messageId, to);
+	}
+	async undoMessage(ctx: Ctx, messageId: string): Promise<MessageResult> {
+		return messages.undoMessage(this.#core, ctx, messageId);
+	}
+	mergeTask(ctx: Ctx, taskId: string, into: string): Task {
+		return messages.mergeTask(this.#core, ctx, taskId, into);
+	}
+	trigger(tenantId: string, input: TriggerInput): Promise<Task> {
+		return messages.trigger(this.#core, tenantId, input);
+	}
+
+	// ───────────────────────────── 任务 ─────────────────────────────
+
+	async redraft(ctx: Ctx, taskId: string, input: { goal?: string; background?: string }): Promise<Task> {
+		const core = this.#core;
+		core.once(ctx, "redraft", { taskId, input }, (plain) => {
+			const task = core.actable(plain, taskId);
+			if ((task.state !== "draft" && task.state !== "clarifying") || task.relations.parent) throw new TnaError("invalid_transition", "只有待确认的契约可以重新起草");
+			const before = core.intentOf(task, core.state(plain.tenantId, taskId));
+			const goal = input.goal === undefined ? before.goal : text(input.goal, "目标");
+			const background = input.background === undefined ? before.background : input.background.slice(0, 16_000);
+			if (input.goal === undefined && input.background === undefined) return null;
+			// 事件里的 intent 不可变：修订记成一条决定，简报里看得到
+			core.store.append(plain, taskId, [{
+				type: "decision.recorded",
+				decision: { id: core.newId("dec"), at: core.now(), by: plain.actor, question: "修订目标", choice: clip(goal, 500), rationale: clip(background ?? "", 500), alternatives: [before.goal] },
+			}]);
+			core.update(plain.tenantId, taskId, (s) => { s.intent = { goal, ...(background ? { background } : {}) }; });
+			return null;
+		});
+		await messages.draftTask(core, ctx.tenantId, taskId);
+		return core.store.get(ctx, taskId);
+	}
+
+	/** 人请求的自主等级，压到项目上限与该单元的授权之内 */
+	#cappedAutonomy(ctx: Ctx, task: Task, repos: string[], requested: AutonomyLevel): AutonomyLevel {
+		if (!["L0", "L1", "L2", "L3", "L4"].includes(requested)) throw new TnaError("invalid_input", "未知的自主等级");
+		const max = this.#core.project(ctx.tenantId, task.project)!.maxAutonomy;
+		return messages.lowestAutonomy(requested, max, ...repos.map((repo) => this.#core.autonomy.effective(ctx, task.taskType, repo, requested)));
+	}
+
+	#criteria(task: Task, edits: NonNullable<ConfirmInput["criteria"]>): Criterion[] {
+		const project = this.#core.project(task.tenantId, task.project)!;
+		const drafted = new Map(task.draft!.contract.criteria.map((c) => [c.id, c]));
+		const used = new Set<string>();
+		return edits.map((edit, i) => {
+			const source = edit.id === undefined ? undefined : drafted.get(edit.id);
+			let id = source?.id ?? `u${i + 1}`;
+			while (used.has(id)) id = `${id}_${i + 1}`;
+			used.add(id);
+			const criterion: Criterion = { id, text: text(edit.text, "判据", 500), check: edit.check, status: "pending", evidenceRefs: [] };
+			let repo = edit.repo ?? source?.repo;
+			if (edit.check === "machine") {
+				// 命令只能来自人看过的草案或项目配置，不接受请求里直接给
+				const configured = edit.checkId === undefined ? undefined
+					: project.repos.filter((r) => edit.repo === undefined || r.id === edit.repo).flatMap((r) => r.checks.filter((c) => c.id === edit.checkId).map((c) => ({ command: c.command, repo: r.id })))[0];
+				const command = configured?.command ?? (edit.checkId === undefined ? source?.command : undefined);
+				if (!command) throw new TnaError("invalid_input", "机器判据只能沿用草案命令或引用项目配置的检查");
+				criterion.command = command;
+				repo = configured?.repo ?? repo;
+			}
+			if (repo !== undefined && project.repos.length > 1) criterion.repo = repo;
+			return criterion;
+		});
+	}
+
+	confirmContract(ctx: Ctx, taskId: string, input: ConfirmInput): Task {
+		const core = this.#core;
+		return core.once(ctx, "confirm", { taskId, input }, (plain) => {
+			const task = core.actable(plain, taskId);
+			if (task.relations.parent) throw new TnaError("invalid_transition", "子任务契约从父任务继承");
+			expect(task, input.expectedVersion);
+			if (task.state !== "clarifying" || !task.draft) throw new TnaError("invalid_transition", "当前没有待确认的契约草案");
+			const { draft } = task;
+			const criteria = input.criteria ? this.#criteria(task, input.criteria) : draft.contract.criteria;
+			const budget: Budget = input.budget ?? draft.contract.budget;
+			const repos = writableRepos(draft.scope);
+			const contract = {
+				criteria, budget,
+				constraints: input.constraints?.map((c) => text(c, "约束", 500)) ?? draft.contract.constraints,
+				autonomy: this.#cappedAutonomy(plain, task, repos.length ? repos : [repoOf(core, { ...task, scope: draft.scope })], input.autonomy ?? draft.contract.autonomy),
+			};
+			// 草案分解引用的判据可能被人删掉了，planSubtasks 之后按现存判据取
+			const plans = planSubtasks(core.intentOf(task, core.state(plain.tenantId, taskId)).goal, draft.scope, contract, input.subtasks ?? draft.subtasks);
+			const confirmed = core.store.append(plain, taskId, [
+				{ type: "contract.confirmed", contract, scope: draft.scope, subtasks: plans, ...(input.size ? { size: input.size } : {}), ...(millis(input.tookMs) ? { tookMs: millis(input.tookMs) } : {}) },
+				...(millis(input.tookMs) ? [{ type: "attention.recorded" as const, actor: plain.actor.id, surface: "contract" as const, ms: millis(input.tookMs) }] : []),
+			], { expectedVersion: input.expectedVersion });
+			if (plans.length) createChildren(core, confirmed, plans);
+			return core.store.get(plain, taskId);
+		});
+	}
+
+	#cancel(ctx: Ctx, task: Task, reason: string): void {
+		for (const child of childrenOf(this.#core, task)) if (!settled(child)) messages.cancelTask(this.#core, ctx, child, reason);
+		messages.cancelTask(this.#core, ctx, task, reason);
+		reopenParent(this.#core, ctx.actor, task);
+	}
+
+	cancel(ctx: Ctx, taskId: string, reason: string): Task {
+		return this.#core.once(ctx, "cancel", { taskId, reason }, (plain) => {
+			this.#cancel(plain, this.#core.actable(plain, taskId), text(reason, "取消原因"));
+			return this.#core.store.get(plain, taskId);
+		});
+	}
+
+	retry(ctx: Ctx, taskId: string, reason: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "retry", { taskId, reason }, (plain) => {
+			core.actable(plain, taskId);
+			const task = core.store.append(plain, taskId, [{ type: "task.retried", reason: text(reason, "重试原因") }]);
+			core.update(plain.tenantId, taskId, (s) => {
+				s.formatRepairs = s.selfRetries = s.lost = 0;
+				delete s.activeRun;
+				delete s.repair;
+				delete s.submission;
+				s.nextReason = task.runs === 0 ? "first" : "resumed";
+			});
+			return task;
+		});
+	}
+
+	takeOver(ctx: Ctx, taskId: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "takeOver", taskId, (plain) => {
+			const task = core.actable(plain, taskId);
+			if (liveChildren(core, task).length) throw new TnaError("invalid_transition", "分解过的需求请接管具体的子任务");
+			const taken = core.store.append(plain, taskId, [{ type: "task.taken_over", by: plain.actor.id }]);
+			core.update(plain.tenantId, taskId, (s) => {
+				delete s.activeRun;
+				delete s.repair;
+				delete s.nextReason;
+				s.reworked = true;
+			});
+			reopenParent(core, plain.actor, task);
+			return taken;
+		});
+	}
+
+	submitManual(ctx: Ctx, taskId: string, summary: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "submitManual", { taskId, summary }, (plain) => {
+			const task = core.actable(plain, taskId);
+			if (task.ownership.executor !== `human:${plain.actor.id}`) throw new TnaError("forbidden", "只有接管人可以提交");
+			const note = text(summary, "提交说明");
+			// 审阅要求返工后仍在本人手里：先把状态拉回执行中
+			if (task.state === "changes_requested") core.store.append(plain, taskId, [{ type: "task.taken_over", by: plain.actor.id }]);
+			const state = core.update(plain.tenantId, taskId, (s) => {
+				const seq = ++s.seq;
+				s.submission = { seq, runId: `manual-${seq}`, repo: repoOf(core, task), manual: true, unverified: [] };
+			});
+			return core.store.append(plain, taskId, [{
+				type: "work.submitted", runId: state.submission!.runId,
+				changeGroups: [{ intent: "人工提交", summary: note, files: [], artifactRefs: [] }],
+				notes: { tradeoffs: [], rejectedOptions: [], uncertainties: [] },
+			}]);
+		});
+	}
+
+	handoff(ctx: Ctx, taskId: string, to: string, note: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "handoff", { taskId, to, note }, (plain) => {
+			const task = core.actable(plain, taskId);
+			if (!core.isMember(plain.tenantId, task.project, to)) throw new TnaError("invalid_input", "接收人不是项目成员");
+			for (const t of [task, ...liveChildren(core, task).filter((c) => !settled(c))]) {
+				core.tasks.handoff(plain, t.id, to, note ?? "");
+				// 审批人名单在开跑时就定了：换人必须重开
+				if (core.state(plain.tenantId, t.id).activeRun) restartRun(core, plain.tenantId, t.id, "resumed");
+			}
+			return core.store.get(plain, taskId);
+		});
+	}
+
+	setAutonomy(ctx: Ctx, taskId: string, level: AutonomyLevel, reason: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "setAutonomy", { taskId, level, reason }, (plain) => {
+			const task = core.actable(plain, taskId);
+			if (!task.contract) throw new TnaError("invalid_transition", "契约确认后才能调整自主等级");
+			for (const t of [task, ...liveChildren(core, task).filter((c) => !settled(c))]) {
+				const capped = this.#cappedAutonomy(plain, t, writableRepos(t.scope), level);
+				const next = core.store.append(plain, t.id, [{ type: "autonomy.changed", level: capped, reason: reason ?? "" }]);
+				if (capped === "L0" && next.state === "running" && !humanExecuted(next) && !isParent(next)) {
+					restartRun(core, plain.tenantId, t.id, "resumed");
+					core.store.append(plain, t.id, [{ type: "waiting.entered", on: { kind: "human", reason: L0_WAIT } }]);
+				} else if (capped !== "L0" && next.waitingOn?.reason === L0_WAIT) {
+					core.store.append(plain, t.id, [{ type: "waiting.left", to: "running", reason: "自主等级已调高" }]);
+				}
+			}
+			return core.store.get(plain, taskId);
+		});
+	}
+
+	reportDefect(ctx: Ctx, taskId: string, description: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "reportDefect", { taskId, description }, (plain) => {
+			const task = core.actable(plain, taskId);
+			if (task.state !== "accepted") throw new TnaError("invalid_transition", "只有已验收的任务记逃逸缺陷");
+			core.store.append(plain, taskId, [{ type: "defect.escaped", description: text(description, "缺陷描述"), reportedBy: plain.actor.id }]);
+			recordOutcome(core, plain, task, "escaped");
+			return core.store.get(plain, taskId);
+		});
+	}
+
+	spotCheck(ctx: Ctx, taskId: string, pass: boolean, note?: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "spotCheck", { taskId, pass, note }, (plain) => {
+			const task = core.actable(plain, taskId);
+			const sampled = task.state === "in_review" && isSampledNow(core, task);
+			if (!sampled && task.acceptedBy?.actor.kind !== "policy") throw new TnaError("invalid_transition", "这个任务不需要抽检");
+			if (note) this.#comment(plain, taskId, note);
+			recordOutcome(core, plain, task, pass ? "spot_check_pass" : "spot_check_fail");
+			return core.store.get(plain, taskId);
+		});
+	}
+
+	// ───────────────────────────── 收件箱与决策 ─────────────────────────────
+
+	inbox(ctx: Ctx): InboxResult {
+		const core = this.#core;
+		const { db, interruptLimit } = core.settings;
+		const projects = new Set(core.visibleProjects(ctx).map((p) => p.id));
+		if (projects.size === 0) return { items: [], digest: [], groups: [], interruptsToday: 0, interruptLimit };
+		const actor = ctx.actor.id;
+		const now = core.now();
+		const tasks = core.store.list(ctx, { states: ["draft", "clarifying", "ready", "running", "waiting", "verifying", "in_review", "changes_requested", "failed"] })
+			.filter((t) => projects.has(t.project));
+		const mine = (t: Task) => t.ownership.delegator === actor || t.ownership.reviewers.includes(actor);
+
+		const extras: InboxItem[] = [];
+		const extra = (task: Task, category: InboxItem["category"], id: string, ask: string, since: number) => extras.push({
+			id, category, taskId: task.id, title: task.title, project: task.project, blocking: 0, score: category === "exception" ? 4 : 1, ask, since,
+			digestible: category !== "exception", ...(task.risk ? { risk: task.risk.level } : {}),
+		});
+		const notices: InboxInput["notices"] = [];
+		for (const t of tasks) {
+			if (t.state === "in_review" && isSampledNow(core, t)) notices.push({ id: `spot:${t.id}`, taskId: t.id, kind: "spot_check", ask: "抽中复核：请仔细审阅", since: t.enteredAt.in_review ?? t.updatedAt });
+			if (t.state === "ready" && t.contract?.autonomy === "L0" && !isParent(t) && mine(t)) extra(t, "exception", `exception:${t.id}`, L0_WAIT, t.updatedAt);
+		}
+		for (const row of db.all<{ task_id: string; repo: string; status: string; detail: string | null; at: number }>(
+			"SELECT task_id, repo, status, detail, at FROM tna_orch_delivery WHERE tenant_id=? AND status IN ('failed','manual')", ctx.tenantId)) {
+			const t = core.store.find(ctx, row.task_id);
+			if (!t || !projects.has(t.project) || !mine(t)) continue;
+			const ask = row.status === "manual" ? "无法确认交付分支是否已推送，请人工核对" : `交付失败（任务仍已验收，重启后重试）：${row.detail ?? ""}`;
+			extra(t, "exception", `delivery:${t.id}:${row.repo}`, ask, row.at);
+		}
+		for (const p of core.autonomy.listProposals(ctx, "open")) {
+			const project = core.projectOfRepo(ctx.tenantId, p.repo);
+			const t = core.store.find(ctx, p.evidenceTaskIds.at(-1) ?? "");
+			if (t && project && project.owners.includes(actor)) extra(t, "notice", `proposal:${p.id}`, p.summary, p.createdAt);
+		}
+
+		const day = Math.floor(now / DAY);
+		const today = db.all<{ item: string }>("SELECT item FROM tna_orch_interrupts WHERE tenant_id=? AND actor=? AND day=?", ctx.tenantId, actor, day).map((r) => r.item);
+		const input: InboxInput = { tasks, blocking: (id) => core.tasks.blockingCount(ctx, id), actor, now, interruptLimit, interruptsToday: 0, notices };
+		const all = buildInbox(input);
+		const open = new Set([...all.items, ...all.digest].map((i) => i.id));
+		// 已处理掉的那些打断也占今天的额度
+		const { items, digest } = buildInbox({ ...input, interruptsToday: today.filter((id) => !open.has(id)).length });
+		return {
+			items: [...items, ...extras].sort((a, b) => b.score - a.score || a.since - b.since),
+			digest,
+			groups: groupHomogeneous(tasks.filter(mine)),
+			interruptsToday: today.length,
+			interruptLimit,
+		};
+	}
+
+	resolveDecision(ctx: Ctx, taskId: string, requestId: string, option: number, note?: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "resolveDecision", { taskId, requestId, option, note }, (plain) => {
+			const task = core.actable(plain, taskId);
+			const request = task.decisionRequests.find((r) => r.id === requestId);
+			if (!request) throw new TnaError("not_found", "没有这个决策请求");
+			if (request.kind === "step_approval") {
+				// 执行端只认开跑时指定的审批人，别人的答复会无声地丢掉
+				if (!core.state(plain.tenantId, taskId).activeRun?.approvers.includes(plain.actor.id)) throw new TnaError("forbidden", "只有本次运行的委派人或审阅人能批复这一步");
+			}
+			core.tasks.resolveDecision(plain, taskId, requestId, option, note);
+			if (requestId.startsWith("blocked") && option === 1) core.store.append(plain, taskId, [{ type: "task.cancelled", reason: "agent 受阻后选择停止" }]);
+			const after = core.store.get(plain, taskId);
+			if (after.state === "cancelled") {
+				core.update(plain.tenantId, taskId, (s) => { delete s.activeRun; });
+				reopenParent(core, plain.actor, after);
+			} else if (request.kind === "plan_approval" && option === 1) {
+				core.update(plain.tenantId, taskId, (s) => {
+					s.nextReason = "changes";
+					s.feedback = `计划被退回：${note ?? "请换一个做法"}`;
+				});
+			}
+			return after;
+		});
+	}
+
+	// ───────────────────────────── 审阅 ─────────────────────────────
+
+	card(ctx: Ctx, taskId: string): { card: ReviewCard; version: number } {
+		const task = this.#core.readable(ctx, taskId);
+		return { card: cardFor(this.#core, ctx, task), version: task.version };
+	}
+
+	#seen(ctx: Ctx, task: Task, card: ReviewCard, action: "accept" | "request_changes" | "reject", ms: number): void {
+		if (ms) this.#core.store.append(ctx, task.id, [{ type: "attention.recorded", actor: ctx.actor.id, surface: "review", ms }]);
+		this.#core.pace.record(ctx, { taskId: task.id, risk: card.risk, action, attentionMs: ms });
+	}
+
+	accept(ctx: Ctx, taskId: string, input: AcceptInput): { task: Task; confirmed: number; required: number } {
+		const core = this.#core;
+		return core.once(ctx, "accept", { taskId, input }, (plain) => {
+			const task = core.actable(plain, taskId);
+			if (task.relations.parent) throw new TnaError("invalid_transition", "子任务随父任务一起验收，请在父任务上接受");
+			expect(task, input.expectedVersion);
+			if (task.state !== "in_review") throw new TnaError("invalid_transition", "任务不在待审阅状态");
+			const card = cardFor(core, plain, task);
+			checkInspection(card, input.inspected ?? []);
+			const sampled = isSampledNow(core, task);
+			const { required } = card.confirmations;
+			const parent = isParent(task);
+			this.#seen(plain, task, card, "accept", millis(input.attentionMs));
+			if (required === 2 && !task.reviewConfirmations?.length) {
+				const confirmed = parent ? core.tasks.confirmWithChildren(plain, taskId) : core.store.append(plain, taskId, [{ type: "review.confirmed", by: plain.actor.id }]);
+				return { task: confirmed, confirmed: 1, required };
+			}
+			if (parent) core.tasks.acceptWithChildren(plain, taskId);
+			else core.store.append(plain, taskId, [{ type: "task.accepted", confirmations: [] }]);
+			finishAccepted(core, plain, taskId, core.state(plain.tenantId, taskId).reworked || liveChildren(core, task).some((c) => core.state(plain.tenantId, c.id).reworked) ? "accepted_after_changes" : "accepted_as_is");
+			if (sampled) recordOutcome(core, plain, task, "spot_check_pass");
+			return { task: core.store.get(plain, taskId), confirmed: required, required };
+		});
+	}
+
+	/** 父任务的返工落到哪些子任务：评论锚定到了某个子任务的产物就只退那几个，否则全部 */
+	#reworkTargets(task: Task, commentIds: string[]): Task[] {
+		const children = liveChildren(this.#core, task).filter((c) => c.state === "in_review");
+		const anchored = new Set(task.comments.filter((c) => commentIds.includes(c.id) && c.anchor).map((c) => c.anchor!.artifactId));
+		const hit = children.filter((c) => c.artifacts.some((a) => anchored.has(a.id)));
+		return hit.length ? hit : children;
+	}
+
+	requestChanges(ctx: Ctx, taskId: string, input: { expectedVersion: number; summary: string; commentIds?: string[]; cause?: ReviewComment["cause"]; theme?: string; attentionMs?: number }): Task {
+		const core = this.#core;
+		return core.once(ctx, "requestChanges", { taskId, input }, (plain) => {
+			const task = core.actable(plain, taskId);
+			expect(task, input.expectedVersion);
+			if (task.state !== "in_review") throw new TnaError("invalid_transition", "任务不在待审阅状态");
+			const summary = text(input.summary, "修改说明");
+			const commentIds = input.commentIds ?? [];
+			const card = cardFor(core, plain, task);
+			const sampled = isSampledNow(core, task);
+			const parent = isParent(task);
+			const targets = parent ? this.#reworkTargets(task, commentIds) : [task];
+			this.#seen(plain, task, card, "request_changes", millis(input.attentionMs));
+			const comments = task.comments.filter((c) => commentIds.includes(c.id)).map((c) => c.text);
+			const changes = (ids: string[]): TaskEventBody => ({ type: "changes.requested", summary, commentIds: ids, ...(input.cause ? { cause: input.cause } : {}) });
+			core.store.append(plain, taskId, [changes(commentIds)]);
+			for (const target of targets) {
+				if (parent) core.store.append(plain, target.id, [changes([])]);
+				core.update(plain.tenantId, target.id, (s) => {
+					s.nextReason = "changes";
+					s.feedback = [summary, ...comments].join("\n");
+					s.reworked = true;
+					s.selfRetries = s.formatRepairs = 0;
+				});
+				for (const unit of unitsOf(core, target)) core.autonomy.recordChangeTheme(plain, { ...unit, text: summary, ...(input.theme ? { theme: input.theme } : {}) });
+			}
+			core.update(plain.tenantId, taskId, (s) => { s.reworked = true; });
+			if (!parent) reopenParent(core, plain.actor, task);
+			if (sampled) recordOutcome(core, plain, task, "spot_check_fail");
+			return core.store.get(plain, taskId);
+		});
+	}
+
+	reject(ctx: Ctx, taskId: string, input: { expectedVersion: number; reason: string; attentionMs?: number }): Task {
+		const core = this.#core;
+		return core.once(ctx, "reject", { taskId, input }, (plain) => {
+			const task = core.actable(plain, taskId);
+			expect(task, input.expectedVersion);
+			const reason = text(input.reason, "拒绝原因");
+			if (settled(task)) throw new TnaError("invalid_transition", "任务已经结束");
+			if (task.state === "in_review") {
+				this.#seen(plain, task, cardFor(core, plain, task), "reject", millis(input.attentionMs));
+				recordOutcome(core, plain, task, "rejected");
+				if (isSampledNow(core, task)) recordOutcome(core, plain, task, "spot_check_fail");
+			}
+			this.#cancel(plain, task, `rejected: ${reason}`);
+			return core.store.get(plain, taskId);
+		});
+	}
+
+	#comment(ctx: Ctx, taskId: string, body: string, anchor?: ReviewComment["anchor"], cause?: ReviewComment["cause"]): { task: Task; commentId: string } {
+		const core = this.#core;
+		const commentId = core.newId("cmt");
+		const task = core.store.append(ctx, taskId, [{
+			type: "comment.added",
+			comment: { id: commentId, at: core.now(), by: ctx.actor.id, text: text(body, "评论"), status: "open", ...(anchor ? { anchor } : {}), ...(cause ? { cause } : {}) },
+		}]);
+		return { task, commentId };
+	}
+
+	comment(ctx: Ctx, taskId: string, input: { text: string; anchor?: ReviewComment["anchor"]; cause?: ReviewComment["cause"] }): { task: Task; commentId: string } {
+		return this.#core.once(ctx, "comment", { taskId, input }, (plain) => {
+			this.#core.readable(plain, taskId);
+			return this.#comment(plain, taskId, input.text, input.anchor, input.cause);
+		});
+	}
+
+	recordAttention(ctx: Ctx, taskId: string, surface: "contract" | "decision" | "review" | "other", ms: number): void {
+		this.#core.once(ctx, "attention", { taskId, surface, ms }, (plain) => {
+			this.#core.readable(plain, taskId);
+			if (!SURFACES.includes(surface) || !(Number.isFinite(ms) && ms >= 0)) throw new TnaError("invalid_input", "注意力记录不合法");
+			this.#core.store.append(plain, taskId, [{ type: "attention.recorded", actor: plain.actor.id, surface, ms }]);
+			return null;
+		});
+	}
+
+	// ───────────────────────────── 记忆与治理 ─────────────────────────────
+
+	correctMemory(ctx: Ctx, memoryId: string, content: string): { memory: MemoryEntry; superseded?: string; rerun: boolean } {
+		const core = this.#core;
+		return core.once(ctx, "correctMemory", { memoryId, content }, (plain) => {
+			const { entry, superseded } = core.memory.correct(plain, memoryId, content);
+			// 只成了提议时旧条目仍然生效，没有什么要重做
+			const rerun = superseded ? rerunAffected(core, plain.actor, plain.tenantId, [memoryId, superseded]) : false;
+			return { memory: entry, ...(superseded ? { superseded } : {}), rerun };
+		});
+	}
+
+	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string): { memory: MemoryEntry; rerun: boolean } {
+		const core = this.#core;
+		return core.once(ctx, "staleMemory", { memoryId, replacementId }, (plain) => {
+			const memory = core.memory.markStale(plain, memoryId, replacementId);
+			return { memory, rerun: rerunAffected(core, plain.actor, plain.tenantId, [memoryId]) };
+		});
+	}
+
+	removeFromManifest(ctx: Ctx, manifestId: string, memoryId: string): { rerun: boolean } {
+		const core = this.#core;
+		return core.once(ctx, "removeFromManifest", { manifestId, memoryId }, (plain) => {
+			const task = core.actable(plain, core.memory.manifest(plain, manifestId).taskId);
+			core.memory.removeForTask(plain, manifestId, memoryId);
+			return { rerun: rerunAffected(core, plain.actor, plain.tenantId, [memoryId], task) };
+		});
+	}
+
+	resolveProposal(ctx: Ctx, proposalId: string, confirm: boolean): PolicyProposal {
+		const core = this.#core;
+		return core.once(ctx, "resolveProposal", { proposalId, confirm }, (plain) => {
+			const proposal = core.autonomy.listProposals(plain).find((p) => p.id === proposalId);
+			const project = proposal && core.projectOfRepo(plain.tenantId, proposal.repo);
+			const admin = this.isAdmin(plain);
+			if (!proposal || (!admin && !(project && core.isMember(plain.tenantId, project.id, plain.actor.id)))) throw new TnaError("not_found", "提议不存在");
+			if (!admin && !project!.owners.includes(plain.actor.id)) throw new TnaError("forbidden", "只有项目负责人或管理员可以处理提议");
+			return confirm ? core.autonomy.confirm(plain, proposalId) : core.autonomy.dismiss(plain, proposalId);
+		});
+	}
+}
