@@ -105,7 +105,7 @@ export interface TnaCommands {
 	readableTask(ctx: Ctx, taskId: string): Task;
 
 	postMessage(ctx: Ctx, input: MessageInput): Promise<MessageResult>;
-	reassignMessage(ctx: Ctx, messageId: string, to: { taskId: string } | { newTask: true }): Promise<MessageResult>;
+	reassignMessage(ctx: Ctx, messageId: string, to: { taskId: string } | { newTask: true; project?: string }): Promise<MessageResult>;
 	undoMessage(ctx: Ctx, messageId: string): Promise<MessageResult>;
 	mergeTask(ctx: Ctx, taskId: string, into: string): Task;
 	/** 外部触发：可建待确认契约的任务，不能自动开始执行 */

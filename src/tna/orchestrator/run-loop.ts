@@ -180,6 +180,7 @@ function hooksFor(core: Core, driver: Driver): RunHooks {
 		onCommand: (command) => { if (live()) recordCommand(core, driver, command); },
 		onToolDenied: (denial) => { if (live() && denial.command) recordCommand(core, driver, denial.command); },
 		onApproval: (request) => { if (current(core, driver)) requestApproval(core, driver, request); },
+		onApprovalAnswered: (approvalId) => { if (live()) settleApproval(core, driver, approvalId, 1); },
 		onProgress: (text) => {
 			// 只为换实例续跑留个摘要，不必每条都写
 			if (!live() || core.now() - driver.progressAt < 2000) return;
@@ -199,6 +200,26 @@ function stopForBudget(core: Core, driver: Driver, exceeded: BudgetDimension[]):
 	});
 	core.settings.db.afterCommit(() => core.abort(tenantId, taskId));
 }
+
+function settleApproval(core: Core, driver: Driver, approvalId: string, settled: 0 | 1): void {
+	core.settings.db.run("UPDATE tna_orch_approvals SET settled=? WHERE tenant_id=? AND task_id=? AND run_id=? AND approval_id=?", settled, driver.tenantId, driver.taskId, driver.runId, approvalId);
+}
+
+/** 没有任何人答复就过去了的操作：超时的拒绝、没送到的放行都算；人明确拒绝的不算 */
+function skippedOperations(core: Core, task: Task): string[] {
+	const rows = core.settings.db.all<{ request_id: string; operation: string; settled: number; reported: number }>(
+		"SELECT request_id, operation, settled, reported FROM tna_orch_approvals WHERE tenant_id=? AND task_id=? ORDER BY rowid", task.tenantId, task.id);
+	const open = new Map<string, boolean>();
+	for (const row of rows) {
+		const resolution = task.decisionRequests.find((r) => r.id === row.request_id);
+		const denied = resolution?.status === "resolved" && resolution.resolution?.by.kind === "human" && resolution.resolution.option === 1;
+		// 同一操作以最后一次为准：重试后有人批了，早先过期的那次就不必再提
+		open.set(row.operation, !row.settled && !row.reported && !denied);
+	}
+	return [...open].filter(([, skipped]) => skipped).map(([operation]) => operation);
+}
+
+export const skippedNote = (operation: string): string => `审批超时无人批复，这一步没有执行：${operation}`;
 
 function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest): void {
 	const { db } = core.settings;
@@ -222,7 +243,7 @@ function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest):
 				createdAt: core.now(), status: "open",
 			},
 		});
-		db.run("INSERT INTO tna_orch_approvals (tenant_id, task_id, run_id, approval_id, request_id, delivered) VALUES (?,?,?,?,?,0)", tenantId, taskId, runId, approval.approvalId, requestId);
+		db.run("INSERT INTO tna_orch_approvals (tenant_id, task_id, run_id, approval_id, request_id, delivered, operation) VALUES (?,?,?,?,?,0,?)", tenantId, taskId, runId, approval.approvalId, requestId, clip(approval.summary, 300));
 		return false;
 	});
 	if (!known) driver.parked = true;
@@ -244,7 +265,10 @@ export function deliverApprovals(core: Core, driver: Driver): void {
 		db.run("UPDATE tna_orch_approvals SET delivered=1 WHERE tenant_id=? AND task_id=? AND run_id=? AND approval_id=?", tenantId, taskId, runId, row.approval_id);
 		const { option, by } = resolution.resolution;
 		const allow = resolution.status === "resolved" && by.kind === "human" && option === 0;
-		void handle.resolveApproval(row.approval_id, allow, by.id).catch((err) => {
+		const sent = handle.resolveApproval(row.approval_id, allow, by.id).then(() => {
+			if (allow && current(core, driver)) settleApproval(core, driver, row.approval_id, 1);
+		}, (err) => {
+			if (allow && current(core, driver)) settleApproval(core, driver, row.approval_id, 0);
 			// 超时的拒绝执行端自己也会做；人的答复没生效必须让人知道
 			if (by.kind !== "human" || !current(core, driver)) return;
 			core.append(tenantId, core.sys(tenantId).actor, taskId, {
@@ -252,6 +276,7 @@ export function deliverApprovals(core: Core, driver: Driver): void {
 				comment: { id: core.newId("cmt"), at: core.now(), by: core.sys(tenantId).actor.id, text: clip(`审批答复没有送达执行端：${errorText(err)}`, 500), status: "open" },
 			});
 		});
+		(driver.answering ??= []).push(sent);
 	}
 	driver.parked = task.state === "waiting";
 	core.kick();
@@ -263,7 +288,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 	if (!task) return;
 	if (task.state === "waiting") {
 		// 运行自己结束了（如网关侧审批过期）：撤掉悬着的审批
-		core.withdrawApprovals(tenantId, taskId);
+		core.withdrawApprovals(tenantId, taskId, outcome.kind !== "completed");
 		task = current(core, driver);
 		if (!task || task.state !== "running") return;
 	}
@@ -281,6 +306,8 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		return;
 	}
 
+	await Promise.allSettled(driver.answering ?? []);
+	if (!current(core, driver)) return;
 	const state = core.state(tenantId, taskId);
 	const run = state.activeRun!;
 	const parsed = parseReport(outcome.finalText);
@@ -325,6 +352,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		else if (report.status === "decision") askDecision(core, fresh, run, report.decision!);
 		else if (report.status === "blocked") askBlocked(core, fresh, run, report.summary);
 		else if (run.purpose === "plan") askPlan(core, fresh, run, report, !parsed.ok);
+		else if (skippedOperations(core, fresh).length > 0) askSkipped(core, fresh, run, report, diff, !parsed.ok);
 		else submit(core, fresh, run, report, diff, !parsed.ok);
 	});
 }
@@ -392,8 +420,48 @@ function askPlan(core: Core, task: Task, run: ActiveRun, report: AgentReport, re
 	}, "plan");
 }
 
+/** 有步骤没做成就不能当作完成：扣下结果问人，不自动超时 */
+function askSkipped(core: Core, task: Task, run: ActiveRun, report: AgentReport, diff: WorkspaceDiff | undefined, reportMissing: boolean): void {
+	const operations = skippedOperations(core, task);
+	ask(core, task, run, {
+		kind: "choice", question: clip(`以下操作的审批超时无人批复，没有执行：${operations.join("；")}。怎么办？`, 1000),
+		options: [
+			{ label: "重新尝试（会再次请求批准）", consequence: "agent 重跑这一步，需要时再次向你请求批准" },
+			{ label: "按没有执行的结果提交审阅", consequence: "提交现有结果，这一步记为未验证" },
+		],
+		recommended: 0, timeout: { afterMin: PLAN_TIMEOUT_MIN, defaultOption: "keep_waiting" },
+	}, "skipped");
+	const { text, ...meta } = diff ?? { text: "" } as WorkspaceDiff;
+	const blob = diff && core.settings.db.putBlob(task.tenantId, text, "text/x-diff; charset=utf-8");
+	core.update(task.tenantId, task.id, (s) => {
+		s.held = { run, report, reportMissing, operations, ...(blob ? { diff: { ...meta as Omit<WorkspaceDiff, "text">, blob } } : {}) };
+	});
+}
+
+/** 人对「有步骤没执行」的答复；须在结算决策的同一事务里 */
+export function resolveSkipped(core: Core, tenantId: string, taskId: string, option: number): void {
+	const state = core.state(tenantId, taskId);
+	const held = state.held;
+	if (!held) return;
+	core.update(tenantId, taskId, (s) => { delete s.held; });
+	// 扣着的这段时间上下文或消息变过：结果已经过时，重跑即可
+	if (state.nextReason !== undefined) return;
+	if (option === 0) {
+		core.update(tenantId, taskId, (s) => {
+			s.nextReason = "resumed";
+			s.feedback = `以下操作上次因审批超时没有执行，请重新尝试：${held.operations.join("；")}`;
+		});
+		return;
+	}
+	core.settings.db.run("UPDATE tna_orch_approvals SET reported=1 WHERE tenant_id=? AND task_id=?", tenantId, taskId);
+	const diff = held.diff && { ...held.diff, text: Buffer.from(core.settings.db.getBlob(tenantId, held.diff.blob)!.bytes).toString("utf8") };
+	submit(core, core.store.get(core.sys(tenantId), taskId), held.run, held.report, diff, held.reportMissing, held.operations.map(skippedNote));
+}
+
+const UNEXPLAINED = "未说明的改动";
+
 /** 变更分组与真实 diff 对账：没提到的单列，声称改了实际没改的剔除并记为未验证 */
-export function reconcileGroups(claimed: NonNullable<AgentReport["changeGroups"]>, files: string[], artifactRefs: string[]): { groups: ChangeGroup[]; unverified: string[] } {
+export function reconcileGroups(claimed: NonNullable<AgentReport["changeGroups"]>, files: string[], artifactRefs: string[], earlier: ChangeGroup[] = []): { groups: ChangeGroup[]; unverified: string[] } {
 	const actual = new Set(files);
 	const covered = new Set<string>();
 	const phantom: string[] = [];
@@ -408,8 +476,18 @@ export function reconcileGroups(claimed: NonNullable<AgentReport["changeGroups"]
 		}
 		return { intent: g.intent, summary: g.summary, files: real, artifactRefs };
 	});
+	// diff 是累计的、报告只讲本轮：此前讲过、本轮没提的文件沿用原来的说明
+	for (const old of earlier) {
+		if (old.intent === UNEXPLAINED) continue;
+		const kept = old.files.filter((f) => actual.has(f) && !covered.has(f));
+		if (kept.length === 0) continue;
+		for (const f of kept) covered.add(f);
+		const same = groups.find((g) => g.intent === old.intent);
+		if (same) same.files.push(...kept);
+		else groups.push({ intent: old.intent, summary: old.summary, files: kept, artifactRefs });
+	}
 	const rest = files.filter((f) => !covered.has(f));
-	if (rest.length > 0) groups.push({ intent: "未说明的改动", summary: "agent 的报告没有提到这些文件", files: rest, artifactRefs });
+	if (rest.length > 0) groups.push({ intent: UNEXPLAINED, summary: "agent 的报告没有提到这些文件", files: rest, artifactRefs });
 	const unverified = phantom.slice(0, 20).map((f) => `agent 声称改动但实际未改动：${f}`);
 	if (phantom.length > 20) unverified.push(`另有 ${phantom.length - 20} 个声称改动实际未改动的文件`);
 	return { groups, unverified };
@@ -426,13 +504,14 @@ export function diffArtifact(core: Core, tenantId: string, repo: string, runId: 
 	};
 }
 
-function submit(core: Core, task: Task, run: ActiveRun, report: AgentReport, diff: WorkspaceDiff | undefined, reportMissing: boolean): void {
+function submit(core: Core, task: Task, run: ActiveRun, report: AgentReport, diff: WorkspaceDiff | undefined, reportMissing: boolean, skipped: string[] = []): void {
 	const { tenantId, id } = task;
 	const artifact = diff && diffArtifact(core, tenantId, run.repo, run.runId, diff);
 	const refs = artifact ? [artifact.artifact.id] : [];
 	const { groups, unverified } = diff
-		? reconcileGroups(report.changeGroups ?? [], diff.files, refs)
+		? reconcileGroups(report.changeGroups ?? [], diff.files, refs, task.changeGroups)
 		: { groups: (report.changeGroups ?? []).map((g) => ({ ...g, artifactRefs: refs })), unverified: [] };
+	unverified.push(...skipped);
 	if (reportMissing) unverified.push("agent 报告缺失或格式错误：没有变更说明与自陈");
 	const agent = core.agent(tenantId).actor;
 	core.append(tenantId, agent, id, ...(artifact ? [artifact] : []), {

@@ -45,12 +45,13 @@ export function rerunAffected(core: Core, actor: Actor, tenantId: string, memory
 				restartRun(core, tenantId, task.id, "context_corrected");
 				break;
 			case "in_review":
-				core.append(tenantId, actor, task.id, { type: "changes.requested", summary: "引用过的记忆已被纠正，按修正后的上下文重做", commentIds: [], cause: "context_wrong" });
+				core.append(tenantId, actor, task.id, { type: "rerun.requested", summary: `记忆已纠正（${memoryIds.join("、")}），按修正后的上下文自动重跑`, memoryIds });
 				core.update(tenantId, task.id, (s) => {
 					s.nextReason = "context_corrected";
+					// 不是原样接受的：打断自动验收授权所需的连续记录
 					s.reworked = true;
 				});
-				reopenParent(core, actor, task);
+				reopenParent(core, actor, task, memoryIds);
 				break;
 			default: continue;
 		}

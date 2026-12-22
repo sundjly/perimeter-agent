@@ -39,6 +39,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"self_check.failed": { from: ["verifying"], actors: ["system", "verifier"], to: "running" },
 	"review.ready": { from: ["verifying"], actors: ["system"], to: "in_review" },
 	"changes.requested": { from: ["in_review"], actors: H, to: "changes_requested" },
+	"rerun.requested": { from: ["in_review"], actors: HS, to: "changes_requested" },
 	"review.confirmed": { from: ["in_review"], actors: H },
 	"task.accepted": { from: ["in_review"], actors: ["human", "policy"], to: "accepted" },
 	"task.taken_over": { from: ["clarifying", "ready", "running", "waiting", "verifying", "in_review", "changes_requested"], actors: H, to: "running" },
@@ -240,6 +241,7 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(text(b.summary) && Array.isArray(b.commentIds), "要求修改需要说明");
 		need(b.commentIds.every((id) => t.comments.some((c) => c.id === id && c.status !== "withdrawn")), "引用了不存在或已撤回的评论");
 	},
+	"rerun.requested": (_t, b) => need(text(b.summary) && Array.isArray(b.memoryIds) && b.memoryIds.length > 0, "重跑需要说明是哪条记忆"),
 	"review.confirmed": (_t, b, actor) => need(b.by === actor.id, "只能以本人身份确认", "forbidden"),
 	"task.accepted": (t, b, actor, opts) => {
 		need(Array.isArray(b.confirmations), "confirmations 必须是数组");
@@ -409,6 +411,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "evidence.attached": t.evidence.push(b.evidence); break;
 		case "work.submitted":
 			t.changeGroups = b.changeGroups;
+			t.submissionRunId = b.runId;
 			t.agentNotes = b.notes;
 			// 上一版产出的结论不能沿用到新版本上
 			delete t.risk;
@@ -434,6 +437,9 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			t.intent = { ...t.intent, goal: b.goal, ...(b.background === undefined ? {} : { background: b.background }) };
 			break;
 		case "comment.added": t.comments.push(b.comment); break;
+		case "rerun.requested":
+			delete t.reviewConfirmations;
+			break;
 		case "changes.requested":
 			delete t.reviewConfirmations;
 			t.reworkCommentIds = b.commentIds;

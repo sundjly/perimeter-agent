@@ -193,7 +193,7 @@ it("审批超时默认拒绝", async (h) => {
 	h.confirm(id);
 	await h.until(() => h.task(id).state === "waiting", "等审批");
 	h.clock.at = 10 ** 13 + 60_000;
-	await h.until(() => h.task(id).state === "in_review", "拒绝后继续");
+	await h.until(() => h.task(id).decisionRequests.some((r) => r.status === "open" && r.kind === "choice"), "拒绝后问人");
 	assert.equal(answer, false);
 });
 

@@ -1,6 +1,6 @@
 /** 审阅卡、防橡皮图章的必看区块与批量合并（技术方案 §6.6、§7.3）。纯函数。 */
 import { TnaError } from "../db.ts";
-import type { ChangeGroup, Criterion, ReviewAction, ReviewCard, RiskAssessment, Task, TaskState, VerifierReport } from "../types.ts";
+import type { CardChangeGroup, CardOrigin, CommonGroup, Criterion, ReviewAction, ReviewCard, RiskAssessment, Task, TaskState, VerifierReport } from "../types.ts";
 import { aggregateRisk, ENGINE_VERSION, RISK_ORDER } from "./risk.ts";
 
 export const BLOCKS = ["criteria", "unverified", "risk", "notes", "changes", "verifier"] as const;
@@ -82,6 +82,39 @@ const ACTIONS: Partial<Record<TaskState, ReviewAction[]>> = {
 	draft: ["reject"], failed: ["reject"], accepted: [], cancelled: [],
 };
 
+const writableRepo = (t: Task): string | undefined => {
+	const repos = new Set((t.scope?.resources ?? []).filter((r) => r.access === "write" && r.kind !== "service").map((r) => (r.kind === "path" ? r.id.split(":")[0]! : r.id)));
+	return repos.size === 1 ? [...repos][0] : undefined;
+};
+
+/** 任务当前这一版的产出；更早版本的 diff 与证据只留在事件里 */
+function currentOutput(t: Task) {
+	const diffs = new Map<string | undefined, Task["artifacts"][number]>();
+	for (const a of t.artifacts) if (a.kind === "diff" && a.runId === t.submissionRunId) diffs.set(a.repo, a);
+	const repo = [...diffs.keys()][0] ?? writableRepo(t);
+	const origin: CardOrigin = { taskId: t.id, ...(repo === undefined ? {} : { repo }) };
+	return {
+		artifacts: [...diffs.values(), ...t.artifacts.filter((a) => a.kind !== "diff")].map((a) => ({ ...origin, ...a, taskId: t.id })),
+		evidence: t.evidence.filter((e) => e.runId === undefined || e.runId === t.submissionRunId).map((e) => ({ ...e, ...origin })),
+		changeGroups: t.changeGroups.map((g): CardChangeGroup => ({ ...g, ...origin })),
+	};
+}
+
+const PARTIAL = /^([^：]+)：([\s\S]*)$/;
+
+/** 各子任务的风险原因合在一起看：同类的只列一次，后面跟各仓库的具体文件 */
+function mergeReasons(entries: { text: string; repo: string | undefined }[]): string[] {
+	const heads = new Map<string, Set<string>>();
+	for (const { text, repo } of entries) {
+		const [, head = text, rest] = PARTIAL.exec(text) ?? [];
+		let items = heads.get(head);
+		if (!items) heads.set(head, items = new Set());
+		if (rest !== undefined) items.add(repo ? `${rest}（${repo}）` : rest);
+		else if (repo) items.add(repo);
+	}
+	return [...heads].map(([head, items]) => (items.size ? `${head}：${[...items].join("、")}` : head));
+}
+
 export function buildCard(input: CardInput): ReviewCard {
 	const { task } = input;
 	const children = input.children ?? [];
@@ -94,12 +127,31 @@ export function buildCard(input: CardInput): ReviewCard {
 	}
 	const criteria = mergeCriteria(task, children);
 	const verifier = mergeVerifier(task, children);
-	// 父任务风险若是由子任务聚合来的，同一项只按带子任务名的那条列出
+	const repoName = (c: Task) => writableRepo(c) ?? c.title;
 	const fromChildren = new Set(children.flatMap((c) => (c.risk ?? unassessed).unverified));
-	const unverified = [...new Set([
-		...(task.risk?.unverified.filter((u) => !fromChildren.has(u)) ?? (children.length === 0 ? unassessed.unverified : [])),
-		...children.flatMap((c) => (c.risk ?? unassessed).unverified.map((u) => `${c.title}：${u}`)),
-	])];
+	// 父任务风险若是由子任务聚合来的，同一项只按带仓库名的那条列出
+	const own = task.risk?.unverified.filter((u) => !fromChildren.has(u)) ?? (children.length === 0 ? unassessed.unverified : []);
+	const affected = new Map<string, Set<string>>();
+	for (const c of children) {
+		for (const u of (c.risk ?? unassessed).unverified) {
+			let repos = affected.get(u);
+			if (!repos) affected.set(u, repos = new Set());
+			repos.add(repoName(c));
+		}
+	}
+	const unverified = [...new Set([...own, ...[...affected].map(([u, repos]) => `${u}（仓库：${[...repos].join("、")}）`)])];
+	let riskReasons = risk.reasons;
+	if (children.length > 0) {
+		const childReasons = new Set(children.flatMap((c) => (c.risk ?? unassessed).reasons));
+		riskReasons = mergeReasons([
+			...(task.risk?.reasons.filter((r) => !childReasons.has(r)) ?? []).map((text) => ({ text, repo: undefined })),
+			...children.flatMap((c) => (c.risk ?? unassessed).reasons.map((text) => ({ text, repo: repoName(c) }))),
+		]);
+	}
+	// 子任务在前：父任务抄来的同一条证据以子任务的原件为准
+	const outputs = [...children, task].map(currentOutput);
+	const seen = new Set<string>();
+	const evidence = outputs.flatMap((o) => o.evidence).filter((e) => !seen.has(e.id) && seen.add(e.id));
 	const agentNotes = {
 		tradeoffs: all.flatMap((t) => t.agentNotes.tradeoffs),
 		rejectedOptions: all.flatMap((t) => t.agentNotes.rejectedOptions),
@@ -128,16 +180,16 @@ export function buildCard(input: CardInput): ReviewCard {
 		kind: task.kind,
 		state: task.state,
 		risk: risk.level,
-		riskReasons: risk.reasons,
+		riskReasons,
 		verdictLine: verdict(task.state, criteria, risk, unverified, verifier),
 		criteria,
-		changeGroups: all.flatMap((t) => t.changeGroups),
+		changeGroups: outputs.flatMap((o) => o.changeGroups),
 		sensitiveSurfaces: risk.sensitiveSurfaces,
 		irreversible: [...risk.irreversible],
 		unverified,
 		agentNotes,
-		evidence: all.flatMap((t) => t.evidence),
-		artifacts: all.flatMap((t) => t.artifacts),
+		evidence,
+		artifacts: outputs.flatMap((o) => o.artifacts),
 		decisions: all.flatMap((t) => t.decisions),
 		comments: all.flatMap((t) => t.comments),
 		actions: [...(ACTIONS[task.state] ?? ["take_over", "reject"])],
@@ -167,7 +219,7 @@ export const normalizeText = (s: string): string => s.normalize("NFKC").toLowerC
 export function groupBatch(children: Task[]): NonNullable<ReviewCard["batch"]> {
 	const perChild = children.map((c) => new Set(c.changeGroups.map((g) => normalizeText(g.intent))));
 	const shared = new Set(children.length < 2 ? [] : [...perChild[0]!].filter((k) => perChild.every((s) => s.has(k))));
-	const common = new Map<string, ChangeGroup>();
+	const common = new Map<string, CommonGroup>();
 	const perTaskDiffs: Record<string, string[]> = {};
 	for (const child of children) {
 		const diffs: string[] = [];
@@ -178,10 +230,13 @@ export function groupBatch(children: Task[]): NonNullable<ReviewCard["batch"]> {
 				continue;
 			}
 			const merged = common.get(key);
+			const repo = writableRepo(child);
+			const part = { taskId: child.id, ...(repo === undefined ? {} : { repo }), files: [...g.files] };
 			if (!merged) {
-				common.set(key, { intent: g.intent, summary: g.summary, files: [...g.files], artifactRefs: [...g.artifactRefs] });
+				common.set(key, { intent: g.intent, summary: g.summary, files: [...g.files], artifactRefs: [...g.artifactRefs], parts: [part] });
 				continue;
 			}
+			merged.parts.push(part);
 			merged.files = [...new Set([...merged.files, ...g.files])];
 			merged.artifactRefs = [...new Set([...merged.artifactRefs, ...g.artifactRefs])];
 			if (normalizeText(g.summary) !== normalizeText(merged.summary)) diffs.push(`${g.intent}（做法不同）：${g.summary}`);

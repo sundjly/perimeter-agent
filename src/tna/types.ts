@@ -297,6 +297,8 @@ export interface Task {
 	decisions: Decision[];
 	decisionRequests: DecisionRequest[];
 	changeGroups: ChangeGroup[];
+	/** 当前这一版提交对应的运行：审阅卡只认它名下的 diff 与证据 */
+	submissionRunId?: string;
 	agentNotes: AgentNotes;
 	comments: ReviewComment[];
 	relations: TaskRelations;
@@ -354,6 +356,8 @@ export type TaskEventBody =
 	| { type: "review.ready" }
 	| { type: "comment.added"; comment: ReviewComment }
 	| { type: "comment.withdrawn"; commentId: string }
+	/** 记忆被纠正引起的自动重跑：算返工指标，但不是人提的修改意见 */
+	| { type: "rerun.requested"; summary: string; memoryIds: string[] }
 	| { type: "changes.requested"; summary: string; commentIds: string[]; cause?: ReviewComment["cause"] }
 	| { type: "review.confirmed"; by: string }
 	| { type: "task.accepted"; policyId?: string; confirmations: string[] }
@@ -509,6 +513,11 @@ export interface RoutingPolicy {
 
 // ───────────────────────────── 审阅 ─────────────────────────────
 
+/** 审阅卡上的条目要能标出属于哪个任务、哪个仓库 */
+export type CardOrigin = { taskId: string; repo?: string };
+export type CardChangeGroup = ChangeGroup & CardOrigin;
+export type CommonGroup = ChangeGroup & { parts: (CardOrigin & { files: string[] })[] };
+
 export interface ReviewCard {
 	taskId: string;
 	title: string;
@@ -518,7 +527,7 @@ export interface ReviewCard {
 	riskReasons: string[];
 	verdictLine: string;
 	criteria: Criterion[];
-	changeGroups: ChangeGroup[];
+	changeGroups: CardChangeGroup[];
 	sensitiveSurfaces: string[];
 	/** 本次改动里的不可逆操作类别；父任务为子任务的并集 */
 	irreversible: EffectClass[];
@@ -526,11 +535,11 @@ export interface ReviewCard {
 	agentNotes: AgentNotes;
 	verifier?: VerifierReport;
 	manifestRef?: string;
-	evidence: EvidenceRef[];
-	artifacts: ArtifactRef[];
+	evidence: (EvidenceRef & CardOrigin)[];
+	artifacts: (ArtifactRef & CardOrigin)[];
 	decisions: Decision[];
 	comments: ReviewComment[];
-	batch?: { taskIds: string[]; commonGroups: ChangeGroup[]; perTaskDiffs: Record<string, string[]> };
+	batch?: { taskIds: string[]; commonGroups: CommonGroup[]; perTaskDiffs: Record<string, string[]> };
 	actions: ReviewAction[];
 	/** R3：需要的确认次数（1 或 2）与已确认人 */
 	confirmations: { required: number; by: string[] };

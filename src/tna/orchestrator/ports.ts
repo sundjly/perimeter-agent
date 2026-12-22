@@ -52,6 +52,8 @@ export interface RunHooks {
 	onToolDenied(denial: ToolDenial): void;
 	/** 重连或进程重启后同一审批可能再次上报，按 approvalId 去重 */
 	onApproval(request: ApprovalRequest): void;
+	/** 有人（不是超时）在执行端批复了这个审批 */
+	onApprovalAnswered?(approvalId: string): void;
 	onProgress(text: string): void;
 }
 

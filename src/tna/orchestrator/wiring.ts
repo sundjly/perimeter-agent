@@ -44,7 +44,7 @@ export function createTna(options: CreateTnaOptions): TnaApp {
 		const decision = decide(scores, { ...attribution, confirmationsLeft });
 		const reasons = (taskId: string) => scores.candidates.find((c) => c.taskId === taskId)?.reasons.join("；") ?? "";
 		switch (decision.action) {
-			case "chat": return { action: "chat", reason: "看起来不是在交代工作" };
+			case "chat": return { action: "chat", reason: "看起来不是在交代工作", ...(scores.project ? { project: scores.project } : {}) };
 			case "attach": return { action: "attach", taskId: decision.taskId, reason: reasons(decision.taskId) };
 			case "new": return { action: "new", taskType: decision.taskType, reason: "没有足够接近的进行中任务", ...(decision.project ? { project: decision.project } : {}) };
 			case "ask": {

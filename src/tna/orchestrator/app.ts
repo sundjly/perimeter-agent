@@ -17,10 +17,10 @@ import type {
 import { Core, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
 import * as messages from "./messages.ts";
 import { rerunAffected, restartRun } from "./rerun.ts";
-import { deliverApprovals, repoOf, sameMessages } from "./run-loop.ts";
+import { deliverApprovals, repoOf, resolveSkipped, sameMessages } from "./run-loop.ts";
 import { pump } from "./scheduler.ts";
 import { type TnaAppOptions, withDefaults } from "./settings.ts";
-import { createChildren, planSubtasks, reopenParent } from "./subtasks.ts";
+import { createChildren, narrow, planSubtasks, reopenParent } from "./subtasks.ts";
 
 const DAY = 86_400_000;
 const SURFACES = ["contract", "decision", "review", "other"] as const;
@@ -178,7 +178,7 @@ export class TnaApp implements TnaCommands {
 	postMessage(ctx: Ctx, input: MessageInput): Promise<MessageResult> {
 		return messages.postMessage(this.#core, ctx, input);
 	}
-	reassignMessage(ctx: Ctx, messageId: string, to: { taskId: string } | { newTask: true }): Promise<MessageResult> {
+	reassignMessage(ctx: Ctx, messageId: string, to: { taskId: string } | { newTask: true; project?: string }): Promise<MessageResult> {
 		return messages.reassignMessage(this.#core, ctx, messageId, to);
 	}
 	async undoMessage(ctx: Ctx, messageId: string): Promise<MessageResult> {
@@ -250,18 +250,20 @@ export class TnaApp implements TnaCommands {
 			expect(task, input.expectedVersion);
 			if (task.state !== "clarifying" || !task.draft) throw new TnaError("invalid_transition", "当前没有待确认的契约草案");
 			const { draft } = task;
-			const criteria = input.criteria ? this.#criteria(task, input.criteria) : draft.contract.criteria;
+			const edited = input.criteria ? this.#criteria(task, input.criteria) : draft.contract.criteria;
+			// 保留哪些仓库由子任务说了算；不分解时看保留下来的判据
+			const { scope, criteria } = narrow(draft.scope, edited, input.subtasks?.length ? input.subtasks : draft.subtasks, input.criteria !== undefined, new Set(draft.contract.criteria.map((c) => c.id)));
 			const budget: Budget = input.budget ?? draft.contract.budget;
-			const repos = writableRepos(draft.scope);
+			const repos = writableRepos(scope);
 			const contract = {
 				criteria, budget,
 				constraints: input.constraints?.map((c) => text(c, "约束", 500)) ?? draft.contract.constraints,
-				autonomy: this.#cappedAutonomy(plain, task, repos.length ? repos : [repoOf(core, { ...task, scope: draft.scope })], input.autonomy ?? draft.contract.autonomy),
+				autonomy: this.#cappedAutonomy(plain, task, repos.length ? repos : [repoOf(core, { ...task, scope })], input.autonomy ?? draft.contract.autonomy),
 			};
 			// 草案分解引用的判据可能被人删掉了，planSubtasks 之后按现存判据取
-			const plans = planSubtasks(task.intent.goal, draft.scope, contract, input.subtasks ?? draft.subtasks);
+			const plans = planSubtasks(task.intent.goal, scope, contract, input.subtasks ?? draft.subtasks);
 			const confirmed = core.store.append(plain, taskId, [
-				{ type: "contract.confirmed", contract, scope: draft.scope, subtasks: plans, ...(input.size ? { size: input.size } : {}), ...(millis(input.tookMs) ? { tookMs: millis(input.tookMs) } : {}) },
+				{ type: "contract.confirmed", contract, scope, subtasks: plans, ...(input.size ? { size: input.size } : {}), ...(millis(input.tookMs) ? { tookMs: millis(input.tookMs) } : {}) },
 				...(millis(input.tookMs) ? [{ type: "attention.recorded" as const, actor: plain.actor.id, surface: "contract" as const, ms: millis(input.tookMs) }] : []),
 			], { expectedVersion: input.expectedVersion });
 			if (plans.length) createChildren(core, confirmed, plans);
@@ -307,6 +309,7 @@ export class TnaApp implements TnaCommands {
 			core.update(plain.tenantId, taskId, (s) => {
 				delete s.activeRun;
 				delete s.repair;
+				delete s.held;
 				delete s.nextReason;
 				s.reworked = true;
 			});
@@ -459,6 +462,7 @@ export class TnaApp implements TnaCommands {
 			}
 			core.tasks.resolveDecision(plain, taskId, requestId, option, note);
 			if (requestId.startsWith("blocked") && option === 1) core.store.append(plain, taskId, [{ type: "task.cancelled", reason: "agent 受阻后选择停止" }]);
+			if (requestId.startsWith("skipped")) resolveSkipped(core, plain.tenantId, taskId, option);
 			const after = core.store.get(plain, taskId);
 			if (after.state === "cancelled") {
 				core.update(plain.tenantId, taskId, (s) => { delete s.activeRun; });

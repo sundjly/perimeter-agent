@@ -8,8 +8,9 @@ import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
 import type { Actor, Ctx, Task, TaskEventBody, Usage } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
-import type { RunHandle } from "./ports.ts";
+import type { RunHandle, WorkspaceDiff } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
+import type { AgentReport } from "./report.ts";
 import { ABORT_GRACE_MS, type Settings } from "./settings.ts";
 
 export interface ActiveRun {
@@ -23,6 +24,15 @@ export interface ActiveRun {
 	approvers: string[];
 	/** 提示词里带了哪些补充消息 */
 	messageIds: string[];
+}
+
+/** 运行做完了但有步骤没人批复：结果先扣着等人决定 */
+export interface Held {
+	run: ActiveRun;
+	report: AgentReport;
+	reportMissing: boolean;
+	operations: string[];
+	diff?: Omit<WorkspaceDiff, "text"> & { blob: string };
 }
 
 export interface Submission {
@@ -48,6 +58,7 @@ export interface OrchState {
 	lost: number;
 	seq: number;
 	activeRun?: ActiveRun;
+	held?: Held;
 	submission?: Submission;
 	/** 被抽中人工复核的提交序号 */
 	sampled?: number;
@@ -80,6 +91,8 @@ export interface Driver {
 	progressAt: number;
 	/** 当前这一步没有任何副作用（等模型）：放弃时不必等它结束 */
 	discardable?: boolean;
+	/** 正在送往执行端的审批答复 */
+	answering?: Promise<void>[];
 }
 
 const SCHEMA = `
@@ -109,6 +122,13 @@ CREATE INDEX tna_orch_delivery_due ON tna_orch_delivery (status, next_at);
 const DELIVERY_ESCALATION = `
 ALTER TABLE tna_orch_delivery ADD COLUMN escalated INTEGER NOT NULL DEFAULT 0;
 UPDATE tna_orch_delivery SET escalated=1 WHERE status='conflict' OR attempts>=2;
+`;
+
+/** settled = 放行确实送到了执行端，或有人在执行端那边批复过；reported = 已经问过人且按原样提交 */
+const APPROVAL_OUTCOME = `
+ALTER TABLE tna_orch_approvals ADD COLUMN operation TEXT NOT NULL DEFAULT '';
+ALTER TABLE tna_orch_approvals ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tna_orch_approvals ADD COLUMN reported INTEGER NOT NULL DEFAULT 0;
 `;
 
 export const L0_WAIT = "自主等级为 L0，agent 不执行；请接管或调高等级";
@@ -157,7 +177,7 @@ export class Core {
 		this.memory = new MemoryService(db, { authority: this.#authority() });
 		this.autonomy = new AutonomyService(db);
 		this.pace = new PaceMonitor(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }]);
 	}
 
 	#authority(): MemoryAuthority {
@@ -389,13 +409,17 @@ export class Core {
 		}
 	}
 
-	/** 撤掉还挂着的网关审批：对应的运行已经不在了 */
-	withdrawApprovals(tenantId: string, taskId: string): void {
+	/**
+	 * 撤掉还挂着的网关审批：对应的运行已经不在了。
+	 * interrupted = 运行是被打断的，审批并不是没人理才过去的，之后不必追问
+	 */
+	withdrawApprovals(tenantId: string, taskId: string, interrupted = true): void {
 		const ctx = this.sys(tenantId);
 		const task = this.store.get(ctx, taskId);
 		const open = task.decisionRequests.filter((r) => r.status === "open");
 		const stale = open.filter((r) => r.kind === "step_approval");
 		if (stale.length === 0) return;
+		if (interrupted) for (const r of stale) this.settings.db.run("UPDATE tna_orch_approvals SET reported=1 WHERE tenant_id=? AND task_id=? AND request_id=?", tenantId, taskId, r.id);
 		const bodies: TaskEventBody[] = stale.map((r) => ({ type: "decision.resolved", requestId: r.id, option: r.recommended, by: ctx.actor, status: "withdrawn" }));
 		if (stale.length === open.length) bodies.push({ type: "waiting.left", to: "running", reason: "对应的运行已结束" });
 		this.store.append(ctx, taskId, bodies);

@@ -271,8 +271,44 @@ function readHead(file: string, maxBytes: number): { text: string; truncated: bo
 	}
 }
 
+const GIT_TEMP = "tna-git-";
+let swept = false;
+
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code !== "ESRCH";
+	}
+}
+
+/** 进程被杀会留下临时目录。名字带进程号：只删进程已经不在的，同机的其他实例不受影响 */
+export function sweepGitTemps(root = tmpdir()): void {
+	for (const name of readdirSync(root)) {
+		const pid = Number(/^tna-git-(\d+)-/.exec(name)?.[1]);
+		if (!pid || alive(pid)) continue;
+		try {
+			rmSync(join(root, name), { recursive: true, force: true });
+		} catch {
+			// 别的用户的目录删不掉就算了
+		}
+	}
+}
+
+function sweepOnce(): void {
+	if (swept) return;
+	swept = true;
+	sweepGitTemps();
+}
+
+function gitTemp(): string {
+	sweepOnce();
+	return mkdtempSync(join(tmpdir(), `${GIT_TEMP}${process.pid}-`));
+}
+
 function hostShell(worktree: string): GitShell {
-	const dir = mkdtempSync(join(tmpdir(), "tna-git-"));
+	const dir = gitTemp();
 	return {
 		dir,
 		worktree,
@@ -802,7 +838,10 @@ class Run implements RunHandle {
 				this.#denied(event.callId ?? `${event.rule}:${event.action.command ?? event.action.path ?? ""}`, event.action, event.rule, event.reason);
 				break;
 			case "approval.request": this.#approval(event); break;
-			case "approval.resolved": this.#pending.delete(event.approvalId); break;
+			case "approval.resolved":
+				this.#pending.delete(event.approvalId);
+				if (event.actor !== "system") this.#call(() => this.#hooks.onApprovalAnswered?.(event.approvalId));
+				break;
 			case "agent.end": if (!event.willRetry) this.#agentEnded = true; break;
 			case "message.end":
 				if (event.text && event.messageId !== "user-live") {
@@ -936,6 +975,7 @@ export class GatewayExecutor implements Executor {
 	#closed = false;
 
 	constructor(config: GatewayExecutorConfig) {
+		sweepOnce();
 		this.#config = config;
 		const stateDir = resolve(config.stateDir ?? `${resolve(config.workspaceRoot)}.tna-state`);
 		this.#store = new Store(stateDir);
@@ -989,7 +1029,7 @@ export class GatewayExecutor implements Executor {
 		const prefix = `.tna-clone-${spec.sessionRef}.`;
 		for (const name of readdirSync(root)) if (name.startsWith(prefix)) rmSync(join(root, name), { recursive: true, force: true });
 		const temp = mkdtempSync(join(root, prefix));
-		const home = mkdtempSync(join(tmpdir(), "tna-git-"));
+		const home = gitTemp();
 		try {
 			const git = async (args: string[], cwd: string): Promise<GitResult> => hostGit(args, cwd, home);
 			const cloned = await git(["clone", "--quiet", "--no-hardlinks", "--template=", "--", source, temp], home);

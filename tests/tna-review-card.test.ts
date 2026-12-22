@@ -89,7 +89,7 @@ test("父任务：共性合并、逐个差异、子任务失败不被掩盖", ()
 	assert.equal(card.risk, "R2");
 	assert.equal(card.criteria[0]!.status, "fail");
 	assert.match(card.verdictLine, /未通过/);
-	assert.ok(card.unverified.some((u) => u.startsWith("c：")));
+	assert.ok(card.unverified.some((u) => /（仓库：[^）]+）$/.test(u)), JSON.stringify(card.unverified));
 	assert.ok(card.mustInspect.includes("criteria"));
 });
 

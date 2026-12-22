@@ -210,7 +210,7 @@ export class TaskService {
 			nextStep: working && step ? `${NEXT_STEP[t.state]}：${step.text}` : NEXT_STEP[t.state],
 			criteria: (t.contract?.criteria ?? []).map((c) => ({ text: c.text, status: c.status })),
 			...(checkpoint === undefined ? {} : { checkpoint }),
-			artifacts: t.artifacts.map((a) => ({ kind: a.kind, title: a.title, ...(a.uri === undefined ? {} : { uri: a.uri }) })),
+			artifacts: t.artifacts.filter((a) => a.kind !== "diff" || a.runId === t.submissionRunId).map((a) => ({ kind: a.kind, title: a.title, ...(a.uri === undefined ? {} : { uri: a.uri }) })),
 		};
 	}
 

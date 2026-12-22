@@ -39,6 +39,24 @@ export function planSubtasks(goal: string, scope: Scope, contract: Contract, pla
 	return ordered;
 }
 
+/**
+ * 被排除的仓库连写权限一起收走。它名下草案带来的判据直接丢掉；人新加的判据指向它则拒绝。
+ */
+export function narrow(scope: Scope, criteria: Criterion[], plans: SubtaskPlan[], edited: boolean, drafted: ReadonlySet<string>): { scope: Scope; criteria: Criterion[] } {
+	const writable = writableRepos(scope);
+	let keep: Set<string>;
+	if (plans.length > 0) keep = new Set(plans.map((p) => p.repo));
+	else if (edited && criteria.length > 0 && criteria.every((c) => c.repo !== undefined)) keep = new Set(criteria.map((c) => c.repo!));
+	else return { scope, criteria };
+	const dropped = new Set(writable.filter((r) => !keep.has(r)));
+	const added = criteria.find((c) => c.repo !== undefined && dropped.has(c.repo) && !drafted.has(c.id));
+	if (added) throw new TnaError("invalid_input", `仓库 ${added.repo} 不在任何子任务里，判据「${added.text}」无法验证：请删掉它，或保留这个仓库的子任务`);
+	return {
+		scope: { ...scope, resources: scope.resources.filter((r) => r.kind === "service" || r.access !== "write" || !dropped.has(r.kind === "path" ? r.id.split(":")[0]! : r.id)) },
+		criteria: criteria.filter((c) => c.repo === undefined || !dropped.has(c.repo)),
+	};
+}
+
 /** 在父契约确认的同一事务里建子任务；契约由系统从父契约派生 */
 export function createChildren(core: Core, parent: Task, plans: SubtaskPlan[]): void {
 	const ctx = core.sys(parent.tenantId);
@@ -106,10 +124,12 @@ export function aggregate(core: Core, tenantId: string, parentId: string): void 
 		const evidence: EvidenceRef[] = [];
 		const results = parent.contract.criteria.map((criterion) => {
 			const found = live.flatMap((child) => (child.contract?.criteria ?? []).filter((c) => c.id === criterion.id).map((c) => ({ child, c })));
+			// 抄件沿用原件 id：审阅卡据此只列一次；没有变化的子任务上一轮已经抄过
 			const refs = found.flatMap(({ child, c }) => child.evidence.filter((e) => c.evidenceRefs.includes(e.id)).map((e) => {
-				const copy: EvidenceRef = { ...e, id: core.newId("ev"), title: clip(`${child.title}：${e.title}`, 200), criterionIds: [criterion.id], collectedBy: e.collectedBy === "agent" ? "agent" : "system" };
-				evidence.push(copy);
-				return copy.id;
+				if (!parent.evidence.some((x) => x.id === e.id) && !evidence.some((x) => x.id === e.id)) {
+					evidence.push({ ...e, title: clip(`${child.title}：${e.title}`, 200), criterionIds: [criterion.id], collectedBy: e.collectedBy === "agent" ? "agent" : "system" });
+				}
+				return e.id;
 			}));
 			const status = found.length === 0 ? "needs_judgment" as const
 				: found.reduce<Criterion["status"]>((worst, { c }) => (STATUS_RANK[c.status] > STATUS_RANK[worst] ? c.status : worst), "pass");
@@ -133,14 +153,15 @@ export function aggregate(core: Core, tenantId: string, parentId: string): void 
 }
 
 /** 子任务离开 in_review 时父任务的聚合结论随之作废；actor 是引起这件事的人 */
-export function reopenParent(core: Core, actor: Actor, child: Task): void {
+export function reopenParent(core: Core, actor: Actor, child: Task, corrected?: string[]): void {
 	const parentId = child.relations.parent;
 	if (!parentId) return;
 	const parent = core.store.get(core.sys(child.tenantId), parentId);
 	if (parent.state !== "in_review") return;
-	core.append(child.tenantId, actor, parentId, { type: "changes.requested", summary: clip(`子任务「${child.title}」有变化，需要重新聚合`, 500), commentIds: [] });
+	const summary = clip(`子任务「${child.title}」${corrected ? `因记忆纠正（${corrected.join("、")}）重跑` : "有变化"}，需要重新聚合`, 500);
+	core.append(child.tenantId, actor, parentId, corrected ? { type: "rerun.requested", summary, memoryIds: corrected } : { type: "changes.requested", summary, commentIds: [] });
 	core.update(child.tenantId, parentId, (s) => {
-		s.nextReason = "changes";
+		s.nextReason = corrected ? "context_corrected" : "changes";
 		s.reworked = true;
 	});
 }

@@ -27,7 +27,7 @@ export interface Candidate { taskId: string; confidence: number; reasons: string
 export interface AttributionScores {
 	/** 按置信度降序，只含有任何信号的任务 */
 	candidates: Candidate[];
-	/** chat = 看不出是在交代工作；new = 明说要另开 */
+	/** chat = 明显的寒暄、致谢或提问；new = 明说要另开 */
 	intent: "chat" | "work" | "new";
 	project: string | undefined;
 	taskType: string;
@@ -49,8 +49,13 @@ const NEW_TASK = /另外开|另开|新开|新建(一个)?任务|新增一个任�
 /** 「做一个新东西」的说法：降低与旧任务的关联，但不排除 */
 const CREATE = /帮我(做|实现|写|搭)|做一个|需要接入|\b(build|create|write|set up|add (a|an|dark))\b|\bwe need\b/i;
 const CONTINUE = /刚才|那个|那两个|还是|继续|也|还差|顺便|没好|没生效|\b(still|also|again|that|the same)\b/i;
-const WORK = /修|改|查|做|加|实现|处理|优化|支持|接入|排查|配置|升级|导出|报错|失败|不对|挂了|超时|无法|收不到|bug|错|\b(fix|add|implement|update|change|remove|build|write|create|set up|investigate|support|upgrade|migrate|fail\w*|broken|error|need\w*)\b/i;
-const CHAT = /^(早上好|早安|晚安|你好|您好|辛苦了|谢谢|多谢|收到|好的|哈+|嗯+|ok(ay)?|thanks?( you)?|hi|hello|lgtm)[\s,，!！。.~]*(.{0,12})$|^(什么是|你能|你是|今天|午饭|晚饭)|^(how (does|do|is)|what(\s+is|'s|\s+time)|why does)\b/i;
+// 闲聊是例外：错建的任务点一下就撤掉，漏掉的委派就丢了
+const PLEASANTRY = /^(早上好|早安|晚安|大家好|你好|您好|辛苦了?|谢谢|多谢|感谢|收到|好的|哈+|嗯+|大家|各位|ok(ay)?|thank(s| you)|thanks|hi|hello|hey|lgtm|looks? (great|good)|great|nice|good( job)?|[啊呀哦啦呢了的你]|[^\p{L}\p{N}])+/iu;
+const QUESTION = /^(什么是|你能做什么|你能干什么|你是谁|what(\s+is|'s|\s+time)\b|how (does|do|is)\b|why does\b)|^[^，,。；;]{0,20}(是什么|什么意思)(呢)?[?？]?$|^(今天)?(早饭|午饭|晚饭)吃?(什么|啥)[?？呢]*$|^今天天气[^，,。]{0,8}[。！!~]*$/i;
+/** 带着请求或故障的问句是活儿 */
+const REQUEST = /帮|请|给我|记一下|报错|失败|超时|挂了|不对|bug|\b(please|can you|fail\w*|broken|error)\b/i;
+
+const isChat = (text: string): boolean => text.replace(PLEASANTRY, "") === "" || (QUESTION.test(text) && !REQUEST.test(text));
 
 export function tokenize(text: string): Set<string> {
 	const out = new Set<string>();
@@ -139,7 +144,7 @@ export function scoreAttribution(input: AttributionInput): AttributionScores {
 	const referenced = (candidates[0]?.confidence ?? 0) >= 0.95;
 	const intent = referenced ? "work"
 		: startsNew ? "new"
-		: CHAT.test(text.trim()) || (!WORK.test(text) && (candidates[0]?.confidence ?? 0) < 0.3) ? "chat"
+		: isChat(text.trim()) ? "chat"
 		: "work";
 	return { candidates, intent, project: project?.id, taskType: taskType(text, project) };
 }

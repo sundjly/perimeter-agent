@@ -238,12 +238,16 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 	else {
 		if (input.project !== undefined && !projects.some((p) => p.id === input.project)) throw new TnaError("not_found", "项目不存在");
 		routed = await routeMessage(core, plain, text, actableTasks(core, plain, projects), projects, (usage) => spent.push(usage));
+		// 人点明了类别，就是在交代工作
+		if (routed.action === "chat" && input.kind) routed = { action: "new", reason: "按指定的类别新建", ...(routed.project ? { project: routed.project } : {}) };
 	}
 
 	const messageId = core.newId("msg");
+	// 闲聊也记下猜到的项目，之后「仍然建任务」时用得上
+	const guessed = input.project ?? (routed?.action === "chat" ? routed.project : undefined);
 	const record: MessageRecord = {
 		text, action: "chat",
-		...(input.project ? { project: input.project } : {}), ...(input.kind ? { kind: input.kind } : {}), ...(input.background ? { background: input.background } : {}),
+		...(guessed ? { project: guessed } : {}), ...(input.kind ? { kind: input.kind } : {}), ...(input.background ? { background: input.background } : {}),
 	};
 	const { result, created } = core.tx(() => {
 		// 等模型的这段时间目标任务可能已经结束
@@ -339,7 +343,7 @@ export function undoMessage(core: Core, ctx: Ctx, messageId: string): MessageRes
 	});
 }
 
-export async function reassignMessage(core: Core, ctx: Ctx, messageId: string, to: { taskId: string } | { newTask: true }): Promise<MessageResult> {
+export async function reassignMessage(core: Core, ctx: Ctx, messageId: string, to: { taskId: string } | { newTask: true; project?: string }): Promise<MessageResult> {
 	const { result, created } = core.once(ctx, "reassignMessage", { messageId, to }, (plain) => {
 		const record = load(core, plain, messageId);
 		if (record.action === "undone") throw new TnaError("conflict", "消息已经撤销");
@@ -356,7 +360,11 @@ export async function reassignMessage(core: Core, ctx: Ctx, messageId: string, t
 		}
 		if (record.createdTaskId !== undefined && record.createdTaskId === record.taskId) throw new TnaError("conflict", "这条消息已经是独立任务");
 		detach(core, plain, messageId, record);
-		const task = newTaskFromMessage(core, plain, messageId, record, projects);
+		// 聊天消息可能没带项目：用调用方给的，否则用这个人最近一个任务的项目
+		const project = to.project ?? record.project
+			?? core.store.list(core.sys(plain.tenantId)).filter((t) => t.ownership.delegator === plain.actor.id && projects.some((p) => p.id === t.project))
+				.sort((a, b) => b.createdAt - a.createdAt)[0]?.project;
+		const task = newTaskFromMessage(core, plain, messageId, { ...record, ...(project ? { project } : {}) }, projects);
 		created = task.id;
 		save(core, plain, messageId, { ...record, action: "created", taskId: task.id, createdTaskId: task.id, placed: [{ taskId: task.id }] });
 		return { result: { messageId, action: "created", taskId: task.id, reason: "已改为新任务" } satisfies MessageResult, created };

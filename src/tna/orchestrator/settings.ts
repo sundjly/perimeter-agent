@@ -31,7 +31,7 @@ export type RouteResult =
 	| { action: "attach"; taskId: string; reason: string }
 	| { action: "new"; project?: string; kind?: Task["kind"]; taskType?: string; reason: string }
 	| { action: "ask"; options: { taskId: string; title: string; confidence: number; reason: string }[]; reason: string }
-	| { action: "chat"; reason: string };
+	| { action: "chat"; project?: string; reason: string };
 export type RouteFn = (text: string, actor: string, tasks: Task[], projects: ProjectConfig[], confirmationsLeft: number, meter: Meter) => Promise<RouteResult>;
 
 export interface VerifyRequest {

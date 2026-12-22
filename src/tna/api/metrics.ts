@@ -79,7 +79,7 @@ export function computeMetrics(input: MetricsInput): Metrics {
 	}));
 
 	const reviewed = accepted.filter((t) => t.submissions > 0);
-	const firstPass = reviewed.filter((t) => t.submissions === 1 && !byTask.get(t.id)?.some((e) => e.body.type === "changes.requested"));
+	const firstPass = reviewed.filter((t) => t.submissions === 1 && !byTask.get(t.id)?.some((e) => e.body.type === "changes.requested" || e.body.type === "rerun.requested"));
 	items.push(ratio("first_pass_rate", "一次通过率", firstPass.length, reviewed.length, "ratio", { target: "90%" }));
 
 	const confirms: number[] = [];
@@ -106,7 +106,11 @@ export function computeMetrics(input: MetricsInput): Metrics {
 	const active = tasks.filter((t) => t.state === "running" || t.state === "waiting" || t.state === "verifying");
 	items.push(ratio("active_tasks", "人均并发活跃任务数", active.length, new Set(active.map((t) => t.ownership.delegator)).size, "count", { target: "100 以上", note: "此刻快照，不受时间段限制" }));
 
-	const rework = ranged.flatMap((e) => (e.body.type === "changes.requested" ? [e.body.cause] : []));
+	// 记忆纠正引起的重跑就是上下文返工；父任务的那条由子任务带出来，不重复计
+	const rework = ranged.flatMap((e) => {
+		if (e.body.type === "changes.requested") return [e.body.cause];
+		return e.body.type === "rerun.requested" && !byId.get(e.taskId)?.relations.children.length ? ["context_wrong" as const] : [];
+	});
 	const attributed = rework.filter((c) => c !== undefined);
 	items.push(ratio("context_rework_share", "上下文相关返工占比", attributed.filter((c) => c === "context_missing" || c === "context_wrong").length, attributed.length, "ratio", {
 		target: "下降 80%", note: `只统计填了归因的返工；另有 ${rework.length - attributed.length} 次未归因`,

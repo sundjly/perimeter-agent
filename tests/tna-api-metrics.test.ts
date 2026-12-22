@@ -61,6 +61,14 @@ describe("指标（手算对照）", () => {
 	};
 	const triple = (i: MetricItem) => [i.numerator, i.denominator, i.value];
 
+	test("记忆纠正引起的重跑：不算一次通过，计为上下文返工，父子只计一次", () => {
+		const rerun: TaskEventBody = { type: "rerun.requested", summary: "s", memoryIds: ["m"] };
+		const { by } = run({ events: [...events, event("C1", 8_900, rerun), event("R1", 9_000, rerun), event("R2", 9_100, rerun)] });
+		assert.deepEqual(triple(by.first_pass_rate!), [0, 3, 0]);
+		// R1 是父任务，只计子任务那条；R2 没有子任务，自己计
+		assert.deepEqual(triple(by.context_rework_share!), [3, 4, 0.75]);
+	});
+
 	test("逐项", () => {
 		const { by, generatedAt } = run({ verifierPlants: { total: 10, detected: 9 } });
 		assert.equal(generatedAt, 42);

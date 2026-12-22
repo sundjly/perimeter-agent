@@ -124,7 +124,8 @@ async function verify(core: Core, driver: Driver): Promise<void> {
 	const evidence = checks.map((c) => c.evidence);
 	const assessed: Task = {
 		...task,
-		evidence: [...task.evidence, ...evidence],
+		// 上一版的截图之类不能替这一版作证
+		evidence: [...task.evidence.filter((e) => e.runId === undefined || e.runId === submission.runId), ...evidence],
 		contract: task.contract && { ...task.contract, criteria: task.contract.criteria.map((c, i) => ({ ...c, status: results[i]!.status, evidenceRefs: results[i]!.evidenceRefs })) },
 	};
 	const input = riskInput(core, assessed, submission.repo, diff);
