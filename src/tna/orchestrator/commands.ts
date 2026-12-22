@@ -5,6 +5,7 @@
  * 约定：ctx.actor 已由调用方鉴权得出；每个命令自行检查该 actor 对该任务的权限；
  * 失败一律抛 TnaError。命令在事件提交后即返回，执行在后台进行。
  */
+import type { EvidenceConfig } from "../evidence/ports.ts";
 import type {
 	AutonomyLevel, Budget, Ctx, DecisionRequest, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, RequirementSize, ReviewCard, ReviewComment, SubtaskPlan, Task, TaskOrigin,
 } from "../types.ts";
@@ -26,6 +27,8 @@ export interface ProjectConfig {
 		name: string;
 		/** 机器判据的唯一命令来源（除模板外） */
 		checks: { id: string; label: string; command: string }[];
+		/** 自验阶段的截图与性能对比，以及活预览 */
+		evidence?: EvidenceConfig;
 	}[];
 	taskTypes: string[];
 	defaults: { budget: Budget; autonomy: AutonomyLevel };
@@ -76,6 +79,14 @@ export interface AcceptInput {
 	expectedVersion: number;
 	inspected: string[];
 	attentionMs?: number;
+}
+
+export interface WorkspaceRef {
+	repo: string;
+	sessionRef: string;
+	config: EvidenceConfig;
+	/** 只有待审阅时才有 */
+	submitted?: { baseCommit: string; tree: string };
 }
 
 export interface InboxResult {

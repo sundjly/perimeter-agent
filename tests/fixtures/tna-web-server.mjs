@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { buildCard, groupHomogeneous } from "../../src/tna/review/card.ts";
 import { buildInbox } from "../../src/tna/review/inbox.ts";
+import { addReview, serveSandbox } from "./tna-web-review.mjs";
 import { traceData } from "./tna-web-trace.mjs";
 
 const WEB = fileURLToPath(new URL("../../web/tna", import.meta.url));
@@ -44,6 +45,11 @@ function png(after) {
 		for (let i = 0; i < 9; i++) rect(255 + i * 10, 176 + (i % 3) * 7, 6, 16, [90, 100, 115]);
 	}
 	rect(135, 222, 210, 30, [36, 80, 184]);
+	return encodePng(w, h, raw);
+}
+
+/** raw：每行一个过滤字节加 RGB */
+export function encodePng(w, h, raw) {
 	const chunk = (type, data) => {
 		const body = Buffer.concat([Buffer.from(type), data]);
 		const out = Buffer.alloc(body.length + 8);
@@ -59,7 +65,7 @@ function png(after) {
 	return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
-function fileDiff(path, lines, start = 1) {
+export function fileDiff(path, lines, start = 1) {
 	const old = lines.filter((l) => l[0] !== "+").length;
 	const next = lines.filter((l) => l[0] !== "-").length;
 	return `diff --git a/${path} b/${path}\nindex 1111111..2222222 100644\n--- a/${path}\n+++ b/${path}\n@@ -${start},${old} +${start},${next} @@\n${lines.join("\n")}\n`;
@@ -353,11 +359,11 @@ const missing = () => new Fail(404, "not_found", "对象不存在");
 const invalid = (message) => new Fail(400, "invalid_input", message);
 
 const CSP = "default-src 'self'; form-action 'none'; base-uri 'none'";
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png" };
 const TERMINAL = new Set(["accepted", "cancelled"]);
 
-/** governor=false：本人既不是任何项目的负责人也不是管理员 */
-export async function startFixture({ mode = "demo", token = "demo-token", port = 0, hostile, governor = true } = {}) {
+/** governor=false：本人既不是任何项目的负责人也不是管理员；review=true：再加上带截图、性能、方案稿的任务 */
+export async function startFixture({ mode = "demo", token = "demo-token", port = 0, hostile, governor = true, review = false } = {}) {
 	const db = seed(Date.now());
 	const streams = new Set();
 	const idempotency = new Map();
@@ -887,6 +893,8 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 		return { preferences: body };
 	});
 
+	addReview({ db, route, get, missing, on: review });
+
 	// ── HTTP ──
 
 	const pollute = (value, key) => {
@@ -906,6 +914,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 	const server = createServer(async (req, res) => {
 		const url = new URL(req.url, "http://fixture");
 		if (!url.pathname.startsWith("/api/v1/")) {
+			if (serveSandbox(url.pathname, res)) return;
 			const rel = url.pathname === "/" || url.pathname === "/tna/" ? "index.html" : normalize(url.pathname.replace(/^\/tna\//, ""));
 			const type = TYPES[extname(rel)];
 			try {

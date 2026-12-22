@@ -1,0 +1,171 @@
+/** 审阅体验的纯逻辑：能不能接受、截图配对、留言处理得怎样、批量卡、复现步骤。无 DOM。 */
+import { tr, ts } from "./i18n.js";
+import { mergeIdentical } from "./diff.js";
+import { batchEligibility, missingBlocks } from "./model.js";
+
+const count = (list, test) => list.filter(test).length;
+
+// ── 第一屏 ────────────────────────────────────────────
+
+/** 页面与视口都对得上的前后两张算一对；没记页面的老证据按标题配 */
+export function shotPairs(card) {
+	const pairs = new Map();
+	for (const e of card.evidence) {
+		if (e.kind !== "screenshot" || !e.phase) continue;
+		const at = e.shot ? [e.shot.path, e.shot.viewport.width, e.shot.viewport.height] : [e.title];
+		const key = JSON.stringify([e.taskId ?? "", e.repo ?? "", ...at]);
+		let pair = pairs.get(key);
+		if (!pair) pairs.set(key, (pair = { key, path: e.shot?.path, title: e.shot?.path ?? ts(e.title), viewport: e.shot?.viewport, taskId: e.taskId, repo: e.repo }));
+		pair[e.phase] = e;
+		if (e.phase === "after" && e.shot?.diffRatio !== undefined) Object.assign(pair, { diffRatio: e.shot.diffRatio, changed: e.shot.changed });
+	}
+	// 变得多的排前面：先看最可能出事的
+	return [...pairs.values()].sort((a, b) => (b.diffRatio ?? 1) - (a.diffRatio ?? 1));
+}
+
+export function formatRatio(ratio) {
+	if (ratio === 0) return tr`无可见变化`;
+	return ratio < 0.001 ? tr`变了不到 0.1%` : tr`变了 ${(ratio * 100).toFixed(ratio < 0.1 ? 1 : 0)}%`;
+}
+
+export const slower = (card) => card.evidence.filter((e) => e.kind === "perf" && e.ok === false);
+const blocked = (card) => card.verifier?.findings.some((f) => f.severity === "blocker") ?? false;
+
+/** 第一屏的事实，坏的在前、要人判断的其次、通过的最后；tone 决定样子，三种一样醒目 */
+export function cardFacts(card) {
+	const out = [];
+	const add = (tone, block, text) => out.push({ tone, block, text });
+	const failed = count(card.criteria, (c) => c.status === "fail");
+	const passed = count(card.criteria, (c) => c.status === "pass");
+	const judge = card.criteria.length - failed - passed;
+	const v = card.verifier?.conclusion ?? "unavailable";
+	const pairs = shotPairs(card).filter((p) => p.diffRatio !== undefined);
+	const perf = card.evidence.filter((e) => e.kind === "perf");
+	const worse = slower(card).length;
+	if (card.irreversible.length > 0) add("bad", "risk", tr`含不可逆操作`);
+	if (failed > 0) add("bad", "criteria", tr`${failed} 条标准没通过`);
+	if (v === "fail" || blocked(card)) add("bad", "verifier", tr`独立验证没通过`);
+	if (worse > 0) add("bad", "changes", tr`${worse} 项性能变差`);
+	if (card.unverified.length > 0) add("ask", "unverified", tr`${card.unverified.length} 项未验证`);
+	if (judge > 0) add("ask", "criteria", tr`${judge} 条标准要你判断`);
+	if (v === "mixed" && !blocked(card)) add("ask", "verifier", tr`独立验证有异议`);
+	if (v === "unavailable") add("ask", "verifier", tr`没有独立验证`);
+	const moved = count(pairs, (p) => p.diffRatio > 0);
+	if (moved > 0) add("ask", "changes", tr`${moved} 个画面有变化`);
+	if (passed > 0) add("ok", "criteria", failed + judge === 0 ? tr`${passed} 条标准全部通过` : tr`${passed} 条标准通过`);
+	if (v === "pass" && !blocked(card)) add("ok", "verifier", tr`独立验证通过`);
+	if (card.unverified.length === 0) add("ok", "unverified", tr`没有未验证项`);
+	if (pairs.length > 0 && moved === 0) add("ok", "changes", tr`画面没有可见变化`);
+	if (perf.length > 0 && worse === 0) add("ok", "changes", tr`性能没有变差`);
+	return out;
+}
+
+/** 「能不能接受」用一句话回答。只说机器查到的事实和还差什么，不替人下结论 */
+export function answer(card, inspected) {
+	const facts = cardFacts(card);
+	const bad = facts.filter((f) => f.tone === "bad" && f.block !== "risk");
+	if (bad.length > 0) return { tone: "bad", text: tr`先别接受，有没通过的地方` };
+	if (card.confirmations.required > 1 && card.confirmations.by.length > 0) return { tone: "plain", text: tr`再确认一次才算验收` };
+	const missing = missingBlocks(card, inspected).length;
+	if (missing > 0) return { tone: "plain", text: tr`看过 ${missing} 处再决定` };
+	const clean = card.criteria.length > 0 && !facts.some((f) => f.tone !== "ok" && f.block !== "changes") && (card.risk === "R0" || card.risk === "R1");
+	return clean ? { tone: "ok", text: tr`检查都通过了，可以接受` } : { tone: "plain", text: tr`该看的都看过了，由你决定` };
+}
+
+/** 手机上只承载决策和低风险审阅（PRD R-11） */
+export const deepReview = (card) => card.risk === "R2" || card.risk === "R3" || card.mustInspect.length > 2;
+
+// ── 队列 ──────────────────────────────────────────────
+
+/** 待审阅的顺序跟收件箱走。当前这件可能已经离开队列（刚接受），那时停在原来的位置 */
+export function reviewQueue(items, id, at = 0) {
+	const ids = items.filter((i) => i.category === "review").map((i) => i.taskId);
+	const here = ids.indexOf(id);
+	const next = here >= 0 ? ids[here + 1] : ids[Math.min(at, ids.length - 1)];
+	return { total: ids.length, at: here, prev: here > 0 ? ids[here - 1] : undefined, next: next === id ? undefined : next };
+}
+
+// ── 留言 ──────────────────────────────────────────────
+
+export function anchorLabel(anchor) {
+	if (!anchor) return "";
+	const block = /^block:(\d+)$/.exec(anchor.selector ?? "")?.[1];
+	const path = anchor.path ?? "";
+	if (anchor.region) return tr`${path} 截图上框选的位置`;
+	if (block !== undefined) return tr`${path} 第 ${Number(block) + 1} 段`;
+	return anchor.line ? `${path}:${anchor.line}` : path;
+}
+
+/**
+ * 返工后这条意见落实了没有。只看所指的原文还在不在，说不准的就说不准：
+ * 原文没了也可能是删错了，所以只给线索，不替人判定。
+ */
+export function quoteFate(comment, { files, documents }) {
+	const { anchor } = comment;
+	if (!anchor?.quote || !anchor.path) return undefined;
+	if (/^block:/.test(anchor.selector ?? "")) {
+		const doc = documents?.find((d) => d.path === anchor.path);
+		return doc ? (doc.text.includes(anchor.quote) ? "same" : "changed") : undefined;
+	}
+	const file = files?.find((f) => f.path === anchor.path);
+	if (!file || file.binary) return undefined;
+	const SIGN = { add: "+", del: "-", context: " " };
+	const kept = file.hunks.some((x) => x.lines.some((l) => (SIGN[l.kind] + l.text).slice(0, 4000) === anchor.quote));
+	return kept ? "same" : "changed";
+}
+
+// ── 复现 ──────────────────────────────────────────────
+
+/** 验收前分支还没推出去，靠下载改动还原；验收后直接检出 */
+export function reproSteps(repro, { accepted, patch }) {
+	const steps = [];
+	const add = (text, ...commands) => steps.push({ text, commands });
+	if (accepted) add(tr`在 ${repro.repo} 仓库里检出交付的分支`, `git fetch origin ${repro.branch}`, "git switch --detach FETCH_HEAD");
+	else {
+		add(tr`在 ${repro.repo} 仓库里回到这次改动的起点`, `git switch --detach ${repro.base}`);
+		add(tr`下载改动并打上`, `git apply ${patch}`);
+	}
+	if (repro.setup) add(tr`安装与准备`, repro.setup);
+	if (repro.checks.length > 0) add(tr`跑验收标准里的检查`, ...repro.checks);
+	if (repro.preview) add(tr`起预览，然后打开 ${repro.preview.urls.join(" ")}`, repro.preview.command);
+	return steps;
+}
+
+export const shellQuote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
+
+/** 各编辑器打开本机目录的地址；路径按段编码，不让它带进查询串 */
+export function editorLinks(path) {
+	const encoded = path.replaceAll("\\", "/").split("/").map(encodeURIComponent).join("/").replace(/^(?!\/)/, "/");
+	return [
+		["VS Code", `vscode://file${encoded}`], ["Cursor", `cursor://file${encoded}`], ["Zed", `zed://file${encoded}`],
+		["JetBrains", `idea://open?file=${encodeURIComponent(path)}`],
+	];
+}
+
+// ── 批量卡 ────────────────────────────────────────────
+
+/** 必看区块在单独审阅里都看过了，也算能进批量 */
+export function batchBlocker(card, inspected) {
+	return batchEligibility(missingBlocks(card, inspected).length === 0 ? { ...card, mustInspect: [] } : card);
+}
+
+/**
+ * 共性只审一次：每个任务都有的文件改动放在 common，其余留在各自名下。
+ * 各仓库目录名常常不同（sites/shop、sites/club），所以比的是改动内容，路径不同的都列出来。
+ */
+export function splitCommon(perTask) {
+	const all = perTask.flatMap(({ taskId, files }) => mergeIdentical(files).map((f) => ({ ...f, taskId })));
+	const byBody = new Map();
+	for (const f of all) {
+		if (f.binary) continue;
+		const key = JSON.stringify([f.status, f.notes, f.hunks.map((x) => x.lines.map((l) => [l.kind, l.text]))]);
+		if (!byBody.has(key)) byBody.set(key, []);
+		byBody.get(key).push(f);
+	}
+	const everywhere = perTask.length > 1 ? [...byBody.values()].filter((list) => new Set(list.map((f) => f.taskId)).size === perTask.length) : [];
+	const shared = new Set(everywhere.flat());
+	return {
+		common: everywhere.map((list) => ({ ...list[0], paths: [...new Set(list.map((f) => f.path))] })),
+		rest: new Map(perTask.map(({ taskId }) => [taskId, all.filter((f) => f.taskId === taskId && !shared.has(f))])),
+	};
+}

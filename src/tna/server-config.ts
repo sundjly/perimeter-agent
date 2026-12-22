@@ -15,9 +15,12 @@ import type { EnterpriseOptions } from "./enterprise/index.ts";
 import { type IntegrationsConfig } from "./integrations/config.ts";
 import { parseGitHub, parseRelease, parseRequirement } from "./integrations/server-config.ts";
 import { INPUT_LIMITS, type ProjectConfig, type TenantConfig } from "./orchestrator/commands.ts";
+import type { EvidenceConfig, PerfConfig, PreviewConfig } from "./evidence/ports.ts";
 import type { ModelClientConfig } from "./orchestrator/model-client.ts";
 import type { PriceTable } from "./orchestrator/ports.ts";
 import type { TemplateConfig, TemplateSubtask } from "./orchestrator/templates.ts";
+import type { PushConfig } from "./push/service.ts";
+import { vapidFrom } from "./push/webpush.ts";
 import type { AutonomyLevel, ExecutorChoice } from "./types.ts";
 
 export class ConfigError extends Error {
@@ -85,6 +88,9 @@ export interface ServerConfig {
 	schedules: ScheduleTrigger[];
 	enterprise: Pick<EnterpriseOptions, "billing" | "hourlyRateUsd" | "outbound">;
 	integrations: IntegrationsConfig;
+	push?: PushConfig;
+	/** 活预览同时最多几个、闲置多久自动停 */
+	previews: { max?: number; idleMs?: number };
 }
 
 type Obj = Record<string, unknown>;
@@ -206,6 +212,86 @@ function prices(n: Node | undefined): PriceTable | undefined {
 	return out;
 }
 
+/** 仓库的 setup / preview / perf（PRD R-3）；都没写返回 undefined */
+function evidenceConfig(n: Node, allow: (at: string, command: string) => void): EvidenceConfig | undefined {
+	const command = (from: Node, key: string): string => {
+		const v = from.str(key);
+		allow(from.at(key), v);
+		return v;
+	};
+	const pagePath = (v: unknown, at: string): string => (typeof v === "string" && /^\/(?![/\\])[^\s]*$/.test(v) && v.length <= 500 ? v : fail(at, "必须是以 / 开头的页面路径"));
+	const setup = n.raw("setup") === undefined ? undefined : command(n, "setup");
+	const p = n.optNode("preview");
+	let preview: PreviewConfig | undefined;
+	if (p) {
+		const address = p.str("url");
+		const probe = address.replaceAll("{port}", "4173");
+		if (!URL.canParse(probe)) fail(p.at("url"), "不是合法的 URL");
+		const u = new URL(probe);
+		if (u.protocol !== "http:" || !LOOPBACK.has(u.hostname.replace(/^\[|\]$/g, "")) || u.username || u.password) fail(p.at("url"), "只能是本机回环的 http 地址，如 http://127.0.0.1:{port}");
+		if (u.pathname !== "/" || u.search || u.hash) fail(p.at("url"), "不带路径；页面写在 paths 里");
+		const paths = p.list("paths", pagePath, { required: true });
+		if (paths.length > 20) fail(p.at("paths"), "最多 20 个页面");
+		const viewports = p.list("viewports", (v, at) => {
+			const node = new Node(v, at);
+			const out = { width: node.optInt("width", 200, 3840) ?? fail(node.at("width"), "缺失"), height: node.optInt("height", 200, 2160) ?? fail(node.at("height"), "缺失") };
+			node.done();
+			return out;
+		});
+		if (viewports.length > 4) fail(p.at("viewports"), "最多 4 种视口");
+		const readyPath = p.raw("readyPath");
+		const waitMs = p.optInt("waitMs", 0, 30_000);
+		const readyTimeoutMs = p.optInt("readyTimeoutMs", 1000, 600_000);
+		const always = p.bool("always");
+		preview = {
+			command: command(p, "command"), url: address, paths, ...(viewports.length ? { viewports } : {}),
+			...(readyPath === undefined ? {} : { readyPath: pagePath(readyPath, p.at("readyPath")) }),
+			...(waitMs === undefined ? {} : { waitMs }), ...(readyTimeoutMs === undefined ? {} : { readyTimeoutMs }), ...(always === undefined ? {} : { always }),
+		};
+		p.done();
+	}
+	const ids = new Set<string>();
+	const perf = n.list("perf", (item, at): PerfConfig => {
+		const c = new Node(item, at);
+		const id = c.id("id");
+		if (ids.has(id)) fail(c.at("id"), "性能检查 id 重复");
+		ids.add(id);
+		const size = c.optStr("size");
+		if (size !== undefined && (size.startsWith("/") || size.split(/[\\/]/).includes(".."))) fail(c.at("size"), "必须是仓库内的相对目录");
+		const run = c.raw("command") === undefined ? undefined : command(c, "command");
+		if (size === undefined && run === undefined) fail(at, "command 与 size 至少要有一个");
+		const better = c.str("better", "lower");
+		if (better !== "lower" && better !== "higher") fail(c.at("better"), "只能是 lower 或 higher");
+		const parseNode = c.optNode("parse");
+		let parse: PerfConfig["parse"];
+		if (parseNode) {
+			if (size !== undefined) fail(parseNode.path, "体积检查直接数字节，不需要 parse");
+			const regex = parseNode.optStr("regex");
+			const json = parseNode.optStr("json");
+			if ((regex === undefined) === (json === undefined)) fail(parseNode.path, "regex 与 json 必须且只能给一个");
+			if (regex !== undefined) {
+				let groups = 0;
+				try {
+					groups = new RegExp(`${regex}|`, "m").exec("")!.length - 1;
+				} catch {
+					fail(parseNode.at("regex"), "不是合法的正则表达式");
+				}
+				if (groups < 1) fail(parseNode.at("regex"), "要用一个括号圈出数值");
+				parse = { regex };
+			} else parse = { json: json! };
+			parseNode.done();
+		}
+		const out: PerfConfig = {
+			id, label: c.str("label", id), unit: size === undefined ? c.str("unit") : c.str("unit", "B"), better: better as PerfConfig["better"], tolerancePct: c.num("tolerancePct", 5, 0, 1000),
+			...(run === undefined ? {} : { command: run }), ...(size === undefined ? {} : { size }), ...(parse ? { parse } : {}),
+		};
+		c.done();
+		return out;
+	});
+	if (perf.length > 10) fail(n.at("perf"), "最多 10 项");
+	return setup === undefined && !preview && perf.length === 0 ? undefined : { ...(setup === undefined ? {} : { setup }), ...(preview ? { preview } : {}), ...(perf.length ? { perf } : {}) };
+}
+
 export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDir: string): ServerConfig {
 	const root = new Node(input, "");
 	const path = (value: string) => resolve(baseDir, value);
@@ -271,8 +357,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 					const source = path(sourceText);
 					if (!existsSync(source) || !statSync(source).isDirectory()) fail(n.at("source"), `目录不存在：${source}`);
 					if (!existsSync(join(source, ".git")) && !existsSync(join(source, "HEAD"))) fail(n.at("source"), "不是 git 仓库");
-					const setup = n.optStr("setup");
-					repos[repoId] = { source, ...(setup ? { setup } : {}) };
+					repos[repoId] = { source };
 				}
 				const checkIds = new Set<string>();
 				const checks = n.list("checks", (c, cat) => {
@@ -286,7 +371,13 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 					if (verdict.decision !== "allow") fail(k.at("command"), `被策略拦截（${verdict.rule}），运行时不会执行`);
 					return check;
 				});
-				const repo = { id: repoId, name: n.str("name", repoId), checks };
+				const evidence = evidenceConfig(n, (at, command) => {
+					const verdict = policy.evaluate({ tool: "bash", command }, { repo: repoId, team: tenantId });
+					if (verdict.decision !== "allow") fail(at, `被策略拦截（${verdict.rule}），运行时不会执行`);
+				});
+				// 同一条准备命令也用在本机 agent 的新工作区里
+				if (evidence?.setup) repos[repoId]!.setup = evidence.setup;
+				const repo = { id: repoId, name: n.str("name", repoId), checks, ...(evidence ? { evidence } : {}) };
 				const github = n.optNode("github");
 				const release = n.optNode("release");
 				const { source } = repos[repoId]!;
@@ -512,7 +603,6 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	if (agentsNode && root.raw("gateway") !== undefined) fail("agents", "与 gateway 只能配置一个");
 	const agents = agentsNode && parseAgents(agentsNode);
 	if (agents && unsourced.length) fail(unsourced[0]!, "缺失：用本机 agent 执行时，每个仓库都要给出本地目录");
-	if (!agents && Object.values(repos).some((r) => r.setup)) fail("tenants", "仓库的 setup 只在用本机 agent 执行时有效");
 	const gateway = agents ? undefined : parseGateway(root.node("gateway"));
 	const agentNamed = (n: Node, key: string): AgentConfig => {
 		const id = n.str(key);
@@ -659,9 +749,34 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		n.done();
 		return out;
 	});
+	const w = root.optNode("push");
+	let push: PushConfig | undefined;
+	if (w) {
+		const subject = w.str("subject");
+		// 推送服务出问题时按它联系你，格式不对有的厂商会直接拒收
+		if (!/^mailto:[^\s@]+@[^\s@]+$/.test(subject) && !/^https:\/\/\S+$/.test(subject)) fail(w.at("subject"), "必须是 mailto: 或 https: 地址");
+		const key = secret(w, "privateKeyEnv");
+		const includeTitle = w.bool("includeTitle");
+		try {
+			push = { vapid: vapidFrom(key, subject), ...(includeTitle === undefined ? {} : { includeTitle }) };
+		} catch {
+			fail(w.at("privateKeyEnv"), "指向的环境变量不是合法的 VAPID 私钥；用 node src/tna/push/keygen.ts 生成");
+		}
+		w.done();
+	}
+
+	const l = root.optNode("previews");
+	const previews: ServerConfig["previews"] = {};
+	if (l) {
+		const max = l.optInt("max", 1, 20);
+		const idle = l.optInt("idleMinutes", 1, 24 * 60);
+		if (max !== undefined) previews.max = max;
+		if (idle !== undefined) previews.idleMs = idle * 60_000;
+		l.done();
+	}
 	root.done();
 
-	return { listen, db, policy, auth, ...(gateway ? { gateway } : {}), ...(agents ? { agents } : {}), executorModel, models, scheduler, tenants, repos, webhooks, schedules, enterprise, integrations };
+	return { listen, db, policy, auth, ...(gateway ? { gateway } : {}), ...(agents ? { agents } : {}), executorModel, models, scheduler, tenants, repos, webhooks, schedules, enterprise, integrations, previews, ...(push ? { push } : {}) };
 }
 
 export function loadServerConfig(file: string, env: NodeJS.ProcessEnv = process.env): ServerConfig {

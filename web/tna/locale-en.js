@@ -3,9 +3,12 @@
  * {0} 是值，{0|task|tasks} 按数量选词，{0|month} 是月份缩写。新增文案忘了译会被 tests/tna-web-i18n.test.ts 拦下。
  */
 
+import { SERVER_REVIEW_EN, UI_REVIEW_EN } from "./locale-review-en.js";
+
 /** 界面自己的文案 */
 export const UI_EN = {
 	"这个登录链接已经失效，请重新运行 tna。": "This sign-in link no longer works. Run tna again.",
+	...UI_REVIEW_EN,
 	// 通用
 	"。": ".", "。。": "..", "；": "; ", "、": ", ", "，": ", ", "：{0}": ": {0}", "（{0}）": " ({0})", "{0}：": "{0}: ", "{0}（{1}）": "{0} ({1})", "{0} {1} {2}": "{0} × {1}",
 	"次": "", "项": "", "条": "", "个": "",
@@ -118,7 +121,7 @@ export const UI_EN = {
 	// 审阅
 	"已查看": "Viewed", "接受前要看": "Look before accepting", "改动前": "Before", "改动后": "After", "成功": "Succeeded", "Agent 自报，未核实": "Reported by the agent, not verified", "看内容": "Show content", "  →  退出码 {0}": "  →  exit code {0}", "\n…（已截断）": "\n… (truncated)", "这个任务没有验收标准。": "This task has no acceptance criteria.", "共性改动（{0} 个任务都做了）": "Shared changes (made by all {0} tasks)", "没有哪类改动是每个任务都写明做了的；内容一模一样的文件单独列在下面。": "No change was described by every task. Files that are exactly the same are listed separately below.", "各任务的差异": "Differences by task", " 与共性一致": " same as shared", "{0} 类改动": "{0} {0|kind|kinds} of change",
 	"没有发现风险点。": "No risks found.", "触及：": "Touches: ", "过程中的决定": "Decisions along the way", "{0} → {1}（{2}）": "{0} → {1} ({2})", "这些部分没有任何检查覆盖，接受前请自己确认。": "No check covers these. Confirm them yourself before accepting.", "没有未验证项。": "Nothing is unverified.", "取舍 {0} · 不确定 {1}": "{0} {0|trade-off|trade-offs} · {1} uncertain", "不确定的地方": "Uncertain about", "做过的取舍": "Trade-offs made", "放弃的方案": "Options dropped", "Agent 没有写说明。": "The agent left no notes.", "阻断": "Blocker", "注意": "Warning", "说明": "Info", "未配置验证模型": "No verification model configured", " · 与执行模型相同": " · same as the executor's model", "没有发现问题。": "No problems found.", "没有独立验证结果。": "No independent verification result.",
-	"撤回": "Withdraw", "{0}针对旧版本 · ": "{0}on an old version · ", "评论（{0}）": "Comments ({0})", "已撤回": "Withdrawn", " · 已处理": " · addressed", "留一条评论": "Leave a comment", "评论": "Comment", "要改什么": "What should change", "不标注": "Not specified", "一起带上这些评论": "Include these comments", "提交修改要求": "Send change request", "按评论修改": "Address the comments", "写一下要改什么": "Write what should change", "已发回修改。": "Sent back for changes.", "拒绝原因": "Reason for rejecting", "拒绝后任务取消，不会返工。": "Rejecting cancels the task. It won't be reworked.", "确定拒绝": "Confirm reject", "已拒绝。": "Rejected.", "接管后自动运行停止，由你继续做完并提交。": "Taking over stops automatic runs. You finish the work and submit it.", "确定接管": "Confirm take over", "已接管。": "You've taken over.",
+	"撤回": "Withdraw", "{0}针对旧版本 · ": "{0}on an old version · ", "评论（{0}）": "Comments ({0})", "已撤回": "Withdrawn", "留一条评论": "Leave a comment", "评论": "Comment", "要改什么": "What should change", "不标注": "Not specified", "一起带上这些评论": "Include these comments", "提交修改要求": "Send change request", "按评论修改": "Address the comments", "写一下要改什么": "Write what should change", "已发回修改。": "Sent back for changes.", "拒绝原因": "Reason for rejecting", "拒绝后任务取消，不会返工。": "Rejecting cancels the task. It won't be reworked.", "确定拒绝": "Confirm reject", "已拒绝。": "Rejected.", "接管后自动运行停止，由你继续做完并提交。": "Taking over stops automatic runs. You finish the work and submit it.", "确定接管": "Confirm take over", "已接管。": "You've taken over.",
 	"已记录第 1 次确认，任务还没有验收。": "First confirmation recorded. The task isn't accepted yet.", "已验收。": "Accepted.", "要求修改": "Request changes", "接管": "Take over", "拒绝": "Reject", "当前状态：{0}": "Status: {0}", "第二次确认": "Second confirmation", "第 2 步：核对不可逆内容": "Step 2: check what can't be undone", "第 1 次确认是你做的。任务还没有验收。": "You gave the first confirmation. The task isn't accepted yet.", "{0} 已确认过一次。任务还没有验收。": "{0} has confirmed once. The task isn't accepted yet.", "不可逆操作": "Irreversible actions", "在这里验收只会推送分支，不会替你执行这些操作。": "Accepting here only pushes the branch. It won't carry out these actions for you.", "我已核对上述不可逆内容，确认验收": "I've checked the irreversible items above and accept", "确认并验收": "Confirm and accept", "接受（第 1/2 次确认）": "Accept (confirmation 1 of 2)", "接受": "Accept", "接受前还要看 {0} 项：": "{0} {0|section|sections} to look at before accepting: ",
 	"内容刚刚更新了。": "This was just updated.", "请看过再决定。": "Look at it before deciding.", "先写评论内容": "Write a comment first", "看过程": "See activity", "抽中复核：这个任务本可自动验收，请仔细审阅后再决定。": "Spot check: this task could have been accepted automatically. Review it carefully before deciding.",
 
@@ -205,6 +208,7 @@ export const UI_EN = {
 
 /** 服务端生成的文案：错误、风险原因、收件箱标题、事件说明。键要和 src/tna 里的原文一致，句式里的 {n} 可以是任何内容 */
 export const SERVER_EN = {
+	...SERVER_REVIEW_EN,
 	// 接口与登录
 	"请先登录": "Please sign in first", "来源不被允许": "This origin isn't allowed", "CSRF 令牌缺失或不匹配，请刷新页面": "The CSRF token is missing or doesn't match. Refresh the page", "当前身份没有可访问的租户": "Your identity has no tenant it can access", "身份校验超时，请稍后重试": "Checking your identity timed out. Try again later", "对象不存在或无权查看": "This doesn't exist, or you don't have access to it", "登录必须用 Bearer 凭证并来自本站": "Signing in requires a Bearer credential sent from this site", "会话数已达上限，请稍后重试": "Too many sessions. Try again later", "登录已失效，请重新登录": "Your session has expired. Please sign in again",
 	"demo 模式必须提供共享 token 与租户": "Demo mode requires a shared token and a tenant", "production 模式必须显式配置 allowedOrigins": "Production mode requires allowedOrigins to be set", "production allowedOrigins 必须是精确 https origin：{0}": "Production allowedOrigins must be exact https origins: {0}", "mode 必须显式指定为 demo 或 production": "mode must be set to demo or production", "demo 模式（共享 token + 自报 actor）只能绑定回环地址": "Demo mode (shared token and self-reported actor) can only bind to a loopback address",

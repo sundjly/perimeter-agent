@@ -164,7 +164,7 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
   tradeoffs?, rejectedOptions?, uncertainties?: string[],
   cited?: { cite: string, step?: string }[],           // M3 影响了哪一步
   learned?: { content, subject? }[],                   // 候选记忆，走写入门控
-  decision?: { question, options: {label, consequence}[], recommended } }
+  decision?: { question, options: {label, consequence, preview?: {markdown} | {file}}[], recommended } }
 ```
 
 全部字段按不可信输入解析和限长。格式错误最多要求重写两次，仍错则按 `done` 加「自陈缺失」处理，标为未验证项；格式错误的决策不会送到人面前。agent 自报的「测试通过」不是证据，判据只由编排器自己跑命令得出。
@@ -176,6 +176,14 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 ### 6.4 独立验证
 
 验证器只收到契约、diff、机器判据结果，不含执行过程与自陈。预风险为 R2、R3 时必须配置不同于执行器的模型；没有配置则结论为 `unavailable`，进入未验证项，且不得自动验收。diff 正文的文件集合与改动文件清单不一致按分析失败处理（R3）；没有本地 `source` 的仓库，起点对象经一次 fetch 按内容重算 id 后才使用。总时限按最大批次数放大，超时即中止在途请求。
+
+### 6.4.1 证据采集
+
+仓库配了 `preview` 或 `perf` 时，自验阶段把起点与改动后的内容各检出到一个临时目录（不碰任务工作区），各起一次预览，逐页面、逐视口截图并算像素差；性能命令前后各跑一次。命令只来自配置且过一次 `PolicyEngine`；端口随机、只许监听回环，监听了别的地址就停掉；整个进程组一起结束。页面里的出站请求一律拦下。截图、日志都是不可信内容，按 blob 存。改动后打不开的页面、超出容差的性能算未通过；采不到的写明原因进未验证项，不当作通过。
+
+活预览用同一套起停逻辑，跑的是送审的那棵树；数量有上限，闲置或任务离开审阅即停。
+
+agent 给决策方案附的样稿可以是 markdown，或工作区里的图片、HTML。路径不能出工作区，内容在提问时就存下来。HTML 只在没有任何权限的 `sandbox` iframe 里、由人点开后显示，响应本身也带禁脚本禁网络的 CSP。
 
 ### 6.5 恢复
 
@@ -214,6 +222,10 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 
 服务端强制，不依赖前端自觉：有未验证项或 R2 以上时，`mustInspect` 列出必须展开的区块，接受请求要带上已查看清单，否则拒绝。节奏检测对同一人近 20 次审阅统计，接受率不低于 95% 且中位时长低于该风险档目标的三分之一时提示，并把后续卡片的审阅深度提一档。
 
+### 7.3.1 批量卡
+
+同类任务合成一张卡时，改动内容逐行相同的文件只审一次，其余逐件列出。必看区块在单件审阅里看过的才能进批量；R3 与抽中复核的始终单独审。接受仍是逐件校验、逐件生效。
+
 ### 7.4 收件箱
 
 `score = 风险权重 × (1 + 传递阻塞数) × 等待时长系数`。等待时长从最近一次进入当前状态算起。R3 与阻塞下游的决策永不并入摘要。每人每日打断上限到达后，其余条目并入定时摘要。
@@ -231,9 +243,12 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 | 治理 | `GET/POST /grants` · `POST /grants/rollback` · `GET /proposals` · `POST /proposals/:id/{confirm,dismiss}` · `GET /metrics` · `GET /cockpit` |
 | 触发 | `POST /hooks/:source`（自定义签名，或 GitHub、Linear、Alertmanager、Sentry 各自的鉴权；去重） |
 | 集成与发布 | `GET /integrations` · `POST /integrations/:id/retry` · `POST /tasks/:id/release/{check,confirm,resolve,abandon}` |
+| 审阅辅助 | `GET/POST /tasks/:id/preview` · `GET /tasks/:id/workspace` · 方案稿与 `/push/*`，见契约 §5 |
 | 订阅 | `GET /stream`（SSE，凭 gseq 续传） |
 
 demo 模式仅限回环地址，用共享 token 加自报 actor；production 模式复用 `JwtAuthenticator`，租户由 IdP 组映射得出，cookie 写操作要求 CSRF 令牌与 Origin 精确匹配。前端沿用现有纪律：零构建、全部走 `textContent`、CSP 同源、无内联脚本。
+
+手机推送按 VAPID 与 RFC 8291 用 `node:crypto` 实现。订阅端点是浏览器给的，等于让服务端去访问一个外来地址，所以只放行已知厂商的推送域名，不跟随跳转。推送经过厂商，正文缺省只有类别。
 
 ## 9. 关键验收与测试
 

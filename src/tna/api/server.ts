@@ -21,6 +21,7 @@ import { type IntegrationsPort, integrationRoutes } from "./routes-integrations.
 import { withCalibration } from "./calibration-routes.ts";
 import { learningRoutes } from "./routes-learning.ts";
 import { memoryRoutes } from "./routes-memory.ts";
+import { reviewRoutes, type ReviewServices, SANDBOX_PREFIX, SandboxPages } from "./routes-review.ts";
 import { sessionRoutes, taskRoutes } from "./routes-tasks.ts";
 import { traceRoutes } from "./routes-trace.ts";
 import { RequestStats } from "./request-stats.ts";
@@ -55,6 +56,8 @@ export interface TnaServerOptions {
 	/** 计费、出站 webhook 等企业能力 */
 	enterprise?: EnterpriseOptions;
 	log?: (line: string) => void;
+	/** 活预览、接管路径与推送；不给就没有这些能力 */
+	review?: ReviewServices;
 }
 
 export interface TnaServer {
@@ -80,6 +83,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	const stats = new RequestStats(now());
 	const handlerMs = options.timeouts?.handlerMs ?? 60_000;
 	const { learning } = app;
+	const pages = new SandboxPages(db);
 	const base: Route[] = [
 		...taskRoutes(app, db, Math.min(10_000, handlerMs / 2), (r) => (app.isAdmin(r.ctx) ? enterprise.alert(r.ctx.tenantId) : undefined)),
 		...memoryRoutes(app),
@@ -92,6 +96,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		...traceRoutes(app, db, stats, now),
 		...(learning ? learningRoutes(app, learning) : []),
 		...integrationRoutes(options.integrations),
+		...reviewRoutes(app, db, options.review, pages),
 		...sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller), (r) => (r.caller.sid === undefined ? undefined : gate.oidc?.logoutUrl(r.caller.sid))),
 	];
 	const routes = learning ? withCalibration(base, learning.calibration, now) : base;
@@ -270,6 +275,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 			res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end("ok");
 			return;
 		}
+		if (path.startsWith(SANDBOX_PREFIX)) return pages.serve(res, path);
 		serveStatic(options.webRoot, req, res, path);
 	}
 

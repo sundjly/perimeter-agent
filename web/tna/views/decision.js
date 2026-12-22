@@ -3,6 +3,7 @@ import { h } from "../dom.js";
 import { tr, ts } from "../i18n.js";
 import { decisionTiming } from "../model.js";
 import { button, input, tag } from "../ui.js";
+import { optionPreviews } from "./options.js";
 
 export function decisionPanel(ctx, taskId, request) {
 	const key = `decision:${taskId}:${request.id}`;
@@ -16,6 +17,7 @@ export function decisionPanel(ctx, taskId, request) {
 		await ctx.reload();
 	});
 	return h("div", { className: "decision" },
+		optionPreviews(ctx, taskId, request, resolve),
 		h("ol", { className: "options" }, request.options.map((o, i) => h("li", null,
 			button(ctx, [h("span", { className: "option-no", ariaHidden: "true" }, i + 1), h("span", { className: "option-label" }, ts(o.label), i === request.recommended && tag(tr`推荐`, "accent")), h("span", { className: "option-effect" }, ts(o.consequence))],
 				() => resolve(i), { kind: i === request.recommended ? "option recommended" : "option", busyKey: key, key: `${key}:${i}` })))),

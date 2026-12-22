@@ -39,7 +39,8 @@ function literals(file: string): Found[] {
 }
 /** ⌘K 的搜索词中英文混写，两种语言都用同一份 */
 const KEYWORDS = /^(?:settings|language) /;
-const webFiles = ["web/tna", "web/tna/views"].flatMap((dir) => readdirSync(join(REPO, dir)).filter((f) => f.endsWith(".js") && !["i18n.js", "locale-en.js"].includes(f)).map((f) => `${dir}/${f}`));
+/** sw.js 在页面之外运行，用不了词典，自带两种语言（见 tna-web-push.test.ts） */
+const webFiles = ["web/tna", "web/tna/views"].flatMap((dir) => readdirSync(join(REPO, dir)).filter((f) => f.endsWith(".js") && f !== "i18n.js" && f !== "sw.js" && !f.startsWith("locale-")).map((f) => `${dir}/${f}`));
 
 afterEach(() => setLang("zh"));
 
@@ -85,6 +86,10 @@ const SKIP_TEXT = [
 	/^常见验收标准：|^\{0\} 条历史需求写过|^术语|^出自历史需求：/, /^仓库根目录$|^\{0\} 类任务的做法|^改动通常落在：|^交付前自己先跑：|^试过或考虑过、没有采用：/, /^已经试过、没有通过的做法|^此前各轮的进展：|^开始本轮时的计划：|^审阅意见：|^较早的决定：/,
 	// 历史需求表格里认得的列名
 	/^(?:标题|名称|需求名称|描述|背景|内容|详情|验收|验收条件|验收标准)$/, /^UPDATE /,
+	// 留言位置：只进返工提示词
+	/^，视口 |^ @页面 |^，第 \{0\} 段$|^，元素 /,
+	// 启动期的密钥格式检查，配置层会换成指到字段的说法；推送正文由代码生成，不会过长
+	/^VAPID 私钥|^推送内容过长$/,
 	// 停用词表
 	/^一下 一个 这个/,
 	// 与前后文拼成整句后才查词典：整句「查询参数 不认识或重复」「请求路径 不合法」「验收标准未通过：…」都有译文

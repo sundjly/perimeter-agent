@@ -4,6 +4,7 @@ import { bindStatic, currentLang, labels, LANGS, onLang, tr } from "./i18n.js";
 import { createAttention, createInspection, createLatest, isStale } from "./model.js";
 import { createAppearance, MODES, THEMES } from "./appearance.js";
 import { createReminders } from "./notify.js";
+import { createPush } from "./push.js";
 import { createPalette } from "./palette.js";
 import { railItems } from "./rail.js";
 import { formatHash, parseCommand, parseHash, parseLogin } from "./router.js";
@@ -11,6 +12,7 @@ import { createSide } from "./side.js";
 import { connectStream } from "./sse.js";
 import { createTip } from "./tip.js";
 import { delegateBar } from "./views/delegate.js";
+import { batchView } from "./views/batch.js";
 import { cockpitView } from "./views/cockpit.js";
 import { contextView } from "./views/context.js";
 import { contractView } from "./views/contract.js";
@@ -19,12 +21,13 @@ import { integrationsView } from "./views/integrations.js";
 import { memoryView } from "./views/memory.js";
 import { observeView } from "./views/observe.js";
 import { reviewView } from "./views/review.js";
+import { reviewKey } from "./views/review-keys.js";
 import { taskView } from "./views/task.js";
 import { traceView } from "./views/trace.js";
 
-const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView, integrations: integrationsView };
+const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView, integrations: integrationsView, batch: batchView };
 const SURFACE = { review: "review", contract: "contract" };
-const TITLES = labels({ inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", observe: "运行观测", integrations: "集成" });
+const TITLES = labels({ inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", observe: "运行观测", integrations: "集成", batch: "批量审阅" });
 /** 委派框常驻在这些页的底部；其余页的底部留给操作条，按需弹出 */
 const DOCKED = ["inbox", "task"];
 
@@ -106,8 +109,10 @@ const ctx = {
 		sheetOpen = false;
 		render();
 	},
+	/** 收件箱里的条目：审阅页据此知道下一件是哪件 */
+	get inbox() { return side.items(); },
 	/** 收件箱页读到的内容同时喂给侧栏 */
-	shareInbox: (items) => side.setInbox(items),
+	shareInbox: (items, digest) => side.setInbox(items, digest),
 	go(next) {
 		// 刚弹出的提示是说给跳转后的页面看的
 		if (flash && Date.now() - flash.at < 1000) flash.carry = true;
@@ -410,8 +415,13 @@ const install = {
 		await prompt?.prompt();
 	},
 };
+const push = createPush({ api, onOpen(category) {
+	if (!me) return;
+	ctx.setDraft("inbox:only", category ?? "");
+	ctx.go({ view: "inbox", ...(category ? { id: category } : {}) });
+} });
 bindStatic(document.documentElement);
-const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement, preferred: navigator.language, reminders, install });
+const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement, preferred: navigator.language, reminders, install, push });
 if (pickedLang) appearance.preview(pickedLang);
 
 /** 登录前没有个人设置可读，也得能换语言。按钮上写的是要换成的那种语言 */
@@ -459,6 +469,7 @@ async function start() {
 		return;
 	}
 	pickedLang = undefined;
+	push.load().catch((err) => err.status !== 401 && console.info(err.message));
 	render();
 	side.refresh();
 	if (pendingCommand) {
@@ -503,6 +514,8 @@ function signOut(reason = leaving ? "user" : "expired") {
 $("logout").addEventListener("click", async () => {
 	leaving = true;
 	try {
+		// 退出之后，这台设备不该再替这个人收推送
+		await push.disable();
 		await api.write("/session", undefined, "DELETE");
 		signOut("user");
 	} catch (err) {
@@ -593,6 +606,13 @@ document.addEventListener("keydown", (e) => {
 	if (!next) return;
 	next.focus();
 	e.preventDefault();
+});
+
+/** 审阅页的键盘流，见 views/review-keys.js */
+document.addEventListener("keydown", (e) => {
+	// 换一件不用等这件读完
+	if (route.view !== "review" || (!data && e.key !== "j" && e.key !== "k") || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing || typing(e.target) || document.querySelector("dialog[open]")) return;
+	if (reviewKey(ctx, e.key)) e.preventDefault();
 });
 
 /** j / k 在列表行之间移动，Enter 由按钮原生处理 */

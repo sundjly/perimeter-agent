@@ -154,6 +154,16 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"GET /openapi.json": {},
 		"POST /session": {},
 		"DELETE /session": {},
+		"GET /tasks/:id/preview": { path: `${t}/preview` },
+		"POST /tasks/:id/preview": { path: `${t}/preview` },
+		"POST /tasks/:id/preview/stop": { path: `${t}/preview/stop` },
+		"GET /tasks/:id/workspace": { path: `${t}/workspace` },
+		"GET /tasks/:id/decisions/:requestId/options/:option": { path: `${t}/decisions/dec1/options/0` },
+		"POST /tasks/:id/decisions/:requestId/options/:option/open": { path: `${t}/decisions/dec1/options/0/open` },
+		"GET /push": {},
+		"POST /push/subscriptions": { body: { endpoint: "https://fcm.googleapis.com/x", keys: { p256dh: "a", auth: "b" }, lang: "zh" } },
+		"POST /push/unsubscribe": { body: { endpoint: "https://fcm.googleapis.com/x" } },
+		"POST /push/test": {},
 	};
 };
 

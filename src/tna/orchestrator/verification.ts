@@ -1,9 +1,11 @@
 /** 自检、独立验证与风险评估（技术方案 §6.3、§6.4）。没有副作用，重启后整段重做。 */
-import { assessRisk, RISK_ORDER, type RiskInput } from "../review/risk.ts";
+import { SHOTS_GAP } from "../evidence/ports.ts";
+import { assessRisk, MISSING_SHOTS, RISK_ORDER, type RiskInput } from "../review/risk.ts";
 import type { Span } from "../trace/store.ts";
 import type { Criterion, EvidenceRef, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
 import { autoDecide } from "./acceptance.ts";
 import { clip, type Core, type Driver, errorText, humanExecuted, type Submission } from "./context.ts";
+import { type Gathered, gatherEvidence } from "./evidence.ts";
 import type { WorkspaceDiff } from "./ports.ts";
 import { diffArtifact, sameMessages } from "./run-loop.ts";
 import type { Meter, VerifyRequest } from "./settings.ts";
@@ -144,7 +146,20 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		unverified.push(`判据命令运行后工作区内容发生了变化${added.length ? `，新增：${added.slice(0, 10).join(", ")}` : ""}`);
 	}
 
-	const evidence = checks.map((c) => c.evidence);
+	let gathered: Gathered = { evidence: [], documents: [], unverified: [], failures: [] };
+	if (diff) {
+		driver.busy = true;
+		// 只有真去采的时候才在链路里占一行
+		const collect = () => gatherEvidence(core, task, submission, diff, core.sessionOf(tenantId, taskId, submission.repo), driver.cancel.signal);
+		gathered = core.settings.evidence && diff.files.length > 0
+			? await span.child({ kind: "check", name: "采集证据" }).run(collect, (g) => ({ attrs: { items: g.evidence.length, failed: g.failures.length } }))
+			: gathered;
+		driver.busy = false;
+		if (!current(core, driver)) return;
+	}
+	unverified.push(...gathered.unverified, ...gathered.failures);
+
+	const evidence = [...checks.map((c) => c.evidence), ...gathered.evidence];
 	const assessed: Task = {
 		...task,
 		// 上一版的截图之类不能替这一版作证
@@ -174,7 +189,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	await new Promise<void>((r) => setImmediate(r));
 	if (!current(core, driver)) return;
 
-	const risk = harden(assessRisk({ ...input, verifier: report }), diff, unverified, state.commandsDropped ?? false);
+	const risk = harden(assessRisk({ ...input, verifier: report }), diff, unverified, gathered.failures, state.commandsDropped ?? false);
 	span.set({ risk: risk.level, verifier: report.conclusion });
 	core.tx(() => {
 		const fresh = current(core, driver);
@@ -182,6 +197,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		core.append(tenantId, core.sys(tenantId).actor, taskId,
 			...evidence.map((e): TaskEventBody => ({ type: "evidence.attached", evidence: e })),
 			...(artifact ? [artifact] : []),
+			...gathered.documents,
 			...(results.length ? [{ type: "criteria.evaluated" as const, results }] : []),
 			{ type: "verifier.reported", report },
 			{ type: "risk.assessed", risk },
@@ -270,7 +286,7 @@ async function verifierReport(core: Core, request: VerifyRequest, haveDiff: bool
 }
 
 /** 编排器自己知道的缺口并进风险结论：只能抬高 */
-function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverified: string[], commandsDropped: boolean): RiskAssessment {
+function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverified: string[], failures: string[], commandsDropped: boolean): RiskAssessment {
 	const reasons = [...risk.reasons];
 	const gaps = [...unverified];
 	let level = risk.level;
@@ -290,10 +306,15 @@ function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverifie
 		atLeast("R2");
 		gaps.push("改动包含子模块指针（gitlink），其指向的内容没有经过任何检查");
 	}
+	// 实测结果是坏的：不会因为判据都过了就算没事
+	if (failures.length > 0) {
+		atLeast("R2");
+		reasons.push(...failures);
+	}
 	if (commandsDropped) {
 		atLeast("R2");
 		gaps.push("执行过的命令超出记录上限，之后的命令没有参与风险判断");
 	}
 	if (gaps.length > 0) atLeast("R1");
-	return { ...risk, level, reasons, unverified: [...new Set([...risk.unverified, ...gaps])] };
+	return { ...risk, level, reasons, unverified: [...new Set([...risk.unverified.filter((u) => u !== MISSING_SHOTS || !gaps.some((g) => g.startsWith(SHOTS_GAP))), ...gaps])] };
 }

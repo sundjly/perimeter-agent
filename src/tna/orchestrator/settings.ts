@@ -2,6 +2,7 @@
 import type { PolicyContext, Verdict } from "../../policy/engine.ts";
 import type { ActionDescriptor } from "../../protocol/types.ts";
 import { TnaError, type TnaDb } from "../db.ts";
+import type { EvidenceCollector } from "../evidence/ports.ts";
 import type { AutonomyLevel, Budget, Contract, ContractDraft, Criterion, RiskLevel, Task, VerifierReport, Usage } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { ContractTemplate } from "./drafter.ts";
@@ -88,9 +89,12 @@ export interface TnaAppOptions {
 	agentTools?: boolean;
 	/** 冷启动导入：读一个仓库里的约定文档与工具配置 */
 	readRepo?: ReadRepo;
+	/** 采集截图、性能对比与文档；没有它就如实记成未验证 */
+	evidence?: EvidenceCollector;
 }
 
-export type Settings = Required<Omit<TnaAppOptions, "agents">> & Pick<TnaAppOptions, "agents">;
+type Optional = "agents" | "evidence";
+export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOptions, Optional>;
 
 export function withDefaults(options: TnaAppOptions): Settings {
 	return {

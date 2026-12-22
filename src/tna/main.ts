@@ -11,6 +11,8 @@ import { AgentExecutor } from "./agents/executor.ts";
 import { AgentModelClient } from "./agents/model-client.ts";
 import { type AuthConfig, createTnaServer } from "./api/server.ts";
 import { TnaDb, TnaError } from "./db.ts";
+import { LivePreviews } from "./evidence/live.ts";
+import { EvidenceService } from "./evidence/service.ts";
 import { Integrations } from "./integrations/service.ts";
 import type { TnaApp } from "./orchestrator/app.ts";
 import { GitBranchDeliverer } from "./orchestrator/deliverer.ts";
@@ -19,6 +21,7 @@ import type { Executor } from "./orchestrator/ports.ts";
 import { scanRepo } from "./orchestrator/repo-scan.ts";
 import { createTna } from "./orchestrator/wiring.ts";
 import type { WorkspaceGit } from "./orchestrator/workspace-git.ts";
+import { PushService } from "./push/service.ts";
 import { ConfigError, loadServerConfig, type ModelSource, type ServerConfig } from "./server-config.ts";
 
 export interface TnaRuntime {
@@ -108,6 +111,9 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			if (!("agent" in source)) return new OpenAiModelClient(source);
 			return new AgentModelClient(agents!.list.find((a) => a.id === source.agent)!, source.model);
 		};
+		const evidence = new EvidenceService({ workspaceRoot: (agents ?? config.gateway!).workspaceRoot, repos: config.repos, policy: config.policy });
+		const previews = new LivePreviews(evidence, config.previews);
+		closers.push(() => previews.close());
 		const { drafter, attribution, verifier } = config.models;
 		const app: TnaApp = createTna({
 			db,
@@ -117,6 +123,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			...(agents ? { agentTools: true, agents: { default: agents.default, list: agents.list.map(({ id, name = id, model, planModel, models }) => ({ id, name, ...(model ? { model } : {}), ...(planModel ? { planModel } : {}), ...(models ? { models } : {}) })) } } : {}),
 			deliverer: new GitBranchDeliverer(git),
 			policy: config.policy,
+			evidence,
 			models: {
 				...(drafter ? { drafter: client(drafter) } : {}),
 				...(attribution ? { attribution: client(attribution) } : {}),
@@ -142,6 +149,9 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			return stopped;
 		});
 
+		const push = config.push && new PushService(db, app, config.push, { log });
+		if (push) closers.push(() => push.close());
+
 		const server = createTnaServer({
 			app, db,
 			auth: serverAuth(config),
@@ -153,6 +163,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			allowedOrigins: config.listen.allowedOrigins,
 			enterprise: config.enterprise,
 			log,
+			review: { workspace: (ctx, id) => app.workspace(ctx, id), workspacePath: (ref) => evidence.workspacePath(ref), previews, ...(push ? { push } : {}) },
 		});
 		await app.start();
 		integrations.start();

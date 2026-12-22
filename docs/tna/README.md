@@ -48,7 +48,8 @@ PERIMETER_MODEL=<执行模型> PERIMETER_VERIFIER_MODEL=<验证模型> npm run t
 | ⌘B / Ctrl+B | 收起或展开侧栏 |
 | C | 交办新任务 |
 | 1–9，↑ ↓ | 选中决策选项；回车才提交，因为决定不能撤销 |
-| J / K | 在列表里上下移动 |
+| J / K | 在列表里上下移动；审阅页里换上一件、下一件 |
+| A / R / E | 审阅页：走到「接受」（回车才算数，还有没看的就带去看）/ 写修改要求 / 展开或收起全部证据 |
 | Enter / Shift+Enter | 发送 / 换行 |
 
 **设置。** 侧栏左下角的设置图标（或 ⌘K 搜「设置」）里选语言、配色（石墨、海洋、森林、暮光、琥珀、玫瑰）、深浅（跟随系统 / 浅色 / 深色）和要不要毛玻璃。选择存在服务端，跟人走，换台电脑也一样。系统开了「降低透明度」或「提高对比度」，或浏览器不支持背景模糊时，自动换成不透明面板。风险色、「等你」的橙色和图表颜色不跟主题变。
@@ -58,6 +59,14 @@ PERIMETER_MODEL=<执行模型> PERIMETER_VERIFIER_MODEL=<验证模型> npm run t
 **提醒。** 标签页在后台时，新出现的决策、审阅和例外会弹系统通知，点开直接到那件事；一次来得多就合成一条。需要浏览器授权，可在设置里关掉。装成应用后图标上显示待处理件数。
 
 **装成应用。** 用 Chrome 或 Edge 打开时，设置里有「安装」，装好后是独立窗口（需要 https，本机地址除外）。也可以用[桌面壳](../../desktop/README.md)，多一套系统菜单。两者打开的是同一套页面，功能一致。
+
+**审阅。** 第一屏先回答能不能接受，后面跟着事实，点哪条就去看哪条；没验证的和通过的一样显眼。界面改动可以左右滑动对比前后，在图上框一块、点文档的一段或 diff 的一行都能留言，位置会带给返工的 agent，新一版里能看到那条意见处理了没有。「怎么自己验证」给出可复制的步骤，「活预览」把送审的那一版跑起来给你点。同类任务可以「合成一张卡审」：一样的改动看一次，差异逐件列。画面对比、性能对比和活预览要先给仓库配 `preview` / `perf`。
+
+**接管。** 在本机用 demo 模式访问时，接管后会显示工作区路径，可以复制 `cd` 命令，或直接用 VS Code、Cursor、Zed、JetBrains 打开。改完点「提交结果」，走和 agent 一样的检查与审阅。
+
+**语音。** 浏览器支持时，输入框旁有麦克风（需要 https 或本机地址）。识别由浏览器完成，多数浏览器会把录音传到厂商的服务器，第一次用会先提示；识别结果只落进输入框，不会自动发送。
+
+**手机。** 设置里打开「推送到这台设备」后，页面关着也能收到。iPhone 要先「添加到主屏幕」。手机适合做决策和低风险审阅，要细看的会建议到电脑上。demo 模式的令牌只在内存里，从通知打开新页面要重新登录；production 用会话 cookie，不用。
 
 **链路。** 任务页右侧图标条里的「链路」回答三个问题：时间去哪了（等人、模型、工具、排队各占多少）、每一步什么时候开始花了多久、哪一步出了问题。没有步骤在跑的长空档默认压窄并标出来，点「按真实比例」还原。需求按子任务分泳道。「导出」给出 OTLP JSON 和链路编号，模型网关的审计日志里是同一个编号。
 
@@ -89,6 +98,9 @@ npm run tna -- /etc/tna/tna.yaml      # 或设置 TNA_CONFIG
 | `repos[].github` | 可省，见[代码托管、需求工具与发布](#代码托管需求工具与发布)。`repo`（owner/name）、`tokenEnv`、`base`（缺省为仓库默认分支）、`apiUrl`（企业版） |
 | `repos[].release` 或 `projects[].release` | 可省。`label`、`command`、`checks[]`、`passEnv[]`、`timeoutMin`（缺省 30）；仓库上的优先 |
 | `projects[].requirements[]` | 可省。`id`、`provider: github`（`repo`）或 `linear`（`team`，团队标识如 `ENG`）、`tokenEnv`、`label`（缺省 `tna`）、`pollMinutes`（缺省 5）、`states`（Linear 状态名：`working`、`review`、`accepted`、`cancelled`）、`apiUrl` |
+| `repos[].setup` / `preview` / `perf` | 可省，审阅证据用，写法见示例配置。改动前后各检出一份到临时目录里跑；命令要策略放行，预览只许监听回环。截图用 Playwright 或本机的 Chrome / Chromium / Edge（`TNA_BROWSER` 可指定路径），都没有就记为未验证 |
+| `previews` | 活预览的 `max`（同时几个）与 `idleMinutes` |
+| `push` | 手机推送：`subject`（mailto 或 https）、`privateKeyEnv`、`includeTitle`。私钥用 `node src/tna/push/keygen.ts` 生成；换密钥后各设备要重新打开开关 |
 | `auth` | `mode: demo`（`tokenEnv`、`tenant`，只允许回环地址）或 `mode: production`（`issuer`、`audience`、`jwksUrl`、`groupsClaim`、`groupTenants`） |
 | `gateway` | `url`、`workspaceRoot`、`backend: local`、`serviceActor`、`credentials`、`stallTimeoutMs`、`prices` 等 |
 | `models.executor.model` | 执行模型名 |
@@ -150,6 +162,7 @@ TNA 读不到网关的设置，启动时只能打印上面的提醒。
 - PR 正文与 issue 评论固定是中文，不随界面语言变。
 - TNA 的 production 登录和带 bearer 的网关凭证没有对真实 IdP 测过；bearer 从环境变量读取、不会轮换。
 - 单进程、单 SQLite 库，不支持水平扩展。
+- 推送没有对真实厂商的推送服务发过（加密用 RFC 8291 的例子核对，收消息在真实 Chromium 里测过）；语音识别只用替身测过。
 - 端到端测试用 mock 模型，没有验证过任何真实模型的产出质量。
 - 审批在 TNA 停机期间既发起又超时的，TNA 不会发现：这一步没有执行，任务仍可能按完成提交审阅。
 

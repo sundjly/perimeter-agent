@@ -34,7 +34,7 @@ export const TENANTS: TenantConfig[] = [
 ];
 
 export const HUMAN = (actor: string, tenantId = "t1"): Ctx => ({ tenantId, actor: { kind: "human", id: actor } });
-const SYSTEM = (tenantId = "t1"): Ctx => ({ tenantId, actor: { kind: "system", id: "orchestrator" } });
+export const SYSTEM = (tenantId = "t1"): Ctx => ({ tenantId, actor: { kind: "system", id: "orchestrator" } });
 
 export interface Call { name: string; ctx?: Ctx; args: unknown[] }
 

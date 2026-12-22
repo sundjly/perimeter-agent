@@ -4,9 +4,13 @@ import { tr, ts } from "../i18n.js";
 import {
 	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, EFFECT_LABELS, formatTime, label, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
 } from "../model.js";
+import { anchorLabel, answer, cardFacts, deepReview, quoteFate, reviewQueue } from "../review-model.js";
 import { button, checkbox, empty, field, heading, input, lazyBlock, riskChip, select, tag } from "../ui.js";
 import { diffView, loadDiffs } from "./diffview.js";
 import { shippedLine } from "./release.js";
+import { documentsView, loadDocument } from "./documents.js";
+import { copyText, liveView, perfView, reproView } from "./proof.js";
+import { regionFate, shotsView } from "./shots.js";
 
 /** 第二步出现后的最短停留，防止连着第一下点过去 */
 const ARM_MS = 1000;
@@ -46,6 +50,12 @@ function block(ctx, card, id, { extra, peek, body, ready = true, defaultOpen = f
 			: peek && h("div", { className: "block-peek" }, peek()));
 }
 
+/** 打开某个区块并滚过去：缺哪项、第一屏的事实，点了都走这里 */
+function jump(ctx, card, id) {
+	ctx.setOpen(blockKey(card, id), true);
+	ctx.afterRender(() => document.querySelector(`[data-block="${id}"]`)?.scrollIntoView({ block: "start" }));
+}
+
 /** 只有展开且真的出现在屏幕上的区块才记为看过 */
 function watchBlocks(ctx, card) {
 	observer?.disconnect();
@@ -67,25 +77,14 @@ function watchBlocks(ctx, card) {
 
 // ── 证据 ──────────────────────────────────────────────
 
-function screenshot(ctx, card, evidence) {
-	const res = ctx.lazy(`shot:${evidence.id}`, async () => createImageBitmap(await ctx.api.blob(taskPath(card.taskId, `evidence/${encodeURIComponent(evidence.id)}`))));
-	return h("figure", null,
-		h("figcaption", null, evidence.phase === "before" ? tr`改动前` : tr`改动后`, h("span", { className: "hint" }, ` ${ts(evidence.title)}`)),
-		lazyBlock(res, (bitmap) => {
-			const canvas = h("canvas", { width: bitmap.width, height: bitmap.height, role: "img", ariaLabel: ts(evidence.title) });
-			canvas.getContext("2d").drawImage(bitmap, 0, 0);
-			return canvas;
-		}));
-}
-
-function evidenceItem(ctx, card, e) {
+function evidenceItem(ctx, card, e, bare) {
 	const key = `evidence:${e.id}`;
 	const open = ctx.isOpen(key);
 	const res = open && ctx.lazy(key, () => ctx.api.text(taskPath(card.taskId, `evidence/${encodeURIComponent(e.id)}`)));
-	return h("li", null,
+	return h(bare ? "div" : "li", { className: bare ? "bare" : "" },
 		h("div", { className: "evidence-line" },
-			e.ok === false ? tag(tr`失败`, "strong") : e.ok === true ? tag(tr`成功`) : null,
-			h("span", null, ts(e.title)),
+			!bare && [e.ok === false ? tag(tr`失败`, "strong") : e.ok === true ? tag(tr`成功`) : null,
+			h("span", null, ts(e.title))],
 			e.collectedBy === "agent" && tag(tr`Agent 自报，未核实`, "strong"),
 			(e.blob || e.uri) && button(ctx, open ? tr`收起` : tr`看内容`, () => ctx.setOpen(key, !open), { kind: "link", key })),
 		e.command && h("code", { className: "command" }, `${e.command}${e.exitCode === undefined ? "" : tr`  →  退出码 ${e.exitCode}`}`),
@@ -127,7 +126,7 @@ function changesBlock(ctx, card, children, addComment) {
 	const key = blockKey(card, "changes");
 	const open = ctx.isOpen(key, !card.mustInspect.includes("changes"));
 	const diffs = open ? loadDiffs(ctx, card) : { parts: [], ready: false };
-	const before = card.evidence.filter((e) => e.kind === "screenshot" && e.phase);
+	const files = diffs.ready ? diffs.parts.flatMap((p) => p.res.value.files) : undefined;
 	const names = [...new Set(card.changeGroups.map((g) => g.intent))];
 	return block(ctx, card, "changes", {
 		defaultOpen: true,
@@ -136,7 +135,9 @@ function changesBlock(ctx, card, children, addComment) {
 		peek: () => h("ul", { className: "plain" }, names.map((n) => h("li", { className: "clamp" }, ts(n)))),
 		body: () => [
 			card.batch && batchSummary(ctx, card, children),
-			before.length > 0 && h("div", { className: "shots" }, before.sort((a, b) => (a.phase === "before" ? -1 : 1) - (b.phase === "before" ? -1 : 1)).map((e) => screenshot(ctx, card, e))),
+			shotsView(ctx, card, addComment),
+			perfView(card, (e) => evidenceItem(ctx, card, e, true)),
+			documentsView(ctx, card, files, addComment),
 			diffs.parts.length > 0 ? diffView(ctx, card, children, diffs, addComment)
 				: h("ul", null, card.changeGroups.map((g) => h("li", null, h("strong", null, ts(g.intent)), " ", ts(g.summary)))),
 		],
@@ -202,13 +203,37 @@ function withdrawButton(ctx, card, comment, mayAct) {
 	}), { kind: "link", busyKey, key: `withdraw:${comment.id}` });
 }
 
+/** 新一版的改动与文档，按需读：没有处理过的意见就不去读 */
+function loadedNow(ctx, card) {
+	let now;
+	return () => {
+		if (now) return now;
+		const { parts } = loadDiffs(ctx, card);
+		const cited = card.comments.filter((c) => c.status === "addressed" && c.anchor?.selector).map((c) => c.anchor.path);
+		const docs = card.artifacts.filter((a) => a.kind === "document" && cited.includes(a.title)).map((a) => loadDocument(ctx, card, a));
+		const settled = parts.every((p) => p.res.state === "ok" && !p.res.value.truncated);
+		return (now = { files: settled ? parts.flatMap((p) => p.res.value.files) : undefined, documents: docs.filter((d) => d.state === "ok").map((d) => d.value) });
+	};
+}
+
 function commentsSection(ctx, card, addComment, mayAct) {
 	const current = new Set(card.artifacts.map((a) => a.id));
+	for (const e of card.evidence) current.add(e.id);
 	// 针对旧版本的评论在差异里已经没有位置，位置写成文字
 	const where = ({ anchor }) => {
 		if (!anchor) return "";
-		const at = anchor.path ? `${anchor.path}${anchor.line ? `:${anchor.line}` : ""} · ` : "";
+		const at = anchorLabel(anchor) && `${anchorLabel(anchor)} · `;
 		return current.has(anchor.artifactId) ? at : tr`${at}针对旧版本 · `;
+	};
+	const loaded = loadedNow(ctx, card);
+	/** 处理过的意见：指出是哪一版处理的，再拿原文或画面跟现在比一眼 */
+	const outcome = (c) => {
+		if (c.status !== "addressed") return null;
+		const fate = c.anchor && !current.has(c.anchor.artifactId) && quoteFate(c, loaded());
+		return h("div", { className: "outcome" },
+			tag(c.addressedIn ? tr`第 ${c.addressedIn} 版处理` : tr`已处理`, "quiet"),
+			fate === "same" && tag(tr`所指的内容没有变，请核对`, "strong"), fate === "changed" && h("span", { className: "hint" }, tr`所指的内容已经改了`),
+			c.anchor?.region && regionFate(ctx, card, c));
 	};
 	const key = `general:${card.taskId}`;
 	return h("section", { className: "block comments" },
@@ -216,8 +241,8 @@ function commentsSection(ctx, card, addComment, mayAct) {
 		h("ul", { className: "plain" }, card.comments.map((c) => h("li", { className: c.status === "withdrawn" ? "withdrawn" : "" },
 			c.status === "withdrawn" && tag(tr`已撤回`, "quiet"),
 			h("strong", null, c.by), " ", c.text,
-			h("span", { className: "hint" }, ` ${where(c)}${formatTime(c.at)}${c.status === "addressed" ? tr` · 已处理` : ""}`),
-			withdrawButton(ctx, card, c, mayAct)))),
+			h("span", { className: "hint" }, ` ${where(c)}${formatTime(c.at)}`),
+			withdrawButton(ctx, card, c, mayAct), outcome(c)))),
 		card.state === "in_review" && h("div", { className: "add-row" },
 			input(ctx, key, { placeholder: tr`留一条评论`, ariaLabel: tr`评论` }),
 			button(ctx, tr`评论`, () => addComment(key, "", undefined, () => {}), { busyKey: `comment:${card.taskId}` })));
@@ -286,7 +311,14 @@ function actionBar(ctx, card, version, task) {
 		ctx.setDraft(attKey, attentionMs);
 		const out = await ctx.api.write(taskPath(card.taskId, "accept"), { expectedVersion: version, inspected: ctx.inspection.list(card), attentionMs });
 		ctx.clearDraft(attKey);
+		const queue = ctx.inbox;
+		const { at } = reviewQueue(queue, card.taskId);
 		ctx.say(out.confirmed < out.required ? tr`已记录第 1 次确认，任务还没有验收。` : tr`已验收。`);
+		// 收完一件接着看下一件；只剩第一次确认的留在原地
+		if (out.confirmed >= out.required && ctx.route.view === "review" && ctx.route.id === card.taskId) {
+			const { next } = reviewQueue(queue.filter((i) => i.taskId !== card.taskId), card.taskId, at);
+			return ctx.go(next ? { view: "review", id: next } : { view: "inbox" });
+		}
 		await ctx.reload();
 	});
 	const others = [
@@ -328,11 +360,31 @@ function actionBar(ctx, card, version, task) {
 		which && h("div", { className: "panel-wrap" }, panelFor(ctx, card, version, which, () => ctx.setDraft(panelKey, ""))),
 		second,
 		state.missing.length > 0 && h("div", { className: "missing", role: "status" }, tr`接受前还要看 ${state.missing.length} 项：`,
-			state.missing.map((id) => button(ctx, BLOCK_LABELS[id] ?? id, () => {
-				ctx.setOpen(blockKey(card, id), true);
-				ctx.afterRender(() => document.querySelector(`[data-block="${id}"]`)?.scrollIntoView({ block: "start" }));
-			}, { kind: "link", key: `need:${id}` }))),
-		h("div", { className: "actions" }, primary, others));
+			state.missing.map((id) => button(ctx, BLOCK_LABELS[id] ?? id, () => jump(ctx, card, id), { kind: "link", key: `need:${id}` }))),
+		h("div", { className: "actions" }, primary, others, h("span", { className: "keys review-keys" }, KEYS().map(([key, text]) => h("span", null, h("kbd", null, key), text)))));
+}
+
+const KEYS = () => [["a", tr`接受`], ["r", tr`要求修改`], ["j k", tr`换一件`], ["e", tr`展开证据`]];
+
+/** 第一屏：一句话回答能不能接受，后面跟着事实，点哪条就去看哪条 */
+function verdictHero(ctx, card) {
+	if (card.state !== "in_review") {
+		const verdict = verdictView(card);
+		return h("div", { className: `verdict ${verdict.tone}` }, h("p", { className: "verdict-answer" }, verdict.text));
+	}
+	const { tone, text } = answer(card, ctx.inspection.list(card));
+	const MARK = { ok: tr`通过`, ask: tr`留意`, bad: tr`有问题` };
+	return h("div", { className: `verdict ${tone}` },
+		h("p", { className: "verdict-answer" }, text),
+		h("ul", { className: "facts-strip", ariaLabel: tr`检查结果` }, cardFacts(card).map((f, i) => h("li", null,
+			h("button", { type: "button", className: `fact fact-${f.tone}`, data: { key: `fact:${i}` }, on: { click: () => jump(ctx, card, f.block) } }, h("span", { className: "sr-only" }, MARK[f.tone], " "), f.text)))));
+}
+
+function queueNav(ctx, card) {
+	const { total, at, prev, next } = reviewQueue(ctx.inbox, card.taskId);
+	if (at < 0 || total < 2) return null;
+	const step = (id, text, glyph) => h("button", { type: "button", className: "icon-btn", disabled: !id, ariaLabel: text, title: text, data: { key: `queue:${glyph}` }, on: { click: () => ctx.go({ view: "review", id }) } }, icon(glyph));
+	return h("span", { className: "queue" }, step(prev, tr`上一件（k）`, "back"), h("span", { className: "hint" }, tr`待审阅 ${at + 1}/${total}`), step(next, tr`下一件（j）`, "forward"));
 }
 
 export const reviewView = {
@@ -356,8 +408,7 @@ export const reviewView = {
 		const mayAct = task.ownership.delegator === me || task.ownership.reviewers.includes(me) || Boolean(ctx.project(task.project)?.isOwner);
 		// 撤回的评论不再带进修改要求，之前勾选过的记录一并丢掉
 		ctx.clearDraft(...card.comments.filter((c) => c.status === "withdrawn").map((c) => `changes:${card.taskId}:c:${c.id}`));
-		const verdict = verdictView(card);
-		const addComment = (textKey, causeKey, anchor, after) => {
+		const comment = (textKey, causeKey, anchor, after) => {
 			const text = ctx.draft(textKey, "").trim();
 			if (!text) return ctx.say(tr`先写评论内容`, "bad");
 			const cause = causeKey ? ctx.draft(causeKey, "") : "";
@@ -368,18 +419,22 @@ export const reviewView = {
 				await ctx.reload();
 			});
 		};
+		const addComment = card.state === "in_review" ? comment : undefined;
 		ctx.afterRender(() => watchBlocks(ctx, card));
 		return h("article", { className: "review" },
 			h("div", { className: "review-head" },
 				heading(ctx, task.project, card.title),
 				riskChip(card.risk),
+				queueNav(ctx, card),
 				button(ctx, tr`看过程`, () => ctx.go({ view: "task", id: card.taskId }), { kind: "link" })),
-			h("p", { className: `verdict ${verdict.tone}` }, verdict.text),
+			verdictHero(ctx, card),
+			card.state === "in_review" && deepReview(card) && h("p", { className: "notice phone-only" }, tr`这件要细看，建议到电脑上审。`, " ", button(ctx, tr`复制链接`, () => copyText(ctx, location.href), { kind: "link" })),
 			card.sampled && h("p", { className: "notice warn" }, tr`抽中复核：这个任务本可自动验收，请仔细审阅后再决定。`),
 			card.paceWarning && h("p", { className: "notice warn" }, ts(card.paceWarning)),
 			h("div", { className: "review-grid" },
 				h("div", { className: "col col-risk" }, riskBlock(ctx, card), unverifiedBlock(ctx, card), verifierBlock(ctx, card), notesBlock(ctx, card)),
-				h("div", { className: "col col-main" }, criteriaBlock(ctx, card), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment, mayAct))),
+				h("div", { className: "col col-main" }, criteriaBlock(ctx, card), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment, mayAct)),
+				h("div", { className: "col col-try" }, liveView(ctx, card), reproView(ctx, card))),
 			actionBar(ctx, card, version, task));
 	},
 };

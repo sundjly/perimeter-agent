@@ -2,6 +2,7 @@ import { h } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
 import { batchEligibility, categoryLabel, CATEGORY_LABELS, formatDuration, inboxRoute, toneOf, verdictView } from "../model.js";
 import { button, empty, field, input, riskChip } from "../ui.js";
+import { batchId } from "./batch.js";
 import { decisionPanel } from "./decision.js";
 
 const batches = new Map();
@@ -57,7 +58,8 @@ function row(ctx, item) {
 				item.risk && riskChip(item.risk),
 				h("span", null, project),
 				item.blocking > 0 && h("strong", null, tr`阻塞 ${item.blocking} 个任务`),
-				h("span", null, tr`已等 ${formatDuration(Date.now() - item.since)}`))),
+				h("span", null, tr`已等 ${formatDuration(Date.now() - item.since)}`),
+				item.category === "review" && ["R2", "R3"].includes(item.risk) && h("span", { className: "phone-only" }, tr`建议到电脑上审`))),
 		item.decision && decisionPanel(ctx, item.taskId, item.decision),
 		item.delivery && deliveryActions(ctx, item));
 }
@@ -80,7 +82,7 @@ function batchPanel(ctx, group) {
 	const batch = batches.get(key);
 	const head = h("div", { className: "batch-head" },
 		h("span", null, tr`${ctx.project(group.project)?.name ?? group.project} · ${group.taskIds.length} 个同类任务（${group.taskType}）`),
-		!batch?.cards && button(ctx, batch?.loading ? tr`读取中` : tr`一起看结论`, () => loadBatch(ctx, key, group), { disabled: batch?.loading }));
+		h("span", { className: "row" }, group.taskIds.length > 1 && !batch?.results && button(ctx, tr`合成一张卡审`, () => ctx.go({ view: "batch", id: batchId(group.taskIds) }), { kind: "primary" }), !batch?.cards && button(ctx, batch?.loading ? tr`读取中` : tr`一起看结论`, () => loadBatch(ctx, key, group), { disabled: batch?.loading })));
 	if (!batch?.cards) return h("li", { className: "batch" }, head);
 	const eligible = batch.cards.filter((c) => !batchEligibility(c.card));
 	const accept = () => ctx.act(`batch:${key}`, async () => {
@@ -125,7 +127,13 @@ function categoryChips(ctx, items, picked) {
 export const inboxView = {
 	async load(ctx) {
 		const data = await ctx.api.get("/inbox");
-		if (ctx.route.view === "inbox") ctx.shareInbox(data.items);
+		if (ctx.route.view === "inbox") {
+			ctx.shareInbox(data.items, data.digest);
+			// 地址里的类别只在刚进来时用一次，之后以人点的为准
+			const from = ctx.route.id ?? "";
+			if (from && ctx.draft("inbox:from", "") !== from) ctx.setDraft("inbox:only", from);
+			ctx.setDraft("inbox:from", from);
+		}
 		return data;
 	},
 	render(ctx, data) {

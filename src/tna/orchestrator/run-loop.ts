@@ -3,6 +3,7 @@ import { TnaError } from "../db.ts";
 import type { BudgetDimension } from "../task/service.ts";
 import { IRREVERSIBLE_EFFECTS, type ChangeGroup, type DecisionRequest, type Task, type TaskEventBody } from "../types.ts";
 import { type ActiveRun, approversOf, clip, type Core, type Driver, errorText, type OrchState, writableRepos } from "./context.ts";
+import { anchorText, captureOptions } from "./evidence.ts";
 import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
 import { type AgentReport, parseReport } from "./report.ts";
@@ -87,8 +88,7 @@ function actionableComments(core: Core, task: Task, state: OrchState) {
 function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason, purpose: ActiveRun["purpose"], sections: RunPromptInput["sections"], answers: DecisionRequest[]): string {
 	const feedback = [
 		state.feedback,
-		...actionableComments(core, task, state).map((c) => `评论（${c.by}）：${c.text}${
-			c.anchor?.path ? ` @${c.anchor.path}:${c.anchor.line ?? ""}` : ""}${c.anchor?.quote ? `（所指原文：${c.anchor.quote}）` : ""}`),
+		...actionableComments(core, task, state).map((c) => `评论（${c.by}）：${c.text}${anchorText(c.anchor)}`),
 		...attachedMessages(core, task).map((m) => m.ofParent
 			? `所属需求的原话（仅供了解背景：你只做上面契约里的这一部分，其他仓库由别的任务负责，不必提及也不必为它们预留代码）：${m.text}`
 			: `补充说明：${m.text}`),
@@ -404,6 +404,8 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			.run(() => core.settings.executor.diff(run.sessionRef), (d) => ({ attrs: { files: d.files.length, bytes: d.text.length } })).catch(() => undefined);
 		if (!current(core, driver)) return;
 	}
+	const decision = report.decision && { ...report.decision, options: await captureOptions(core, tenantId, run.sessionRef, report.decision.options) };
+	if (!current(core, driver)) return;
 	core.tx(() => {
 		const fresh = current(core, driver)!;
 		writeBack(core, fresh, run, report);
@@ -427,7 +429,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		});
 		// 运行期间又有人补充了话：这份结果没有考虑它，带上再跑一轮
 		if (report.status === "done" && !sameMessages(core, fresh, run.messageIds)) core.update(tenantId, taskId, (s) => { s.nextReason = "changes"; });
-		else if (report.status === "decision") askDecision(core, fresh, run, report.decision!);
+		else if (report.status === "decision") askDecision(core, fresh, run, decision!);
 		else if (report.status === "blocked") askBlocked(core, fresh, run, report.summary);
 		else if (run.purpose === "plan") askPlan(core, fresh, run, report, !parsed.ok);
 		else if (skippedOperations(core, fresh).length > 0) askSkipped(core, fresh, run, report, diff, !parsed.ok);
@@ -466,7 +468,7 @@ function ask(core: Core, task: Task, run: ActiveRun, request: Pick<DecisionReque
 	});
 }
 
-export function askDecision(core: Core, task: Task, run: ActiveRun, decision: NonNullable<AgentReport["decision"]>): void {
+export function askDecision(core: Core, task: Task, run: ActiveRun, decision: Pick<DecisionRequest, "question" | "options" | "recommended">): void {
 	const { exceeded } = core.tasks.checkBudget(core.store.get(core.sys(task.tenantId), task.id));
 	// 打断额度用完：不再拿 agent 的问题打扰人，先问要不要追加
 	if (exceeded.length > 0) {
