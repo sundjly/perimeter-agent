@@ -2,6 +2,7 @@
 import { h, icon } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
 import { button, field, input, select, tag } from "../ui.js";
+import { stopVoice, voiceButton, voiceNotice } from "../voice.js";
 
 const state = { result: undefined, direct: false, moving: false, targets: [], needProject: false };
 const HEAD = labels({ attached: "归到已有任务", created: "新建了任务", undone: "已撤销", chat: "没有建任务", ask: "归到哪里？" });
@@ -18,6 +19,7 @@ export function delegateBar(ctx) {
 	const send = () => ctx.act("delegate", async () => {
 		const text = ctx.draft("delegate:text", "").trim();
 		if (!text) return;
+		stopVoice();
 		const project = ctx.draft("delegate:project", fallback);
 		const kind = ctx.draft("delegate:kind", "");
 		// 发送时再认一次对象：刚改完选择、还没重绘就按了回车，也不能发错地方
@@ -55,12 +57,13 @@ export function delegateBar(ctx) {
 				select(ctx, "delegate:kind", [["", tr`类型自动`], ["task", tr`任务`], ["requirement", tr`需求`]], { ariaLabel: tr`类型` }),
 			],
 			h("span", { className: "hint keys" }, tr`回车发送，Shift+回车换行`),
+			voiceButton(ctx, "delegate:text"),
 			h("button", { type: "submit", className: "send", disabled: ctx.isBusy("delegate"), ariaLabel: ctx.isBusy("delegate") ? tr`发送中` : tr`发送`, title: tr`发送` },
 				ctx.isBusy("delegate") ? h("span", { className: "spinner" }) : icon("send"))));
 	return h("div", { className: "composer" },
 		ctx.sheetOpen && h("div", { className: "sheet-head" }, h("strong", null, tr`交办新任务`),
 			h("button", { type: "button", className: "icon-btn", ariaLabel: tr`关闭`, title: tr`关闭（Esc）`, on: { click: ctx.closeSheet } }, icon("close"))),
-		state.result && resultPanel(ctx, state.result), form);
+		state.result && resultPanel(ctx, state.result), voiceNotice(ctx, "delegate:text"), form);
 }
 
 function resultPanel(ctx, result) {

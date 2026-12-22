@@ -39,7 +39,8 @@ function literals(file: string): Found[] {
 }
 /** ⌘K 的搜索词中英文混写，两种语言都用同一份 */
 const KEYWORDS = /^(?:settings|language) /;
-const webFiles = ["web/tna", "web/tna/views"].flatMap((dir) => readdirSync(join(REPO, dir)).filter((f) => f.endsWith(".js") && f !== "i18n.js" && !f.startsWith("locale-")).map((f) => `${dir}/${f}`));
+/** sw.js 在页面之外运行，用不了词典，自带两种语言（见 tna-web-push.test.ts） */
+const webFiles = ["web/tna", "web/tna/views"].flatMap((dir) => readdirSync(join(REPO, dir)).filter((f) => f.endsWith(".js") && f !== "i18n.js" && f !== "sw.js" && !f.startsWith("locale-")).map((f) => `${dir}/${f}`));
 
 afterEach(() => setLang("zh"));
 

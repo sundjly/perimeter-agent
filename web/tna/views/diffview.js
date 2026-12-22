@@ -58,7 +58,7 @@ export function diffView(ctx, card, children, diffs, addComment) {
 			}))));
 }
 
-function fileView(ctx, card, file, key, open, addComment, from, also) {
+export function fileView(ctx, card, file, key, open, addComment, from, also) {
 	return h("div", { className: "file" },
 		h("button", { type: "button", className: "file-head", ariaExpanded: String(open), data: { key }, on: { click: () => ctx.setOpen(key, !open) } },
 			h("span", { className: "path" }, file.status === "renamed" ? `${file.oldPath} → ${file.path}` : file.path),
@@ -96,11 +96,11 @@ function lineRow(ctx, card, file, key, line, addComment) {
 	const comments = card.comments.filter((c) => file.artifactIds.includes(c.anchor?.artifactId) && c.anchor.path === file.path
 		&& c.anchor.line === number && (c.anchor.quote === undefined || c.anchor.quote === quoteOf(line)));
 	const open = ctx.isOpen(key);
-	// 手机上只看不逐行评论：行高做不到可靠点按，深度审阅留给桌面
+	// 手机上行号太小点不准，整行都能点
 	const narrow = window.matchMedia("(max-width: 640px)").matches;
-	const toggle = () => !narrow && window.getSelection()?.isCollapsed !== false && ctx.setOpen(key, !open);
+	const toggle = () => addComment && window.getSelection()?.isCollapsed !== false && ctx.setOpen(key, !open);
 	const row = h("div", { className: `line ${line.kind}`, on: { click: toggle } },
-		narrow ? h("span", { className: "lineno" }, number)
+		narrow || !addComment ? h("span", { className: "lineno" }, number)
 			: h("button", { type: "button", className: "lineno", ariaLabel: tr`评论第 ${number} 行`, ariaExpanded: String(open), data: { key } }, number),
 		h("span", { className: "sign" }, SIGN[line.kind]),
 		h("code", null, line.text));

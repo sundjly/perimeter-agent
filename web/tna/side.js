@@ -17,6 +17,7 @@ export function createSide(ctx, { box, count, onCount, onItems = () => {} }) {
 	const folded = new Set();
 	let tasks = [];
 	let items = [];
+	let digest = [];
 	let loaded = false;
 	let error = "";
 	let project = "";
@@ -53,6 +54,7 @@ export function createSide(ctx, { box, count, onCount, onItems = () => {} }) {
 			tasks = [...byId.values()];
 			if (inbox) {
 				items = inbox.items;
+				digest = inbox.digest ?? [];
 				onItems(items);
 			}
 			loaded = true;
@@ -146,12 +148,15 @@ export function createSide(ctx, { box, count, onCount, onItems = () => {} }) {
 		refresh,
 		render,
 		/** 收件箱页读到的结果直接用 */
-		setInbox(next) {
+		setInbox(next, later) {
 			items = next;
+			digest = later;
 			onItems(items);
 			render();
 		},
 		rows: () => sidebarGroups(tasks, items),
+		/** 连同摘要里的：接着审下一件时低风险的也算 */
+		items: () => [...items, ...digest],
 		titleOf: (id) => tasks.find((t) => t.id === id)?.title,
 	};
 }

@@ -3,6 +3,7 @@ import { labels, tr, ts } from "../i18n.js";
 import { AUTONOMY_LABELS, describeChanges, describeEvent, doneCount, foldEvents, formatDuration, formatTime, formatUsd, progressText, stateLabel, STATE_LABELS, toneOf } from "../model.js";
 import { button, copyable, field, heading, input, lazyBlock, riskChip, section, select, tag } from "../ui.js";
 import { decisionPanel } from "./decision.js";
+import { holding, takeoverPanel } from "./takeover.js";
 
 const path = (id, action) => `/tasks/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
 const BALL = labels({ agent: "Agent 在做", human: "等人处理", system: "系统处理中", external: "等外部" });
@@ -50,7 +51,7 @@ function actions(ctx, task) {
 	const mine = task.ownership.executor === `human:${ctx.me.actor}`;
 	const list = [
 		task.state === "failed" && formAction(ctx, task, "retry", tr`重试`, [["reason", tr`重试原因`]], (v) => post("retry", v)),
-		mine && task.state === "running" && formAction(ctx, task, "submit", tr`提交结果`, [["summary", tr`做了什么`]], (v) => post("submit", v)),
+		holding(ctx, task) && formAction(ctx, task, "submit", tr`提交结果`, [["summary", tr`做了什么`]], (v) => post("submit", v)),
 		open && formAction(ctx, task, "handoff", tr`移交`, [["to", tr`交给谁`], ["note", tr`交接说明`]], (v) => post("handoff", v)),
 		!ENDED.includes(task.state) && !task.relations.parent && task.relations.children.length === 0
 			&& formAction(ctx, task, "merge", tr`并入另一个任务`, [["into", tr`并入哪个任务`, (k) => mergeTargets(ctx, task, k)]], (v) => post("merge", v)),
@@ -139,6 +140,8 @@ function timeline(ctx, task, events) {
 function nowLine(ctx, task, total) {
 	if (task.failure) return h("p", { className: "notice bad" }, tr`失败原因：${ts(task.failure.reason)}`);
 	if (task.waitingOn) return h("p", { className: "now" }, h("span", { className: "needs-dot" }), tr`在等：${ts(task.waitingOn.reason)}`);
+	// 接管人自己在做，不转圈
+	if (holding(ctx, task)) return null;
 	if (MOVING.includes(task.state)) {
 		const step = task.plan.find((p) => p.status === "active");
 		return h("p", { className: "now" }, h("span", { className: "spinner" }), step && task.state === "running" ? tr`正在做：${step.text}` : stateLabel(task.state), " ", button(ctx, tr`看链路`, () => ctx.go({ view: "trace", id: task.id }), { kind: "link" }));
@@ -182,6 +185,7 @@ export const taskView = {
 				h("span", { className: "item-meta" }, tag(stateLabel(task.state), "accent"), task.risk && riskChip(task.risk.level), h("span", null, BALL[task.ball] ?? task.ball), h("span", null, tr`委派人 ${task.ownership.delegator}`))),
 			h("div", { className: "task-grid" },
 				h("div", { className: "thread" },
+					takeoverPanel(ctx, task),
 					timeline(ctx, task, events),
 					nowLine(ctx, task, total),
 					spotCheck(ctx, task),
