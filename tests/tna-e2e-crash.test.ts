@@ -122,7 +122,7 @@ describe("kill -9 与恢复", { concurrency: false, timeout: 90_000 }, () => {
 		await until("重启后仍在等人", async () => (await detail(id)).state === "waiting");
 		await api("POST", `/decisions/${id}/${request.id}/resolve`, { option: 0 });
 		await inState(id, "in_review");
-		const list = await intact(id, goal, 2);
+		const list = await intact(id, goal, 3); // 读、写、收尾各一次
 		assert.equal(count(list, "run.started"), 1);
 		assert.equal(count(list, "decision.requested"), 1, "同一个审批没有登记两次");
 	});

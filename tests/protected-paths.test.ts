@@ -275,6 +275,7 @@ test("require_approval：canonical 升格不丢审批门；等待期工作区内
 	// symlink 改指 = 工作区内容变化：dirty 快照在审批决断时先行失效（早于派发期 canonical 复检），
 	// 文件未写、审计仅一条 deny 决策（invalidated）。
 	const { port, env } = await startProdGateway([
+		{ tool: "read", args: { path: "alias.json" } }, // 改已有文件前必须先读（edit-cas）
 		{ tool: "write", args: { path: "alias.json", content: "NEW" } },
 		{ text: "完成" },
 	]);
@@ -315,6 +316,7 @@ test("require_approval：ignored symlink 漂移对 dirty 指纹不可见（规�
 	// 指纹规格只覆盖「未跟踪且未忽略」：被 .gitignore 的 alias.json 改指不改变指纹，
 	// 审批放行后由派发期 canonical 复检兜住（目标不一致 → 拒且目标未变）。
 	const { port, env } = await startProdGateway([
+		{ tool: "read", args: { path: "alias.json" } }, // 改已有文件前必须先读（edit-cas）
 		{ tool: "write", args: { path: "alias.json", content: "NEW" } },
 		{ text: "完成" },
 	]);

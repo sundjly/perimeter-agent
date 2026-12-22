@@ -107,6 +107,8 @@ const loginJs = (event: string, extraImport = "", guard = "options.captcha && ")
 );
 
 const write = (path: string, content: string) => ({ tool: "write", args: { path, content } });
+/** 网关要求改已有文件前先读过它（src/runtime/edit-cas.ts） */
+const read = (path: string) => ({ tool: "read", args: { path } });
 const bash = (command: string) => ({ tool: "bash", args: { command } });
 const done = (summary: string, extra: Record<string, unknown> = {}) => ({ report: { status: "done", summary, ...extra }, text: summary });
 const goal = (text: string) => `目标：${text}`;
@@ -124,6 +126,7 @@ export function mockRules(delayMs: number): unknown {
 	const paused = <T extends object>(step: T) => ({ ...step, delayMs });
 	const feature = (event: string, extra: Record<string, unknown> = {}) => [
 		paused(write("src/login/captcha.js", captchaJs)),
+		read("src/login/login.js"),
 		write("src/login/login.js", loginJs(event)),
 		done("登录页接入了新验证码组件，默认关闭，按灰度开关启用。", {
 			changeGroups: [{ intent: "接入验证码", summary: "新增组件并在登录前校验", files: ["src/login/captcha.js", "src/login/login.js"] }],
@@ -135,7 +138,8 @@ export function mockRules(delayMs: number): unknown {
 		rules: [
 			{ matchLast: "本轮只做计划", steps: [done("已给出计划", { plan: ["阅读相关代码", "做最小改动", "运行测试"] })] },
 			{ match: goal(childGoal("商城")), matchLast: "人纠正了上下文", steps: [
-				paused(write("src/login/login.js", loginJs("login_submit_v2"))),
+				paused(read("src/login/login.js")),
+				write("src/login/login.js", loginJs("login_submit_v2")),
 				done("按新版埋点规范改了事件名。", { changeGroups: [{ intent: "埋点改为新版", summary: "事件名 login_submit_v2", files: ["src/login/captcha.js", "src/login/login.js"] }] }),
 			] },
 			{ matchLast: "审阅要求修改", steps: [
@@ -145,10 +149,12 @@ export function mockRules(delayMs: number): unknown {
 			{ match: goal(childGoal("管理台")), matchLast: "人的决定", steps: [
 				paused(write("src/login/captcha.js", captchaJs)),
 				write("src/login/compat.js", lines("// 旧版 ui-kit 的适配层，统一升级后删除", "export const asLegacyEvent = (name) => name;")),
+				read("src/login/login.js"),
 				write("src/login/login.js", loginJs("", `export { asLegacyEvent } from "./compat.js";`)),
 				done("按决定加了兼容层，没有升级依赖。", { changeGroups: [{ intent: "兼容层接入", summary: "适配旧版组件库", files: ["src/login/captcha.js", "src/login/compat.js", "src/login/login.js"] }] }),
 			] },
 			{ match: goal(childGoal("帮助中心")), matchLast: "系统运行判据未通过", steps: [
+				read("src/login/login.js"),
 				write("src/login/login.js", loginJs("")),
 				done("修复：验证码只在灰度开启时校验。", { changeGroups: [{ intent: "接入验证码", summary: "加上灰度判断", files: ["src/login/captcha.js", "src/login/login.js"] }] }),
 			] },
@@ -171,12 +177,14 @@ export function mockRules(delayMs: number): unknown {
 			// 第一次漏了灰度判断：判据会真的失败，再由系统打回
 			{ match: goal(childGoal("帮助中心")), steps: [
 				paused(write("src/login/captcha.js", captchaJs)),
+				read("src/login/login.js"),
 				write("src/login/login.js", loginJs("", "", "")),
 				done("接入了验证码组件。"),
 			] },
 			{ match: goal(childGoal("旧版活动页")), steps: feature("") },
 			{ match: "会话 5 秒就过期", steps: [
-				paused(write("src/timeout.js", lines("export const TTL_MS = 30 * 60_000;", "export const expired = (startedAt, now) => now - startedAt > TTL_MS;"))),
+				paused(read("src/timeout.js")),
+				write("src/timeout.js", lines("export const TTL_MS = 30 * 60_000;", "export const expired = (startedAt, now) => now - startedAt > TTL_MS;")),
 				write("test/regression.test.js", lines(
 					`import assert from "node:assert/strict";`,
 					`import { test } from "node:test";`,
@@ -188,7 +196,8 @@ export function mockRules(delayMs: number): unknown {
 			] },
 			// 依赖清单是敏感路径：网关会停下来等人批准
 			{ match: "依赖版本升级", steps: [
-				paused(write("package.json", lines(`{ "name": "site", "private": true, "type": "module", "version": "2.0.0" }`))),
+				paused(read("package.json")),
+				write("package.json", lines(`{ "name": "site", "private": true, "type": "module", "version": "2.0.0" }`)),
 				done("升级了依赖版本。", { changeGroups: [{ intent: "升级依赖", summary: "版本号", files: ["package.json"] }] }),
 			] },
 			{ match: "按钮文案", steps: [
