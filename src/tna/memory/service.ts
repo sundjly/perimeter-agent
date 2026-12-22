@@ -6,6 +6,8 @@ import {
 	DEFAULT_POLICY, compileContext, estimateTokens, fenceData, isData, isPenalized, loadForm, neutralize, ngramVectorizer, permissionBlock,
 	renderItem, routeEntries, tokenize, type CompileInput, type CompileResult, type CompileTask, type Vectorizer,
 } from "./compiler.ts";
+import { contradiction, CONTRADICTION_TEXT } from "./contradiction.ts";
+import { PolicyStore } from "./policies.ts";
 import { MemoryStore, type ManifestRecord, type MemoryFilter, type MemoryNotice, type PromptInUse } from "./store.ts";
 
 export const HIDDEN = "[无权查看]";
@@ -22,6 +24,21 @@ export interface WriteResult {
 	/** 全部被取代的条目（superseded 只是第一个） */
 	replaced?: string[];
 	notice?: MemoryNotice;
+	/** 看起来与它矛盾、但没有自动取代的现行条目 */
+	conflicts?: string[];
+}
+
+export interface SimulatedItem { memoryId: string; tokens: number }
+
+/** 同一次历史编译，换一个条件重算 */
+export interface Simulation {
+	manifestId: string;
+	before: SimulatedItem[];
+	after: SimulatedItem[];
+	/** 当时被引用过的条目 */
+	cited: string[];
+	tokensBefore: number;
+	tokensAfter: number;
 }
 
 export interface Explanation {
@@ -55,19 +72,26 @@ const normalizeForDedupe = (s: string): string => s.normalize("NFKC").toLowerCas
 /** 取代不能顺带丢掉置顶，否则纠正一条置顶规则后新旧两条都不在上下文里 */
 const mergedPins = (entry: MemoryEntry, victims: MemoryEntry[]): string[] => [...new Set([entry, ...victims].flatMap((e) => e.pinnedFor))];
 
+/** 任务层与工作层只对自己的任务、运行有意义 */
+const scopedTo = (entries: MemoryEntry[], taskId: string, runId: string): MemoryEntry[] =>
+	entries.filter((e) => (e.layer !== "task" && e.layer !== "working") || e.namespace === `task:${taskId}` || e.namespace === `working:${runId}`);
+
 export class MemoryService {
 	readonly store: MemoryStore;
 	readonly authority: MemoryAuthority;
 	readonly #db: TnaDb;
 	readonly #vectorizer: Vectorizer;
-	readonly #policy: RoutingPolicy;
+	readonly policies: PolicyStore;
+	/** 运行里有没有查询工具；不填按「有」处理，沿用原来的文字 */
+	readonly #canExpand: { canExpand?: boolean };
 
-	constructor(db: TnaDb, opts: { authority: MemoryAuthority; vectorizer?: Vectorizer; policy?: RoutingPolicy; promptInUse?: PromptInUse }) {
+	constructor(db: TnaDb, opts: { authority: MemoryAuthority; vectorizer?: Vectorizer; policy?: RoutingPolicy; promptInUse?: PromptInUse; canExpand?: boolean }) {
 		this.#db = db;
 		this.store = new MemoryStore(db, opts.promptInUse);
 		this.authority = opts.authority;
 		this.#vectorizer = opts.vectorizer ?? ngramVectorizer;
-		this.#policy = opts.policy ?? DEFAULT_POLICY;
+		this.policies = new PolicyStore(db, opts.policy ?? DEFAULT_POLICY);
+		this.#canExpand = opts.canExpand === undefined ? {} : { canExpand: opts.canExpand };
 	}
 
 	// ───────────── 可见性 ─────────────
@@ -87,6 +111,11 @@ export class MemoryService {
 		const id = actor.id;
 		if (e.namespace.startsWith("user:")) return namespaceOwner(e.namespace) === id || (e.status === "proposed" && e.proposedBy === id);
 		if ((e.layer === "project" || e.layer === "procedural") && !this.#canReadProject(ctx.tenantId, namespaceOwner(e.namespace), id)) return false;
+		if ((e.layer === "task" || e.layer === "working") && e.proposedBy !== id && this.authority.canReadTask) {
+			// 工作层的命名空间只有运行号，属于哪个任务写在来源里
+			const taskId = e.layer === "task" ? namespaceOwner(e.namespace) : /^task:([^#]+)/.exec(e.source.ref)?.[1];
+			if (taskId === undefined || !this.authority.canReadTask(ctx.tenantId, taskId, id)) return false;
+		}
 		if (e.visibleTo.length > 0 && !e.visibleTo.includes(id) && e.proposedBy !== id) return false;
 		// 从未确认过的内容（提议、被拒、确认前就作废）始终只对提议相关人可见
 		if (e.status !== "active" && e.confirmedAt === undefined) return e.proposedBy === id || e.source.author === id || (e.layer !== "working" && this.#authorityOver(ctx, e));
@@ -124,6 +153,68 @@ export class MemoryService {
 		return this.#write(ctx, input, true);
 	}
 
+	/** 提议用新内容取代某一条（同一份文档的新版本）；确认时才真正取代 */
+	proposeReplacement(ctx: Ctx, input: MemoryInput, supersedes: string): WriteResult {
+		return this.#write(ctx, input, true, supersedes);
+	}
+
+	/**
+	 * 系统从任务事件里提炼的任务记忆与运行内笔记。人的决定在事件日志里已有具名的人，
+	 * 所以可以直接作数；同主题的旧条目静默换掉，不打扰任何人。
+	 */
+	record(ctx: Ctx, input: MemoryInput & { pinnedFor?: string[] }): MemoryEntry {
+		if (ctx.actor.kind !== "system" || (input.layer !== "task" && input.layer !== "working")) throw new TnaError("forbidden", "只有系统可以直接记录任务内的记忆");
+		const n = gateWrite(input, { ctx, authority: this.authority }).normalized;
+		const human = n.source.kind === "human_stated";
+		return this.#db.tx(() => {
+			const now = this.#db.clock.now();
+			const old = n.subject === undefined ? [] : this.store.list(ctx, { namespace: n.namespace, subject: n.subject, status: "active" });
+			const entry = this.store.save({
+				tenantId: ctx.tenantId, id: this.#db.newId("mem"), version: 0, ...n, status: "active",
+				...(human ? { trust: "instruction" as const, confidence: "high" as const, confirmedBy: n.source.author!, confirmedAt: now } : {}),
+				pinnedFor: input.pinnedFor ?? [], proposedBy: input.onBehalfOf ?? ctx.actor.id, createdAt: now, updatedAt: now, stats: { loaded: 0, cited: 0, removed: 0 },
+				...(old[0] ? { supersedes: old[0].id } : {}),
+			}, ctx.actor);
+			for (const e of old) this.store.save({ ...e, status: "stale", supersededBy: entry.id }, ctx.actor);
+			return entry;
+		});
+	}
+
+	/** 系统收起自己记的任务记忆（已并入汇总、已过时） */
+	retire(ctx: Ctx, id: string): void {
+		if (ctx.actor.kind !== "system") throw new TnaError("forbidden", "只有系统可以收起任务内的记忆");
+		const e = this.store.get(ctx, id);
+		if (e?.status === "active" && (e.layer === "task" || e.layer === "working")) this.store.save({ ...e, status: "stale" }, ctx.actor);
+	}
+
+	/** 这个人看得见的现行条目里，没有主题键又与它矛盾的。提醒双方，取舍留给人 */
+	#flagConflicts(ctx: Ctx, entry: MemoryEntry): string[] {
+		if (entry.layer === "task" || entry.layer === "working") return [];
+		const hits: string[] = [];
+		for (const other of this.store.list(ctx, { namespace: entry.namespace, status: "active" })) {
+			if (other.id === entry.id || other.supersededBy || entry.supersedes === other.id || (entry.subject !== undefined && entry.subject === other.subject)) continue;
+			const why = contradiction(entry.content, other.content);
+			if (!why) continue;
+			hits.push(other.id);
+			const people = new Set([other.source.author ?? other.proposedBy, entry.source.author ?? entry.proposedBy, entry.confirmedBy, other.confirmedBy]);
+			for (const recipient of people) {
+				if (!recipient || recipient.startsWith("agent:")) continue;
+				const reader: Ctx = { tenantId: ctx.tenantId, actor: { kind: "human", id: recipient } };
+				// 看不见其中一条的人不通知：通知本身也会泄露它的存在
+				if (!this.#canView(reader, entry) || !this.#canView(reader, other)) continue;
+				this.store.addNotice(ctx.tenantId, { recipient, kind: "possible_conflict", memoryId: entry.id, otherId: other.id, message: `记忆 ${entry.id} 与 ${other.id} 可能矛盾（${CONTRADICTION_TEXT[why]}），两条都还在用，请选一条` });
+			}
+		}
+		return hits;
+	}
+
+	#withConflicts(ctx: Ctx, r: WriteResult): WriteResult {
+		// 文档切出来的提议先不查，等负责人确认时再查，免得导入一次就刷屏
+		if (r.entry.status !== "active" && r.entry.source.kind === "document") return r;
+		const conflicts = this.#flagConflicts(ctx, r.entry);
+		return conflicts.length ? { ...r, conflicts } : r;
+	}
+
 	#write(ctx: Ctx, input: MemoryInput, forceProposed: boolean, supersedes?: string): WriteResult {
 		const gate = gateWrite(input, { ctx, authority: this.authority });
 		const n = gate.normalized;
@@ -154,10 +245,12 @@ export class MemoryService {
 			if (duplicate) {
 				// 有权者重述一条待确认的提议，等于确认它
 				if (duplicate.status === "proposed" && verdict === "active" && n.source.kind === "human_stated") return done(this.#activate(ctx, duplicate));
+				if (duplicate.status === "active" && ctx.actor.kind === "human") this.store.addRestatement(ctx.tenantId, duplicate.id, `write:${this.#db.newId("say")}`, ctx.actor.id);
 				return done({ entry: duplicate });
 			}
 
 			const now = this.#db.clock.now();
+			if (n.expiresAt !== undefined && n.expiresAt <= now) throw new TnaError("invalid_input", "有效期必须晚于现在");
 			const confirmedNow = verdict === "active" && ctx.actor.kind === "human";
 			const draft: MemoryEntry = {
 				tenantId: ctx.tenantId, id: this.#db.newId("mem"), version: 0, ...n, status: verdict,
@@ -179,9 +272,9 @@ export class MemoryService {
 			if (verdict === "active" && victims.length > 0) {
 				const entry = this.store.save({ ...draft, supersedes: victims[0]!.id, pinnedFor: mergedPins(draft, victims) }, ctx.actor);
 				const notice = this.#supersede(ctx, victims, entry.id);
-				return done({ entry, superseded: victims[0]!.id, replaced: victims.map((v) => v.id), ...(notice ? { notice } : {}) });
+				return done(this.#withConflicts(ctx, { entry, superseded: victims[0]!.id, replaced: victims.map((v) => v.id), ...(notice ? { notice } : {}) }));
 			}
-			return done({ entry: this.store.save(draft, ctx.actor) });
+			return done(this.#withConflicts(ctx, { entry: this.store.save(draft, ctx.actor) }));
 		});
 	}
 
@@ -228,7 +321,7 @@ export class MemoryService {
 		const victims = this.#victims(ctx, next);
 		const entry = this.store.save(victims.length > 0 ? { ...next, supersedes: e.supersedes ?? victims[0]!.id, pinnedFor: mergedPins(next, victims) } : next, ctx.actor);
 		const notice = this.#supersede(ctx, victims, entry.id);
-		return { entry, ...(victims[0] ? { superseded: victims[0].id, replaced: victims.map((v) => v.id) } : {}), ...(notice ? { notice } : {}) };
+		return this.#withConflicts(ctx, { entry, ...(victims[0] ? { superseded: victims[0].id, replaced: victims.map((v) => v.id) } : {}), ...(notice ? { notice } : {}) });
 	}
 
 	#requireAuthority(ctx: Ctx, e: MemoryEntry): void {
@@ -259,11 +352,54 @@ export class MemoryService {
 			const old = this.#visible(ctx, id);
 			if (ctx.actor.kind !== "human") throw new TnaError("forbidden", "只有人可以纠正记忆");
 			if (old.status === "rejected" || old.supersededBy) throw new TnaError("invalid_transition", "该记忆已失效，请纠正它的替代条目");
-			return this.#write(ctx, {
+			const out = this.#write(ctx, {
 				namespace: old.namespace, layer: old.layer, content: newContent, subject: old.subject, tags: old.tags, visibleTo: old.visibleTo,
+				...(old.expiresAt !== undefined && old.expiresAt > this.#db.clock.now() ? { expiresAt: old.expiresAt } : {}),
 				source: { kind: "human_stated", ref: `correction:${old.id}@v${old.version}`, author: ctx.actor.id, quote: newContent },
 			}, false, old.id);
+			// 改还没生效的草稿不算「错了被纠正」
+			if (old.status !== "proposed") this.store.addCorrection(ctx.tenantId, this.#rootOf(ctx, old), out.entry.id, ctx.actor.id);
+			return out;
 		});
+	}
+
+	/** 取代链的源头：同一件事被纠正几次都算在它名下 */
+	#rootOf(ctx: Ctx, entry: MemoryEntry): string {
+		const seen = new Set([entry.id]);
+		let root = entry;
+		while (root.supersedes && !seen.has(root.supersedes)) {
+			const older = this.store.get(ctx, root.supersedes);
+			if (!older) break;
+			seen.add(older.id);
+			root = older;
+		}
+		return root.id;
+	}
+
+	/** 改可见范围、标签与有效期；内容不动，但仍要过门控 */
+	amend(ctx: Ctx, id: string, change: { visibleTo?: string[]; tags?: string[]; expiresAt?: number | null }): MemoryEntry {
+		return this.#db.tx(() => {
+			const e = this.#visible(ctx, id);
+			this.#requireAuthority(ctx, e);
+			if (e.status === "rejected" || e.supersededBy) throw new TnaError("invalid_transition", "该记忆已失效");
+			const { expiresAt: old, ...rest } = e;
+			const expiresAt = change.expiresAt === undefined ? old : change.expiresAt ?? undefined;
+			if (change.expiresAt && change.expiresAt <= this.#db.clock.now()) throw new TnaError("invalid_input", "有效期必须晚于现在");
+			const { normalized } = gateWrite({ ...e, visibleTo: change.visibleTo ?? e.visibleTo, tags: change.tags ?? e.tags, expiresAt }, { ctx, authority: this.authority });
+			return this.store.save({ ...rest, visibleTo: normalized.visibleTo, tags: normalized.tags, ...(expiresAt === undefined ? {} : { expiresAt }) }, ctx.actor);
+		});
+	}
+
+	/** 清理队列里看过、决定留着：一段时间内不再列出来 */
+	keep(ctx: Ctx, id: string): MemoryEntry {
+		const e = this.#visible(ctx, id);
+		this.#requireAuthority(ctx, e);
+		this.store.keep(ctx.tenantId, id, ctx.actor.id);
+		return e;
+	}
+
+	closeNotice(ctx: Ctx, id: string): void {
+		if (!this.store.closeNotice(ctx.tenantId, ctx.actor.id, id)) throw new TnaError("not_found", "通知不存在");
 	}
 
 	markStale(ctx: Ctx, id: string, replacementId?: string): MemoryEntry {
@@ -329,15 +465,17 @@ export class MemoryService {
 		const { kind, id } = ctx.actor;
 		if (kind === "verifier" || (kind === "human" && id !== task.delegator)) throw new TnaError("forbidden", "不能为他人的任务编译记忆");
 		return this.#db.tx(() => {
-			const entries = this.store.snapshot(ctx.tenantId);
+			// 别的任务和运行的私有条目本来也装不进来，先滤掉，免得每次编译都替它们打分
+			const entries = scopedTo(this.store.snapshot(ctx.tenantId), task.id, run.runId);
+			const { policy } = this.policies.current(ctx.tenantId, task.project);
 			const input: CompileInput = {
 				tenantId: ctx.tenantId, manifestId: this.#db.newId("ctx"), task: structuredClone(task), run: { ...run }, entries,
-				removed: this.store.removals(ctx.tenantId, task.id), policy: this.#policy, now: this.#db.clock.now(),
-				snapshot: this.store.head(ctx.tenantId), vectorizer: this.#vectorizer,
+				removed: this.store.removals(ctx.tenantId, task.id), policy, now: this.#db.clock.now(),
+				snapshot: this.store.head(ctx.tenantId), vectorizer: this.#vectorizer, ...this.#canExpand,
 			};
 			const result = compileContext(input);
 			this.store.putManifest({
-				manifest: result.manifest, task: input.task, removed: [...input.removed], policy: this.#policy,
+				manifest: result.manifest, task: input.task, removed: [...input.removed], policy, scoped: true, ...this.#canExpand,
 				penalized: entries.filter(isPenalized).map((e) => e.id), vectorizerId: this.#vectorizer.id,
 				...(run.model === undefined ? {} : { model: run.model }),
 			});
@@ -431,7 +569,7 @@ export class MemoryService {
 			const data: string[] = [];
 			for (const { e, hits } of ranked) {
 				if (added.length >= MID_RUN_LIMIT) break;
-				const { content, form } = loadForm(e, r.policy);
+				const { content, form } = loadForm(e, r.policy, r.canExpand);
 				const cite = `M${manifest.items.length + 1}`;
 				const line = renderItem({ cite, layer: e.layer, content });
 				const tokens = estimateTokens(line);
@@ -483,9 +621,11 @@ export class MemoryService {
 		if (r.vectorizerId !== this.#vectorizer.id) throw new TnaError("unavailable", "清单使用的向量器当前不可用");
 		const penalized = new Set(r.penalized);
 		const m = r.manifest;
+		const snapshot = this.store.snapshot(ctx.tenantId, m.memorySnapshot);
 		return {
+			...(r.canExpand === undefined ? {} : { canExpand: r.canExpand }),
 			tenantId: ctx.tenantId, manifestId: m.id, task: r.task, run: { runId: m.runId, ...(r.model === undefined ? {} : { model: r.model }) },
-			entries: this.store.snapshot(ctx.tenantId, m.memorySnapshot).map((e) => ({ ...e, stats: { loaded: penalized.has(e.id) ? Number.MAX_SAFE_INTEGER : 0, cited: 0, removed: 0 } })),
+			entries: (r.scoped ? scopedTo(snapshot, r.task.id, m.runId) : snapshot).map((e) => ({ ...e, stats: { loaded: penalized.has(e.id) ? Number.MAX_SAFE_INTEGER : 0, cited: 0, removed: 0 } })),
 			removed: r.removed, policy, now: m.compiledAt, snapshot: m.memorySnapshot, vectorizer: this.#vectorizer,
 		};
 	}
@@ -504,6 +644,22 @@ export class MemoryService {
 		};
 	}
 
+	/** 用历史清单当时的全部输入重编译两遍：第二遍换策略，或多放、拿掉几条。给离线评测用，只返回编号与数量 */
+	simulate(ctx: Ctx, manifestId: string, change: { baseline?: RoutingPolicy; policy?: RoutingPolicy; extra?: MemoryEntry[]; without?: string[] }): Simulation {
+		const r = this.#record(ctx, manifestId);
+		const input = this.#replayInput(ctx, r, r.policy);
+		const run = (next: CompileInput) => compileContext(next).manifest;
+		const base = change.baseline ?? r.policy;
+		const before = run({ ...input, policy: base });
+		const entries = change.without ? input.entries.filter((e) => !change.without!.includes(e.id)) : input.entries;
+		const after = run({ ...input, policy: change.policy ?? base, entries: [...entries, ...(change.extra ?? [])] });
+		const slim = (m: ContextManifest): SimulatedItem[] => m.items.map((i) => ({ memoryId: i.memoryId, tokens: i.tokens }));
+		return {
+			manifestId, before: slim(before), after: slim(after), tokensBefore: before.tokensUsed, tokensAfter: after.tokensUsed,
+			cited: r.manifest.items.filter((i) => i.usage?.cited).map((i) => i.memoryId),
+		};
+	}
+
 	/** 「为什么（没）带上」。看不见与不存在给出完全相同的回答 */
 	explain(ctx: Ctx, manifestId: string, memoryId: string): Explanation {
 		const r = this.#record(ctx, manifestId);
@@ -512,6 +668,7 @@ export class MemoryService {
 		const midRun = r.manifest.items.find((i) => i.memoryId === memoryId && i.addedMidRun);
 		if (midRun) return { included: true, detail: midRun.reason };
 		const d = routeEntries(this.#replayInput(ctx, r, r.policy)).decisions.get(memoryId);
+		if (!d && r.scoped && scopedTo([current], r.task.id, r.manifest.runId).length === 0) return { included: false, cause: "permission", detail: HIDDEN_DETAIL };
 		if (!d) return { included: false, detail: "编译时该记忆尚不存在" };
 		return d.included ? { included: true, detail: d.item.reason } : { included: false, cause: d.cause, detail: d.detail };
 	}
@@ -524,6 +681,7 @@ export class MemoryService {
 		const now = this.#db.clock.now();
 		const layers: [MemoryLayer, string][] = [["project", `project:${project}`], ["procedural", `procedural:${project}`]];
 		return layers.flatMap(([layer, namespace]) => this.list(ctx, { layer, namespace, status: "active" })).flatMap((entry): ReviewQueueItem[] => {
+			if (now - (this.store.keptAt(ctx.tenantId, entry.id) ?? -Infinity) < UNUSED_AFTER_MS) return [];
 			if (entry.stats.removed >= OFTEN_REMOVED) return [{ entry, reason: "often_removed" }];
 			if (now - (entry.stats.lastUsedAt ?? entry.confirmedAt ?? entry.createdAt) > UNUSED_AFTER_MS) return [{ entry, reason: "long_unused" }];
 			return [];

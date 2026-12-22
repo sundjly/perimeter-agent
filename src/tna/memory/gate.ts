@@ -10,6 +10,8 @@ export interface MemoryAuthority {
 	isProjectMember?(tenantId: string, projectId: string, actorId: string): boolean;
 	/** 能否操作该任务（与任务接口同一把尺子）；不提供则无人能为任务层记忆拍板 */
 	canActOnTask?(tenantId: string, taskId: string, actorId: string): boolean;
+	/** 能否看到这个任务；缺省视为可以。任务记忆会自动写入，不查就会漏给项目外的人 */
+	canReadTask?(tenantId: string, taskId: string, actorId: string): boolean;
 }
 
 export interface MemoryInput {
@@ -23,6 +25,8 @@ export interface MemoryInput {
 	visibleTo?: string[];
 	/** 只能用来降级为 data，不能把不可信来源升级为 instruction */
 	trust?: MemoryEntry["trust"];
+	/** 有效期（毫秒时间戳），到期不再装载 */
+	expiresAt?: number;
 	/** 非人类 actor 代某个委派人记录时填写：决定 proposed 条目对谁的任务可见 */
 	onBehalfOf?: string;
 }
@@ -38,6 +42,7 @@ export interface NormalizedInput {
 	visibleTo: string[];
 	trust: MemoryEntry["trust"];
 	confidence: MemoryEntry["confidence"];
+	expiresAt?: number;
 }
 
 export interface GateContext {
@@ -52,6 +57,8 @@ export interface GateResult {
 
 export const MAX_CONTENT_BYTES = 8 * 1024;
 export const MAX_SUMMARY_BYTES = 1024;
+/** 带这个标签的条目必须写明谁能看 */
+export const SENSITIVE_TAG = "敏感";
 const MAX_REF_BYTES = 1024;
 const MAX_NAME_BYTES = 256;
 const MAX_LIST = 32;
@@ -139,6 +146,9 @@ export function gateWrite(input: MemoryInput, context: GateContext): GateResult 
 	const layer = input.layer;
 	if (!Object.hasOwn(LAYER_NAMESPACE, layer) || !LAYER_NAMESPACE[layer].test(namespace)) reject("层级与命名空间不匹配");
 
+	if (input.expiresAt !== undefined && !(Number.isSafeInteger(input.expiresAt) && input.expiresAt > 0)) reject("有效期不合法");
+	if (tags.includes(SENSITIVE_TAG) && visibleTo.length === 0 && layer !== "user") reject("标了敏感的记忆必须写明谁能看");
+
 	// 4. 外部来源
 	if (src.kind === "external" && (layer === "user" || layer === "org" || layer === "procedural")) reject("外部来源不得进入 user、org、procedural 层");
 
@@ -173,7 +183,7 @@ export function gateWrite(input: MemoryInput, context: GateContext): GateResult 
 		verdict,
 		normalized: {
 			namespace, layer, content, source, tags, visibleTo, trust, confidence,
-			...(summary ? { summary } : {}), ...(subject ? { subject } : {}),
+			...(summary ? { summary } : {}), ...(subject ? { subject } : {}), ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
 		},
 	};
 }

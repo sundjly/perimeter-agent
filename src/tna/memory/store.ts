@@ -16,7 +16,8 @@ export interface MemoryNotice {
 	id: string;
 	at: number;
 	recipient: string;
-	kind: "superseded" | "conflict";
+	/** possible_conflict：两条都没有主题键，只是看起来矛盾，要人判断 */
+	kind: "superseded" | "conflict" | "possible_conflict";
 	memoryId: string;
 	otherId: string;
 	message: string;
@@ -31,6 +32,10 @@ export interface ManifestRecord {
 	penalized: string[];
 	policy: RoutingPolicy;
 	vectorizerId: string;
+	/** 编译时运行里有没有查询工具（旧清单没有这个字段） */
+	canExpand?: boolean;
+	/** 编译前已滤掉别的任务与运行的私有条目，回放时要同样滤掉 */
+	scoped?: boolean;
 }
 
 interface StatsRow { memory_id: string; loaded: number; cited: number; removed: number; last_used: number | null }
@@ -63,6 +68,16 @@ CREATE TABLE memory_prompts (tenant_id TEXT NOT NULL, manifest_id TEXT NOT NULL,
 CREATE TABLE memory_purge (tenant_id TEXT NOT NULL, blob TEXT NOT NULL, PRIMARY KEY (tenant_id, blob)) STRICT;
 `;
 
+/** 度量「重复解释」「纠正后复发」要用的事实，以及人处理过的通知与清理项。只存编号，不存正文 */
+const QUALITY = `
+CREATE TABLE memory_restatements (tenant_id TEXT NOT NULL, memory_id TEXT NOT NULL, source TEXT NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, memory_id, source)) STRICT;
+CREATE INDEX memory_restatements_at ON memory_restatements (tenant_id, at);
+CREATE TABLE memory_corrections (seq INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL, root TEXT NOT NULL, memory_id TEXT NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
+CREATE INDEX memory_corrections_root ON memory_corrections (tenant_id, root, at);
+CREATE TABLE memory_kept (tenant_id TEXT NOT NULL, memory_id TEXT NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, memory_id)) STRICT;
+CREATE TABLE memory_notices_done (tenant_id TEXT NOT NULL, notice_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, notice_id)) STRICT;
+`;
+
 /**
  * 记忆存储：只做租户隔离，不做可见性判断（那是 MemoryService 的事）。
  * 版本表只追加；唯一的例外是 erase。使用次数单独存放，不产生版本。
@@ -77,7 +92,7 @@ export class MemoryStore {
 		this.#promptInUse = promptInUse;
 		// 删除的页要清零，否则硬删除后内容仍留在库文件里
 		db.raw.exec("PRAGMA secure_delete=ON");
-		db.migrate([{ id: "memory-1", sql: SCHEMA }, { id: "memory-2", sql: PROMPTS }]);
+		db.migrate([{ id: "memory-1", sql: SCHEMA }, { id: "memory-2", sql: PROMPTS }, { id: "memory-3", sql: QUALITY }]);
 	}
 
 	head(tenantId: string): number {
@@ -178,8 +193,38 @@ export class MemoryStore {
 
 	notices(tenantId: string, recipient: string): MemoryNotice[] {
 		return this.db.all<{ id: string; at: number; recipient: string; kind: MemoryNotice["kind"]; memory_id: string; other_id: string; message: string }>(
-			"SELECT * FROM memory_notices WHERE tenant_id=? AND recipient=? ORDER BY at, id", tenantId, recipient,
+			"SELECT * FROM memory_notices WHERE tenant_id=? AND recipient=? AND id NOT IN (SELECT notice_id FROM memory_notices_done WHERE tenant_id=memory_notices.tenant_id) ORDER BY at, id", tenantId, recipient,
 		).map((r) => ({ id: r.id, at: r.at, recipient: r.recipient, kind: r.kind, memoryId: r.memory_id, otherId: r.other_id, message: r.message }));
+	}
+
+	closeNotice(tenantId: string, recipient: string, id: string): boolean {
+		if (!this.db.get("SELECT 1 AS ok FROM memory_notices WHERE tenant_id=? AND id=? AND recipient=?", tenantId, id, recipient)) return false;
+		this.db.run("INSERT OR IGNORE INTO memory_notices_done (tenant_id, notice_id, at) VALUES (?,?,?)", tenantId, id, this.db.clock.now());
+		return true;
+	}
+
+	/** 一对矛盾已有结论：收到过通知的人都不必再处理 */
+	closePair(tenantId: string, a: string, b: string): void {
+		this.db.run("INSERT OR IGNORE INTO memory_notices_done (tenant_id, notice_id, at) SELECT tenant_id, id, ? FROM memory_notices WHERE tenant_id=? AND kind='possible_conflict' AND ((memory_id=? AND other_id=?) OR (memory_id=? AND other_id=?))",
+			this.db.clock.now(), tenantId, a, b, b, a);
+	}
+
+	/** 人又说了一遍已经入库的内容；同一句话只记一次 */
+	addRestatement(tenantId: string, memoryId: string, source: string, actor: string): void {
+		this.db.run("INSERT OR IGNORE INTO memory_restatements (tenant_id, memory_id, source, actor, at) VALUES (?,?,?,?,?)", tenantId, memoryId, source, actor, this.db.clock.now());
+	}
+
+	addCorrection(tenantId: string, root: string, memoryId: string, actor: string): void {
+		this.db.run("INSERT INTO memory_corrections (tenant_id, root, memory_id, actor, at) VALUES (?,?,?,?,?)", tenantId, root, memoryId, actor, this.db.clock.now());
+	}
+
+	/** 清理队列里人看过、决定留着的 */
+	keep(tenantId: string, memoryId: string, actor: string): void {
+		this.db.run("INSERT OR REPLACE INTO memory_kept (tenant_id, memory_id, actor, at) VALUES (?,?,?,?)", tenantId, memoryId, actor, this.db.clock.now());
+	}
+
+	keptAt(tenantId: string, memoryId: string): number | undefined {
+		return this.db.get<{ at: number }>("SELECT at FROM memory_kept WHERE tenant_id=? AND memory_id=?", tenantId, memoryId)?.at;
 	}
 
 	putManifest(record: ManifestRecord): void {
@@ -235,7 +280,7 @@ export class MemoryStore {
 		const t = ctx.tenantId;
 		this.db.tx(() => {
 			for (const table of ["memory_versions", "memory_current"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND id=?`, t, id);
-			for (const table of ["memory_stats", "memory_idempotency"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND memory_id=?`, t, id);
+			for (const table of ["memory_stats", "memory_idempotency", "memory_restatements", "memory_corrections", "memory_kept"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND memory_id=?`, t, id);
 			for (const row of this.db.all<{ record: string }>("SELECT record FROM memory_manifests WHERE tenant_id=? AND instr(record, ?) > 0", t, id)) {
 				const record = JSON.parse(row.record) as ManifestRecord;
 				for (const item of record.manifest.items) {

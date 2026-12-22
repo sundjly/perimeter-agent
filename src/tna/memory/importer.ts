@@ -1,5 +1,7 @@
 import type { Ctx, MemoryEntry } from "../types.ts";
 import { TnaError, type TnaErrorCode } from "../db.ts";
+import { tokenize } from "./compiler.ts";
+import { configFacts } from "./config-facts.ts";
 import { cleanText } from "./gate.ts";
 import type { MemoryService } from "./service.ts";
 
@@ -9,10 +11,20 @@ export interface ImportRequest {
 	project: string;
 	files: { path: string; text: string }[];
 	rev: string;
+	/** 文档属于哪个仓库；不同仓库的同名文件不能混在一起 */
+	repo?: string;
+	/** files 已是该仓库的全部约定文档：以前导入过、现在找不到的文件按删除处理 */
+	complete?: boolean;
 }
 
 export interface ImportResult {
 	created: MemoryEntry[];
+	/** created 里要取代旧版本的 */
+	replacing: number;
+	/** 文档里已经没有、但仍在使用的条目：该不该作废由负责人决定 */
+	vanished: MemoryEntry[];
+	/** 还没人确认就从文档里消失或改写了的提议，已撤回 */
+	withdrawn: number;
 	/** 此前已导入过（含已拒绝、已过期的） */
 	skipped: number;
 	rejected: { path: string; reason: string }[];
@@ -22,6 +34,8 @@ export interface Chunk {
 	/** 带标题路径的候选内容 */
 	content: string;
 	quote: string;
+	/** 配置项的键：同一项改了值也认得出来 */
+	key?: string;
 }
 
 const MIN_CHARS = 8;
@@ -76,54 +90,118 @@ export function splitMarkdown(text: string): Chunk[] {
 	return chunks;
 }
 
-const docKey = (path: string, content: string): string => `${path}\n${content}`;
+const headingOf = (content: string): string => /^(.*?)：/.exec(content)?.[1] ?? "";
 
+/** 是不是同一条规则的新旧两版：同一标题下大半用词相同，或（标题改了）几乎全同 */
+function similarity(a: string, b: string): number {
+	const [x, y] = [tokenize(a), tokenize(b)];
+	let shared = 0;
+	for (const t of x) if (y.has(t)) shared++;
+	const score = shared / Math.max(1, x.size + y.size - shared);
+	return score >= (headingOf(a) === headingOf(b) ? 0.4 : 0.7) ? score : 0;
+}
+
+/** 导入可以反复跑：没变的跳过，改过的提议取代旧条目，消失的报给负责人 */
 export function importProject(service: MemoryService, ctx: Ctx, request: ImportRequest): ImportResult {
-	const { project, rev } = request;
+	const { project, rev, repo } = request;
 	const namespace = `project:${project}`;
-	const seen = new Set<string>();
-	for (const e of service.store.list(ctx, { namespace })) {
-		// 条目内容从不原地修改，看当前内容即可
-		if (e.source.kind === "document") seen.add(docKey(e.source.ref.replace(/^doc:/, "").replace(/@[^@]*$/, ""), e.content));
+	const prefix = `doc:${repo ? `${repo}/` : ""}`;
+	const pathOf = (e: MemoryEntry): string => e.source.ref.slice(prefix.length).replace(/@[^@]*$/, "");
+	const all = new Map(service.store.list(ctx, { namespace }).map((e) => [e.id, e]));
+	const known = new Map<string, MemoryEntry[]>();
+	for (const e of all.values()) {
+		if (e.source.kind === "document" && e.source.ref.startsWith(prefix)) known.set(pathOf(e), [...(known.get(pathOf(e)) ?? []), e]);
 	}
-	const result: ImportResult = { created: [], skipped: 0, rejected: [] };
-	for (const file of request.files) {
-		for (const chunk of splitMarkdown(file.text)) {
-			const key = docKey(file.path, cleanText(chunk.content));
-			if (seen.has(key)) {
-				result.skipped++;
-				continue;
-			}
-			seen.add(key);
+	const result: ImportResult = { created: [], replacing: 0, vanished: [], withdrawn: 0, skipped: 0, rejected: [] };
+	const files = [...request.files];
+	if (request.complete) for (const path of known.keys()) if (!files.some((f) => f.path === path)) files.push({ path, text: "" });
+
+	for (const file of files) {
+		const ref = `${prefix}${file.path}@${rev}`;
+		const before = known.get(file.path) ?? [];
+		const facts = configFacts(file.path, file.text);
+		const seen = new Set<string>();
+		const chunks = (facts ?? splitMarkdown(file.text)).map((c) => ({ ...c, content: cleanText(c.content) })).filter((c) => !seen.has(c.content) && seen.add(c.content));
+		const live = (e: MemoryEntry): boolean => !e.supersededBy && (e.status === "active" || e.status === "proposed");
+		// 被文档新版本取代过的旧话不算「已导入」：文档改回去时要能再提出来；被人改写过的仍算
+		const same = new Set(before.filter((e) => !e.supersededBy || all.get(e.supersededBy)?.source.kind !== "document").map((e) => e.content));
+		const fresh = chunks.filter((c) => !same.has(c.content));
+		result.skipped += chunks.length - fresh.length;
+
+		const pendingFor = new Map(before.filter((e) => e.status === "proposed" && e.supersedes).map((e) => [e.supersedes!, e]));
+		const orphans = before.filter((e) => live(e) && !seen.has(e.content));
+		const candidates = new Set(orphans.filter((e) => !pendingFor.has(e.id)));
+		const taken = new Set<MemoryEntry>();
+		for (const chunk of fresh) {
+			const old = chunk.key === undefined ? best(chunk.content, [...candidates]) : [...candidates].find((e) => e.tags.includes(`config:${chunk.key}`));
 			try {
-				const { entry } = service.propose(ctx, {
-					namespace, layer: "project", content: chunk.content,
-					source: { kind: "document", ref: `doc:${file.path}@${rev}`, quote: chunk.quote },
-				});
+				const input = {
+					namespace, layer: "project" as const, content: chunk.content, source: { kind: "document" as const, ref, quote: chunk.quote },
+					...(chunk.key ? { tags: [`config:${chunk.key}`] } : {}),
+				};
+				const target = old?.status === "proposed" ? old.supersedes : old?.id;
+				const { entry } = target ? service.proposeReplacement(ctx, input, target) : service.propose(ctx, input);
+				if (old) {
+					candidates.delete(old);
+					taken.add(old);
+				}
+				if (old?.status === "proposed") {
+					service.reject(ctx, old.id);
+					result.withdrawn++;
+				}
 				// 不同文件里的同一句话会被去重成同一条
-				if (result.created.some((c) => c.id === entry.id) || entry.source.ref !== `doc:${file.path}@${rev}`) result.skipped++;
-				else result.created.push(entry);
+				if (result.created.some((c) => c.id === entry.id) || entry.source.ref !== ref) result.skipped++;
+				else {
+					result.created.push(entry);
+					if (target) result.replacing++;
+				}
 			} catch (err) {
 				if (!(err instanceof TnaError) || err.code !== "gate_rejected") throw err;
 				result.rejected.push({ path: file.path, reason: err.message });
+			}
+		}
+		for (const e of orphans) {
+			const pending = pendingFor.get(e.id);
+			// 已有一条提议等着取代它，不算消失
+			if (taken.has(e) || (pending && (taken.has(pending) || !orphans.includes(pending)))) continue;
+			if (e.status === "active") result.vanished.push(e);
+			else {
+				service.reject(ctx, e.id);
+				result.withdrawn++;
 			}
 		}
 	}
 	return result;
 }
 
-/** 负责人批量确认；逐条生效，失败的单独报告 */
-export function confirmBatch(service: MemoryService, ctx: Ctx, ids: string[]): { confirmed: string[]; failed: { id: string; code: TnaErrorCode }[] } {
-	const confirmed: string[] = [];
-	const failed: { id: string; code: TnaErrorCode }[] = [];
-	for (const id of ids) {
+function best(content: string, candidates: MemoryEntry[]): MemoryEntry | undefined {
+	let found: MemoryEntry | undefined;
+	let top = 0;
+	for (const e of candidates) {
+		const score = similarity(content, e.content);
+		if (score > top) [found, top] = [e, score];
+	}
+	return found;
+}
+
+/** 逐条生效，失败的单独报告 */
+export function runBatch<T extends { id: string }>(items: readonly T[], fn: (item: T, index: number) => unknown): { done: string[]; failed: { id: string; code: TnaErrorCode; message: string }[] } {
+	const done: string[] = [];
+	const failed: { id: string; code: TnaErrorCode; message: string }[] = [];
+	for (const [i, item] of items.entries()) {
 		try {
-			service.confirm(ctx, id);
-			confirmed.push(id);
+			fn(item, i);
+			done.push(item.id);
 		} catch (err) {
 			if (!(err instanceof TnaError)) throw err;
-			failed.push({ id, code: err.code });
+			failed.push({ id: item.id, code: err.code, message: err.message });
 		}
 	}
-	return { confirmed, failed };
+	return { done, failed };
+}
+
+/** 负责人批量确认 */
+export function confirmBatch(service: MemoryService, ctx: Ctx, ids: string[]): { confirmed: string[]; failed: { id: string; code: TnaErrorCode }[] } {
+	const { done, failed } = runBatch(ids.map((id) => ({ id })), ({ id }) => service.confirm(ctx, id));
+	return { confirmed: done, failed: failed.map(({ id, code }) => ({ id, code })) };
 }
