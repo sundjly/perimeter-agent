@@ -268,3 +268,27 @@ test("清理自己死掉的进程留下的 git 临时目录，不碰别人的", 
 	for (const n of [names.alive, names.other, names.unrelated]) assert.ok(existsSync(join(root, n)), n);
 	rmSync(root, { recursive: true, force: true });
 });
+
+it("模型端拒绝请求内容后，重试换全新的会话；重试原因带给 agent", async (h) => {
+	const seen: { session: string; prompt: string }[] = [];
+	h.executor.script = async (run) => {
+		seen.push({ session: run.spec.sessionRef, prompt: run.spec.prompt });
+		if (seen.length === 1) return { kind: "failed", reason: "网关炸了" };
+		if (seen.length === 2) return { kind: "failed", reason: '403: {"message":"出站内容命中凭据特征（dlp_block）"}' };
+		run.write("src/a.ts", "const a = 1;");
+		return run.complete({});
+	};
+	const id = await h.run();
+	h.app.retry(alice, id, "网络恢复了");
+	await h.idle();
+	assert.match(h.task(id).failure!.reason, /疑似密钥.*重试会换一个全新的工作区/);
+	h.app.retry(alice, id, "假令牌换个写法");
+	await h.idle();
+	assert.equal(h.task(id).state, "in_review", h.task(id).failure?.reason);
+	assert.equal(seen[0]!.session, seen[1]!.session, "一般失败接着原来的工作区");
+	assert.notEqual(seen[1]!.session, seen[2]!.session);
+	assert.match(seen[1]!.prompt, /网络恢复了/);
+	assert.match(seen[2]!.prompt, /假令牌换个写法[\s\S]*从头做/);
+	const card = h.app.card(alice, id);
+	assert.ok(card.card.artifacts.some((a) => a.kind === "diff"), "验证与快照用的是新工作区");
+});

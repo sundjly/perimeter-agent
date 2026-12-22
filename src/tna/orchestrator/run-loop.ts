@@ -2,7 +2,7 @@
 import { TnaError } from "../db.ts";
 import type { BudgetDimension } from "../task/service.ts";
 import { IRREVERSIBLE_EFFECTS, type ChangeGroup, type DecisionRequest, type Task, type TaskEventBody } from "../types.ts";
-import { type ActiveRun, approversOf, clip, type Core, type Driver, errorText, type OrchState, sessionRefOf, writableRepos } from "./context.ts";
+import { type ActiveRun, approversOf, clip, type Core, type Driver, errorText, type OrchState, writableRepos } from "./context.ts";
 import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
 import { type AgentReport, parseReport } from "./report.ts";
@@ -107,7 +107,7 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 			return undefined;
 		}
 		const run: ActiveRun = {
-			runId, repo, sessionRef: sessionRefOf(tenantId, id, repo), manifestId: manifest.id, purpose, approvers: approversOf(task),
+			runId, repo, sessionRef: core.sessionOf(tenantId, id, repo), manifestId: manifest.id, purpose, approvers: approversOf(task),
 			promptBlob: core.settings.db.putBlob(tenantId, prompt),
 			// 只重写报告块的运行沿用原运行带过的内容
 			messageIds: state.repair?.messageIds ?? attachedMessages(core, task).map((m) => m.id),
@@ -282,6 +282,9 @@ export function deliverApprovals(core: Core, driver: Driver): void {
 	core.kick();
 }
 
+/** 请求内容本身不被接受（含凭据特征、超长、格式不合法）；欠费、限流、断线不算 */
+const REJECTED = /^4(00|03|13|22)\b/;
+
 async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promise<void> {
 	const { tenantId, taskId } = driver;
 	let task = current(core, driver);
@@ -302,7 +305,10 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		return;
 	}
 	if (outcome.kind !== "completed") {
-		core.fail(tenantId, taskId, outcome.kind === "failed" ? `运行失败：${outcome.reason}` : "执行端中止了运行");
+		if (outcome.kind === "failed" && REJECTED.test(outcome.reason)) core.update(tenantId, taskId, (s) => { s.poisoned = true; });
+		core.fail(tenantId, taskId, outcome.kind !== "failed" ? "执行端中止了运行"
+			: outcome.reason.includes("dlp_block") ? "agent 要发给模型的内容里有疑似密钥，被出口检查拦下（也可能是误报）。重试会换一个全新的工作区从头做"
+			: `运行失败：${outcome.reason}`);
 		return;
 	}
 

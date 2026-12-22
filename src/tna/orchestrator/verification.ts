@@ -2,7 +2,7 @@
 import { assessRisk, RISK_ORDER, type RiskInput } from "../review/risk.ts";
 import type { Criterion, EvidenceRef, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
 import { autoDecide } from "./acceptance.ts";
-import { clip, type Core, type Driver, errorText, humanExecuted, sessionRefOf, type Submission } from "./context.ts";
+import { clip, type Core, type Driver, errorText, humanExecuted, type Submission } from "./context.ts";
 import type { WorkspaceDiff } from "./ports.ts";
 import { diffArtifact, sameMessages } from "./run-loop.ts";
 import type { Meter, VerifyRequest } from "./settings.ts";
@@ -73,7 +73,7 @@ async function runCheck(core: Core, driver: Driver, submission: Submission, crit
 		return make("needs_judgment", `策略不放行此命令，未执行：${verdict.rule}（${verdict.reason}）`, { ok: false });
 	}
 	try {
-		const result = await core.settings.executor.exec(sessionRefOf(tenantId, taskId, submission.repo), command, core.settings.checkTimeoutMs);
+		const result = await core.settings.executor.exec(core.sessionOf(tenantId, taskId, submission.repo), command, core.settings.checkTimeoutMs);
 		const passed = result.code === 0 && !result.timedOut;
 		const check = make(passed ? "pass" : "fail", `${result.stdout}\n${result.stderr}${result.timedOut ? "\n（超时）" : ""}`, { kind: "test_result", ok: passed, exitCode: result.code });
 		return { ...check, exitCode: result.code, timedOut: result.timedOut };
@@ -97,7 +97,7 @@ async function verify(core: Core, driver: Driver): Promise<void> {
 		checks.push(check);
 	}
 	// 在检查跑完之后取：审阅的、交付的必须是同一份工作区内容
-	const diff = await core.settings.executor.diff(sessionRefOf(tenantId, taskId, submission.repo)).catch(() => undefined);
+	const diff = await core.settings.executor.diff(core.sessionOf(tenantId, taskId, submission.repo)).catch(() => undefined);
 	task = current(core, driver);
 	if (!task) return;
 

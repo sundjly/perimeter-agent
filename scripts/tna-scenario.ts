@@ -314,13 +314,14 @@ export async function startStack(dir: string, options: StackOptions = {}): Promi
 export interface ConfigOptions {
 	token: string;
 	port?: number;
-	real?: { executor: string; verifier: string };
+	real?: { executor: string; verifier: string; prices?: { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok: number } };
 }
 
 /** 返回配置对象与它引用的环境变量；密钥不进配置文件 */
 export function tnaConfig(stack: Stack, options: ConfigOptions): { config: Record<string, unknown>; env: Record<string, string> } {
 	const executor = options.real?.executor ?? EXECUTOR_MODEL;
-	const endpoint = (model: string) => ({ baseUrl: stack.modelUrl, tokenEnv: "TNA_MODEL_TOKEN", model, prices: { inputPerMTok: 3, outputPerMTok: 15, cacheReadPerMTok: 0.3 } });
+	const prices = options.real?.prices ?? { inputPerMTok: 3, outputPerMTok: 15, cacheReadPerMTok: 0.3 };
+	const endpoint = (model: string) => ({ baseUrl: stack.modelUrl, tokenEnv: "TNA_MODEL_TOKEN", model, prices });
 	const repo = (id: string, name: string) => ({ id, name, source: stack.repos[id], checks: [{ id: "test", label: `${name}测试`, command: "node --test" }] });
 	const project = (id: string, name: string, aliases: string[], repos: unknown[], taskTypes: string[]) => ({
 		id, name, aliases, repos, taskTypes, owners: [OWNER], members: [MEMBER],
@@ -334,7 +335,7 @@ export function tnaConfig(stack: Stack, options: ConfigOptions): { config: Recor
 			gateway: {
 				url: stack.gatewayUrl, workspaceRoot: stack.workspaceRoot, backend: "local", serviceActor: "tna-service",
 				credentials: { tokenEnv: "TNA_GATEWAY_TOKEN" }, stallTimeoutMs: 120_000,
-				prices: { inputPerMTok: 3, outputPerMTok: 15, cacheReadPerMTok: 0.3 },
+				prices,
 			},
 			models: {
 				executor: { model: executor },

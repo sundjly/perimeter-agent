@@ -96,11 +96,14 @@ export function release(core: Core, task: Task): void {
 			const driver = core.drivers.get(driverKey(tenantId, id));
 			await driver?.done;
 			const { db } = core.settings;
-			const session = sessionRefOf(tenantId, id, repo);
-			if (core.stopped || db.get("SELECT 1 AS ok FROM tna_orch_released WHERE tenant_id=? AND session=?", tenantId, session)) return;
-			if (db.get("SELECT 1 AS ok FROM tna_orch_delivery WHERE tenant_id=? AND task_id=? AND repo=? AND status NOT IN ('done','abandoned')", tenantId, id, repo)) return;
-			await core.settings.executor.release(session);
-			if (!core.stopped) db.run("INSERT OR IGNORE INTO tna_orch_released (tenant_id, session) VALUES (?,?)", tenantId, session);
+			if (core.stopped || db.get("SELECT 1 AS ok FROM tna_orch_delivery WHERE tenant_id=? AND task_id=? AND repo=? AND status NOT IN ('done','abandoned')", tenantId, id, repo)) return;
+			for (let epoch = core.state(tenantId, id).sessionEpoch ?? 0; epoch >= 0; epoch--) {
+				const session = sessionRefOf(tenantId, id, repo, epoch);
+				if (core.stopped) return;
+				if (db.get("SELECT 1 AS ok FROM tna_orch_released WHERE tenant_id=? AND session=?", tenantId, session)) continue;
+				await core.settings.executor.release(session);
+				if (!core.stopped) db.run("INSERT OR IGNORE INTO tna_orch_released (tenant_id, session) VALUES (?,?)", tenantId, session);
+			}
 		});
 	}
 }
@@ -125,7 +128,7 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 	const ctx = core.sys(tenantId);
 	const task = core.store.get(ctx, taskId);
 	const input: DeliverInput = {
-		tenantId, taskId, repo, sessionRef: sessionRefOf(tenantId, taskId, repo),
+		tenantId, taskId, repo, sessionRef: core.sessionOf(tenantId, taskId, repo),
 		message: `tna: ${task.title}\n\nTNA-Task: ${taskId}`,
 		// 取自任务状态而非时钟：重试得到同一个提交
 		date: task.enteredAt.accepted!,

@@ -3,7 +3,7 @@
  * 没有模型或模型输出不可用时给确定性模板，系统降级而不停摆。
  */
 import type { AutonomyLevel, Budget, ContractDraft, Criterion, RequirementSize, Scope, SubtaskPlan, Task } from "../types.ts";
-import { parseJsonObject } from "./model-client.ts";
+import { ModelError, parseJsonObject } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
 import { neutralizeUserText } from "./prompt.ts";
 import { asObject, cleanList, cleanText, own } from "./report.ts";
@@ -141,10 +141,12 @@ const SYSTEM = `[tna:drafter]
 "constraints":[],"budget":{"timeMin":0,"costUsd":0,"interrupts":0},"autonomy":"L1|L2|L3","size":"S|M|L",
 "openQuestions":[],"repos":["仓库 id"],
 "subtasks":[{"key":"a","goal":"…","repo":"仓库 id","criteriaIds":["c1"],"dependsOn":[]}]}
-machine 判据只能用 checkId 引用给定的检查，不能自己写命令。`;
+machine 判据只能用 checkId 引用给定的检查，不能自己写命令。
+同一仓库的同一个检查只写一条判据；现有检查证明不了的要求用 human，不要写成 machine。`;
 
-async function propose(input: DraftInput, repos: readonly ProjectRepo[]): Promise<Proposed | undefined> {
-	if (!input.model) return undefined;
+/** failure：配了模型却没用上它的回答，要让确认契约的人知道 */
+async function propose(input: DraftInput, repos: readonly ProjectRepo[]): Promise<{ proposed?: Proposed; failure?: string }> {
+	if (!input.model) return {};
 	const user = JSON.stringify({
 		goal: neutralizeUserText(input.goal),
 		background: neutralizeUserText(input.background ?? ""),
@@ -156,9 +158,10 @@ async function propose(input: DraftInput, repos: readonly ProjectRepo[]): Promis
 	try {
 		const { text } = await input.model.complete({ system: SYSTEM, user, maxTokens: 8000, ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}) });
 		const json = parseJsonObject(text);
-		return json && parseProposal(json, repos);
-	} catch {
-		return undefined;
+		const proposed = json && parseProposal(json, repos);
+		return proposed ? { proposed } : { failure: "模型的回答不符合格式" };
+	} catch (err) {
+		return { failure: err instanceof ModelError ? err.message : "模型调用出错" };
 	}
 }
 
@@ -167,11 +170,15 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 	const text = `${input.goal}\n${input.background ?? ""}`;
 	const mentioned = project.repos.filter((r) => mentions(text, r.id) || mentions(text, r.name));
 	const base = mentioned.length ? mentioned : project.repos;
-	const proposed = await propose(input, base);
+	const { proposed, failure } = await propose(input, base);
 	const narrowed = base.filter((r) => proposed?.repos?.includes(r.id));
 	const repos = narrowed.length ? narrowed : base;
 	const multi = project.repos.length > 1;
 	const openQuestions = [...(proposed?.openQuestions ?? [])];
+	if (failure) {
+		console.error("[tna] 契约起草退回通用模板：", failure);
+		openQuestions.push(`自动起草没有成功（${failure}）。下面是通用模板，请核对并补充验收标准，或重新起草`);
+	}
 
 	const criteria: Criterion[] = [];
 	const idMap = new Map<string, string>();
@@ -180,6 +187,8 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 		const same = criteria.find((x) => x.repo === repo && (c.command ? x.command === c.command : x.check === c.check && x.text === c.text));
 		const id = same?.id ?? `c${criteria.length + 1}`;
 		if (proposedId) idMap.set(proposedId, id);
+		// 几条要求由同一个检查证明：并成一条，不能丢掉后面的说法
+		if (same && same.text !== c.text && `${same.text}；${c.text}`.length <= 600) same.text += `；${c.text}`;
 		if (!same) criteria.push({ id, text: c.text, check: c.check, ...(c.command ? { command: c.command } : {}), ...(repo ? { repo } : {}), status: "pending", evidenceRefs: [] });
 	};
 	const inScope = (repo: string | undefined) => !repo || repos.some((r) => r.id === repo);

@@ -63,6 +63,10 @@ export interface OrchState {
 	/** 被抽中人工复核的提交序号 */
 	sampled?: number;
 	reworked?: boolean;
+	/** 请求内容本身被模型端拒绝：会话历史里带着它，接着跑只会再被拒 */
+	poisoned?: boolean;
+	/** 换过几次全新的会话与工作区 */
+	sessionEpoch?: number;
 	/** 已经带进过提示词的决策请求 */
 	answered: string[];
 	/** 当前提交对应的运行带过的补充消息 */
@@ -138,7 +142,7 @@ export const errorText = (err: unknown): string => (err instanceof Error ? err.m
 
 export const driverKey = (tenantId: string, taskId: string): string => `${tenantId}\0${taskId}`;
 /** 每任务每仓库稳定，且满足执行端 [A-Za-z0-9_-]{1,64} 的要求 */
-export const sessionRefOf = (tenantId: string, taskId: string, repo: string): string => `tna-${sha256(`${tenantId}\0${taskId}\0${repo}`).slice(0, 40)}`;
+export const sessionRefOf = (tenantId: string, taskId: string, repo: string, epoch: number): string => `tna-${sha256(`${tenantId}\0${taskId}\0${repo}${epoch ? `\0${epoch}` : ""}`).slice(0, 40)}`;
 
 export const humanExecuted = (task: Task): boolean => task.ownership.executor.startsWith("human:");
 export const isParent = (task: Task): boolean => task.relations.children.length > 0;
@@ -407,6 +411,11 @@ export class Core {
 		} catch (err) {
 			console.error("[tna] 记录任务失败时出错", err);
 		}
+	}
+
+	/** 任务在某仓库当前使用的会话（即工作区） */
+	sessionOf(tenantId: string, taskId: string, repo: string): string {
+		return sessionRefOf(tenantId, taskId, repo, this.state(tenantId, taskId).sessionEpoch ?? 0);
 	}
 
 	/**

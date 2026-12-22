@@ -261,7 +261,12 @@ describe("契约起草", () => {
 	test("高风险目标不超过 L2；坏输出与异常退回模板", async () => {
 		assert.equal((await draft("把迁移脚本发布到生产环境")).contract.autonomy, "L2");
 		assert.equal((await draft("delete stale rows")).contract.autonomy, "L2");
-		assert.equal((await draft("x", { model: fake("d", "不是 JSON") })).origin.kind, "fallback");
+		const same = await draft("x", { model: fake("d", JSON.stringify({ criteria: ["会话有效", "过期后失效"].map((text, i) => ({ id: `c${i + 1}`, text, check: "machine", checkId: "web-test", repo: "web" })) })) });
+		assert.ok(same.contract.criteria.some((c) => c.text === "会话有效；过期后失效"), "同一检查证明的几条要求并成一条，不丢");
+		assert.ok(!(await draft("x")).openQuestions.some((q) => q.includes("自动起草没有成功")), "没配模型不算失败");
+		const bad = await draft("x", { model: fake("d", "不是 JSON") });
+		assert.equal(bad.origin.kind, "fallback");
+		assert.match(bad.openQuestions.join(), /自动起草没有成功（模型的回答不符合格式）/, "退回模板要告诉确认契约的人");
 		assert.equal((await draft("x", { model: fake("d", new Error("超时")) })).origin.kind, "fallback");
 	});
 

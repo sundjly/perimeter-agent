@@ -28,7 +28,7 @@ PERIMETER_DEMO_REAL=1 TNA_DEMO_UPSTREAM_URL=https://<端点>/v1 TNA_DEMO_UPSTREA
 PERIMETER_MODEL=<执行模型> PERIMETER_VERIFIER_MODEL=<验证模型> npm run tna:demo
 ```
 
-已有模型网关时，改用 `PERIMETER_MODEL_GATEWAY_URL` 与 `PERIMETER_MODEL_PROXY_TOKEN`。**演示网关不隔离 agent 执行的命令**，请在一次性的机器或容器里跑。真实模型这条路径没有跑过。
+用量按 `TNA_DEMO_PRICES=输入,输出,缓存读`（每百万 token 美元）计费，不填按 3,15,0.3。已有模型网关时，改用 `PERIMETER_MODEL_GATEWAY_URL` 与 `PERIMETER_MODEL_PROXY_TOKEN`。**演示网关不隔离 agent 执行的命令**，请在一次性的机器或容器里跑。真实模型这条路径没有跑过。
 
 ## 部署服务端
 

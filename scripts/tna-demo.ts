@@ -25,6 +25,10 @@ const need = (name: string): string => {
 	return value;
 };
 
+/** 每百万 token 的美元价：输入,输出,缓存读。只用于显示与预算，不填按 3,15,0.3 */
+const [inputPerMTok, outputPerMTok, cacheReadPerMTok] = (process.env.TNA_DEMO_PRICES ?? "").split(",").map(Number);
+const prices = [inputPerMTok, outputPerMTok, cacheReadPerMTok].every((n) => Number.isFinite(n)) ? { inputPerMTok: inputPerMTok!, outputPerMTok: outputPerMTok!, cacheReadPerMTok: cacheReadPerMTok! } : undefined;
+
 const dir = mkdtempSync(join(tmpdir(), "tna-demo-"));
 const closers: (() => unknown)[] = [() => rmSync(dir, { recursive: true, force: true })];
 let closing: Promise<void> | undefined;
@@ -85,7 +89,7 @@ async function main(): Promise<void> {
 	const token = process.env.PERIMETER_TOKEN ?? randomBytes(12).toString("base64url");
 	const { config, env } = tnaConfig(stack, {
 		token, port: Number(process.env.PORT ?? 8788),
-		...(real ? { real: { executor: need("PERIMETER_MODEL"), verifier: need("PERIMETER_VERIFIER_MODEL") } } : {}),
+		...(real ? { real: { executor: need("PERIMETER_MODEL"), verifier: need("PERIMETER_VERIFIER_MODEL"), ...(prices ? { prices } : {}) } } : {}),
 	});
 	const file = join(dir, "tna.json");
 	writeFileSync(file, JSON.stringify(config, null, 2));

@@ -294,7 +294,15 @@ export class TnaApp implements TnaCommands {
 				delete s.activeRun;
 				delete s.repair;
 				delete s.submission;
-				s.nextReason = task.runs === 0 ? "first" : "resumed";
+				const fresh = s.poisoned || task.runs === 0;
+				s.nextReason = fresh ? "first" : "resumed";
+				const notes = [s.feedback, `上一次运行失败后，人要求重试：${reason}`];
+				if (s.poisoned) {
+					s.sessionEpoch = (s.sessionEpoch ?? 0) + 1;
+					delete s.poisoned;
+					notes.push("上一次运行发给模型的内容被拒绝。工作区已重置，之前的改动都不在了，请从头做。");
+				}
+				s.feedback = notes.filter(Boolean).join("\n");
 			});
 			return task;
 		});
