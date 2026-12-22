@@ -147,7 +147,7 @@ tenants:
 # 手机推送（可省）：有决策或审阅等你时通知到手机。推送经过浏览器厂商的服务器，缺省只发「有一项决策」这样的类别。
 # push:
 #   subject: mailto:ops@example.internal
-#   privateKeyEnv: TNA_PUSH_KEY          # 用 node src/tna/push/keygen.ts 生成
+#   privateKeyEnv: TNA_PUSH_KEY          # 用 tna push-key 生成
 #   includeTitle: false                  # true 会把任务标题也发出去
 # previews: { max: 3, idleMinutes: 15 }  # 活预览同时开几个、闲置多久自动停
 # webhooks:

@@ -21,7 +21,13 @@ const say = (line: string): void => console.log(ts(line));
 const tint = (code: number, text: string): string => (process.stdout.isTTY && !env.NO_COLOR ? `\x1b[${code}m${text}\x1b[0m` : text);
 
 /** 说清楚就行，不要堆栈 */
-class Stop extends Error {}
+class Stop extends Error {
+	readonly code: number;
+	constructor(message: string, code = 1) {
+		super(message);
+		this.code = code;
+	}
+}
 
 const HELP = `用法：tna [命令] [仓库目录] [选项]
 命令：
@@ -29,6 +35,9 @@ const HELP = `用法：tna [命令] [仓库目录] [选项]
   tna add [目录]    只登记仓库，不启动
   tna doctor        检查这台机器能不能用；--probe 会真的问每个 agent 一句话，--fix 把新装的 agent 加进配置
   tna serve <配置>  按配置文件启动服务端（团队部署）
+  tna mcp           让别的 agent 通过 MCP 委派：读环境变量 TNA_URL 与 TNA_ACCESS_TOKEN
+  tna verify-export <文件>  离线校验一份整租户导出
+  tna push-key      生成手机推送用的私钥
 选项：
   --port <端口>     第一次生成配置时用的端口，缺省 8788
   --no-open         不自动打开浏览器
@@ -227,6 +236,19 @@ export async function main(argv: string[]): Promise<number> {
 			await serve(file);
 			return 0;
 		}
+		if (command === "mcp") {
+			const { McpSetupError, runMcp } = await import("./cli/mcp.ts");
+			await runMcp(env).catch((err) => { throw err instanceof McpSetupError ? new Stop(err.message, 2) : err; });
+			return 0;
+		}
+		if (command === "verify-export") {
+			if (!target) throw new Stop("用法：tna verify-export <导出文件.ndjson>");
+			return await (await import("./cli/verify-export.ts")).verifyExportFile(target, say);
+		}
+		if (command === "push-key") {
+			console.log((await import("./push/webpush.ts")).generateVapidKey());
+			return 0;
+		}
 		const home = openHome();
 		if (command === "doctor") return (await doctor(home, { probe: values.probe === true, fix: values.fix === true })) ? 0 : 1;
 		if (command === "add") {
@@ -237,7 +259,7 @@ export async function main(argv: string[]): Promise<number> {
 		return 0;
 	} catch (err) {
 		console.error(err instanceof Stop ? ts(err.message) : ts(`启动失败：${err instanceof Error ? err.message : String(err)}`));
-		return 1;
+		return err instanceof Stop ? err.code : 1;
 	}
 }
 

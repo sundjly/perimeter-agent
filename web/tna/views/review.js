@@ -215,6 +215,8 @@ function loadedNow(ctx, card) {
 		const settled = parts.every((p) => p.res.state === "ok" && !p.res.value.truncated);
 		return (now = { files: settled ? parts.flatMap((p) => p.res.value.files) : undefined, documents: docs.filter((d) => d.state === "ok").map((d) => d.value) });
 	};
+}
+
 /** 修改意见一键记成项目约定，下次同类任务就带上 */
 function rememberPanel(ctx, card, c) {
 	const key = `remember:${c.id}`;

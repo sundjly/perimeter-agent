@@ -760,7 +760,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		try {
 			push = { vapid: vapidFrom(key, subject), ...(includeTitle === undefined ? {} : { includeTitle }) };
 		} catch {
-			fail(w.at("privateKeyEnv"), "指向的环境变量不是合法的 VAPID 私钥；用 node src/tna/push/keygen.ts 生成");
+			fail(w.at("privateKeyEnv"), "指向的环境变量不是合法的 VAPID 私钥；用 tna push-key 生成");
 		}
 		w.done();
 	}

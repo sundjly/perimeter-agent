@@ -281,7 +281,7 @@ const audit = {
 		};
 		const run = () => ctx.act("export", async () => {
 			save(await ctx.api.download("/admin/export", { blobs: ctx.draft("export:blobs", false) }), `tna-export-${new Date().toISOString().slice(0, 10)}.ndjson`);
-			ctx.say(tr`已下载。用 scripts/tna-verify-export.ts 可以离线校验。`);
+			ctx.say(tr`已下载。用 tna verify-export 可以离线校验。`);
 			await ctx.reload();
 		});
 		return [

@@ -1,6 +1,6 @@
 /**
  * 整租户导出（PRD §5.4、§10.2）：一份 NDJSON，每行 {type, data}，末行带行数与校验和。
- * 事件与管理审计带着原来的哈希链，拿到文件的人用 scripts/tna-verify-export.ts 就能独立验证。
+ * 事件与管理审计带着原来的哈希链，拿到文件的人用 tna verify-export 就能独立验证。
  * 个人记忆不在里面：管理员看不到别人的个人记忆，导出不能成为绕过它的路；本人可以自己导出。
  */
 import { createHash } from "node:crypto";

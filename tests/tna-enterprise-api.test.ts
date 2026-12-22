@@ -9,7 +9,7 @@ import { DEMO, HUMAN, type Harness, createTask, harness, toReview } from "./tna-
 import { as, harness as orchestra } from "./fixtures/tna-fakes.ts";
 
 const DAY = 86_400_000;
-const SCRIPT = join(import.meta.dirname, "../scripts/tna-verify-export.ts");
+const SCRIPT = join(import.meta.dirname, "../src/tna/cli.ts");
 
 /** 以访问令牌调用 */
 const using = (h: Harness, secret: string) => (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
@@ -196,7 +196,7 @@ describe("管理审计、导出与校验脚本", () => {
 	const verify = (text: string) => {
 		const file = join(dir, "x.ndjson");
 		writeFileSync(file, text);
-		const r = spawnSync(process.execPath, [SCRIPT, file], { encoding: "utf8" });
+		const r = spawnSync(process.execPath, [SCRIPT, "verify-export", file], { encoding: "utf8", env: { ...process.env, TNA_LANG: "zh" } });
 		return { code: r.status, out: r.stdout };
 	};
 
@@ -250,7 +250,7 @@ describe("管理审计、导出与校验脚本", () => {
 	});
 
 	test("脚本没给文件时说用法", () => {
-		assert.throws(() => execFileSync(process.execPath, [SCRIPT], { stdio: "pipe" }), /用法/);
+		assert.throws(() => execFileSync(process.execPath, [SCRIPT, "verify-export"], { stdio: "pipe", env: { ...process.env, TNA_LANG: "zh" } }), /用法/);
 	});
 });
 

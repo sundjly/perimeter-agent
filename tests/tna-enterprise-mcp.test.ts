@@ -6,7 +6,7 @@ import { after, before, describe, test } from "node:test";
 import { handleRpc, PROTOCOL_VERSION, ToolError, TOOLS } from "../src/tna/mcp/server.ts";
 import { createTask, type Harness, harness, HUMAN, toReview } from "./tna-api-fixture.test.ts";
 
-const SCRIPT = join(import.meta.dirname, "../scripts/tna-mcp.ts");
+const SCRIPT = join(import.meta.dirname, "../src/tna/cli.ts");
 const NAMES = ["delegate_task", "list_tasks", "get_task", "get_brief", "list_inbox", "get_review_card", "resolve_decision", "comment", "search_memory", "propose_memory"];
 
 describe("MCP 协议", () => {
@@ -96,7 +96,7 @@ describe("MCP 两种接法对着真服务", () => {
 	});
 
 	test("stdio：stdout 只有协议消息，stdin 关掉就退出", async () => {
-		const child = spawn(process.execPath, [SCRIPT], { env: { ...process.env, TNA_URL: h.base, TNA_ACCESS_TOKEN: secret }, stdio: ["pipe", "pipe", "pipe"] });
+		const child = spawn(process.execPath, [SCRIPT, "mcp"], { env: { ...process.env, TNA_URL: h.base, TNA_ACCESS_TOKEN: secret }, stdio: ["pipe", "pipe", "pipe"] });
 		const replies = new Map<unknown, any>();
 		const done = (async () => { for await (const line of createInterface({ input: child.stdout })) { const m = JSON.parse(line); replies.set(m.id, m); } })();
 		const say = (m: unknown) => child.stdin.write(`${typeof m === "string" ? m : JSON.stringify(m)}\n`);
@@ -116,7 +116,7 @@ describe("MCP 两种接法对着真服务", () => {
 	test("stdio：没有令牌、明文外网地址都拒绝启动", async () => {
 		const run = (env: Record<string, string>) => new Promise<number | null>((resolve) => {
 			const { TNA_ACCESS_TOKEN: _drop, ...rest } = process.env;
-			spawn(process.execPath, [SCRIPT], { env: { ...rest, ...env }, stdio: "ignore" }).on("exit", resolve);
+			spawn(process.execPath, [SCRIPT, "mcp"], { env: { ...rest, ...env }, stdio: "ignore" }).on("exit", resolve);
 		});
 		assert.deepEqual(await Promise.all([run({ TNA_URL: h.base }), run({ TNA_URL: "http://tna.example", TNA_ACCESS_TOKEN: secret })]), [2, 2]);
 	});

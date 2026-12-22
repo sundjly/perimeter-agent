@@ -104,8 +104,8 @@ claude mcp add --transport http tna https://tna.example.internal/mcp --header "A
 ```toml
 # Codex：~/.codex/config.toml，走 stdio
 [mcp_servers.tna]
-command = "node"
-args = ["/path/to/perimeter-agent/scripts/tna-mcp.ts"]
+command = "tna"
+args = ["mcp"]
 env = { TNA_URL = "https://tna.example.internal", TNA_ACCESS_TOKEN = "tna_tok_…" }
 ```
 
@@ -125,7 +125,7 @@ env = { TNA_URL = "https://tna.example.internal", TNA_ACCESS_TOKEN = "tna_tok_�
 「管理 → 审计与导出」下载 NDJSON，然后离线校验：
 
 ```bash
-node scripts/tna-verify-export.ts tna-export-2026-01-31.ndjson
+tna verify-export tna-export-2026-01-31.ndjson
 ```
 
 个人记忆不在内，只报数量，由本人在记忆库导出。
@@ -148,7 +148,7 @@ node scripts/tna-verify-export.ts tna-export-2026-01-31.ndjson
 | `projects[].requirements[]` | 可省。`id`、`provider: github`（`repo`）或 `linear`（`team`，团队标识如 `ENG`）、`tokenEnv`、`label`（缺省 `tna`）、`pollMinutes`（缺省 5）、`states`（Linear 状态名：`working`、`review`、`accepted`、`cancelled`）、`apiUrl` |
 | `repos[].setup` / `preview` / `perf` | 可省，审阅证据用，写法见示例配置。改动前后各检出一份到临时目录里跑；命令要策略放行，预览只许监听回环。截图用 Playwright 或本机的 Chrome / Chromium / Edge（`TNA_BROWSER` 可指定路径），都没有就记为未验证 |
 | `previews` | 活预览的 `max`（同时几个）与 `idleMinutes` |
-| `push` | 手机推送：`subject`（mailto 或 https）、`privateKeyEnv`、`includeTitle`。私钥用 `node src/tna/push/keygen.ts` 生成；换密钥后各设备要重新打开开关 |
+| `push` | 手机推送：`subject`（mailto 或 https）、`privateKeyEnv`、`includeTitle`。私钥用 `tna push-key` 生成；换密钥后各设备要重新打开开关 |
 | `auth` | `mode: demo`（`tokenEnv`、`tenant`，只允许回环地址）或 `mode: production`（`issuer`、`audience`、`jwksUrl`、`groupsClaim`、`groupTenants`，可选 `oidc`：`clientId`、`clientSecretEnv`、`redirectUri`、`scopes`、`sessionHours`、`endpoints`） |
 | `gateway` | `url`、`workspaceRoot`、`backend: local`、`serviceActor`、`credentials`、`stallTimeoutMs`、`prices` 等 |
 | `models.executor.model` | 执行模型名 |
