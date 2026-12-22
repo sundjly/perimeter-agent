@@ -13,6 +13,7 @@ import { type HookSource, Scheduler, type ScheduleTrigger, Webhooks } from "./ho
 import { errorBody, HttpError, notFound, parseJson, readBody, Reply, requireJsonType, sendJson } from "./http.ts";
 import { type ApiRequest, type Idempotent, matchPath, type Route } from "./router.ts";
 import { governanceRoutes } from "./routes-governance.ts";
+import { type IntegrationsPort, integrationRoutes } from "./routes-integrations.ts";
 import { memoryRoutes } from "./routes-memory.ts";
 import { sessionRoutes, taskRoutes } from "./routes-tasks.ts";
 import { traceRoutes } from "./routes-trace.ts";
@@ -39,6 +40,8 @@ export interface TnaServerOptions {
 	webRoot: string;
 	hooks?: Record<string, HookSource>;
 	schedules?: readonly ScheduleTrigger[];
+	/** 代码托管、需求工具与发布；不给就没有这些接口 */
+	integrations?: IntegrationsPort;
 	/** production 必填：精确 https origin */
 	allowedOrigins?: readonly string[];
 	timeouts?: { headersMs?: number; requestMs?: number; handlerMs?: number; scheduleTickMs?: number };
@@ -61,7 +64,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	const log = options.log ?? ((line: string) => console.error(line));
 	const now = () => db.clock.now();
 	const gate = new Gate(options.auth, options.allowedOrigins);
-	const webhooks = new Webhooks(app, options.hooks ?? {}, now);
+	const webhooks = new Webhooks(app, options.hooks ?? {}, now, options.integrations);
 	const scheduler = new Scheduler(db, app, options.schedules ?? [], log);
 	const stream = new StreamHub(app, { ...STREAM_LIMITS, ...options.stream }, log);
 	const stats = new RequestStats(now());
@@ -71,6 +74,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		...memoryRoutes(app),
 		...governanceRoutes(app, options.tenants, stream, now),
 		...traceRoutes(app, db, stats, now),
+		...integrationRoutes(options.integrations),
 		...(options.auth.mode === "production" ? sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller)) : []),
 	];
 

@@ -6,7 +6,10 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { PolicyEngine } from "../policy/engine.ts";
+import { PROVIDER_KINDS } from "./api/hook-providers.ts";
 import type { HookSource, ScheduleTrigger } from "./api/hooks.ts";
+import { type IntegrationsConfig } from "./integrations/config.ts";
+import { parseGitHub, parseRelease, parseRequirement } from "./integrations/server-config.ts";
 import { INPUT_LIMITS, type ProjectConfig, type TenantConfig } from "./orchestrator/commands.ts";
 import type { ModelClientConfig } from "./orchestrator/model-client.ts";
 import type { PriceTable } from "./orchestrator/ports.ts";
@@ -59,6 +62,7 @@ export interface ServerConfig {
 	repos: Record<string, { source?: string }>;
 	webhooks: Record<string, HookSource>;
 	schedules: ScheduleTrigger[];
+	integrations: IntegrationsConfig;
 }
 
 type Obj = Record<string, unknown>;
@@ -69,10 +73,10 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const INLINE_SECRET = /^(token|secret|apikey|api_key|bearer|password|key)$/i;
 
 const join_ = (path: string, key: string): string => (path ? `${path}.${key}` : key);
-const fail = (path: string, why: string): never => { throw new ConfigError(path, why); };
+export const fail = (path: string, why: string): never => { throw new ConfigError(path, why); };
 
 /** 一个对象节点：读过的键记下来，结束时多出来的就是写错的字段 */
-class Node {
+export class Node {
 	readonly path: string;
 	#value: Obj;
 	#seen = new Set<string>();
@@ -159,7 +163,7 @@ class Node {
 	}
 }
 
-function url(n: Node, key: string, protocols: string[]): string {
+export function url(n: Node, key: string, protocols: string[]): string {
 	const v = n.str(key);
 	if (!URL.canParse(v)) return fail(n.at(key), "不是合法的 URL");
 	const u = new URL(v);
@@ -196,7 +200,9 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		allowedOrigins: listenNode.strings("allowedOrigins"),
 		...(listenNode.raw("allowedHosts") === undefined ? {} : { allowedHosts: listenNode.strings("allowedHosts", { required: true }) }),
 	};
+	const publicUrl = listenNode.raw("publicUrl") === undefined ? undefined : url(listenNode, "publicUrl", ["http:", "https:"]);
 	listenNode.done();
+	const integrations: IntegrationsConfig = { ...(publicUrl ? { publicUrl } : {}), repos: [], requirements: [] };
 
 	const db = path(root.str("db"));
 	const policyFile = path(root.str("policyFile", join(import.meta.dirname, "../../config/policy.yaml")));
@@ -211,6 +217,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	const repos: ServerConfig["repos"] = {};
 	const unsourced: string[] = [];
 	const tenantIds = new Set<string>();
+	const requirementIds = new Set<string>();
 	const tenants: TenantConfig[] = root.list("tenants", (item, at) => {
 		const t = new Node(item, at);
 		const tenantId = t.id("id");
@@ -250,6 +257,15 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 					return check;
 				});
 				const repo = { id: repoId, name: n.str("name", repoId), checks };
+				const github = n.optNode("github");
+				const release = n.optNode("release");
+				const { source } = repos[repoId]!;
+				// 推到 GitHub 和发布都要从本机 source 取已交付的提交
+				if ((github || release) && !source) fail(n.at("source"), "缺失：配了 github 或 release 的仓库必须有本机 source");
+				if (source) integrations.repos.push({
+					tenantId, project: id, repo: repoId, source,
+					...(github ? { github: parseGitHub(github, secret) } : {}), ...(release ? { release: parseRelease(release, env) } : {}),
+				});
 				n.done();
 				return repo;
 			}, { required: true });
@@ -270,6 +286,17 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 				aliases: p.strings("aliases"), repos: projectRepos, taskTypes: p.strings("taskTypes", { required: true }),
 				defaults: { budget, autonomy }, maxAutonomy,
 			};
+			const release = p.optNode("release");
+			if (release) {
+				const shared = parseRelease(release, env);
+				for (const r of integrations.repos) if (r.tenantId === tenantId && r.project === id) r.release ??= shared;
+			}
+			integrations.requirements.push(...p.list("requirements", (r, rat) => {
+				const parsed = parseRequirement(new Node(r, rat), { tenantId, project: id }, secret);
+				if (requirementIds.has(`${tenantId}\0${parsed.id}`)) fail(`${rat}.id`, "需求来源 id 重复");
+				requirementIds.add(`${tenantId}\0${parsed.id}`);
+				return parsed;
+			}));
 			p.done();
 			return project;
 		}, { required: true });
@@ -395,7 +422,9 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		if (!ID.test(name)) fail(`webhooks.${name}`, "来源名只能含字母、数字、_、-");
 		const h = hooks!.node(name);
 		const tenantId = tenantRef(h, "tenant");
-		webhooks[name] = { secret: secret(h, "secretEnv", 16), tenantId, project: projectRef(h, tenantId, "project") };
+		const kind = h.str("kind", "generic");
+		if (kind !== "generic" && !PROVIDER_KINDS.some((k) => k === kind)) fail(h.at("kind"), `只能是 generic、${PROVIDER_KINDS.join("、")}`);
+		webhooks[name] = { secret: secret(h, "secretEnv", 16), tenantId, project: projectRef(h, tenantId, "project"), ...(kind === "generic" ? {} : { kind: kind as NonNullable<HookSource["kind"]> }) };
 		h.done();
 	}
 
@@ -433,7 +462,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	});
 	root.done();
 
-	return { listen, db, policy, auth, gateway, executorModel, models, scheduler, tenants, repos, webhooks, schedules };
+	return { listen, db, policy, auth, gateway, executorModel, models, scheduler, tenants, repos, webhooks, schedules, integrations };
 }
 
 export function loadServerConfig(file: string, env: NodeJS.ProcessEnv = process.env): ServerConfig {
