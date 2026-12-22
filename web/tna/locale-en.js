@@ -3,6 +3,7 @@
  * {0} 是值，{0|task|tasks} 按数量选词，{0|month} 是月份缩写。新增文案忘了译会被 tests/tna-web-i18n.test.ts 拦下。
  */
 
+import { SERVER_CONFIG_EN } from "./locale-config-en.js";
 import { SERVER_REVIEW_EN, UI_REVIEW_EN } from "./locale-review-en.js";
 
 /** 界面自己的文案 */
@@ -265,6 +266,7 @@ export const UI_EN = {
 /** 服务端生成的文案：错误、风险原因、收件箱标题、事件说明。键要和 src/tna 里的原文一致，句式里的 {n} 可以是任何内容 */
 export const SERVER_EN = {
 	...SERVER_REVIEW_EN,
+	...SERVER_CONFIG_EN,
 	// 接口与登录
 	"请先登录": "Please sign in first", "来源不被允许": "This origin isn't allowed", "CSRF 令牌缺失或不匹配，请刷新页面": "The CSRF token is missing or doesn't match. Refresh the page", "当前身份没有可访问的租户": "Your identity has no tenant it can access", "身份校验超时，请稍后重试": "Checking your identity timed out. Try again later", "对象不存在或无权查看": "This doesn't exist, or you don't have access to it", "登录必须用 Bearer 凭证并来自本站": "Signing in requires a Bearer credential sent from this site", "会话数已达上限，请稍后重试": "Too many sessions. Try again later", "登录已失效，请重新登录": "Your session has expired. Please sign in again",
 	"demo 模式必须提供共享 token 与租户": "Demo mode requires a shared token and a tenant", "production 模式必须显式配置 allowedOrigins": "Production mode requires allowedOrigins to be set", "production allowedOrigins 必须是精确 https origin：{0}": "Production allowedOrigins must be exact https origins: {0}", "mode 必须显式指定为 demo 或 production": "mode must be set to demo or production", "demo 模式（共享 token + 自报 actor）只能绑定回环地址": "Demo mode (shared token and self-reported actor) can only bind to a loopback address",
