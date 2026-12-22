@@ -5,13 +5,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # 发布流程复用同一套检查
+  workflow_call:
 
 permissions:
   contents: read
 
 # 同一分支只保留最新一次；main 上的每次都跑完
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -32,6 +34,22 @@ jobs:
       - run: npm ci
       - run: node scripts/pi-env-patch.ts apply
       - run: npm run typecheck
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # 像用户那样装进空目录再跑一遍
+      - run: node scripts/package-smoke.ts dist
 
   test:
     name: test (${{ matrix.shard }}/6)

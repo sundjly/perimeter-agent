@@ -32,7 +32,8 @@ export interface AgentExecutorConfig {
 	policy: CommandPolicy;
 	workspaceRoot: string;
 	stateDir?: string;
-	repos: Record<string, { source?: string }>;
+	/** setup：工作区刚克隆好时跑一次（装依赖之类），来自部署配置，不经策略 */
+	repos: Record<string, { source?: string; setup?: string }>;
 	approvalTimeoutMs: number;
 	/** 运行中这么久没有任何动静（且没在等审批）视为停滞；要大于最慢的单条命令 */
 	stallTimeoutMs: number;
@@ -44,10 +45,14 @@ export interface AgentExecutorConfig {
 	tools?(spec: RunSpec): RunTool[];
 }
 
+const SETUP_TIMEOUT_MS = 15 * 60_000;
+
 interface AgentSession {
 	conversations: Record<string, Conversation>;
 	/** clone 完时的 .git/config：agent 改过就还原 */
 	gitConfig?: string;
+	/** 准备命令还没成功跑过 */
+	setup?: string;
 }
 
 interface RunRecord {
@@ -160,6 +165,7 @@ class AgentRun implements RunHandle {
 		const record: RunRecord = { sessionRef: spec.sessionRef, agent: agentId };
 		store.write("agent-runs", spec.runId, record);
 		const workspace = await this.#prepare();
+		if (this.#stop === "abort") return { kind: "aborted" };
 		const session = store.read<AgentSession>("agent-sessions", spec.sessionRef)!;
 		const save = () => store.write("agent-sessions", spec.sessionRef, session);
 
@@ -249,7 +255,20 @@ class AgentRun implements RunHandle {
 		if (!store.read<AgentSession>("agent-sessions", spec.sessionRef)) {
 			// 起点仓库就是用户的仓库：不让 agent 直接推回去，交付走 TNA 自己的通道
 			await new Promise<void>((done, fail) => execFile("git", ["-C", workspace, "config", "remote.origin.pushurl", "tna-delivers-for-you://"], (err) => (err ? fail(err) : done())));
-			store.write("agent-sessions", spec.sessionRef, { conversations: {}, gitConfig: readFileSync(join(workspace, ".git/config"), "utf8") } satisfies AgentSession);
+			const { setup } = config.repos[spec.repo]!;
+			store.write("agent-sessions", spec.sessionRef, { conversations: {}, gitConfig: readFileSync(join(workspace, ".git/config"), "utf8"), ...(setup ? { setup } : {}) } satisfies AgentSession);
+		}
+		const session = store.read<AgentSession>("agent-sessions", spec.sessionRef)!;
+		if (session.setup) {
+			this.#call(() => this.#hooks.onProgress(`准备工作区：${session.setup}`));
+			const keepAlive = setInterval(() => this.#touch(), 1000);
+			const { code, stdout, stderr } = await runShell(session.setup, workspace, SETUP_TIMEOUT_MS, undefined, this.#cancel.signal).finally(() => clearInterval(keepAlive));
+			this.#audit({ kind: "tool.result", summary: clip(`准备工作区：${session.setup}`, 300), command: session.setup, ok: code === 0 });
+			if (this.#stop) return workspace;
+			// 依赖没装好就开工，判据只会以误导人的方式失败
+			if (code !== 0) throw new TnaError("unavailable", `准备工作区失败（${session.setup}，退出码 ${code}）：${(stderr.trim() || stdout.trim()).slice(-600)}`);
+			delete session.setup;
+			store.write("agent-sessions", spec.sessionRef, session);
 		}
 		if (!record.opened) store.write("sessions", spec.sessionRef, { ...record, opened: true });
 		return workspace;

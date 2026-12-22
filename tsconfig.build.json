@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist",
+    "rootDir": ".",
+    "declaration": false,
+    "removeComments": true
+  },
+  "include": [],
+  "files": ["src/tna/cli.ts", "src/tna/agents/pre-tool-hook.ts"]
+}

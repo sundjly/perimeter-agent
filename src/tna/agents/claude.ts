@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
+import { findCommand } from "./detect.ts";
 import { unwrapShell } from "./guard.ts";
 import { agentEnv, spawnAgent } from "./proc.ts";
 import { lines } from "./rpc.ts";
@@ -73,6 +74,12 @@ function settings(context: AgentRunContext): object {
 	};
 }
 
+/**
+ * 让 agent 执行的命令看不到环境变量里的模型密钥。Linux 上要靠 bubblewrap，没装时打开它 Claude Code 会拒绝启动；
+ * macOS 上没有实测过，不默认打开。要强制开关，在配置里给这个 agent 设同名的 env。
+ */
+export const canScrub = (): boolean => process.platform === "linux" && findCommand("bwrap") !== undefined;
+
 export async function runClaude(context: AgentRunContext): Promise<AgentResult> {
 	const { agent, oneShot, conversation } = context;
 	const prior = conversation?.totals ?? ZERO;
@@ -100,7 +107,7 @@ export async function runClaude(context: AgentRunContext): Promise<AgentResult> 
 	const { child, exited, stderr, stop } = spawnAgent(agent.command, args, {
 		cwd: context.cwd, signal: context.signal, onSpawn: context.onSpawn,
 		// 让它起的子进程（bash、钩子）拿不到自己的登录凭据
-		env: { ...agentEnv("claude", agent), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", DISABLE_AUTOUPDATER: "1", MCP_TOOL_TIMEOUT: "60000" },
+		env: { ...(canScrub() ? { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" } : {}), ...agentEnv("claude", agent), DISABLE_AUTOUPDATER: "1", MCP_TOOL_TIMEOUT: "60000" },
 	});
 	child.stdin.end(context.prompt);
 

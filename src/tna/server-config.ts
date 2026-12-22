@@ -72,7 +72,7 @@ export interface ServerConfig {
 	};
 	tenants: TenantConfig[];
 	/** 仓库 id → 本地 source（全局唯一） */
-	repos: Record<string, { source?: string }>;
+	repos: Record<string, { source?: string; setup?: string }>;
 	webhooks: Record<string, HookSource>;
 	schedules: ScheduleTrigger[];
 }
@@ -258,7 +258,8 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 					const source = path(sourceText);
 					if (!existsSync(source) || !statSync(source).isDirectory()) fail(n.at("source"), `目录不存在：${source}`);
 					if (!existsSync(join(source, ".git")) && !existsSync(join(source, "HEAD"))) fail(n.at("source"), "不是 git 仓库");
-					repos[repoId] = { source };
+					const setup = n.optStr("setup");
+					repos[repoId] = { source, ...(setup ? { setup } : {}) };
 				}
 				const checkIds = new Set<string>();
 				const checks = n.list("checks", (c, cat) => {
@@ -411,6 +412,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	if (agentsNode && root.raw("gateway") !== undefined) fail("agents", "与 gateway 只能配置一个");
 	const agents = agentsNode && parseAgents(agentsNode);
 	if (agents && unsourced.length) fail(unsourced[0]!, "缺失：用本机 agent 执行时，每个仓库都要给出本地目录");
+	if (!agents && Object.values(repos).some((r) => r.setup)) fail("tenants", "仓库的 setup 只在用本机 agent 执行时有效");
 	const gateway = agents ? undefined : parseGateway(root.node("gateway"));
 	const agentNamed = (n: Node, key: string): AgentConfig => {
 		const id = n.str(key);

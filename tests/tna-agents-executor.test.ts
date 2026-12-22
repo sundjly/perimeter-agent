@@ -254,6 +254,14 @@ writeFileSync(${JSON.stringify(out)},JSON.stringify({tna,list:await call("tools/
 		assert.equal(got.result.content[0].text, "找到 缓存");
 		assert.equal((await fetch(tna.url, { method: "POST", headers: tna.headers, body: "{}" })).status, 401);
 	});
+	it("准备命令只在工作区刚建好时跑一次；失败说清原因，下次重试", async () => {
+		const fixed = setup();
+		const executor = fixed.make({ workspaceRoot: join(fixed.dir, "ws2"), repos: { app: { source: fixed.source, setup: `test -e ${fixed.dir}/ready && echo x >> ${fixed.dir}/count || { echo 装不上 >&2; exit 4; }` } } });
+		await assert.rejects(executor.start(spec("r1", [{ say: "x" }]), recorder().hooks).result.then((o) => { if (o.kind === "failed") throw new Error(o.reason); }), /准备工作区失败.*退出码 4.*装不上/s);
+		writeFileSync(join(fixed.dir, "ready"), "");
+		for (const id of ["r2", "r3"]) assert.equal((await executor.start(spec(id, [{ say: "x" }]), recorder().hooks).result).kind, "completed");
+		assert.equal(readFileSync(join(fixed.dir, "count"), "utf8"), "x\n");
+	});
 	it("判据命令在工作区跑；超时杀净；释放后不可再用", async () => {
 		const { executor, workspace } = setup();
 		await executor.start(spec("r1", [{ say: "x" }]), recorder().hooks).result;

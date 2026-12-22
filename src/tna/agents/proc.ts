@@ -7,7 +7,7 @@ const SECRET = /(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_KEY$|APIKEY|^GH_|^GITH
 /** 从另一个 agent 里启动时，它的会话变量会让子 agent 误以为自己是嵌套运行 */
 const NESTED = /^(CLAUDE_CODE_(?!USE_|MAX_OUTPUT_TOKENS|OAUTH_TOKEN|SUBAGENT_MODEL)|CLAUDECODE$|CODEX_SANDBOX|NODE_TEST_CONTEXT|NODE_OPTIONS$)/;
 const KEEP: Record<AgentKind, RegExp> = {
-	claude: /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CONFIG_DIR$|AWS_|GOOGLE_APPLICATION_CREDENTIALS$|CLOUD_ML_REGION$)/,
+	claude: /^(ANTHROPIC_|(CLAUDE_CODE_)?MAX_(OUTPUT|THINKING)_TOKENS$|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CONFIG_DIR$|AWS_|GOOGLE_APPLICATION_CREDENTIALS$|CLOUD_ML_REGION$)/,
 	codex: /^(OPENAI_API_KEY$|OPENAI_BASE_URL$|CODEX_HOME$|CODEX_API_KEY$|CODEX_CA_CERTIFICATE$)/,
 	acp: /^$/,
 };
@@ -112,7 +112,7 @@ export const TIMEOUT_CODE = 124;
 const OUTPUT_CAP = 8 * 1024 * 1024;
 
 /** 在工作区跑一条人确认过的命令；超时整组杀掉。失败不抛错，看退出码 */
-export function runShell(command: string, cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv = commandEnv()): Promise<{ code: number; stdout: string; stderr: string }> {
+export function runShell(command: string, cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv = commandEnv(), signal?: AbortSignal): Promise<{ code: number; stdout: string; stderr: string }> {
 	return new Promise((done) => {
 		const child = spawn("/bin/sh", ["-c", command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 		let stdout = "";
@@ -124,11 +124,14 @@ export function runShell(command: string, cwd: string, timeoutMs: number, env: N
 			timedOut = true;
 			if (child.pid) void stopGroup(child.pid, 1000);
 		}, timeoutMs);
+		const stop = () => { if (child.pid) void stopGroup(child.pid, 1000); };
+		signal?.addEventListener("abort", stop, { once: true });
+		if (signal?.aborted) stop();
 		child.on("error", (err) => { clearTimeout(timer); done({ code: 127, stdout, stderr: err.message }); });
 		child.on("exit", () => {
 			// 命令留在后台的进程会占着管道，close 就永远等不到
 			if (child.pid) void stopGroup(child.pid, 200);
 		});
-		child.on("close", (code) => { clearTimeout(timer); done({ code: timedOut ? TIMEOUT_CODE : code ?? 1, stdout, stderr }); });
+		child.on("close", (code) => { clearTimeout(timer); signal?.removeEventListener("abort", stop); done({ code: timedOut ? TIMEOUT_CODE : code ?? 1, stdout, stderr }); });
 	});
 }
