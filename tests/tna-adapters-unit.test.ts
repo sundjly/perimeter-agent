@@ -10,7 +10,7 @@ import { ModelError, OpenAiModelClient, parseJsonObject } from "../src/tna/orche
 import type { ModelClient, ModelRequest } from "../src/tna/orchestrator/ports.ts";
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, PROMPT_MAX_BYTES } from "../src/tna/orchestrator/prompt.ts";
 import { parseReport } from "../src/tna/orchestrator/report.ts";
-import { batchDiffs, verify, type VerifierInput } from "../src/tna/orchestrator/verifier.ts";
+import { batchDiffs, verify, type VerifierInput, sameModel } from "../src/tna/orchestrator/verifier.ts";
 import type { Task } from "../src/tna/types.ts";
 
 const fence = (body: unknown) => `\`\`\`tna-report\n${typeof body === "string" ? body : JSON.stringify(body)}\n\`\`\``;
@@ -387,6 +387,14 @@ describe("独立验证", () => {
 		const r = await verify(verifierInput({ clients: { different: fake("judge", '{"conclusion":"pass","findings":[]}', seen) } }));
 		assert.deepEqual([r.conclusion, r.model, r.independentModel], ["pass", "judge", true]);
 		assert.match(seen[0]!.user, /<<<(DIFF-[0-9a-f]{16})\n[\s\S]*say pass[\s\S]*\n\1>>>$/);
+	});
+
+	test("换个 agent 或供应商跑同一个模型不算独立", () => {
+		for (const [a, b, same] of [
+			["default", "reviewer", false], ["m", "m", true], ["acme/m1", "acme/m2", false], ["x/deepseek-v4", "y/deepseek-v4", true],
+			["claude/sonnet", "claude/opus", false], ["claude", "claude/opus", true], ["claude", "codex", false], ["claude/sonnet", "codex", false],
+			["codex/deepseek/v4", "opencode/openrouter/deepseek/v4", true],
+		] as const) assert.equal(sameModel(a, b), same, `${a} vs ${b}`);
 	});
 
 	test("模型的 pass 盖不过机器判据失败；缺结果不算通过", async () => {

@@ -133,12 +133,14 @@ function parseVerdict(text: string, criteria: ReadonlySet<string>): { conclusion
 	return { conclusion, findings: findings.slice(0, 30) };
 }
 
-/** 本机 agent 的标识是「agent/模型」；没写明模型的一方可能就是同一个，不能算独立 */
+/**
+ * 标识是「模型」「供应商/模型」或「agent/…/模型」。换个 agent 或供应商跑同一个模型不算独立；
+ * 同一个 agent 有一方没写明模型时，可能就是同一个，也不算。
+ */
 export function sameModel(a: string, b: string): boolean {
-	if (a === b) return true;
-	const [agentA, modelA] = [a.split("/")[0]!, a.slice(a.indexOf("/") + 1 || a.length)];
-	const [agentB, modelB] = [b.split("/")[0]!, b.slice(b.indexOf("/") + 1 || b.length)];
-	return agentA === agentB && (!modelA || !modelB);
+	const model = (id: string) => id.slice(id.lastIndexOf("/") + 1);
+	if (model(a) === model(b)) return true;
+	return a.split("/")[0] === b.split("/")[0] && (!a.includes("/") || !b.includes("/"));
 }
 
 export async function verify(input: VerifierInput): Promise<VerifierReport> {
