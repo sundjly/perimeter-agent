@@ -1,6 +1,6 @@
 import { h } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
-import { batchEligibility, categoryLabel, CATEGORY_LABELS, formatDuration, inboxRoute, toneOf, verdictView } from "../model.js";
+import { batchEligibility, categoryLabel, CATEGORY_LABELS, formatDuration, formatTime, inboxRoute, toneOf, verdictView } from "../model.js";
 import { button, empty, field, input, riskChip } from "../ui.js";
 import { batchId } from "./batch.js";
 import { decisionPanel } from "./decision.js";
@@ -151,6 +151,8 @@ export const inboxView = {
 			h("div", { className: "page-head" },
 				h("h1", null, tr`收件箱`),
 				h("span", { className: "hint" }, tr`${data.items.length} 件等你 · 今日打断 ${data.interruptsToday}/${data.interruptLimit}`)),
+			data.budget && h("div", { className: "notice warn" }, h("strong", null, tr`本月账单已到预算的 ${Math.round(data.budget.ratio * 100)}%`), button(ctx, tr`看账单`, () => ctx.go({ view: "admin", id: "billing" }), { kind: "link" })),
+			data.quietUntil && h("p", { className: "hint" }, tr`免打扰到 ${formatTime(data.quietUntil)}：可以等的都放在下面的摘要里。`),
 			categoryChips(ctx, data.items, picked),
 			data.items.length === 0
 				? empty(tr`没有要你处理的事。在下面写一句话可以交办新任务。`)
@@ -160,7 +162,7 @@ export const inboxView = {
 				className: "digest", open: ctx.isOpen("digest"),
 				on: { toggle: (e) => e.target.open !== ctx.isOpen("digest") && ctx.setOpen("digest", e.target.open) },
 			},
-				h("summary", null, tr`定时摘要（${data.digest.length}）`),
+				h("summary", null, tr`定时摘要（${data.digest.length}）`, data.nextDigestAt && h("span", { className: "hint" }, tr`${formatTime(data.nextDigestAt)} 一起放出`)),
 				h("ul", { className: "items" }, data.digest.map((i) => row(ctx, i)))));
 	},
 };

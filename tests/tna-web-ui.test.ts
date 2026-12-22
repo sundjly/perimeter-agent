@@ -487,10 +487,10 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.locator('li[data-id="decision:t-decide:d-1"] .btn.option').first().tap();
 		await until(() => state(fx, "t-decide") === "running", "手机决策");
 
-		for (const hash of ["#/contract/t-contract", "#/task/t-auth", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/trace/t-login", "#/trace/t-auth", "#/observe", "#/integrations", "#/task/t-ship", "#/task/t-ci", "#/review/t-login", "#/review/t-auth"]) {
+		for (const hash of ["#/contract/t-contract", "#/task/t-auth", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/trace/t-login", "#/trace/t-auth", "#/observe", "#/metrics", "#/admin/members", "#/admin/tokens", "#/admin/baselines", "#/admin/billing", "#/admin/webhooks", "#/admin/audit", "#/integrations", "#/task/t-ship", "#/task/t-ci", "#/review/t-login", "#/review/t-auth"]) {
 			await go(page, hash);
 			assert.equal(await overflow(page), 0, hash);
-			if (/trace|observe|integrations/.test(hash)) assert.deepEqual(await smallTargets(page), [], hash);
+			if (/trace|observe|integrations|metrics|admin/.test(hash)) assert.deepEqual(await smallTargets(page), [], hash);
 		}
 		assert.deepEqual(await smallTargets(page), []);
 
@@ -1099,7 +1099,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 					});
 					return [...new Set(texts)].filter((x) => say(x) !== x);
 				};
-				for (const hash of ["#/inbox", "#/review/t-auth", "#/review/t-purge", "#/review/t-login", "#/contract/t-contract", "#/task/t-decide", "#/task/t-failed", "#/task/t-running", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/trace/t-auth", "#/observe", "#/integrations", "#/task/t-ship", "#/task/t-ci", "#/review/t-ship"]) {
+				for (const hash of ["#/inbox", "#/review/t-auth", "#/review/t-purge", "#/review/t-login", "#/contract/t-contract", "#/task/t-decide", "#/task/t-failed", "#/task/t-running", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/trace/t-auth", "#/observe", "#/metrics", "#/admin/members", "#/admin/tokens", "#/admin/baselines", "#/admin/billing", "#/admin/webhooks", "#/admin/audit", "#/integrations", "#/task/t-ship", "#/task/t-ci", "#/review/t-ship"]) {
 					await go(page, hash);
 					await page.evaluate(async () => {
 						for (let i = 0; i < 12; i++) {
@@ -1303,7 +1303,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 			await page.press(".delegate-text", "Enter");
 			await page.locator(".delegate-result").waitFor();
 			await inert("delegate");
-			const views = [`#/review/${id("t-auth")}`, `#/review/${id("t-login")}`, `#/contract/${id("t-contract")}`, `#/task/${id("t-decide")}`, `#/context/${id("m-auth")}/${id("t-auth")}`, "#/memory", "#/cockpit", `#/trace/${id("t-auth")}`, "#/observe", "#/integrations", `#/task/${id("t-ship")}`, `#/task/${id("t-ci")}`];
+			const views = [`#/review/${id("t-auth")}`, `#/review/${id("t-login")}`, `#/contract/${id("t-contract")}`, `#/task/${id("t-decide")}`, `#/context/${id("m-auth")}/${id("t-auth")}`, "#/memory", "#/cockpit", `#/trace/${id("t-auth")}`, "#/observe", "#/metrics", "#/admin/members", "#/admin/tokens", "#/admin/baselines", "#/admin/billing", "#/admin/webhooks", "#/admin/audit", "#/integrations", `#/task/${id("t-ship")}`, `#/task/${id("t-ci")}`];
 			for (const hash of views) {
 				await go(page, hash);
 				// 把能展开的都展开

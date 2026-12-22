@@ -1,6 +1,5 @@
 /** 企业能力的装配：审计、基线、规模复核、令牌、出站 webhook、计费 */
 import type { TnaDb } from "../db.ts";
-import type { MemoryQuality } from "../api/metrics/collect.ts";
 import type { TenantConfig } from "../orchestrator/commands.ts";
 import type { TaskStore } from "../task/store.ts";
 import type { Ctx } from "../types.ts";
@@ -16,8 +15,6 @@ export interface EnterpriseOptions {
 	/** 人工时薪（美元），算成本占比用；不配则那一项显示「暂无数据」 */
 	hourlyRateUsd?: number;
 	outbound?: OutboundConfig;
-	/** 记忆模块的质量统计 */
-	memoryQuality?: MemoryQuality;
 	/** 测试注入 */
 	send?: Send;
 }

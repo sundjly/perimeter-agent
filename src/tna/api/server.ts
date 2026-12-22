@@ -15,6 +15,7 @@ import { looksLikeToken, TOKEN_ROUTES } from "../enterprise/tokens.ts";
 import { handleRpc, SUPPORTED_PROTOCOLS, ToolError } from "../mcp/server.ts";
 import { errorBody, HttpError, notFound, parseJson, readBody, Reply, requireJsonType, sendJson } from "./http.ts";
 import { type ApiRequest, type Idempotent, matchPath, type Route } from "./router.ts";
+import { memoryQuality } from "./metrics/collect.ts";
 import { governanceRoutes } from "./routes-governance.ts";
 import { enterpriseRoutes } from "./routes-enterprise.ts";
 import { type IntegrationsPort, integrationRoutes } from "./routes-integrations.ts";
@@ -90,7 +91,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		...governanceRoutes(app, options.tenants, stream, now, {
 			db, baselines: enterprise.baselines, sizes: enterprise.sizes,
 			...(options.enterprise?.hourlyRateUsd === undefined ? {} : { hourlyRateUsd: options.enterprise.hourlyRateUsd }),
-			...(options.enterprise?.memoryQuality ? { memoryQuality: options.enterprise.memoryQuality } : {}),
+			memoryQuality: memoryQuality(db),
 		}),
 		...enterpriseRoutes(app, db, enterprise, options.tenants, now, log, () => routes, API_PREFIX),
 		...traceRoutes(app, db, stats, now),

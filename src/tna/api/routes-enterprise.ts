@@ -1,4 +1,4 @@
-/** 成员、令牌、基线、规模复核、账单、审计、导出、出站 webhook、个人打断设置（docs/tna/http-api.md §11） */
+/** 成员、令牌、基线、规模复核、账单、审计、导出、出站 webhook、个人打断设置（docs/tna/http-api.md §12） */
 import type { ServerResponse } from "node:http";
 import { type TnaDb, TnaError } from "../db.ts";
 import { calibratePoints, parseBaseline } from "../enterprise/baseline.ts";

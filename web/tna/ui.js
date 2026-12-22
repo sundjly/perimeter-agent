@@ -83,6 +83,14 @@ export const heading = (ctx, project, title) => [h("span", { className: "crumb" 
 export const section = (title, ...children) => h("section", { className: "section" }, h("h2", null, title), children);
 export const empty = (text) => h("p", { className: "empty" }, text);
 
+/** 折叠块：开合记在状态里，后台刷新重绘不会把正在看的收起来 */
+export function fold(ctx, key, title, body, props = {}) {
+	return h("details", {
+		...props, open: ctx.isOpen(key),
+		on: { toggle: (e) => e.target.open !== ctx.isOpen(key) && ctx.setOpen(key, e.target.open) },
+	}, h("summary", null, title), ctx.isOpen(key) && body());
+}
+
 /** 长文本（日志、简报、导出）：只读、可复制 */
 export function copyable(ctx, text, key) {
 	return h("div", { className: "copyable" },

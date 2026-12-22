@@ -64,6 +64,9 @@ function grantSection(ctx, grants) {
 			rollback(ctx, "rb:all", tr`全部回滚`, { by: "all" })));
 }
 
+/** 驾驶舱只放最要紧的几个；全部指标、走势和口径在度量页 */
+const HEADLINES = ["voah", "cycle_ms", "first_pass_rate", "r3_missed", "escaped_defect_rate", "interrupts_per_day"];
+
 export const cockpitView = {
 	async load(ctx) {
 		// 授权与提议只给项目负责人和管理员；403 表示本人没有这一块，不是页面出错
@@ -90,11 +93,11 @@ export const cockpitView = {
 			section(tr`阻塞中`, cockpit.blocked.length === 0 ? empty(tr`没有阻塞。`) : h("ul", { className: "plain" }, cockpit.blocked.map((b) => h("li", null, task(b.task), h("span", { className: "hint" }, ` ${ts(b.reason)}`))))),
 			section(tr`指标`, h("div", { className: "table-wrap" }, h("table", null,
 				h("thead", null, h("tr", null, [tr`指标`, tr`当前`, tr`目标`, tr`样本`].map((t) => h("th", null, t)))),
-				h("tbody", null, metrics.items.map((m) => h("tr", null,
+				h("tbody", null, metrics.items.filter((m) => HEADLINES.includes(m.id)).map((m) => h("tr", null,
 					h("th", { scope: "row" }, ts(m.label), m.note && h("span", { className: "hint block-hint" }, ts(m.note))),
 					h("td", { className: m.value === null ? "nodata" : "num" }, formatMetric(m)),
 					h("td", null, ts(m.target) ?? "—"),
-					h("td", { className: "num" }, formatSample(m)))))))),
+					h("td", { className: "num" }, formatSample(m))))))), h("p", null, button(ctx, tr`看全部指标与走势`, () => ctx.go({ view: "metrics" }), { kind: "link" }))),
 			proposals && proposalSection(ctx, proposals),
 			grants && grantSection(ctx, grants));
 	},

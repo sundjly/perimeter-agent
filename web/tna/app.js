@@ -3,6 +3,7 @@ import { h, icon } from "./dom.js";
 import { bindStatic, currentLang, labels, LANGS, onLang, tr } from "./i18n.js";
 import { createAttention, createInspection, createLatest, isStale } from "./model.js";
 import { createAppearance, MODES, THEMES } from "./appearance.js";
+import { createFocus } from "./focus.js";
 import { createReminders } from "./notify.js";
 import { createPush } from "./push.js";
 import { createPalette } from "./palette.js";
@@ -13,21 +14,23 @@ import { connectStream } from "./sse.js";
 import { createTip } from "./tip.js";
 import { delegateBar } from "./views/delegate.js";
 import { batchView } from "./views/batch.js";
+import { adminView } from "./views/admin.js";
 import { cockpitView } from "./views/cockpit.js";
 import { contextView } from "./views/context.js";
 import { contractView } from "./views/contract.js";
 import { inboxView } from "./views/inbox.js";
 import { integrationsView } from "./views/integrations.js";
 import { memoryView } from "./views/memory.js";
+import { metricsView } from "./views/metrics.js";
 import { observeView } from "./views/observe.js";
 import { reviewView } from "./views/review.js";
 import { reviewKey } from "./views/review-keys.js";
 import { taskView } from "./views/task.js";
 import { traceView } from "./views/trace.js";
 
-const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView, integrations: integrationsView, batch: batchView };
+const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView, integrations: integrationsView, batch: batchView, metrics: metricsView, admin: adminView };
 const SURFACE = { review: "review", contract: "contract" };
-const TITLES = labels({ inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", observe: "运行观测", integrations: "集成", batch: "批量审阅" });
+const TITLES = labels({ inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", observe: "运行观测", integrations: "集成", batch: "批量审阅", metrics: "度量", admin: "管理" });
 /** 委派框常驻在这些页的底部；其余页的底部留给操作条，按需弹出 */
 const DOCKED = ["inbox", "task"];
 
@@ -392,7 +395,7 @@ function paletteEntries() {
 		...Object.entries(THEMES).map(([theme, name]) => ({ group: tr`操作`, quiet: true, title: tr`配色：${name}`, keywords: tr`theme 主题 ${theme}`, run: () => appearance.set({ theme }) })),
 		...Object.entries(MODES).map(([mode, name]) => ({ group: tr`操作`, quiet: true, title: tr`深浅：${name}`, keywords: `dark light mode ${mode}`, run: () => appearance.set({ mode }) })),
 		...Object.entries(LANGS).map(([lang, name]) => ({ group: tr`操作`, quiet: true, title: tr`语言：${name}`, keywords: `language 语言 english chinese ${lang}`, run: () => appearance.set({ lang }) })),
-		page("inbox", tr`inbox 待办`), page("memory", "memory"), page("cockpit", tr`cockpit 指标 花费 授权`), page("observe", tr`observability 观测 延迟 出错 排队 接口`), page("integrations", tr`integrations 集成 github linear webhook 同步`),
+		page("inbox", tr`inbox 待办`), page("memory", "memory"), page("cockpit", tr`cockpit 指标 花费 授权`), page("observe", tr`observability 观测 延迟 出错 排队 接口`), page("metrics", tr`metrics 指标 基线 趋势 目标`), page("integrations", tr`integrations 集成 github linear webhook 同步`), page("admin", tr`admin 令牌 账单 审计 导出 成员 基线`),
 		...(data?.task ? [{ group: tr`页面`, title: tr`这个任务的链路`, keywords: tr`trace 耗时 步骤`, run: () => ctx.go({ view: "trace", id: data.task.id }) }] : []),
 		...tasks(tr`进行中`, working),
 		...tasks(tr`已结束`, settled),
@@ -421,8 +424,32 @@ const push = createPush({ api, onOpen(category) {
 	ctx.go({ view: "inbox", ...(category ? { id: category } : {}) });
 } });
 bindStatic(document.documentElement);
-const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement, preferred: navigator.language, reminders, install, push });
+const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement, preferred: navigator.language, reminders, install, push, focus: createFocus({ api, say: ctx.say }) });
 if (pickedLang) appearance.preview(pickedLang);
+
+/** 公司账号登录的结果由服务端带在地址上；说完就从地址里拿掉，刷新不再出现 */
+const LOGIN_FAILED = labels({
+	denied: "你取消了登录，或公司账号没有批准。", expired: "登录过程超时或已经用过，请重新登录。", failed: "登录没有通过校验，请重新登录。",
+	unavailable: "暂时连不上公司的登录服务，请稍后重试。", no_tenant: "你的账号没有可访问的团队，请联系管理员。",
+});
+const loginResult = new URLSearchParams(location.search).get("login");
+if (loginResult) history.replaceState(history.state, "", `${location.pathname}${location.hash}`);
+
+/** 没登录时才问：这个站点有没有接公司账号 */
+let oidc;
+async function offerOidc() {
+	if (oidc !== undefined) return;
+	oidc = false;
+	try {
+		oidc = (await (await fetch("/auth/config", { cache: "no-store" })).json()).oidc === true;
+	} catch {
+		// 问不到就只留粘贴凭证那条路
+	}
+	$("oidc-login").hidden = !oidc;
+	$("login-form").hidden = oidc;
+}
+// 点的时候再取地址：打开页面后可能换过要去的任务
+$("oidc-login").addEventListener("click", () => location.assign(`/auth/oidc/login?return=${encodeURIComponent(location.hash)}`));
 
 /** 登录前没有个人设置可读，也得能换语言。按钮上写的是要换成的那种语言 */
 function syncLoginLang() {
@@ -465,6 +492,7 @@ async function start() {
 	} catch (err) {
 		me = undefined;
 		if (err.status !== 401) $("login-error").textContent = err.message;
+		void offerOidc();
 		paint();
 		return;
 	}
@@ -501,14 +529,16 @@ let leaving = false;
  * 各视图有自己的模块级状态（导出的记忆、已查看记录、批量结果……），逐个清迟早漏掉一个，
  * 在途请求回来还会写回去。整页重来，上一个人的东西一样不留。
  */
-function signOut(reason = leaving ? "user" : "expired") {
+function signOut(reason = leaving ? "user" : "expired", away) {
 	if (!me) return;
 	me = undefined;
 	stream?.stop();
 	$("shell").hidden = true;
 	// 路由也清掉：下一个人不该落在上一个人看的任务上
 	history.replaceState({ signout: reason, lang: currentLang() }, "", location.pathname);
-	location.reload();
+	// 公司账号那边的会话也要退，不然下一个人点一下就又是你
+	if (away) location.assign(away);
+	else location.reload();
 }
 
 $("logout").addEventListener("click", async () => {
@@ -516,8 +546,8 @@ $("logout").addEventListener("click", async () => {
 	try {
 		// 退出之后，这台设备不该再替这个人收推送
 		await push.disable();
-		await api.write("/session", undefined, "DELETE");
-		signOut("user");
+		const { logoutUrl } = await api.write("/session", undefined, "DELETE");
+		signOut("user", logoutUrl);
 	} catch (err) {
 		if (err.status !== 401) ctx.say(err.message, "bad");
 	} finally {
@@ -633,7 +663,8 @@ new ResizeObserver(([entry]) => {
 	document.documentElement.style.setProperty("--dock", `${$("delegate").classList.contains("docked") ? Math.ceil(entry.target.offsetHeight) : 0}px`);
 }).observe($("delegate"));
 
-if (left) $("login-error").textContent = left === "user" ? tr`已退出。` : tr`登录已失效，请重新登录。`;
+if (loginResult) $("login-error").textContent = LOGIN_FAILED[loginResult] ?? LOGIN_FAILED.failed;
+else if (left) $("login-error").textContent = left === "user" ? tr`已退出。` : tr`登录已失效，请重新登录。`;
 if (linkLogin) void login(linkLogin.token, linkLogin.actor, tr`这个登录链接已经失效，请重新运行 tna。`);
 else void start();
 linkLogin = undefined;

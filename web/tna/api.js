@@ -63,6 +63,10 @@ export function createApi({ fetch, auth, uuid, onUnauthenticated = () => {} }) {
 		async blob(path) {
 			return body(await send(path, { headers: headers(false) }), (r) => r.blob());
 		},
+		/** 要留痕的下载走 POST，和写请求一样带 CSRF 与幂等键 */
+		async download(path, payload) {
+			return body(await send(path, { method: "POST", headers: { ...headers(true), "idempotency-key": uuid(), "content-type": "application/json" }, body: JSON.stringify(payload) }), (r) => r.blob());
+		},
 		stream(since, signal) {
 			// 首次订阅不带游标：带 0 会让服务端把全部历史补发一遍或要求整体刷新
 			return send(since ? `/stream?since=${encodeURIComponent(since)}` : "/stream", { headers: headers(false), signal });

@@ -533,7 +533,7 @@ thead th { font-size: 12px; color: var(--muted); background: var(--sunken); }
 .grant { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s2); }
 
 /* ── 外观 ── */
-.appearance { width: min(420px, calc(100% - 24px)); max-width: none; margin: 14vh auto auto; padding: var(--s4) 20px 20px; border-radius: var(--radius-xl); background: var(--glass-heavy); color: var(--text); box-shadow: var(--rim), var(--shadow-lg); }
+.appearance { width: min(420px, calc(100% - 24px)); max-width: none; margin: 14vh auto auto; max-height: calc(86vh - 20px); overflow-y: auto; padding: var(--s4) 20px 20px; border-radius: var(--radius-xl); background: var(--glass-heavy); color: var(--text); box-shadow: var(--rim), var(--shadow-lg); }
 .appearance h2 { margin: 0; font-size: 16px; }
 .appearance fieldset { margin: 0 0 var(--s4); padding: 0; border: 0; }
 .appearance legend { padding: 0 0 var(--s2); }
@@ -648,6 +648,7 @@ input.switch:checked::after { transform: translateX(18px); }
 .column > span:first-child { border-radius: 4px 4px 0 0; }
 .fill-ok { background: var(--lane-system); }
 .fill-bad { background: var(--bad); }
+.fill-now { background: var(--accent); }
 .plot-x { display: flex; justify-content: space-between; margin-top: 4px; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .observe .row p { margin: 0; }
 @media (hover: hover) {
@@ -687,6 +688,55 @@ dialog[open] { animation: pop .22s var(--ease); }
 	.facts-col { position: sticky; top: calc(var(--bar) + var(--s3)); max-height: calc(100vh - var(--bar) - var(--s5)); overflow-y: auto; scrollbar-width: thin; }
 }
 @media (min-width: 1280px) { #delegate.docked.on-task { --gap: calc(272px + var(--s6) + 76px); } }
+
+/* ── 度量与管理 ── */
+.filters { justify-content: space-between; }
+.filters select { flex: 0 1 220px; }
+.filters .segmented-chips { margin-left: 0; }
+.trends { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--s3); }
+.trend { min-width: 0; margin: 0; }
+.trend figcaption { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; }
+.trend figcaption .stat-name { grid-column: 1 / -1; }
+.trend figcaption strong { font-size: 22px; line-height: 1.3; }
+.trend figcaption .nodata { font-size: 14px; font-weight: 400; }
+.trend .column > span { border-radius: 4px 4px 0 0; }
+/* 目标线压在柱子上面、数字写在线的上方；靠近顶端时写到线下，免得和纵轴的数字叠在一起 */
+.goal-line { position: absolute; inset: auto 0 min(var(--at), 100%); height: 0; pointer-events: none; }
+.goal-line::before { content: ""; position: absolute; inset: 0; height: 1.5px; background: repeating-linear-gradient(to right, var(--muted) 0 6px, transparent 6px 10px); }
+.goal-line > span { position: absolute; right: 0; bottom: 3px; padding: 0 4px; border-radius: 4px; font-size: 11px; line-height: 15px; color: var(--muted); background: var(--surface); }
+.goal-state { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
+.goal-state .icon { width: 15px; height: 15px; }
+.goal-state.met { color: var(--pass); }
+.goal-state.missed { color: var(--bad); }
+td .goal-state { display: flex; }
+.metrics th[scope="row"] { min-width: 260px; }
+.metrics td, .versus td { white-space: nowrap; }
+.tabs { position: relative; margin-bottom: var(--s4); }
+.tabs .chip[aria-current="page"] { background: var(--active); color: var(--text); font-weight: 600; }
+.form { max-width: 640px; padding: var(--s4); }
+.form fieldset { padding: 0; border: 0; }
+.form .sizes { gap: 0 var(--s4); }
+.rows > li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+.rows .grow { flex: 1 1 260px; min-width: 0; }
+.rows .row { margin: 0; }
+.baseline { margin-bottom: var(--s4); }
+.secret > :not(.btn) { flex-basis: 100%; }
+.secret textarea { height: 64px; min-height: 0; }
+.secret > .btn { margin-top: var(--s2); }
+.admin thead th, .admin td { white-space: nowrap; }
+.admin td:has(.tag, .detail) { min-width: 180px; white-space: normal; }
+.admin td:has(.detail) { min-width: 280px; }
+.admin tbody th { min-width: 110px; }
+.admin .stats { margin-top: var(--s3); }
+.login-card > .btn { width: 100%; }
+.appearance .focus { margin-top: var(--s4); }
+.focus .row { align-items: flex-end; }
+.rows .row .btn { min-width: 44px; }
+.versus th[scope="row"] { min-width: 88px; }
+.team { margin: 0 0 var(--s4); }
+.team h3 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
+.team .tag { margin: 0; }
+.multiple { font-size: 16px; }
 
 @media (max-width: 1100px) {
 	.task-grid { grid-template-columns: minmax(0, 1fr); }
@@ -755,12 +805,16 @@ dialog[open] { animation: pop .22s var(--ease); }
 	.line { cursor: text; }
 	.facts { grid-template-columns: minmax(0, 1fr); }
 	.palette, .appearance { margin-top: 56px; }
+	.appearance { max-height: calc(100dvh - 68px); }
 	.swatches .choices { grid-template-columns: repeat(3, 1fr); }
 	.segmented .choice { min-height: 44px; }
 	.trace-tools .row .btn { min-height: 44px; font-size: 15px; }
 	.trace-tools .chips { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; }
 	.trace-tools .chip { flex: none; }
 	.segmented-chips { margin-left: 0; }
+	.metrics th[scope="row"] { min-width: 190px; }
+	.tabs { flex-wrap: nowrap; overflow-x: auto; margin-right: calc(-1 * var(--s3)); scrollbar-width: none; }
+	.tabs .chip { flex: none; }
 	.segmented-chips .chip { min-height: 44px; }
 	/* 名字一行、条形一行 */
 	.wf-axis { display: none; }

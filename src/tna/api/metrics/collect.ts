@@ -8,17 +8,27 @@ import type { TnaAppPort } from "../app-port.ts";
 import { computeMetrics, type Metrics } from "../metrics.ts";
 import type { MetricItem } from "./common.ts";
 import { TREND_IDS } from "./goals.ts";
+import { recurrenceRate, repeatedExplanations } from "../../memory/quality.ts";
 import type { Signals } from "./signals.ts";
 
-/** 记忆模块提供的质量统计；没装上就显示「暂无数据」 */
 export type MemoryQuality = (ctx: Ctx, scope: { tasks: readonly Task[]; from?: number; to?: number }) => Signals["memory"];
+
+/** 重说与复发按租户记，不分项目 */
+export const memoryQuality = (db: TnaDb): MemoryQuality => (ctx, { tasks, from = 0, to = Number.MAX_SAFE_INTEGER }) => {
+	const note = "全租户合计，不分项目";
+	const { corrected, recurred } = recurrenceRate(db, ctx.tenantId, from, to);
+	return {
+		repeatedExplanations: { numerator: repeatedExplanations(db, ctx.tenantId, from, to).count, denominator: tasks.length, note: `人再次说出已入库的内容的次数；${note}` },
+		recurrenceRate: { numerator: recurred, denominator: corrected, note: `纠正过的记忆又被纠正，或人不得不再说一遍；${note}` },
+	};
+};
 
 export interface MetricsDeps {
 	db: TnaDb;
 	baselines: BaselineStore;
 	sizes: SizeReviews;
 	hourlyRateUsd?: number;
-	memoryQuality?: MemoryQuality;
+	memoryQuality: MemoryQuality;
 }
 
 const DAY = 86_400_000;
@@ -78,7 +88,7 @@ function collectSignals(app: TnaAppPort, deps: MetricsDeps, ctx: Ctx, base: Base
 	signals.humanPlants = db.get<{ total: number; detected: number; reviewers: number }>(
 		"SELECT COUNT(*) AS total, COALESCE(SUM(detected),0) AS detected, COUNT(DISTINCT reviewer) AS reviewers FROM review_plants WHERE tenant_id=? AND reviewer!='verifier'", ctx.tenantId)!;
 	signals.sizeReviews = deps.sizes.outcome(ctx.tenantId, visible, from, to);
-	const memory = deps.memoryQuality?.(ctx, { tasks: base.tasks, ...range });
+	const memory = deps.memoryQuality(ctx, { tasks: base.tasks, ...range });
 	if (memory) signals.memory = memory;
 	return signals;
 }

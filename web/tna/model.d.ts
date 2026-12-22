@@ -23,6 +23,8 @@ export function formatTime(ts: number): string;
 export function formatUsd(n: number): string;
 export function formatSample(item: { unit: string; numerator: number; denominator: number }): string;
 export function formatMetric(item: { value: number | null; unit: string }): string;
+export function goalState(item: { value: number | null; goal?: { op: string; value: number } }): "met" | "missed" | undefined;
+export function niceMax(value: number, unit: string): number;
 export function doneCount(progress: { total: number; byState: Partial<Record<string, number>>; blocked: unknown[] }): number;
 export function progressText(progress: { total: number; byState: Partial<Record<string, number>>; blocked: unknown[] }): string;
 export function agentOptions(agents: { id: string; name: string; model?: string; models?: string[] }[]): [string, string][];

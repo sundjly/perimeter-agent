@@ -8,7 +8,7 @@ import { groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
 import {
 	acceptState, batchEligibility, confirmRequest, contractForm, contractEdited, contractProblem, rebaseContract, createAttention, createInspection, createLatest,
 	decisionTiming, describeChanges, describeEvent, foldEvents, formatMetric, formatSample, formatUsd, formatWhen, inboxRoute, isStale, progressText, riskInfo, searchEntries,
-	sidebarGroups, verdictView,
+	goalState, niceMax, sidebarGroups, verdictView,
 } from "../web/tna/model.js";
 import { formatHash, parseHash } from "../web/tna/router.js";
 import { backoffDelay, connectStream, createSseParser } from "../web/tna/sse.js";
@@ -408,4 +408,17 @@ test("5xx 的报错带请求编号，4xx 不带", async () => {
 	const make = (status: number) => createApi({ fetch: reply(status) as any, auth: () => ({}), uuid: () => "u" });
 	await assert.rejects(make(500).get("/x"), { message: "服务出错（请求编号 req-7）" });
 	await assert.rejects(make(404).get("/x"), { message: "服务出错" });
+});
+
+test("度量：有数字目标又有数据才判断；纵轴上限取整到好读的数", () => {
+	const goal = { op: ">=", value: 0.9 };
+	assert.deepEqual([goalState({ value: 0.9, goal }), goalState({ value: 0.89, goal }), goalState({ value: null, goal }), goalState({ value: 1 })], ["met", "missed", undefined, undefined]);
+	assert.equal(goalState({ value: 0, goal: { op: "<=", value: 0 } }), "met");
+	assert.deepEqual([niceMax(0.72, "ratio"), niceMax(0.03, "ratio"), niceMax(9.4, "points_per_hour"), niceMax(95_000, "ms"), niceMax(0, "count")], [1, 0.05, 10, 300_000, 1]);
+	assert.equal(formatMetric({ unit: "points_per_hour", value: 0.0712 }), "0.071 点/小时");
+});
+test("管理页每一块有自己的地址", () => {
+	assert.deepEqual(parseHash("#/admin/billing"), { view: "admin", id: "billing" });
+	assert.deepEqual(parseHash("#/admin"), { view: "admin" });
+	assert.equal(formatHash({ view: "admin", id: "tokens" }), "#/admin/tokens");
 });
