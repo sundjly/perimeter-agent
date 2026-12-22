@@ -6,7 +6,7 @@
 
 - 前缀 `/api/v1`，请求与响应都是 JSON（UTF-8）。请求体上限 256 KiB。时间一律是毫秒时间戳。
 - 文本上限（按字符）：`/messages` 的 `text`、`background` 与触发器、定时任务的正文 16384；触发标题 500（Webhook 为 200），链接 2000；审阅意见、提交说明、各类原因 4000。超出回 400 并指出字段。
-- 身份：demo 模式用 `Authorization: Bearer <共享 token>` 加 `X-Actor: <名字>`；production 模式用 JWT（Bearer 或登录会话 cookie）。**请求体里的任何身份字段都不被采信。**
+- 身份：demo 模式用 `Authorization: Bearer <共享 token>` 加 `X-Actor: <名字>`；production 模式用 JWT（Bearer 或登录会话 cookie）。两种模式都可以用访问令牌（`Authorization: Bearer tna_tok_…`，见 §12），只能调用 §12 列出的那些接口。**请求体里的任何身份字段都不被采信。**
 - cookie 会话的写请求必须带 `X-CSRF-Token`，且 Origin 精确匹配。
 - 写请求可带 `Idempotency-Key`（≤ 128 字符）：同键同内容返回首次结果（会话接口除外）。记忆写接口只记结果里的 id 与标志位，重发时返回该条目的现状；账本不存记忆正文，删除记忆时一并清掉相关记录。
 - 乐观并发：会改变审阅结论的写请求带 `expectedVersion`（= `Task.version`），不匹配返回 409。
@@ -26,10 +26,13 @@
 
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
-| `GET /me` | — | `{ actor, tenantId, mode: "demo"\|"production", csrfToken?, admin: boolean }` |
+| `GET /me` | — | `{ actor, tenantId, mode: "demo"\|"production"\|"token", csrfToken?, admin: boolean, agent?, scopes? }`（后两项只在用访问令牌时有） |
 | `GET /projects` | — | `{ projects: ProjectView[] }` |
 | `POST /session` | 无请求体；须带 Bearer 凭证且 Origin 命中 | `{}` 并下发会话 cookie（仅 production） |
-| `DELETE /session` | — | `{}` 并清除 cookie（仅 production） |
+| `DELETE /session` | — | `{ logoutUrl? }` 并清除 cookie（仅 production）。给了 `logoutUrl` 就把浏览器带过去，退掉公司账号那边的会话 |
+| `GET /auth/config`（不在 `/api/v1` 下） | — | `{ oidc: boolean }`，不用登录 |
+| `GET /auth/oidc/login?return=#/…` | — | 303 到公司登录页（Authorization Code + PKCE S256）。`return` 只接受本站的界面路由，别的一律回首页 |
+| `GET /auth/oidc/callback` | 由 IdP 跳回 | 303 回界面；失败时地址带 `?login=denied\|expired\|failed\|unavailable\|no_tenant` |
 
 `ProjectView = { id, name, owner, repos: { id, name, checks: { id, label }[] }[], taskTypes: string[], defaults: { budget: Budget, autonomy: AutonomyLevel }, isOwner: boolean }`
 
@@ -98,7 +101,7 @@ ConfirmRequest = {
 
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
-| `GET /inbox` | — | `{ items: InboxItem[], digest: InboxItem[], groups: { taskType, project, taskIds }[], interruptsToday: number, interruptLimit: number }` |
+| `GET /inbox` | — | `{ items: InboxItem[], digest: InboxItem[], groups: { taskType, project, taskIds }[], interruptsToday: number, interruptLimit: number, quietUntil?, nextDigestAt?, budget?: { month, ratio, total, limit, currency } }`（`interruptLimit` 已按个人设置取小；`budget` 只给管理员） |
 | `POST /decisions/:taskId/:requestId/resolve` | `{ option: number, note? }` | `{ task }` |
 | `GET /tasks/:id/card` | — | `{ card: ReviewCard, version: number }` |
 | `POST /tasks/:id/accept` | `{ expectedVersion, inspected: string[], attentionMs? }` | `{ task, confirmed: number, required: number }` |
@@ -155,6 +158,7 @@ ConfirmRequest = {
 | `POST /spot-checks/:taskId` | `{ pass: boolean, note? }` | `{ task }` |
 | `GET /cockpit?project=` | — | `Cockpit` |
 | `GET /metrics?project=&from=&to=` | — | `Metrics` |
+| `GET /metrics/trend?project=&weeks=` | `weeks` 2–26，缺省 12 | `{ from, to, series: { id, label, unit, target?, goal?, points: { from, to, value, numerator, denominator }[] }[] }` |
 
 授权、回滚与策略确认只对项目负责人或管理员开放。
 
@@ -169,7 +173,12 @@ Cockpit = {
 Metrics = {
   // 分母为零时 value 为 null，前端显示「暂无数据」，不得显示 0
   items: { id: string, label: string, value: number | null, unit: "ratio"|"count"|"ms"|"usd"|"points_per_hour",
-           target?: string, numerator: number, denominator: number, note?: string }[],
+           target?: string, goal?: { op: ">="|"<=", value: number },   // goal 只在目标写得成一个数时有，画目标线用
+           numerator: number, denominator: number, note?: string }[],
+  // 按项目与规模档分别报告，不跨项目平均。size=null 是该项目全部规模
+  groups: Record<"voah"|"cycle_ms"|"escaped_rate", { project, size: "S"|"M"|"L"|null, value, numerator, denominator,
+           baseline: { version, value, samples, sufficient } | null,   // 没有锁定的基线时为 null，界面显示「未校准」
+           multiple: number | null }[]>,
   generatedAt: number,
 }
 ```
@@ -227,3 +236,40 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 ## 11. 静态页面
 
 `GET /` 与 `/tna/*` 提供 `web/tna/`，带同源 CSP（`default-src 'self'`，无内联脚本与样式）、`nosniff`、`Referrer-Policy: no-referrer`、`frame-ancestors 'none'`。
+
+## 12. 令牌、MCP 与管理
+
+**访问令牌。** 明文 `tna_tok_<id>.<随机串>` 只在创建时返回一次，库里只存 sha256。令牌能做的不超过建它的人，管理员的令牌也没有管理权限。没列在下表里的接口一律 403：验收、确认契约、授权、发布、导出都必须本人在界面上做。R3 决策、计划与预算放行同样拒绝。以令牌做的事，事件里 `actor` 是 `{ kind: "agent", id: "agent:<名称>/<令牌 id>", onBehalfOf: <本人> }`。
+
+| 作用域 | 能调用 |
+|---|---|
+| `read` | `GET` 的 `/me`、`/projects`、`/tasks…`、`/inbox`、`/memories`、`/memories/:id/history`、`/manifests/:id`、`/cockpit`、`/metrics`、`/stream`、`/openapi.json` |
+| `delegate` | `POST /messages`、`/tasks/:id/comments`、`/memories/propose` |
+| `review` | `POST /decisions/:taskId/:requestId/resolve`（只限选择题）、`/tasks/:id/request-changes` |
+
+限定了项目的令牌看不到别的项目，也看不到个人记忆。
+
+| 方法与路径 | 请求 | 响应 | 谁能用 |
+|---|---|---|---|
+| `GET /tokens?all=1` | — | `{ tokens, scopes }` | 本人；`all` 只给管理员 |
+| `POST /tokens` | `{ kind: "personal"\|"service", name, scopes, projects?, days }`（1–365 天） | `{ token, secret }` | 本人；`service` 只给管理员且必须限定项目 |
+| `POST /tokens/:id/revoke` | — | `{ token }` | 本人或管理员 |
+| `POST /memories/propose` | `{ namespace, content, key? }` | 只作提议，等人确认后才生效 | 成员 |
+| `GET /admin/members` | — | `{ admins, projects, outbound }` | 负责人、管理员 |
+| `GET /baselines?project=` | — | `{ projects: { project, versions, current, calibration }[] }` | 负责人、管理员 |
+| `POST /baselines` | `{ project, format: "csv"\|"json", content, note? }`，≤ 4 MiB、5000 条 | `{ baseline }`；有一条不合格就整份拒绝并点名 | 同上 |
+| `POST /baselines/:project/:version/lock` | — | `{ baseline }`；锁定后不可改、不可删 | 同上 |
+| `GET /size-reviews` · `POST /size-reviews/:taskId` | `{ size, note? }` | 本月抽中的 5% 需求与复核结果 | 项目负责人 |
+| `GET /billing?month=2026-01&format=csv\|json` | — | `{ bill, alerts, payment: "none" }`；带 `format` 时是下载文件 | 管理员 |
+| `GET /admin/audit?before=&limit=&action=` · `/admin/audit/verify` | — | `{ entries, more }` · `{ ok, checked, brokenAt? }` | 管理员 |
+| `POST /admin/export` | `{ blobs? }` | NDJSON 流；先留痕再开始传 | 管理员 |
+| `GET/POST /admin/webhooks` · `POST /admin/webhooks/:id/disable` | `{ url, events, projects? }` | `{ subscription, secret }`，密钥只返回一次 | 管理员 |
+| `GET /admin/deliveries?subscription=&status=` · `POST /admin/deliveries/:id/redeliver` | — | `{ deliveries }` · `{ delivery }`；只有死信能重投 | 管理员 |
+| `GET/POST /me/focus` | `{ dailyLimit?, quiet?: { from, to }, digestAt: string[], timeZone }`，时刻写 `HH:MM` | `{ focus, adminLimit }` | 本人 |
+| `GET /openapi.json` | — | OpenAPI 3.1，由路由表生成 | 登录即可 |
+
+基线 CSV 的列：`id,proposed_at,released_at,size,escaped_defects`，加至少一个 `hours_<角色>`。JSON 是 `{ id, proposedAt, releasedAt, size, hours: { 角色: 小时 }, escapedDefects }` 的数组。带时刻的时间必须写时区。
+
+**出站 webhook。** 请求体 `{ id, event, at, task: { id, project, kind, state, version } }`，不含标题和正文。头 `x-tna-event`、`x-tna-delivery`（重试不变，用来去重）、`x-tna-timestamp`（毫秒）、`x-tna-signature: sha256=<hex>`，签名内容 `<timestamp>.<delivery>.<原始请求体>`。只发 https 与配置里列出的主机，不跟随跳转，解析到内网地址不连。失败后等 1、5、15、60、240、720 分钟重试，用尽进死信。
+
+**MCP。** `POST /mcp`：JSON-RPC 2.0，协议版本 2025-06-18，无会话、不推流（`GET` 回 405），只认访问令牌，每次调用走同样的权限检查。工具：`delegate_task`、`list_tasks`、`get_task`、`get_brief`、`list_inbox`、`get_review_card`、`resolve_decision`、`comment`、`search_memory`、`propose_memory`。stdio 版见 [README](README.md#让别的-agent-委派给-tna)。

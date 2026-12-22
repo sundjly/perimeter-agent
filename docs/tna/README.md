@@ -63,6 +63,12 @@ PERIMETER_MODEL=<执行模型> PERIMETER_VERIFIER_MODEL=<验证模型> npm run t
 
 **观测。** 左侧「观测」看一段时间内全局的情况：执行槽、排队、出错、被策略拦下的操作、每类步骤的耗时，以及（管理员）接口耗时。「校验一遍」会重算事件日志的哈希链，指出从哪一条起对不上。
 
+**度量。** 每个团队相对自己基线的倍数、每周走势与目标线、PRD §11 的全部指标。每项都写明口径和分子分母；没有数据写「暂无数据」，没有锁定的基线写「未校准」。
+
+**管理。** 令牌、基线与规模复核、账单、出站通知、审计与导出。普通成员只看得到自己的令牌；项目负责人多出成员和基线；其余只给管理员。成员与负责人在配置文件里改，页面只读。
+
+**打断。** 设置里可以把每日上限调得比管理员更低，设免打扰时段和摘要时间。不可逆的确认和挡着别人的事不受影响。
+
 除了设置，界面不保存任何状态，也不写浏览器存储：侧栏收起状态和草稿刷新后不保留。
 
 ## 部署服务端
@@ -72,6 +78,48 @@ npm run tna -- /etc/tna/tna.yaml      # 或设置 TNA_CONFIG
 ```
 
 示例见 [config/tna.example.yaml](../../config/tna.example.yaml)。先起模型网关和 Perimeter 网关，再起 TNA。配置在启动时严格校验，不认识的字段、缺失的环境变量都直接报错退出。SIGTERM / SIGINT 依次停 HTTP、调度、执行器、数据库。
+
+### 用公司账号登录
+
+在 `auth` 下加 `oidc`（示例见配置文件），并在 IdP 登记回跳地址 `https://<你的域名>/auth/oidc/callback`。组到租户的映射沿用 `groupTenants`；IdP 要把组放进 id_token。想让会话超过 id_token 的有效期，需要 IdP 肯发 refresh token（多数要加 `offline_access`）。只对本地假 IdP 测过，没有接过真实的。
+
+### 让别的 agent 委派给 TNA
+
+在「管理 → 令牌」新建一个，然后按工具配置。令牌只能委派、评论、回答选择题和要求修改，验收仍由你来。
+
+```bash
+# Claude Code：远程 HTTP
+claude mcp add --transport http tna https://tna.example.internal/mcp --header "Authorization: Bearer $TNA_ACCESS_TOKEN"
+```
+
+```toml
+# Codex：~/.codex/config.toml，走 stdio
+[mcp_servers.tna]
+command = "node"
+args = ["/path/to/perimeter-agent/scripts/tna-mcp.ts"]
+env = { TNA_URL = "https://tna.example.internal", TNA_ACCESS_TOKEN = "tna_tok_…" }
+```
+
+```json
+// Cursor：.cursor/mcp.json
+{ "mcpServers": { "tna": { "url": "https://tna.example.internal/mcp", "headers": { "Authorization": "Bearer tna_tok_…" } } } }
+```
+
+`TNA_URL` 除本机外必须是 https。上面三段按各工具的公开配置格式写，仓库里只用自写的 MCP 客户端测过协议，没有在这三个工具里实际跑过。
+
+### 账单
+
+`billing` 配好单价后，「管理 → 账单」按月列出审阅席位（当月有审阅动作的人）和已验收需求点，可下载 CSV、JSON。返工与失败任务的模型费用列出但不收；验收过又在 14 天内出缺陷的需求冲减。**没有接支付渠道，不会扣款，也不开发票。** 到达预算的 80%、100% 时在管理员的收件箱里提醒。
+
+### 整租户导出与校验
+
+「管理 → 审计与导出」下载 NDJSON，然后离线校验：
+
+```bash
+node scripts/tna-verify-export.ts tna-export-2026-01-31.ndjson
+```
+
+个人记忆不在内，只报数量，由本人在记忆库导出。
 
 ## 配置参考
 
@@ -85,13 +133,15 @@ npm run tna -- /etc/tna/tna.yaml      # 或设置 TNA_CONFIG
 | `projects[].owners` / `members` / `aliases` / `taskTypes` | 成员与归属。`aliases` 要写全大家口头叫的名字（含各站点名），否则多项目时会要求指明项目 |
 | `projects[].defaults.budget` / `autonomy` / `maxAutonomy` | 默认预算（分钟、美元、打断次数）与自主程度 |
 | `repos[].id` / `source` / `checks` | 仓库 id 全局唯一；`source` 是本机 git 仓库；`checks[].command` 必须是策略直接放行的命令。没有 `source` 的仓库全局最多一个 |
-| `auth` | `mode: demo`（`tokenEnv`、`tenant`，只允许回环地址）或 `mode: production`（`issuer`、`audience`、`jwksUrl`、`groupsClaim`、`groupTenants`） |
+| `auth` | `mode: demo`（`tokenEnv`、`tenant`，只允许回环地址）或 `mode: production`（`issuer`、`audience`、`jwksUrl`、`groupsClaim`、`groupTenants`，可选 `oidc`：`clientId`、`clientSecretEnv`、`redirectUri`、`scopes`、`sessionHours`、`endpoints`） |
 | `gateway` | `url`、`workspaceRoot`、`backend: local`、`serviceActor`、`credentials`、`stallTimeoutMs`、`prices` 等 |
 | `models.executor.model` | 执行模型名 |
 | `models.drafter` / `attribution` | 可省；`baseUrl`、`tokenEnv`、`model`、`prices`、`stream`、`timeoutMs` |
 | `models.verifier.different` | 必填，模型必须与执行模型不同；`same` 可省 |
-| `scheduler` | `slots`、`interruptLimit`、`requireTwoPeople`、`checkTimeoutMs`、`modelTimeoutMs`、`sweepMs` |
+| `scheduler` | `slots`、`interruptLimit`、`askLimit`（归属拿不准时每人每天最多问几次，缺省 5）、`requireTwoPeople`、`checkTimeoutMs`、`modelTimeoutMs`、`sweepMs` |
 | `webhooks.<名>` | `secretEnv`（值至少 16 字符）、`tenant`、`project` |
+| `billing` | 可省。`currency`、`seatPrice`、`pointPrice`、`monthlyBudget`、`alertAt`、`hourlyRateUsd`（人工时薪） |
+| `outbound` | 可省，不写就没有出站 webhook。`hosts`（精确主机名）、`signingKeyEnv`（值至少 32 字符）、`allowPrivate` |
 | `schedules[]` | `id`、`tenant`、`project`、`title`、`everyMinutes` 或 `daily` + `timeZone` |
 
 密钥只写环境变量名（`*Env`）。production 模式下，用户标识是 `issuer|sub`，`owners` / `members` / `admins` 要按这个格式写。
@@ -119,6 +169,7 @@ TNA 读不到网关的设置，启动时只能打印上面的提醒。
 
 - **尚不支持 production 网关（docker / kubectl 后端）。** 判据命令和改动快照由 TNA 在本机工作区里直接执行，没有隔离。要支持需要：判据命令和快照改在沙箱里执行（TNA 装配同一后端，或网关提供执行接口）；工作区不在 TNA 本机时的 clone 与交付走 git 代理；网关能按会话选仓库（现在一个实例只有一个 `PERIMETER_REPO_URL`）；服务身份与审批人的 bearer 能自动续期。
 - 交付只支持推到本机的 `source` 仓库（`tna/<任务号>` 分支，不自动合并）。后续任务仍从 `source` 的默认分支开始。
+- 令牌的主人离开公司后，令牌要人工撤销，或等他从配置的成员里去掉：TNA 不向 IdP 回查。
 - TNA 的 production 登录和带 bearer 的网关凭证没有对真实 IdP 测过；bearer 从环境变量读取、不会轮换。
 - 单进程、单 SQLite 库，不支持水平扩展。
 - 端到端测试用 mock 模型，没有验证过任何真实模型的产出质量。

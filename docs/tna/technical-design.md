@@ -202,7 +202,7 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 
 ### 7.4 收件箱
 
-`score = 风险权重 × (1 + 传递阻塞数) × 等待时长系数`。等待时长从最近一次进入当前状态算起。R3 与阻塞下游的决策永不并入摘要。每人每日打断上限到达后，其余条目并入定时摘要。
+`score = 风险权重 × (1 + 传递阻塞数) × 等待时长系数`。等待时长从最近一次进入当前状态算起。R3 与阻塞下游的决策永不并入摘要。每人每日打断上限到达后，其余条目并入定时摘要。个人可以设更低的上限、带时区的免打扰时段和摘要时间点，对 R3 和挡着别人的事不起作用。通知要先问 `focus.mayNotify`。
 
 ## 8. 接口与安全
 
@@ -215,10 +215,30 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 | 决策与审阅 | `GET /inbox` · `GET /tasks/:id/card` · `POST /decisions/:id/resolve` · `POST /tasks/:id/{accept,request-changes,reject,comments}` · `POST /attention` |
 | 记忆 | `GET/POST /memories` · `POST /memories/:id/{confirm,reject,correct,stale}` · `GET /manifests/:id` · `POST /manifests/:id/{remove,pin}` · `GET /manifests/:id/why/:memoryId` · `GET /memories/export` · `DELETE /memories/:id` |
 | 治理 | `GET/POST /grants` · `POST /grants/rollback` · `GET /proposals` · `POST /proposals/:id/{confirm,dismiss}` · `GET /metrics` · `GET /cockpit` |
+| 企业 | `/tokens` · `/baselines` · `/size-reviews` · `/billing` · `/admin/{members,audit,export,webhooks,deliveries}` · `/me/focus` · `POST /mcp` |
 | 触发 | `POST /hooks/:source`（HMAC 签名、时间窗、去重） |
 | 订阅 | `GET /stream`（SSE，凭 gseq 续传） |
 
 demo 模式仅限回环地址，用共享 token 加自报 actor；production 模式复用 `JwtAuthenticator`，租户由 IdP 组映射得出，cookie 写操作要求 CSRF 令牌与 Origin 精确匹配。前端沿用现有纪律：零构建、全部走 `textContent`、CSP 同源、无内联脚本。
+
+### 8.1 度量口径
+
+- **观察期。** 需求上线满 14 天、期内没有逃逸缺陷才计入 VOAH。观察中的点数和注意力都不计，只剔一边会让结果失真。`task.releasedAt` 有则用，没有则用验收时间代替，并在 `note` 里写明有几个。
+- **基线。** 按项目与规模档分别算，不跨项目平均；倍数只跟锁定的版本比，没有就是「未校准」。样本不足 200 仍可锁定，但标明未达标。
+- **隐私。** 个人的埋点检出率只有本人可见，参与者不足 3 位时连合计也不给。
+- **还没有数据来源的。** 重复解释次数与复发率由 `EnterpriseOptions.memoryQuality` 注入，没接时显示「暂无数据」。成本占人工的比例需要配置时薪并有锁定的基线。
+
+### 8.2 代人办事的边界
+
+令牌和 MCP 有两道闸：接口层的 `TOKEN_ROUTES` 缺省拒绝，没列出的路由进不去；状态机里 `onBehalfOf` 的 actor 只能触发委派、评论、回答选择题和要求修改。即使以后有人漏配了路由，验收与确认仍会被状态机拒绝。代办的操作不计入本人的注意力和审阅席位。
+
+### 8.3 登录会话
+
+OIDC 会话只在内存里，重启后要重新登录。refresh token 不落盘；并发请求共用一次续期；续期后换了人或没了租户，会话立即作废；`sessionHours` 是绝对上限。
+
+### 8.4 管理审计与导出
+
+`tna_admin_audit` 每租户一条哈希链，触发器禁止改和删，与被记录的操作同一事务。导出文件首尾各一条控制行，末行带条数与整份校验和；校验脚本重算事件链、审计链、附件哈希，并重放事件与导出的状态比对。哈希链能发现局部改动，但发现不了有写库权限的人把整条链重算一遍，要防这一点需把链尾另存他处。
 
 ## 9. 关键验收与测试
 
@@ -235,6 +255,10 @@ demo 模式仅限回环地址，用共享 token 加自报 actor；production 模
 | R-5 | 验证器请求体不含执行过程；埋点缺陷集检出率报告 |
 | R-6 | 无选项的决策到不了人 |
 | R-9、R-10 | 系统与 agent 无法自授权；抽检失败即降级 |
+| T-11 | 令牌缺省拒绝、不能验收与授权；MCP 两种接法对真服务；webhook 签名、退避、死信、SSRF |
+| R-12 | 个人上限、跨零点与夏令时的免打扰、摘要时间；R3 不受影响 |
+| 登录 | 本地假 IdP 走全流程；state / nonce / code 注入 / 重放 / mix-up / 开放重定向 |
+| 导出 | 改一个字、少一行、换一条事件都能被校验脚本发现 |
 | 闭环 | PRD §9 示例端到端脚本：委派 → 契约 → 并行 → 决策 → 聚合审阅 → 记忆纠错重跑 → 验收 → 沉淀 |
 
 ## 10. 不能由代码证明的事
