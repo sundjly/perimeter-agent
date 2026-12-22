@@ -120,7 +120,34 @@ ConfirmRequest = {
 - 交给 agent 的评论只限能操作该任务的人写的未处理评论；要求修改时带了 `commentIds` 的，当时未勾选的评论不再带给 agent。
 - 卡住的交付：收件箱条目带 `InboxItem.delivery?: { repo, status: "conflict"|"failed"|"manual" }`（`manual` = 查不清推没推出去）。只对已验收任务；重试从不强推。
 - `delivery/retry` 最多等 10 秒（不超过处理超时的一半）。`pending: false` 表示这次尝试已结束，是否成功看收件箱里该条目还在不在（成功的同时有 `delivery.recorded` 事件与 `task.delivery` 记录）；`pending: true` 表示推送仍在后台进行，结果从收件箱和事件流得知，重复提交不会并发推送。
+- 评论锚点 `anchor`：`{ artifactId, path?, line?, quote? }` 指 diff 的一行；`selector: "block:N"` 加 `quote` 指文档第 N 段（从 0 数）；`region: { x, y, w, h }`（0–1，相对图片宽高）加 `viewport` 指截图上的一块，此时 `artifactId` 填截图证据的 id。位置会原样写进返工提示词。处理过的评论带 `addressedIn`（在第几次提交里处理的）。
+- 证据除测试与截图外还有 `kind: "perf"`（`perf: { before?, after, unit, changePct?, better, tolerancePct }`，变差超过容差时 `ok: false`）与 `kind: "repro"`（没有正文，`repro` 里是起点、分支、要跑的命令和预览地址）。截图的 `shot: { path, viewport, diffRatio?, changed? }` 里 `diffRatio: 0` 表示没有可见变化。改过的文档全文是 `kind: "document"` 的产物。
 - `delivery/abandon` 表示人已经自己处理掉了：不再尝试，原因记进任务日志；正在尝试时返回 409 `conflict`。
+
+### 预览、接管、方案稿、推送
+
+| 方法与路径 | 请求 | 响应 |
+|---|---|---|
+| `GET /tasks/:id/preview` | — | `Preview` |
+| `POST /tasks/:id/preview` | —（起送审那一版；已在跑就返回现状） | `Preview` |
+| `POST /tasks/:id/preview/stop` | — | `Preview` |
+| `GET /tasks/:id/workspace` | — | `{ available: true, path }` 或 `{ available: false, reason: "remote"\|"not_yours"\|"missing" }` |
+| `GET /tasks/:id/decisions/:requestId/options/:n` | — | 方案稿正文：图片，或 `text/plain` 的 markdown / HTML 源码 |
+| `POST /tasks/:id/decisions/:requestId/options/:n/open` | —（仅 HTML 稿） | `{ url: "/tna-sandbox/<票据>" }`，10 分钟内有效 |
+| `GET /push` | — | `{ enabled, publicKey? }` |
+| `POST /push/subscriptions` | `{ endpoint, keys: { p256dh, auth }, lang: "zh"\|"en" }` | `{}` |
+| `POST /push/unsubscribe` | `{ endpoint }` | `{}` |
+| `POST /push/test` | — | `{ devices: number }` |
+
+```ts
+Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"running"|"failed",
+  origin?, urls?: string[], since?, idleStopMs?, reason? }
+```
+
+- 预览只绑回环；`sameMachine: false` 时浏览器打不开它，要先转发端口。任务离开待审阅就自动停。
+- 工作区路径只在 demo 模式、从本机访问、且本人正是接管人时给出。
+- `/tna-sandbox/*` 不需要登录态，凭限时的随机票据取；响应自带 `sandbox; default-src 'none'`，脚本、表单、网络都不可用，只能嵌在本站页面里。
+- 推送端点只接受已知浏览器厂商的推送域名；正文缺省只有类别，不含标题。
 
 ## 6. 记忆与上下文清单
 
