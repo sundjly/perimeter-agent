@@ -1,0 +1,585 @@
+/**
+ * TNA（Task-Native Agent）领域契约。
+ *
+ * 本文件是任务、记忆、审阅三个模块之间唯一的共享词汇表：只放类型与少量常量，
+ * 不放行为，不引用网关 / durable / HTTP 的任何类型。改动这里等于改动三个模块的合同，
+ * 需同步 docs/tna/technical-design.md。
+ */
+
+// ───────────────────────────── 通用 ─────────────────────────────
+
+/** 谁做的。policy = 具名的人确认过的自动验收策略代为执行（policyId 必须随事件留痕） */
+export interface Actor {
+	kind: "human" | "agent" | "verifier" | "system" | "policy";
+	id: string;
+}
+
+/** 每次调用都携带租户。存储层的每条语句都必须带 tenantId 条件，不存在「默认租户」 */
+export interface Ctx {
+	tenantId: string;
+	actor: Actor;
+	/** 调用方提供的幂等键：同一 (tenantId, taskId, key) 的写入只生效一次，重复调用返回首次结果 */
+	idempotencyKey?: string;
+}
+
+export type RiskLevel = "R0" | "R1" | "R2" | "R3";
+export type AutonomyLevel = "L0" | "L1" | "L2" | "L3" | "L4";
+export type RequirementSize = "S" | "M" | "L";
+/** 需求点（PRD §3.1） */
+export const SIZE_POINTS: Readonly<Record<RequirementSize, number>> = { S: 1, M: 3, L: 8 };
+
+// ───────────────────────────── 任务 ─────────────────────────────
+
+export const TASK_STATES = [
+	"draft", "clarifying", "ready", "running", "waiting", "verifying",
+	"in_review", "changes_requested", "accepted", "failed", "cancelled",
+] as const;
+export type TaskState = (typeof TASK_STATES)[number];
+
+/** 球在谁手里（PRD §6.3）。waiting 取决于 waitingOn.kind，由投影计算 */
+export type BallHolder = "agent" | "human" | "system" | "external";
+
+export interface Criterion {
+	id: string;
+	/** 业务语言，产品同学可读 */
+	text: string;
+	check: "machine" | "human";
+	/** check=machine 时必填：在沙箱里以仓库根为 cwd 执行，退出码 0 = 通过。随契约一起由人确认，确认后不可被 agent 修改 */
+	command?: string;
+	/** 仅需求聚合：限定到某个仓库 */
+	repo?: string;
+	status: "pending" | "pass" | "fail" | "needs_judgment";
+	evidenceRefs: string[];
+}
+
+export interface Budget {
+	timeMin: number;
+	costUsd: number;
+	interrupts: number;
+}
+
+export interface Contract {
+	criteria: Criterion[];
+	constraints: string[];
+	budget: Budget;
+	autonomy: AutonomyLevel;
+}
+
+/** 声明的副作用类别。irreversible 类出现即 R3（见 review/risk） */
+export type EffectClass =
+	| "repo_write" | "branch_push"
+	| "prod_deploy" | "data_delete" | "external_send" | "payment";
+export const IRREVERSIBLE_EFFECTS: ReadonlySet<EffectClass> = new Set<EffectClass>([
+	"prod_deploy", "data_delete", "external_send", "payment",
+]);
+
+export interface ResourceGrant {
+	kind: "repo" | "path" | "service";
+	/** repo: 仓库 id；path: `<repo>:<目录前缀>`；service: 服务名 */
+	id: string;
+	access: "read" | "write";
+}
+
+export interface Scope {
+	resources: ResourceGrant[];
+	memoryNamespaces: string[];
+	effects: EffectClass[];
+	credentialTtlMin: number;
+}
+
+export interface SubtaskPlan {
+	/** 契约内稳定的键，dependsOn 用它互相引用 */
+	key: string;
+	goal: string;
+	repo: string;
+	criteriaIds: string[];
+	dependsOn: string[];
+}
+
+export interface ContractDraft {
+	contract: Contract;
+	scope: Scope;
+	/** 仅 kind=requirement：Agent 的建议值只作展示，最终由人在确认时选定 */
+	suggestedSize?: RequirementSize;
+	subtasks: SubtaskPlan[];
+	/** 起草时用了哪个模板 / 是否退回确定性模板 */
+	origin: { kind: "model" | "template" | "fallback"; templateId?: string; model?: string };
+	/** 起草者认为有歧义、需要人看一眼的点 */
+	openQuestions: string[];
+}
+
+export interface PlanStep {
+	id: string;
+	text: string;
+	status: "pending" | "active" | "done" | "skipped";
+}
+
+export interface WaitingOn {
+	kind: "human" | "dependency" | "budget";
+	reason: string;
+	decisionId?: string;
+	/** kind=dependency 时：在等哪些任务 */
+	taskIds?: string[];
+}
+
+export interface CheckpointRef {
+	id: string;
+	runId: string;
+	at: number;
+	/** 执行端可据此重连的不透明句柄（如网关 sessionId） */
+	executorRef: string;
+	/** 压缩后的进度摘要：换一个执行实例也能继续 */
+	summary: string;
+	workspaceRevision?: string;
+}
+
+export interface ArtifactRef {
+	id: string;
+	kind: "diff" | "document" | "data" | "preview" | "branch";
+	title: string;
+	/** 内容寻址：sha256，正文存 blobs 表 */
+	blob?: string;
+	uri?: string;
+	runId?: string;
+	repo?: string;
+	meta?: Record<string, string | number | boolean>;
+}
+
+export interface EvidenceRef {
+	id: string;
+	kind: "test_result" | "screenshot" | "log" | "verifier" | "perf" | "repro" | "human_note";
+	title: string;
+	ok?: boolean;
+	criterionIds: string[];
+	blob?: string;
+	uri?: string;
+	runId?: string;
+	/** 证据由谁采集。agent 自报的证据不得让 criterion 变 pass */
+	collectedBy: "system" | "agent" | "verifier" | "human";
+	command?: string;
+	exitCode?: number;
+	/** 仅 screenshot */
+	phase?: "before" | "after";
+}
+
+/** Agent 的取舍，或人对决策请求的批复 */
+export interface Decision {
+	id: string;
+	at: number;
+	by: Actor;
+	question: string;
+	choice: string;
+	rationale: string;
+	alternatives: string[];
+	requestId?: string;
+}
+
+export interface DecisionRequest {
+	id: string;
+	taskId: string;
+	runId?: string;
+	/** plan_approval=L2 审计划；step_approval=网关策略审批（不可逆/高风险动作，超时默认必须是拒绝） */
+	kind: "choice" | "plan_approval" | "step_approval" | "budget" | "contract";
+	question: string;
+	/** 至少 2 项；禁止开放式提问（R-6） */
+	options: { label: string; consequence: string }[];
+	recommended: number;
+	timeout: { afterMin: number; defaultOption: number | "keep_waiting" };
+	createdAt: number;
+	status: "open" | "resolved" | "expired" | "withdrawn";
+	resolution?: { option: number; by: Actor; at: number; note?: string };
+	/** step_approval：回到执行端批复所需的句柄 */
+	executorApprovalId?: string;
+}
+
+export interface TaskRelations {
+	parent?: string;
+	children: string[];
+	dependsOn: string[];
+	related: string[];
+	duplicateOf?: string;
+}
+
+export interface Ownership {
+	delegator: string;
+	reviewers: string[];
+	/** agent:<model> 或 human:<id>（接管后） */
+	executor: string;
+	watchers: string[];
+}
+
+export interface Delivery {
+	repo: string;
+	branch: string;
+	commit: string;
+	at: number;
+}
+
+export interface RiskAssessment {
+	level: RiskLevel;
+	reasons: string[];
+	sensitiveSurfaces: string[];
+	irreversible: EffectClass[];
+	/** 没有被任何检查覆盖的部分；空数组意味着「确认全覆盖」而非「没检查」 */
+	unverified: string[];
+	/** 与历史同类任务相比的新颖之处 */
+	novelty: string[];
+	engineVersion: string;
+}
+
+export interface VerifierReport {
+	id: string;
+	model: string;
+	/** 与执行器模型是否不同。R2/R3 必须为 true，否则结论不得作为通过依据 */
+	independentModel: boolean;
+	conclusion: "pass" | "fail" | "mixed" | "unavailable";
+	findings: { criterionId?: string; severity: "info" | "warn" | "blocker"; text: string }[];
+	at: number;
+}
+
+/** 执行者自陈（审阅卡第 5 区块） */
+export interface AgentNotes {
+	tradeoffs: string[];
+	rejectedOptions: string[];
+	uncertainties: string[];
+}
+
+export interface ChangeGroup {
+	intent: string;
+	summary: string;
+	artifactRefs: string[];
+	files: string[];
+}
+
+export interface ReviewComment {
+	id: string;
+	at: number;
+	by: string;
+	text: string;
+	/** 直接操作：锚定到产物的某一行/段落/元素（R-8） */
+	anchor?: { artifactId: string; path?: string; line?: number; selector?: string; quote?: string };
+	status: "open" | "addressed";
+	/** 要求修改的归因，用于「上下文相关返工占比」 */
+	cause?: "context_missing" | "context_wrong" | "execution" | "contract" | "taste";
+}
+
+export interface Usage {
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
+	costUsd: number;
+	activeMs: number;
+}
+
+export interface Task {
+	tenantId: string;
+	id: string;
+	kind: "requirement" | "task";
+	/** 策略授予单元的一半：「任务类型 × 作用域」。小写短横线，如 bug-fix */
+	taskType: string;
+	project: string;
+	title: string;
+	intent: { goal: string; background?: string; utteranceRefs: string[] };
+	size?: RequirementSize;
+	contract?: Contract;
+	contractConfirmed: boolean;
+	draft?: ContractDraft;
+	scope?: Scope;
+	state: TaskState;
+	ball: BallHolder;
+	waitingOn?: WaitingOn;
+	plan: PlanStep[];
+	checkpoints: CheckpointRef[];
+	/** 上下文清单 id，每次运行一份 */
+	manifests: string[];
+	artifacts: ArtifactRef[];
+	evidence: EvidenceRef[];
+	decisions: Decision[];
+	decisionRequests: DecisionRequest[];
+	changeGroups: ChangeGroup[];
+	agentNotes: AgentNotes;
+	comments: ReviewComment[];
+	relations: TaskRelations;
+	ownership: Ownership;
+	risk?: RiskAssessment;
+	verifier?: VerifierReport;
+	usage: Usage;
+	interruptsUsed: number;
+	runs: number;
+	currentRunId?: string;
+	/** 提交审阅的次数；1 且最终 accepted = 一次通过 */
+	submissions: number;
+	delivery: Delivery[];
+	attentionMs: number;
+	escapedDefects: number;
+	failure?: { reason: string; at: number };
+	cancelReason?: string;
+	createdAt: number;
+	updatedAt: number;
+	/** 首次进入各状态的时间，用于周期与审阅时长指标 */
+	enteredAt: Partial<Record<TaskState, number>>;
+	acceptedBy?: { actor: Actor; policyId?: string; confirmations: string[] };
+	/** 最后一条事件的任务内 seq（乐观并发令牌） */
+	version: number;
+}
+
+// ─────────────────────────── 任务事件 ───────────────────────────
+
+/** 事件体。状态只能经由这些事件改变；投影是 (Task|undefined, TaskEvent) => Task 的纯函数 */
+export type TaskEventBody =
+	| { type: "task.created"; kind: Task["kind"]; taskType: string; project: string; title: string; intent: Task["intent"]; ownership: Ownership; parent?: string; dependsOn?: string[] }
+	| { type: "contract.drafted"; draft: ContractDraft }
+	| { type: "contract.confirmed"; contract: Contract; scope: Scope; size?: RequirementSize; subtasks: SubtaskPlan[]; inheritedFrom?: string; tookMs?: number }
+	| { type: "run.started"; runId: string; manifestId: string; model: string; reason: "first" | "changes" | "self_check_failed" | "context_corrected" | "recovered" | "resumed" }
+	| { type: "plan.updated"; plan: PlanStep[] }
+	| { type: "checkpoint.saved"; checkpoint: CheckpointRef }
+	| { type: "decision.recorded"; decision: Decision }
+	| { type: "decision.requested"; request: DecisionRequest }
+	| { type: "decision.resolved"; requestId: string; option: number; by: Actor; note?: string; status: "resolved" | "expired" | "withdrawn" }
+	| { type: "waiting.entered"; on: WaitingOn }
+	| { type: "waiting.left"; to: "ready" | "running"; reason: string }
+	| { type: "usage.recorded"; usage: Usage; runId?: string }
+	| { type: "budget.extended"; budget: Budget }
+	| { type: "artifact.attached"; artifact: ArtifactRef }
+	| { type: "evidence.attached"; evidence: EvidenceRef }
+	| { type: "work.submitted"; runId: string; changeGroups: ChangeGroup[]; notes: AgentNotes }
+	| { type: "criteria.evaluated"; results: { criterionId: string; status: Criterion["status"]; evidenceRefs: string[] }[] }
+	| { type: "verifier.reported"; report: VerifierReport }
+	| { type: "risk.assessed"; risk: RiskAssessment }
+	| { type: "self_check.failed"; reason: string }
+	| { type: "review.ready" }
+	| { type: "comment.added"; comment: ReviewComment }
+	| { type: "changes.requested"; summary: string; commentIds: string[]; cause?: ReviewComment["cause"] }
+	| { type: "review.confirmed"; by: string }
+	| { type: "task.accepted"; policyId?: string; confirmations: string[] }
+	| { type: "task.taken_over"; by: string }
+	| { type: "task.failed"; reason: string }
+	| { type: "task.retried"; reason: string }
+	| { type: "task.cancelled"; reason: string }
+	| { type: "autonomy.changed"; level: AutonomyLevel; reason: string }
+	| { type: "ownership.changed"; ownership: Ownership; reason: string }
+	| { type: "relation.added"; relation: "child" | "dependsOn" | "related" | "duplicateOf"; taskId: string }
+	| { type: "relation.removed"; relation: "child" | "dependsOn" | "related" | "duplicateOf"; taskId: string }
+	| { type: "utterance.attached"; utteranceId: string }
+	| { type: "utterance.detached"; utteranceId: string }
+	| { type: "effect.intended"; effect: EffectIntent }
+	| { type: "effect.settled"; key: string; outcome: "done" | "failed" | "not_executed"; result?: string }
+	| { type: "delivery.recorded"; delivery: Delivery }
+	| { type: "attention.recorded"; actor: string; surface: "contract" | "decision" | "review" | "other"; ms: number }
+	| { type: "defect.escaped"; description: string; reportedBy: string };
+
+export type TaskEventType = TaskEventBody["type"];
+
+export interface TaskEvent {
+	tenantId: string;
+	taskId: string;
+	/** 任务内从 1 递增 */
+	seq: number;
+	/** 全局单调，供订阅与快照 */
+	gseq: number;
+	at: number;
+	actor: Actor;
+	body: TaskEventBody;
+	prevHash: string;
+	hash: string;
+}
+
+export interface EffectIntent {
+	/** 幂等键：同键同内容只执行一次；同键不同内容拒绝 */
+	key: string;
+	class: EffectClass;
+	description: string;
+	argsHash: string;
+}
+
+// ───────────────────────────── 记忆 ─────────────────────────────
+
+export const MEMORY_LAYERS = ["working", "task", "project", "user", "org", "procedural"] as const;
+export type MemoryLayer = (typeof MEMORY_LAYERS)[number];
+
+export interface MemorySource {
+	kind: "human_stated" | "agent_inferred" | "document" | "external";
+	/** 必填且非空：task:<id>#<seq> / doc:<path>@<rev> / url:<…> */
+	ref: string;
+	author?: string;
+	/** 原话或原文片段 */
+	quote?: string;
+}
+
+export interface MemoryEntry {
+	tenantId: string;
+	id: string;
+	/** 每次修改产生新版本；旧版本永久保留（删除除外） */
+	version: number;
+	/** org | user:<id> | project:<id> | task:<id> | procedural:<project> | working:<runId> */
+	namespace: string;
+	layer: MemoryLayer;
+	content: string;
+	/** 长内容的摘要；装载为 summary_with_pointer 时使用 */
+	summary?: string;
+	source: MemorySource;
+	/** proposed：确认前只对 proposedBy 的任务可见（PRD §7.2） */
+	status: "proposed" | "active" | "stale" | "rejected";
+	confidence: "high" | "low";
+	/** external 来源恒为 data；data 类条目装载时必须被围栏标注为「仅数据」，永不进入指令区 */
+	trust: "instruction" | "data";
+	/** 事实主题键（如 lint.tool）。同 namespace 同 subject 的活跃条目只允许一条，冲突走取代 */
+	subject?: string;
+	tags: string[];
+	/** 敏感标签；空 = 命名空间内可见。非空时仅 visibleTo 内的 actor 的任务可装载 */
+	visibleTo: string[];
+	/** 置顶：这些任务类型始终装载 */
+	pinnedFor: string[];
+	proposedBy: string;
+	confirmedBy?: string;
+	confirmedAt?: number;
+	supersedes?: string;
+	supersededBy?: string;
+	createdAt: number;
+	updatedAt: number;
+	stats: { loaded: number; cited: number; removed: number; lastUsedAt?: number };
+}
+
+export type ExclusionCause = "permission" | "budget" | "relevance" | "stale" | "user_removed";
+
+export interface ManifestItem {
+	memoryId: string;
+	version: number;
+	/** 上下文里的短引用号，如 M3；agent 引用它，归因靠它 */
+	cite: string;
+	layer: MemoryLayer;
+	namespace: string;
+	content: string;
+	source: MemorySource;
+	reason: string;
+	confirmedAt?: number;
+	/** 装载的不是最新版本时必填 */
+	supersededBy?: string;
+	tokens: number;
+	form: "full" | "summary_with_pointer";
+	pinned: boolean;
+	/** 运行中增量装载 */
+	addedMidRun?: boolean;
+	usage?: { cited: boolean; influencedSteps: string[] };
+}
+
+export interface ExcludedItem {
+	memoryId: string;
+	cause: ExclusionCause;
+	detail: string;
+}
+
+export interface ContextManifest {
+	tenantId: string;
+	id: string;
+	runId: string;
+	taskId: string;
+	policyVersion: string;
+	/** 记忆库在编译时刻的 gseq；凭它可重建完全相同的输入 */
+	memorySnapshot: number;
+	/** 编译时使用的「现在」，回放时原样传入 */
+	compiledAt: number;
+	tokenBudget: number;
+	tokensUsed: number;
+	items: ManifestItem[];
+	excludedSample: ExcludedItem[];
+	excludedCounts: Record<ExclusionCause, number>;
+	/** 编译输入的内容哈希；回放一致性校验用 */
+	inputHash: string;
+}
+
+export interface RoutingPolicy {
+	version: string;
+	tokenBudget: number;
+	weights: { structure: number; keyword: number; vector: number; recency: number; pinned: number };
+	minScore: number;
+	recencyHalfLifeDays: number;
+	/** 单条超过此 token 数时装摘要加指针 */
+	fullFormMaxTokens: number;
+	/** 多次装载却从不被引用的条目降权 */
+	usagePenalty: number;
+}
+
+// ───────────────────────────── 审阅 ─────────────────────────────
+
+export interface ReviewCard {
+	taskId: string;
+	title: string;
+	kind: Task["kind"];
+	state: TaskState;
+	risk: RiskLevel;
+	riskReasons: string[];
+	verdictLine: string;
+	criteria: Criterion[];
+	changeGroups: ChangeGroup[];
+	sensitiveSurfaces: string[];
+	unverified: string[];
+	agentNotes: AgentNotes;
+	verifier?: VerifierReport;
+	manifestRef?: string;
+	evidence: EvidenceRef[];
+	artifacts: ArtifactRef[];
+	decisions: Decision[];
+	comments: ReviewComment[];
+	batch?: { taskIds: string[]; commonGroups: ChangeGroup[]; perTaskDiffs: Record<string, string[]> };
+	actions: ReviewAction[];
+	/** R3：需要的确认次数（1 或 2）与已确认人 */
+	confirmations: { required: number; by: string[] };
+	/** 防橡皮图章：需要先展开的区块；为空则可直接接受 */
+	mustInspect: string[];
+	/** 接受率异常高且审阅过快时的提示 */
+	paceWarning?: string;
+}
+
+export type ReviewAction = "accept" | "request_changes" | "take_over" | "reject";
+
+export interface InboxItem {
+	id: string;
+	category: "decision" | "review" | "exception" | "notice";
+	taskId: string;
+	title: string;
+	project: string;
+	risk?: RiskLevel;
+	/** 正在等它的下游任务数（含传递） */
+	blocking: number;
+	score: number;
+	/** 一行话：需要我做什么 */
+	ask: string;
+	since: number;
+	decision?: DecisionRequest;
+	/** 可并入定时摘要（R-12）；R3 与已阻塞下游的决策恒为 false */
+	digestible: boolean;
+}
+
+/** 自主授权：「任务类型 × 作用域」单元（PRD §6.4 / §8.6） */
+export interface AutonomyGrant {
+	tenantId: string;
+	id: string;
+	taskType: string;
+	/** 仓库 id，或 "*" */
+	repo: string;
+	level: AutonomyLevel;
+	/** 必须是具名的人。系统只能提议 */
+	confirmedBy: string;
+	confirmedAt: number;
+	status: "active" | "revoked" | "downgraded";
+	statusReason?: string;
+	/** R0 抽检比例 0..1 */
+	sampleRate: number;
+}
+
+export interface PolicyProposal {
+	tenantId: string;
+	id: string;
+	kind: "auto_accept" | "default_criterion" | "memory";
+	taskType: string;
+	repo: string;
+	/** 为什么提议：引用支撑它的任务 */
+	evidenceTaskIds: string[];
+	summary: string;
+	payload: Record<string, unknown>;
+	status: "open" | "confirmed" | "dismissed";
+	createdAt: number;
+	resolvedBy?: string;
+	resolvedAt?: number;
+}
