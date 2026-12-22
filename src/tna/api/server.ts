@@ -13,6 +13,8 @@ import { type HookSource, Scheduler, type ScheduleTrigger, Webhooks } from "./ho
 import { errorBody, HttpError, notFound, parseJson, readBody, Reply, requireJsonType, sendJson } from "./http.ts";
 import { type ApiRequest, type Idempotent, matchPath, type Route } from "./router.ts";
 import { governanceRoutes } from "./routes-governance.ts";
+import { withCalibration } from "./calibration-routes.ts";
+import { learningRoutes } from "./routes-learning.ts";
 import { memoryRoutes } from "./routes-memory.ts";
 import { sessionRoutes, taskRoutes } from "./routes-tasks.ts";
 import { traceRoutes } from "./routes-trace.ts";
@@ -66,13 +68,16 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	const stream = new StreamHub(app, { ...STREAM_LIMITS, ...options.stream }, log);
 	const stats = new RequestStats(now());
 	const handlerMs = options.timeouts?.handlerMs ?? 60_000;
-	const routes: Route[] = [
+	const { learning } = app;
+	const base: Route[] = [
 		...taskRoutes(app, db, Math.min(10_000, handlerMs / 2)),
 		...memoryRoutes(app),
 		...governanceRoutes(app, options.tenants, stream, now),
 		...traceRoutes(app, db, stats, now),
+		...(learning ? learningRoutes(app, learning) : []),
 		...(options.auth.mode === "production" ? sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller)) : []),
 	];
+	const routes = learning ? withCalibration(base, learning.calibration, now) : base;
 
 	db.migrate([{
 		id: "api-idem-1",
@@ -129,7 +134,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 
 		let body: unknown;
 		if (req.method === "POST") {
-			const raw = await readBody(req);
+			const raw = await readBody(req, route.maxBody);
 			if (raw.length > 0) requireJsonType(req);
 			const value = raw.length > 0 ? parseJson(raw) : undefined;
 			body = route.body ? route.body(value, "") : void (value === undefined || EMPTY(value, ""));

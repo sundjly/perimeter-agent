@@ -26,6 +26,8 @@ export interface Route {
 	handler: (request: ApiRequest) => unknown;
 	/** 编排器命令自带幂等；不经它们（或它们会把记忆正文缓存下来）的写接口在路由层记账 */
 	idem?: Idempotent;
+	/** 请求体上限；缺省用全局的那个 */
+	maxBody?: number;
 }
 
 export interface Idempotent {

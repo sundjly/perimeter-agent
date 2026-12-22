@@ -36,12 +36,12 @@ export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig
 	};
 	const proposalView = (view: View, p: PolicyProposal): PolicyProposal => ({ ...p, evidenceTaskIds: p.evidenceTaskIds.filter((id) => view.canRead(id)) });
 
-	const resolve = (r: ApiRequest<unknown, unknown>, confirm: boolean) => {
+	const resolve = (r: ApiRequest<unknown, unknown>, confirm: boolean, content?: string) => {
 		requireGovernor(r.ctx);
 		const proposal = app.autonomy.listProposals(r.ctx).find((p) => p.id === r.params.id);
 		if (!proposal || !governs(r.ctx, proposal.repo)) throw notFound();
 		if (confirm && proposal.kind === "auto_accept") withinCeiling(r.ctx, proposal.repo, "L4");
-		return { proposal: proposalView(r.view, app.resolveProposal(r.ctx, proposal.id, confirm)) };
+		return { proposal: proposalView(r.view, app.resolveProposal(r.ctx, proposal.id, confirm, content)) };
 	};
 
 	const visibleTasks = (r: { ctx: Ctx; view: View }, project: string | undefined): Task[] => {
@@ -80,7 +80,8 @@ export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig
 			requireGovernor(r.ctx);
 			return { proposals: app.autonomy.listProposals(r.ctx).filter((p) => governs(r.ctx, p.repo)).map((p) => proposalView(r.view, p)) };
 		}),
-		route("POST", "/proposals/:id/confirm", {}, (r) => resolve(r, true)),
+		// content 只对记忆提议有意义：确认前改过措辞
+		route("POST", "/proposals/:id/confirm", { body: opt(obj({ content: opt(str(8 * 1024)) })) }, (r) => resolve(r, true, r.body?.content)),
 		route("POST", "/proposals/:id/dismiss", {}, (r) => resolve(r, false)),
 		route("POST", "/spot-checks/:taskId", { body: obj({ pass: bool, note: opt(str(4000, 0)) }) }, (r) => {
 			r.view.task(r.params.taskId!);

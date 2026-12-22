@@ -1,6 +1,7 @@
 import type { MemoryInput } from "../memory/gate.ts";
 import type { MemoryService } from "../memory/service.ts";
 import type { TnaCommands } from "../orchestrator/commands.ts";
+import type { Learning } from "../orchestrator/learning.ts";
 import type { AutonomyService } from "../review/autonomy.ts";
 import type { PaceMonitor } from "../review/pace.ts";
 import type { TaskService } from "../task/service.ts";
@@ -16,6 +17,8 @@ export interface TnaAppPort extends TnaCommands {
 	readonly autonomy: AutonomyService;
 	readonly pace: PaceMonitor;
 	readonly trace: TraceStore;
+	/** 没有它就不提供导入、模板、技能、策略与校准那一组接口 */
+	readonly learning?: Learning;
 	confirmMemory(ctx: Ctx, memoryId: string): { memory: MemoryEntry; superseded?: string; rerun: boolean };
 	writeMemory(ctx: Ctx, input: MemoryInput): { memory: MemoryEntry; superseded?: string; rerun: boolean };
 }

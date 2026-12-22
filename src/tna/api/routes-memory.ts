@@ -7,7 +7,7 @@ import { notFound } from "./http.ts";
 import { route, type ApiRequest, type Idempotent, type Route } from "./router.ts";
 import { ID } from "./routes-common.ts";
 import { readableChildren } from "./routes-tasks.ts";
-import { arr, bool, invalid, obj, oneOf, opt, str } from "./schema.ts";
+import { arr, bool, int, invalid, obj, oneOf, opt, str } from "./schema.ts";
 import type { View } from "./views.ts";
 
 const CONTENT = str(8 * 1024);
@@ -63,7 +63,7 @@ function requireNamespace(r: ApiRequest<unknown, unknown>, namespace: string): v
 }
 
 /** 记忆写接口只记 id 与标志位：正文一旦进了账本，合规删除就删不干净 */
-const MEMORY_IDEM: Idempotent = {
+export const MEMORY_IDEM: Idempotent = {
 	keep: (out) => Object.fromEntries(Object.entries(out as Record<string, unknown>).flatMap(([k, v]) =>
 		k === "memory" ? [["memoryId", (v as MemoryEntry).id]] : typeof v === "string" || typeof v === "boolean" ? [[k, v]] : [])),
 	restore: (r, kept) => {
@@ -86,7 +86,7 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 		route("POST", "/memories", {
 			body: obj({
 				layer: oneOf(MEMORY_LAYERS), namespace: str(256), content: CONTENT, subject: opt(str(256)),
-				tags: opt(NAMES), visibleTo: opt(NAMES), summary: opt(str(1024)),
+				tags: opt(NAMES), visibleTo: opt(NAMES), summary: opt(str(1024)), expiresAt: opt(int(0, Number.MAX_SAFE_INTEGER)),
 			}),
 		}, (r) => {
 			requireNamespace(r, r.body.namespace);
