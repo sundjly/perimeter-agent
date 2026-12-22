@@ -10,6 +10,7 @@ import { AgentExecutor } from "./agents/executor.ts";
 import { AgentModelClient } from "./agents/model-client.ts";
 import { type AuthConfig, createTnaServer } from "./api/server.ts";
 import { TnaDb } from "./db.ts";
+import { Integrations } from "./integrations/service.ts";
 import { GitBranchDeliverer } from "./orchestrator/deliverer.ts";
 import { OpenAiModelClient } from "./orchestrator/model-client.ts";
 import type { Executor } from "./orchestrator/ports.ts";
@@ -122,7 +123,15 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			},
 			...config.scheduler,
 		});
-		closers.push(() => app.stop());
+		const integrations = new Integrations(app, {
+			config: config.integrations,
+			hooks: Object.entries(config.webhooks).map(([name, h]) => ({ name, kind: h.kind ?? "generic", tenantId: h.tenantId, project: h.project })),
+		});
+		closers.push(() => {
+			const stopped = app.stop();
+			integrations.stop();
+			return stopped;
+		});
 
 		const server = createTnaServer({
 			app, db,
@@ -131,11 +140,13 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			webRoot: join(import.meta.dirname, "../../web/tna"),
 			hooks: config.webhooks,
 			schedules: config.schedules,
+			integrations,
 			allowedOrigins: config.listen.allowedOrigins,
 			enterprise: config.enterprise,
 			log,
 		});
 		await app.start();
+		integrations.start();
 		closers.push(() => server.close());
 		await server.listen(config.listen.port, config.listen.host);
 		const host = config.listen.host.includes(":") ? `[${config.listen.host}]` : config.listen.host;

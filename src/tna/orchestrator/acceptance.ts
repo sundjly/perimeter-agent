@@ -137,13 +137,13 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 		date: task.enteredAt.accepted!,
 		expectedTree: row.tree,
 	};
-	const mark = (status: string, detail: string | null) => core.tx(() => {
-		const where = [tenantId, taskId, repo, submission] as const;
-		const match = "WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?";
+	const where = [tenantId, taskId, repo, submission] as const;
+	const match = "WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?";
+	const mark = (status: string, detail: string | null, notBefore = 0) => core.tx(() => {
 		const { attempts } = core.settings.db.get<{ attempts: number }>(`SELECT attempts FROM tna_orch_delivery ${match}`, ...where)!;
 		const wait = DELIVERY_BACKOFF_MIN[Math.min(attempts, DELIVERY_BACKOFF_MIN.length - 1)]! * 60_000;
 		const escalate = status === "conflict" || (status !== "done" && attempts >= 1) ? 1 : 0;
-		core.settings.db.run(`UPDATE tna_orch_delivery SET status=?, detail=?, attempts=?, next_at=?, escalated=MAX(escalated, ?) ${match}`, status, detail, attempts + 1, core.now() + wait, escalate, ...where);
+		core.settings.db.run(`UPDATE tna_orch_delivery SET status=?, detail=?, attempts=?, next_at=?, escalated=MAX(escalated, ?) ${match}`, status, detail, attempts + 1, Math.max(core.now() + wait, notBefore), escalate, ...where);
 	});
 	try {
 		const commit = await core.trace.begin(task, { kind: "deliver", name: `推送 tna/${taskId}`, attrs: { repo, branch: `tna/${taskId}` } }).run(
@@ -152,12 +152,19 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 				{ execute: () => core.settings.deliverer.deliver(input), reconcile: () => core.settings.deliverer.reconcile(input) }),
 			(commit) => ({ attrs: { commit: String(commit) } }));
 		if (core.stopped) return;
+		const publish = core.publisher(tenantId, repo);
 		core.tx(() => {
 			if (!core.store.get(ctx, taskId).delivery.some((d) => d.repo === repo && d.commit === commit)) {
 				core.append(tenantId, ctx.actor, taskId, { type: "delivery.recorded", delivery: { repo, branch: `tna/${taskId}`, commit, at: core.now() } });
 			}
-			mark("done", null);
+			if (publish) core.settings.db.run(`UPDATE tna_orch_delivery SET stage='publish' ${match}`, ...where);
+			else mark("done", null);
 		});
+		if (publish) {
+			await publish(core.store.get(ctx, taskId), commit, submission);
+			if (core.stopped) return;
+			mark("done", null);
+		}
 		release(core, task);
 	} catch (err) {
 		if (core.stopped) return;
@@ -165,6 +172,6 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 		const code = err instanceof TnaError ? err.code : undefined;
 		// 冲突项重试时账本对账仍说不清 = 远端还是对不上
 		const status = code === "conflict" || (code === "unavailable" && row.status === "conflict") ? "conflict" : code === "unavailable" ? "manual" : "failed";
-		mark(status, clip(errorText(err), 300));
+		mark(status, clip(errorText(err), 300), (err as { retryAt?: number }).retryAt);
 	}
 }

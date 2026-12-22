@@ -1,7 +1,7 @@
 import { TnaError, type TnaErrorCode } from "../db.ts";
 import { TASK_STATES } from "../types.ts";
 import type {
-	Actor, BallHolder, Budget, DecisionRequest, ResourceGrant, Scope, Task, TaskEvent, TaskEventBody, TaskEventType, TaskState,
+	Actor, BallHolder, Budget, DecisionRequest, Release, ResourceGrant, Scope, Task, TaskEvent, TaskEventBody, TaskEventType, TaskState,
 } from "../types.ts";
 
 /**
@@ -61,7 +61,8 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"executor.changed": { from: OPEN_STATES, actors: HS },
 	"ownership.changed": { from: OPEN_STATES, actors: HS },
 	"comment.withdrawn": { from: OPEN_STATES, actors: HS },
-	"intent.revised": { from: ["draft", "clarifying"], actors: H },
+	// system：需求工具里改了正文，同步到还没确认的草案
+	"intent.revised": { from: ["draft", "clarifying"], actors: HS },
 	"utterance.attached": { from: OPEN_STATES, actors: HS },
 	"utterance.detached": { from: OPEN_STATES, actors: HS },
 
@@ -71,6 +72,14 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"effect.intended": { from: EVERY, actors: HS },
 	"effect.settled": { from: EVERY, actors: HS },
 	"delivery.recorded": { from: EVERY, actors: HS },
+	"origin.linked": { from: EVERY, actors: HS },
+	"origin.noted": { from: EVERY, actors: HS },
+	"pull_request.updated": { from: ["accepted"], actors: HS },
+	"release.proposed": { from: ["accepted"], actors: HS },
+	"release.checked": { from: ["accepted"], actors: HS },
+	"release.confirmed": { from: ["accepted"], actors: H },
+	"release.finished": { from: ["accepted"], actors: HS },
+	"release.recorded": { from: EVERY, actors: HS },
 	"attention.recorded": { from: EVERY, actors: HS },
 	"defect.escaped": { from: EVERY, actors: HS },
 	"dependency.resubmitted": { from: OPEN_STATES, actors: HS },
@@ -94,6 +103,13 @@ const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== 
 const amount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 const index = (v: unknown, length: number): boolean => Number.isInteger(v) && (v as number) >= 0 && (v as number) < length;
 const isBudget = (b: Budget | undefined): boolean => !!b && amount(b.timeMin) && amount(b.costUsd) && amount(b.interrupts);
+export const RELEASE_CONFIRMATIONS = 2;
+export const releaseOf = (t: Task, repo: string): Release | undefined => t.releases?.find((r) => r.repo === repo);
+function needRelease(t: Task, repo: string): Release {
+	const r = releaseOf(t, repo);
+	need(r, "没有这个仓库的发布", "invalid_transition");
+	return r;
+}
 const humanExecutor = (t: Task): boolean => t.ownership.executor.startsWith("human:");
 
 // ───────────────────────────── scope ─────────────────────────────
@@ -317,6 +333,38 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 	"effect.settled": (_t, b) => need(["done", "failed", "not_executed"].includes(b.outcome), "未知的结算结果"),
 	"delivery.recorded": (_t, b) => need(text(b.delivery?.repo) && text(b.delivery.commit), "交付记录缺少仓库或提交"),
 	"intent.revised": (_t, b) => need(text(b.goal) && (b.background === undefined || typeof b.background === "string"), "缺少目标"),
+	"origin.linked": (t, b) => {
+		need(!t.origin, "来源只能登记一次", "conflict");
+		need(text(b.origin?.key) && text(b.origin.label), "来源缺少标识");
+	},
+	"origin.noted": (_t, b) => need(text(b.text), "缺少说明"),
+	"pull_request.updated": (t, b) => {
+		const p = b.pullRequest;
+		need(p && text(p.repo) && text(p.url) && text(p.head) && Number.isInteger(p.number), "合并请求缺少字段");
+		need(t.delivery.some((d) => d.repo === p.repo), "这个仓库还没有交付", "invalid_transition");
+	},
+	"release.proposed": (t, b) => {
+		need(text(b.repo) && text(b.label), "发布缺少字段");
+		need(!releaseOf(t, b.repo), "这个仓库的发布已经登记过", "conflict");
+	},
+	"release.checked": (t, b) => {
+		const r = needRelease(t, b.repo);
+		need(["proposed", "ready", "blocked", "failed"].includes(r.status), "当前状态不能重新检查", "invalid_transition");
+		need(!b.ok || (text(b.commit) && text(b.command)), "通过的检查要写明提交与命令");
+	},
+	"release.confirmed": (t, b, actor, opts) => {
+		const r = needRelease(t, b.repo);
+		need(r.status === "ready", "发布前检查没有通过，不能确认发布", "invalid_transition");
+		need(b.attempt === r.attempt && b.commit === r.commit, "发布内容已经变了，请重新查看", "conflict");
+		need(!opts.requireTwoPeople || !r.confirmations.includes(actor.id), "需要另一个人做第二次确认", "forbidden");
+	},
+	"release.finished": (t, b, actor) => {
+		const r = needRelease(t, b.repo);
+		if (b.outcome === "abandoned") return need(actor.kind === "human" && !["releasing", "released", "abandoned"].includes(r.status), "现在不能放弃这次发布", "invalid_transition");
+		// 说不清有没有上线的，只有人去看过才能下结论
+		need(r.status === "releasing" || (r.status === "unknown" && actor.kind === "human" && b.outcome !== "unknown"), "没有正在执行的发布", "invalid_transition");
+	},
+	"release.recorded": (_t, b) => need(text(b.repo) && text(b.ref) && text(b.by) && amount(b.at), "上线记录缺少字段"),
 	"utterance.attached": (_t, b) => need(text(b.utteranceId), "缺少 utteranceId"),
 };
 
@@ -461,6 +509,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "comment.withdrawn": t.comments.find((c) => c.id === b.commentId)!.status = "withdrawn"; break;
 		case "intent.revised":
 			t.intent = { ...t.intent, goal: b.goal, ...(b.background === undefined ? {} : { background: b.background }) };
+			if (b.title) t.title = b.title;
 			break;
 		case "comment.added": t.comments.push(b.comment); break;
 		case "rerun.requested":
@@ -514,6 +563,36 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "utterance.detached": t.intent.utteranceRefs = t.intent.utteranceRefs.filter((id) => id !== b.utteranceId); break;
 		case "effect.intended": case "effect.settled": break;
 		case "delivery.recorded": t.delivery.push(b.delivery); break;
+		case "origin.linked": t.origin = b.origin; break;
+		case "origin.noted": break;
+		case "pull_request.updated": t.pullRequests = [...(t.pullRequests ?? []).filter((p) => p.repo !== b.pullRequest.repo), b.pullRequest]; break;
+		case "release.proposed": (t.releases ??= []).push({ repo: b.repo, label: b.label, attempt: 0, status: "proposed", checks: [], confirmations: [], at: e.at }); break;
+		case "release.checked": {
+			const { repo, label, attempt } = releaseOf(t, b.repo)!;
+			// 重新检查之后，先前的确认一律作废
+			t.releases = t.releases!.map((r) => (r.repo !== repo ? r : {
+				repo, label, attempt: attempt + 1, status: b.ok ? "ready" : "blocked", checks: b.checks, confirmations: [], at: e.at,
+				...(b.commit === undefined ? {} : { commit: b.commit }), ...(b.command === undefined ? {} : { command: b.command }), ...(b.detail === undefined ? {} : { detail: b.detail }),
+			}));
+			break;
+		}
+		case "release.confirmed": {
+			const r = releaseOf(t, b.repo)!;
+			r.confirmations.push(e.actor.id);
+			r.at = e.at;
+			if (r.confirmations.length >= RELEASE_CONFIRMATIONS) r.status = "releasing";
+			break;
+		}
+		case "release.finished": {
+			const r = releaseOf(t, b.repo)!;
+			r.status = b.outcome;
+			r.at = e.at;
+			delete r.detail;
+			if (b.detail !== undefined) r.detail = b.detail;
+			if (b.log !== undefined) r.log = b.log;
+			break;
+		}
+		case "release.recorded": t.releasedAt = Math.max(t.releasedAt ?? 0, b.at); break;
 		case "attention.recorded": t.attentionMs += b.ms; break;
 		case "defect.escaped": t.escapedDefects++; break;
 	}

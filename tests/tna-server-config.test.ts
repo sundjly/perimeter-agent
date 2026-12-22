@@ -92,6 +92,45 @@ describe("TNA 服务端配置", () => {
 		assert.equal(load((c) => { production(c); c.server.host = "0.0.0.0"; }).listen.host, "0.0.0.0");
 	});
 
+	test("集成：GitHub、发布、需求来源与 webhook 类型；密钥与命令只留在服务端配置里", () => {
+		const env = { ...ENV, GH: "ghp_0123456789", LINEAR: "lin_api_1", DEPLOY: "deploy-secret" };
+		const project = (c: any) => c.tenants[0].projects[0];
+		const full = (c: any) => {
+			c.server.publicUrl = "https://tna.test";
+			project(c).repos[0].github = { repo: "acme/web", tokenEnv: "GH", base: "main" };
+			project(c).release = { label: "正式", command: "./deploy", checks: ["npm test"], passEnv: ["DEPLOY"], timeoutMin: 5 };
+			project(c).requirements = [{ id: "issues", provider: "github", repo: "acme/web", tokenEnv: "GH" }, { id: "eng", provider: "linear", team: "ENG", tokenEnv: "LINEAR", label: "ai", pollMinutes: 10, states: { review: "In Review" } }];
+			c.webhooks = { gh: { kind: "github", secretEnv: "HOOK", tenant: "acme", project: "account" }, plain: { secretEnv: "HOOK", tenant: "acme", project: "account" } };
+		};
+		const config = load(full, env);
+		assert.deepEqual(config.integrations, {
+			publicUrl: "https://tna.test",
+			repos: [{
+				tenantId: "acme", project: "account", repo: "web-shop", source: join(dir, "repo"), github: { repo: "acme/web", token: "ghp_0123456789", apiUrl: "https://api.github.com", base: "main" },
+				release: { label: "正式", command: "./deploy", checks: ["npm test"], env: { DEPLOY: "deploy-secret" }, timeoutMs: 300_000 },
+			}],
+			requirements: [
+				{ tenantId: "acme", project: "account", id: "issues", provider: "github", scope: "acme/web", token: "ghp_0123456789", apiUrl: "https://api.github.com", label: "tna", pollMs: 300_000 },
+				{ tenantId: "acme", project: "account", id: "eng", provider: "linear", scope: "ENG", token: "lin_api_1", apiUrl: "https://api.linear.app/graphql", label: "ai", pollMs: 600_000, states: { review: "In Review" } },
+			],
+		});
+		assert.ok(!/ghp_|deploy|lin_api/.test(JSON.stringify(config.tenants)), "项目配置会给前端用");
+		assert.deepEqual([config.webhooks.gh!.kind, config.webhooks.plain!.kind], ["github", undefined]);
+
+		const at = "tenants[0].projects[0]";
+		const bad = (field: string, pattern: RegExp, change: (c: any) => void) => rejects(field, pattern, (c) => { full(c); change(c); }, env);
+		bad(`${at}.repos[0].github.repo`, /owner\/name/, (c) => { project(c).repos[0].github.repo = "../etc"; });
+		bad(`${at}.repos[0].github.apiUrl`, /https/, (c) => { project(c).repos[0].github.apiUrl = "http://ghe.test/api/v3"; });
+		bad(`${at}.repos[0].github.tokenEnv`, /没有设置/, (c) => { project(c).repos[0].github.tokenEnv = "NOPE"; });
+		bad(`${at}.repos[0].source`, /必须有本机 source/, (c) => { delete project(c).repos[0].source; });
+		bad(`${at}.release.passEnv[0]`, /没有设置/, (c) => { project(c).release.passEnv = ["NOPE"]; });
+		bad(`${at}.requirements[1].provider`, /github 或 linear/, (c) => { project(c).requirements[1].provider = "jira"; });
+		bad(`${at}.requirements[1].id`, /重复/, (c) => { project(c).requirements[1].id = "issues"; });
+		bad(`${at}.requirements[0].label`, /tna:/, (c) => { project(c).requirements[0].label = "tna:confirm"; });
+		bad("webhooks.gh.kind", /只能是/, (c) => { c.webhooks.gh.kind = "gitlab"; });
+		assert.equal(load((c) => { full(c); project(c).repos[0].github.apiUrl = "http://127.0.0.1:9/"; }, env).integrations.repos[0]!.github!.apiUrl, "http://127.0.0.1:9");
+	});
+
 	test("密钥写在配置里、环境变量缺失", () => {
 		rejects("auth.token", /tokenEnv/, (c) => { c.auth.token = "abc"; });
 		rejects("models.drafter.apiKey", /apiKeyEnv/, (c) => { c.models.drafter.apiKey = "abc"; });

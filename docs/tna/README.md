@@ -79,22 +79,49 @@ npm run tna -- /etc/tna/tna.yaml      # 或设置 TNA_CONFIG
 |---|---|
 | `server.host` / `port` | 缺省 `127.0.0.1:8788` |
 | `server.allowedOrigins` / `allowedHosts` | production 必须给精确的 https origin |
+| `server.publicUrl` | 可省；写进 PR 正文与 issue 评论的任务链接 |
 | `db` | SQLite 文件路径；相对路径以配置文件目录为基准（其它路径同） |
 | `policyFile` | 缺省 `config/policy.yaml`；应与网关用同一份 |
 | `tenants[].id` / `admins` / `projects` | 租户与项目 |
 | `projects[].owners` / `members` / `aliases` / `taskTypes` | 成员与归属。`aliases` 要写全大家口头叫的名字（含各站点名），否则多项目时会要求指明项目 |
 | `projects[].defaults.budget` / `autonomy` / `maxAutonomy` | 默认预算（分钟、美元、打断次数）与自主程度 |
 | `repos[].id` / `source` / `checks` | 仓库 id 全局唯一；`source` 是本机 git 仓库；`checks[].command` 必须是策略直接放行的命令。没有 `source` 的仓库全局最多一个 |
+| `repos[].github` | 可省，见[代码托管、需求工具与发布](#代码托管需求工具与发布)。`repo`（owner/name）、`tokenEnv`、`base`（缺省为仓库默认分支）、`apiUrl`（企业版） |
+| `repos[].release` 或 `projects[].release` | 可省。`label`、`command`、`checks[]`、`passEnv[]`、`timeoutMin`（缺省 30）；仓库上的优先 |
+| `projects[].requirements[]` | 可省。`id`、`provider: github`（`repo`）或 `linear`（`team`，团队标识如 `ENG`）、`tokenEnv`、`label`（缺省 `tna`）、`pollMinutes`（缺省 5）、`states`（Linear 状态名：`working`、`review`、`accepted`、`cancelled`）、`apiUrl` |
 | `auth` | `mode: demo`（`tokenEnv`、`tenant`，只允许回环地址）或 `mode: production`（`issuer`、`audience`、`jwksUrl`、`groupsClaim`、`groupTenants`） |
 | `gateway` | `url`、`workspaceRoot`、`backend: local`、`serviceActor`、`credentials`、`stallTimeoutMs`、`prices` 等 |
 | `models.executor.model` | 执行模型名 |
 | `models.drafter` / `attribution` | 可省；`baseUrl`、`tokenEnv`、`model`、`prices`、`stream`、`timeoutMs` |
 | `models.verifier.different` | 必填，模型必须与执行模型不同；`same` 可省 |
 | `scheduler` | `slots`、`interruptLimit`、`requireTwoPeople`、`checkTimeoutMs`、`modelTimeoutMs`、`sweepMs` |
-| `webhooks.<名>` | `secretEnv`（值至少 16 字符）、`tenant`、`project` |
+| `webhooks.<名>` | `secretEnv`（值至少 16 字符）、`tenant`、`project`、`kind`（`generic` 缺省、`github`、`linear`、`alertmanager`、`sentry`） |
 | `schedules[]` | `id`、`tenant`、`project`、`title`、`everyMinutes` 或 `daily` + `timeZone` |
 
 密钥只写环境变量名（`*Env`）。production 模式下，用户标识是 `issuer|sub`，`owners` / `members` / `admins` 要按这个格式写。
+
+## 代码托管、需求工具与发布
+
+都不是必需的：不配时，交付止于 `source` 的 `tna/<任务号>` 分支。连接状态、最近一次同步与错误在界面的「集成」页，负责人和管理员可以立即重试。
+
+**GitHub 交付。** 验收后先推到 `source`，再把同一个提交推到 GitHub 并开 PR；正文列出逐条验收结论、风险、独立验证结论与未验证的部分。失败时任务仍是已验收，收件箱里可以重试或放弃。从不强推：远端同名分支有别的内容就停下来问人。令牌需要读写代码与 PR；改动涉及 `.github/workflows` 时还要 workflow 权限；没有读检查结果的权限时只看不到 CI 状态。令牌经环境变量交给 git，不进命令行参数、日志与 `.git/config`。
+
+**PR 与 CI。** 每 1 至 15 分钟查一次（越久没动静越慢）；配了 `kind: github` 的 webhook 会更快。分支上出现审阅之后的新提交会在任务页标出来。
+
+**发布。** 需求下的分支都到位后（有 GitHub 的是 PR 都合并），在要发布的提交的干净检出里跑 `checks`，通过后等人两次确认，再执行 `command`；`scheduler.requireTwoPeople` 打开时必须是两个人。命令跑到一半服务停止、中断或超时，不会重跑，由人看过生产环境后下结论。`command` 与 `checks` 以 TNA 服务的身份直接在本机执行，没有隔离，只应来自可信的配置文件。没有配 `release` 时，PR 合并即记为上线。
+
+**需求工具。** 带标签的 issue 建成需求，等人确认契约才开工。确认之前，issue 的编辑会同步过来，关闭或去掉标签会取消；开工之后只记一条说明，由人决定。任务状态写回同一条评论，GitHub 另加 `tna:<状态>` 标签，Linear 改到对应类型的状态。没有 webhook 时靠轮询，此时去掉标签不会被发现（查询只返回带标签的），关闭可以。
+
+**触发器。** 各家在自己的后台填 `https://<TNA 地址>/hooks/<名>` 与同一个密钥：
+
+| kind | 要勾选的事件 | 作用 |
+|---|---|---|
+| `github` | Workflow runs、Check suites、Issues、Pull requests、Statuses | 流水线失败建修复任务（同一流水线与分支只有一个）；issue 与 PR 立即同步 |
+| `linear` | Issues | 需求立即同步 |
+| `alertmanager` | `webhook_configs`，`http_config.authorization.credentials` 填密钥 | 每条告警一个任务，按 fingerprint 去重 |
+| `sentry` | issue、event_alert、metric_alert | 每个 issue 一个任务 |
+
+恢复时，还没确认的任务自动取消，已开工的记一条说明。`tna/` 分支与外部 fork 上的失败不建任务。
 
 ## 需要的网关设置
 
@@ -118,7 +145,9 @@ TNA 读不到网关的设置，启动时只能打印上面的提醒。
 ## 限制
 
 - **尚不支持 production 网关（docker / kubectl 后端）。** 判据命令和改动快照由 TNA 在本机工作区里直接执行，没有隔离。要支持需要：判据命令和快照改在沙箱里执行（TNA 装配同一后端，或网关提供执行接口）；工作区不在 TNA 本机时的 clone 与交付走 git 代理；网关能按会话选仓库（现在一个实例只有一个 `PERIMETER_REPO_URL`）；服务身份与审批人的 bearer 能自动续期。
-- 交付只支持推到本机的 `source` 仓库（`tna/<任务号>` 分支，不自动合并）。后续任务仍从 `source` 的默认分支开始。
+- 代码托管只支持 GitHub；没有 GitHub 的交付止于本机 `source` 的 `tna/<任务号>` 分支。TNA 不自动合并。后续任务从 `source` 的默认分支开始，PR 合并后要自己把 `source` 更新到最新。
+- GitHub、Linear、Alertmanager、Sentry 的对接只对本机的假服务端测过（按官方文档的签名与格式实现），没有用真实账号跑过；令牌所需的最小权限也没有在真实账号上核过。
+- PR 正文与 issue 评论固定是中文，不随界面语言变。
 - TNA 的 production 登录和带 bearer 的网关凭证没有对真实 IdP 测过；bearer 从环境变量读取、不会轮换。
 - 单进程、单 SQLite 库，不支持水平扩展。
 - 端到端测试用 mock 模型，没有验证过任何真实模型的产出质量。

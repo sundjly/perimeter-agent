@@ -487,10 +487,10 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.locator('li[data-id="decision:t-decide:d-1"] .btn.option').first().tap();
 		await until(() => state(fx, "t-decide") === "running", "手机决策");
 
-		for (const hash of ["#/contract/t-contract", "#/task/t-auth", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/trace/t-login", "#/trace/t-auth", "#/observe", "#/review/t-login", "#/review/t-auth"]) {
+		for (const hash of ["#/contract/t-contract", "#/task/t-auth", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/trace/t-login", "#/trace/t-auth", "#/observe", "#/integrations", "#/task/t-ship", "#/task/t-ci", "#/review/t-login", "#/review/t-auth"]) {
 			await go(page, hash);
 			assert.equal(await overflow(page), 0, hash);
-			if (/trace|observe/.test(hash)) assert.deepEqual(await smallTargets(page), [], hash);
+			if (/trace|observe|integrations/.test(hash)) assert.deepEqual(await smallTargets(page), [], hash);
 		}
 		assert.deepEqual(await smallTargets(page), []);
 
@@ -686,6 +686,66 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.deepEqual(writes(fx, "/delivery/abandon")[0].body, { repo: "web-help", reason: "在远端手工合并了" });
 		assert.deepEqual(s.problems, []);
 		await s.close();
+	});
+
+	test("发布：两次确认才执行，第二次要勾选并停一下；说不清的由人下结论；来源、PR 与 CI 都在任务页", async () => {
+		const s = await open({ hash: "#/task/t-ship" });
+		const { page, fx } = s;
+		const release = () => fx.db.tasks.get("t-ship").releases[0];
+		const facts = page.locator(".facts-col");
+		await facts.getByText("PR #218").waitFor();
+		assert.match(await facts.innerText(), /Sentry · 告警 · TypeError[\s\S]*已合并[\s\S]*检查通过 4\/4[\s\S]*zhao 合并于/);
+		assert.deepEqual(await facts.locator("a").evaluateAll((all: HTMLAnchorElement[]) => all.map((a) => [a.protocol, a.target, a.rel])), Array(2).fill(["https:", "_blank", "noopener noreferrer"]));
+		const card = page.locator(".release-card");
+		assert.match(await card.innerText(), /deploy\.sh production[\s\S]*9a8b7c6d5e|9a8b7c6d5e[\s\S]*deploy\.sh production/);
+		await card.getByRole("button", { name: "批准发布（第 1/2 次确认）" }).dblclick();
+		const final = card.getByRole("button", { name: "确认并发布" });
+		await final.waitFor();
+		assert.deepEqual([release().confirmations, release().status], [["lin"], "ready"], "双击也只算一次");
+		assert.equal(await final.isDisabled(), true);
+		await card.locator(".second-step input").check();
+		await until(async () => !(await final.isDisabled()), "停顿之后可以确认");
+		await final.click();
+		await card.getByText("由 lin 批准").waitFor();
+		assert.deepEqual([release().confirmations.length, release().status], [2, "released"]);
+		await facts.getByText("已上线").waitFor();
+		await go(page, "#/review/t-ship");
+		assert.match(await page.locator(".action-bar .shipped").innerText(), /PR #218 已合并[\s\S]*已上线/);
+
+		await go(page, "#/task/t-ci");
+		assert.match(await facts.innerText(), /检查没有通过：端到端测试、类型检查[\s\S]*审阅之后分支上又有新提交/);
+		assert.equal(await facts.locator("a", { hasText: "PR #221" }).count(), 0, "不是 http 的地址不做成链接");
+		assert.match(await card.innerText(), /不确定有没有上线/);
+		await card.getByRole("button", { name: "没有上线" }).click();
+		await card.getByRole("button", { name: "确定" }).click();
+		await page.getByText("请填写：怎么核对的").waitFor();
+		await card.locator(".panel input").fill("线上还是旧版本");
+		await card.getByRole("button", { name: "确定" }).click();
+		await card.getByRole("button", { name: "重新检查" }).waitFor();
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("集成页：连接状态、错误与没同步成的任务；负责人能立即重试", async () => {
+		const s = await open({ hash: "#/integrations" });
+		const { page, fx } = s;
+		const card = (id: string) => page.locator(`.connection[data-id="${id}"]`);
+		await card("eng").waitFor();
+		assert.match(await card("eng").innerText(), /有问题[\s\S]*请求被拒绝[\s\S]*对账单导出[\s\S]*没有状态/);
+		fx.hooks.integration = "fail";
+		await card("eng").getByRole("button", { name: "立即同步" }).click();
+		await page.getByText("还是没有成功，原因见下方。").waitFor();
+		fx.hooks.integration = undefined;
+		await card("eng").getByRole("button", { name: "立即同步" }).click();
+		await card("eng").getByText("正常").waitFor();
+		assert.match(await card("hook:alerts").innerText(), /还没有动静/);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+
+		const member = await open({ hash: "#/integrations", fixture: { governor: false } });
+		await member.page.locator(".connection").first().waitFor();
+		assert.equal(await member.page.locator('.connection[data-id="eng"]').getByRole("button", { name: "立即同步" }).count(), 0, "不是负责人看得到状态，没有重试");
+		await member.close();
 	});
 
 	test("撤回评论：变灰显示，不再进要求修改的清单", async () => {
@@ -1039,7 +1099,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 					});
 					return [...new Set(texts)].filter((x) => say(x) !== x);
 				};
-				for (const hash of ["#/inbox", "#/review/t-auth", "#/review/t-purge", "#/review/t-login", "#/contract/t-contract", "#/task/t-decide", "#/task/t-failed", "#/task/t-running", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/trace/t-auth", "#/observe"]) {
+				for (const hash of ["#/inbox", "#/review/t-auth", "#/review/t-purge", "#/review/t-login", "#/contract/t-contract", "#/task/t-decide", "#/task/t-failed", "#/task/t-running", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/trace/t-auth", "#/observe", "#/integrations", "#/task/t-ship", "#/task/t-ci", "#/review/t-ship"]) {
 					await go(page, hash);
 					await page.evaluate(async () => {
 						for (let i = 0; i < 12; i++) {
@@ -1232,9 +1292,10 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 			const inert = async (where: string) => {
 				const injected = await page.evaluate(() => ({
 					ran: (window as any).__xss,
-					nodes: document.querySelectorAll("#view img, #delegate img, iframe, object, embed, body script:not([src]), [onerror], [onclick], a:not(#nav a, .skip)").length,
+					nodes: document.querySelectorAll("#view img, #delegate img, iframe, object, embed, body script:not([src]), [onerror], [onclick], a:not(#nav a, .skip, .external)").length,
+					links: [...document.querySelectorAll<HTMLAnchorElement>("a.external")].filter((a) => !/^https?:$/.test(a.protocol) || a.rel !== "noopener noreferrer").length,
 				}));
-				assert.deepEqual(injected, { ran: undefined, nodes: 0 }, where);
+				assert.deepEqual(injected, { ran: undefined, nodes: 0, links: 0 }, where);
 			};
 			await page.locator("details.digest summary").click();
 			await inert("inbox");
@@ -1242,7 +1303,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 			await page.press(".delegate-text", "Enter");
 			await page.locator(".delegate-result").waitFor();
 			await inert("delegate");
-			const views = [`#/review/${id("t-auth")}`, `#/review/${id("t-login")}`, `#/contract/${id("t-contract")}`, `#/task/${id("t-decide")}`, `#/context/${id("m-auth")}/${id("t-auth")}`, "#/memory", "#/cockpit", `#/trace/${id("t-auth")}`, "#/observe"];
+			const views = [`#/review/${id("t-auth")}`, `#/review/${id("t-login")}`, `#/contract/${id("t-contract")}`, `#/task/${id("t-decide")}`, `#/context/${id("m-auth")}/${id("t-auth")}`, "#/memory", "#/cockpit", `#/trace/${id("t-auth")}`, "#/observe", "#/integrations", `#/task/${id("t-ship")}`, `#/task/${id("t-ci")}`];
 			for (const hash of views) {
 				await go(page, hash);
 				// 把能展开的都展开

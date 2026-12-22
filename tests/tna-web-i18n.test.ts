@@ -75,8 +75,8 @@ test("译文的占位符都在原文里，不留中文，词典没有废键", ()
 	assert.deepEqual(Object.keys(UI_EN).filter((k) => !used.has(k) && !html.includes(k)), []);
 });
 
-/** 给模型看的、写日志的、建表的，以及只在拼接里出现的片段，不进词典 */
-const SKIP_FILES = /(?:mcp\/server|eval-cases|server-config|main|prompt|evaluate|db)\.ts$/;
+/** 给模型看的、写日志的、建表的、写到外部系统的（PR 正文、issue 评论），以及只在拼接里出现的片段，不进词典 */
+const SKIP_FILES = /(?:mcp\/server|integrations\/pull-request|eval-cases|server-config|main|prompt|evaluate|db)\.ts$/;
 const SKIP_TEXT = [
 	/\[tna|CREATE TABLE/, /^(?:\{\d+\}|[\s；：，、。（）])*$/,
 	// 拼进提示词或模型输入

@@ -23,7 +23,7 @@
 | M0 度量 | VOAH 与 §11 指标的采集和计算；路由与风险的离线评测框架 | 真实基线（需要客户数据） |
 | M1 任务内核 | T-1 至 T-8 | — |
 | M2 记忆 | M-1 至 M-10，仓库文档冷启动导入 | 语义向量模型（留接口，内置字符 n-gram 向量） |
-| M3 审阅 | R-1 至 R-10、R-12 | 需求管理工具双向同步 |
+| M3 审阅 | R-1 至 R-10、R-12，需求管理工具双向同步（GitHub Issues、Linear），GitHub 交付与发布审批 | 其他需求工具（留接口 `RequirementSource`）；真实账号联调 |
 | M4 渐进自主 | 策略沉淀、R0 自动验收、抽检降级、webhook 与定时触发、需求级父子任务、移动端布局（R-11） | 计费、语音 |
 | M5 | 租户隔离贯穿存储与接口；T-11 即 HTTP 接口 | 组织治理后台、水平扩展（单写者 SQLite） |
 
@@ -47,6 +47,7 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 | `memory/` | 版本化存储、写入门控、路由编译、清单操作、归因、回放、冷启动导入 |
 | `review/` | 风险引擎、审阅卡、收件箱、自主授权、策略提议、抽检与节奏检测、批量合并 |
 | `orchestrator/` | 归属判断、契约起草、调度、运行循环、机器判据、独立验证、交付、触发器、恢复 |
+| `integrations/` | 代码托管、PR 状态、发布审批、需求同步、各家 webhook 的后续处理。只经 `Core` 的公开入口与事件接入，拿掉它其余部分照常运行 |
 | `api/` | HTTP 接口、鉴权、SSE、指标、静态资源 |
 
 ## 4. 任务内核
@@ -76,7 +77,16 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 | `task.retried` | failed | ready | 仅 human（PRD 图未画；失败的球在人手里，需要一个出口） |
 | `task.cancelled` | 任一未终结、failed | cancelled | 审阅「拒绝」= 取消，原因记为 `rejected` |
 
-其余事件不改变状态。终态（accepted、cancelled）只接受 `defect.escaped`、`attention.recorded`、`delivery.recorded`、`effect.*`、`relation.*`、`comment.added`。`intent.revised`（契约确认前改写目标）与 `comment.withdrawn`（撤回未处理的评论）同样不改变状态。
+其余事件不改变状态。终态（accepted、cancelled）只接受 `defect.escaped`、`attention.recorded`、`delivery.recorded`、`effect.*`、`relation.*`、`comment.added`，以及下面这些集成事件。`intent.revised`（契约确认前改写目标）与 `comment.withdrawn`（撤回未处理的评论）同样不改变状态。
+
+集成事件都不改变任务状态，投影到可选字段，旧库照常重放：
+
+| 事件 | 投影 | 约束 |
+|---|---|---|
+| `origin.linked`、`origin.noted` | `origin`；说明只留在时间线 | 来源只登记一次 |
+| `pull_request.updated` | `pullRequests[]`（每仓库一条，含 CI 汇总） | 该仓库已有 `delivery` |
+| `release.proposed` → `release.checked` → `release.confirmed` ×2 → `release.finished` | `releases[]`（每仓库一条，挂在顶层任务） | 确认只能由人做，且针对看到的那次检查与提交；重新检查使先前的确认作废；`requireTwoPeople` 时两次必须是不同的人 |
+| `release.recorded { repo, at, ref, by }` | `releasedAt`（最晚的一次） | 有发布命令的以命令成功为准，否则以 PR 合并为准；子任务都上线后父任务才记 |
 
 ### 4.2 存储与并发
 
@@ -93,7 +103,11 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 2. 执行；
 3. 写 `effect.settled`。
 
-恢复时对「已登记未结算」的条目先调用 `reconcile`（查真实世界，如 `git ls-remote`）：确认已发生则补记 done；确认未发生才重试；查不清则转人，绝不盲目重放。沙箱内 agent 工具的副作用由网关的 durable 层负责（中断不重放）。
+恢复时对「已登记未结算」的条目先调用 `reconcile`（查真实世界，如 `git ls-remote`）：确认已发生则补记 done；确认未发生才重试；查不清则转人，绝不盲目重放。
+
+推送 GitHub 分支、开 PR 与发布命令都走账本。前两者归在 `branch_push`（验收放行的就是它），PR 按 head 分支查已有的来对账；发布归在 `prod_deploy`，只在两次确认之后放行，且以「仓库 + 第几次检查」为键：命令开始之后中断一律视为查不清。issue 上的状态评论不走账本：它靠评论里的记号找回自己，重做结果相同。
+
+沙箱内 agent 工具的副作用由网关的 durable 层负责（中断不重放）。
 
 ### 4.4 预算与决策超时
 
@@ -215,7 +229,8 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 | 决策与审阅 | `GET /inbox` · `GET /tasks/:id/card` · `POST /decisions/:id/resolve` · `POST /tasks/:id/{accept,request-changes,reject,comments}` · `POST /attention` |
 | 记忆 | `GET/POST /memories` · `POST /memories/:id/{confirm,reject,correct,stale}` · `GET /manifests/:id` · `POST /manifests/:id/{remove,pin}` · `GET /manifests/:id/why/:memoryId` · `GET /memories/export` · `DELETE /memories/:id` |
 | 治理 | `GET/POST /grants` · `POST /grants/rollback` · `GET /proposals` · `POST /proposals/:id/{confirm,dismiss}` · `GET /metrics` · `GET /cockpit` |
-| 触发 | `POST /hooks/:source`（HMAC 签名、时间窗、去重） |
+| 触发 | `POST /hooks/:source`（自定义签名，或 GitHub、Linear、Alertmanager、Sentry 各自的鉴权；去重） |
+| 集成与发布 | `GET /integrations` · `POST /integrations/:id/retry` · `POST /tasks/:id/release/{check,confirm,resolve,abandon}` |
 | 订阅 | `GET /stream`（SSE，凭 gseq 续传） |
 
 demo 模式仅限回环地址，用共享 token 加自报 actor；production 模式复用 `JwtAuthenticator`，租户由 IdP 组映射得出，cookie 写操作要求 CSRF 令牌与 Origin 精确匹配。前端沿用现有纪律：零构建、全部走 `textContent`、CSP 同源、无内联脚本。
@@ -234,6 +249,8 @@ demo 模式仅限回环地址，用共享 token 加自报 actor；production 模
 | R-4 | 标注集上 R3 召回 100%；分析异常时判 R3 |
 | R-5 | 验证器请求体不含执行过程；埋点缺陷集检出率报告 |
 | R-6 | 无选项的决策到不了人 |
+| T-9 | 假 GitHub / Linear / 告警服务端：重复投递、签名错、应答丢失、崩溃恢复、限流都不重复建任务、PR 或评论；自己的回写不触发自己 |
+| 发布 | 一次确认不执行；两次后恰好执行一次；中途崩溃转人而不重放 |
 | R-9、R-10 | 系统与 agent 无法自授权；抽检失败即降级 |
 | 闭环 | PRD §9 示例端到端脚本：委派 → 契约 → 并行 → 决策 → 聚合审阅 → 记忆纠错重跑 → 验收 → 沉淀 |
 
@@ -251,5 +268,5 @@ demo 模式仅限回环地址，用共享 token 加自报 actor；production 模
 先按默认值实现，都可以低成本改。
 
 1. **不可逆动作的双人要求。** 默认：R3 要两次确认，允许同一人确认两次；`requireTwoPeople` 打开后必须是不同的人。
-2. **验收后的动作。** 默认：推送 `tna/<任务>` 分支，不自动合并，不自动发布。
+2. **验收后的动作。** 默认：推送 `tna/<任务>` 分支，配了 GitHub 的再开 PR；不自动合并，不自动发布。配了 `release` 的，发布命令要人两次确认才执行。
 3. **第三方执行端**（PRD §13.3 未决）。默认只接自有网关，接口已留好。

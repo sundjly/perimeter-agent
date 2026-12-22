@@ -380,6 +380,15 @@ const EVENTS = {
 	"delivery.recorded": (b) => tr`已交付到 ${b.delivery.repo} 的 ${b.delivery.branch}`,
 	"attention.recorded": (b) => tr`查看了 ${formatDuration(b.ms)}`,
 	"defect.escaped": (b) => tr`验收后发现缺陷：${b.description}`,
+	"origin.linked": (b) => tr`来自 ${b.origin.label}`,
+	"origin.noted": (b) => tr`来源有变化：${b.text}`,
+	"pull_request.updated": ({ pullRequest: p }) => (p.state === "merged" ? tr`PR #${p.number} 已合并` : p.state === "closed" ? tr`PR #${p.number} 已关闭，没有合并`
+		: p.checks?.state === "failed" ? tr`PR #${p.number} 的检查没有通过` : p.checks?.state === "passed" ? tr`PR #${p.number} 的检查通过` : tr`PR #${p.number} 等待合并`),
+	"release.proposed": (b) => tr`可以发布到「${b.label}」了`,
+	"release.checked": (b) => (b.ok ? tr`发布前检查通过` : tr`发布前检查没有通过：${b.detail}`),
+	"release.confirmed": () => tr`批准发布，完成一次确认`,
+	"release.finished": (b) => (b.outcome === "released" ? tr`发布成功` : b.outcome === "failed" ? tr`发布失败：${b.detail}` : b.outcome === "unknown" ? tr`不确定有没有发布成功：${b.detail}` : tr`放弃发布：${b.detail}`),
+	"release.recorded": (b) => tr`${b.repo} 已上线`,
 	"dependency.resubmitted": (b) => tr`依赖的「${b.title}」已重新提交，现有结果基于旧版`,
 };
 const ACTOR = labels({ human: "", agent: "Agent", verifier: "验证器", system: "系统", policy: "策略" });
@@ -406,13 +415,14 @@ const QUIET = labels({
 	"evidence.attached": ["收集证据", "条"], "criteria.evaluated": ["检查标准", "次"], "verifier.reported": ["独立验证", "次"], "risk.assessed": ["评估风险", "次"],
 	"effect.intended": ["外部操作", "次"], "effect.settled": ["", ""],
 	"waiting.entered": ["", ""], "waiting.left": ["", ""], "utterance.attached": ["补充消息", "条"],
-	"relation.added": ["关联任务", "个"],
+	"relation.added": ["关联任务", "个"], "pull_request.updated": ["PR 有更新", "次"],
 });
 /** 每次模型调用、每次看卡都会记一条；合计在「用量与预算」里，不进过程 */
 const BOOKKEEPING = ["usage.recorded", "attention.recorded"];
 const isQuiet = ({ body }) => Object.hasOwn(QUIET, body?.type)
 	&& !(body.type === "evidence.attached" && body.evidence?.ok === false)
 	&& !(body.type === "effect.settled" && body.outcome === "failed")
+	&& !(body.type === "pull_request.updated" && (body.pullRequest?.state !== "open" || body.pullRequest?.checks?.state === "failed"))
 	&& !(body.type === "verifier.reported" && body.report?.conclusion !== "pass");
 
 function stepsLabel(events) {

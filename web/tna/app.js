@@ -15,15 +15,16 @@ import { cockpitView } from "./views/cockpit.js";
 import { contextView } from "./views/context.js";
 import { contractView } from "./views/contract.js";
 import { inboxView } from "./views/inbox.js";
+import { integrationsView } from "./views/integrations.js";
 import { memoryView } from "./views/memory.js";
 import { observeView } from "./views/observe.js";
 import { reviewView } from "./views/review.js";
 import { taskView } from "./views/task.js";
 import { traceView } from "./views/trace.js";
 
-const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView };
+const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView, integrations: integrationsView };
 const SURFACE = { review: "review", contract: "contract" };
-const TITLES = labels({ inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", observe: "运行观测" });
+const TITLES = labels({ inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", observe: "运行观测", integrations: "集成" });
 /** 委派框常驻在这些页的底部；其余页的底部留给操作条，按需弹出 */
 const DOCKED = ["inbox", "task"];
 
@@ -386,7 +387,7 @@ function paletteEntries() {
 		...Object.entries(THEMES).map(([theme, name]) => ({ group: tr`操作`, quiet: true, title: tr`配色：${name}`, keywords: tr`theme 主题 ${theme}`, run: () => appearance.set({ theme }) })),
 		...Object.entries(MODES).map(([mode, name]) => ({ group: tr`操作`, quiet: true, title: tr`深浅：${name}`, keywords: `dark light mode ${mode}`, run: () => appearance.set({ mode }) })),
 		...Object.entries(LANGS).map(([lang, name]) => ({ group: tr`操作`, quiet: true, title: tr`语言：${name}`, keywords: `language 语言 english chinese ${lang}`, run: () => appearance.set({ lang }) })),
-		page("inbox", tr`inbox 待办`), page("memory", "memory"), page("cockpit", tr`cockpit 指标 花费 授权`), page("observe", tr`observability 观测 延迟 出错 排队 接口`),
+		page("inbox", tr`inbox 待办`), page("memory", "memory"), page("cockpit", tr`cockpit 指标 花费 授权`), page("observe", tr`observability 观测 延迟 出错 排队 接口`), page("integrations", tr`integrations 集成 github linear webhook 同步`),
 		...(data?.task ? [{ group: tr`页面`, title: tr`这个任务的链路`, keywords: tr`trace 耗时 步骤`, run: () => ctx.go({ view: "trace", id: data.task.id }) }] : []),
 		...tasks(tr`进行中`, working),
 		...tasks(tr`已结束`, settled),

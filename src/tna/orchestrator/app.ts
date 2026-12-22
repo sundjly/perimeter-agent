@@ -57,6 +57,8 @@ export class TnaApp implements TnaCommands {
 	get focus(): FocusStore { return this.#core.focus; }
 	get interruptLimit(): number { return this.#core.settings.interruptLimit; }
 	get trace(): TraceStore { return this.#core.trace; }
+	/** 只给同进程的集成模块（src/tna/integrations）用；接口层走上面的命令 */
+	get core(): Core { return this.#core; }
 
 	// ───────────────────────────── 生命周期 ─────────────────────────────
 
@@ -483,11 +485,12 @@ export class TnaApp implements TnaCommands {
 			if (t.state === "in_review" && isSampledNow(core, t)) notices.push({ id: `spot:${t.id}`, taskId: t.id, kind: "spot_check", ask: "抽中复核：请仔细审阅", since: t.enteredAt.in_review ?? t.updatedAt });
 			if ((t.state === "ready" || t.state === "changes_requested") && t.contract?.autonomy === "L0" && !isParent(t) && mine(t)) extra(t, "exception", `exception:${t.id}`, L0_WAIT, t.updatedAt);
 		}
-		for (const row of db.all<{ task_id: string; repo: string; status: NonNullable<InboxItem["delivery"]>["status"]; detail: string | null; attempts: number; at: number }>(
-			"SELECT task_id, repo, status, detail, attempts, at FROM tna_orch_delivery WHERE tenant_id=? AND escalated=1 AND status IN ('conflict','failed','manual')", ctx.tenantId)) {
+		for (const row of db.all<{ task_id: string; repo: string; status: NonNullable<InboxItem["delivery"]>["status"]; detail: string | null; attempts: number; at: number; stage: string | null }>(
+			"SELECT task_id, repo, status, detail, attempts, at, stage FROM tna_orch_delivery WHERE tenant_id=? AND escalated=1 AND status IN ('conflict','failed','manual')", ctx.tenantId)) {
 			const t = core.store.find(ctx, row.task_id);
 			if (!t || !projects.has(t.project) || !mine(t)) continue;
-			const ask = row.status === "conflict" ? `交付分支 tna/${t.id} 与远端内容冲突，不会自动重试；处理远端后点重试，或放弃：${row.detail ?? ""}`
+			const ask = row.stage ? `代码已经在本机仓库的 tna/${t.id}，但还没送到 GitHub（已尝试 ${row.attempts} 次）：${row.detail ?? ""}`
+				: row.status === "conflict" ? `交付分支 tna/${t.id} 与远端内容冲突，不会自动重试；处理远端后点重试，或放弃：${row.detail ?? ""}`
 				: row.status === "manual" ? `无法确认分支 tna/${t.id} 是否已推送：系统不会重复推送，会继续核对，也请到远端看一下`
 				: `分支 tna/${t.id} 还没推上去（已尝试 ${row.attempts} 次，稍后自动重试；任务仍是已验收）：${row.detail ?? ""}`;
 			extra(t, "exception", `delivery:${t.id}:${row.repo}`, ask, row.at, { repo: row.repo, status: row.status });
@@ -497,6 +500,8 @@ export class TnaApp implements TnaCommands {
 			const t = core.store.find(ctx, p.evidenceTaskIds.at(-1) ?? "");
 			if (t && project && project.owners.includes(actor)) extra(t, "notice", `proposal:${p.id}`, p.summary, p.createdAt);
 		}
+
+		extras.push(...(core.inboxExtras?.(ctx, (t) => projects.has(t.project) && mine(t)) ?? []));
 
 		const day = localDay(prefs.timeZone, now);
 		const today = db.all<{ item: string }>("SELECT item FROM tna_orch_interrupts WHERE tenant_id=? AND actor=? AND day=?", ctx.tenantId, actor, day).map((r) => r.item);

@@ -60,7 +60,7 @@ MessageResult = {
 
 ```ts
 TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"|"waitingOn"|"size"|"createdAt"|"updatedAt"|"version">
-  & { risk?: RiskLevel, parent?: string, children: number, blocking: number, autonomy?: AutonomyLevel, costUsd: number, delegator: string }
+  & { risk?: RiskLevel, parent?: string, children: number, blocking: number, autonomy?: AutonomyLevel, costUsd: number, delegator: string, pullRequests?: PullRequest[], releasedAt?: number }
 ```
 
 | 方法与路径 | 请求 | 响应 |
@@ -174,11 +174,54 @@ Metrics = {
 }
 ```
 
-## 8. 触发器
+## 8. 触发器、集成与发布
+
+### 8.1 触发器
 
 `POST /hooks/:source`：不走用户鉴权，只认签名。头 `X-TNA-Timestamp`（毫秒，偏差 ≤ 5 分钟）、`X-TNA-Delivery`（去重 id）、`X-TNA-Signature: sha256=<hex>`，签名内容为 `<timestamp>.<delivery>.<原始请求体>`。请求体 `{ title, body?, url?, taskType? }` 一律按外部资料处理：可以创建待确认契约的任务，不能自动开始执行。成功返回 `202 { taskId }`，重复投递返回同一 `taskId`。上限见 §1。
 
+配置里 `kind` 不是 `generic` 的来源用各家官方的鉴权，请求体上限 2 MiB，成功返回 `202 { accepted: true, duplicate: boolean }`：先落库再应答，处理在后台，失败会重试。签名不对与来源不存在同样回 401。
+
+| kind | 鉴权 | 去重 | 认得的事件 |
+|---|---|---|---|
+| `github` | `X-Hub-Signature-256` | `X-GitHub-Delivery`；CI 按仓库 + 流水线 + 分支 | `workflow_run`、`check_suite`、`issues`、`pull_request`、`status` |
+| `linear` | `Linear-Signature`，`webhookTimestamp` 偏差 ≤ 5 分钟 | `Linear-Delivery` | `Issue` |
+| `alertmanager` | `Authorization: Bearer <密钥>` | `fingerprint` + `startsAt` | 每次最多 100 条告警 |
+| `sentry` | `Sentry-Hook-Signature` | `Request-ID`；按 issue id | `issue`、`event_alert`、`metric_alert` |
+
+投递 id 不在各家的签名范围内，所以换 id 重放旧内容仍会被接收；后续处理按内容的时间与「第几次发生」判断，不会因此多建任务。不认得的事件照样回 202。
+
 定时任务的来源记为 `schedule.<id>`（Webhook 来源名不含点，两者不会撞）；标题与正文超限时启动即报错。
+
+### 8.2 集成状态
+
+| 方法与路径 | 请求 | 响应 |
+|---|---|---|
+| `GET /integrations` | — | `{ connections: Connection[] }`（只含看得见的项目） |
+| `POST /integrations/:id/retry` | — | `{ connection }`；只限项目负责人与管理员 |
+
+```ts
+Connection = {
+  id: string, kind: "delivery"|"requirement"|"hook", provider: "github"|"linear"|"alertmanager"|"sentry"|"generic",
+  project: string, name: string, status: "ok"|"error"|"waiting", lastAt: number | null, error?: string, errorAt?: number,
+  linked?: number, problems: { taskId?: string, label: string, error: string }[],
+}
+```
+
+任务上的 `Task.origin`（来源）、`Task.pullRequests`、`Task.releases`、`Task.releasedAt` 见 `types.ts`。其中的 `url` 来自外部，前端只对 http(s) 给链接。卡在 GitHub 这一段的交付沿用 §5 的 `delivery/retry` 与 `delivery/abandon`。
+
+### 8.3 发布
+
+| 方法与路径 | 请求 | 响应 |
+|---|---|---|
+| `POST /tasks/:id/release/check` | `{ repo }` | `{ task }`；检查在后台跑，结果见 `release.checked` 事件 |
+| `POST /tasks/:id/release/confirm` | `{ repo, attempt, commit, confirmed }` | `{ task, confirmed, required: 2 }` |
+| `POST /tasks/:id/release/resolve` | `{ repo, released: boolean, note }` | `{ task }`；只用于 `status: "unknown"` |
+| `POST /tasks/:id/release/abandon` | `{ repo, reason }` | `{ task }` |
+
+- 确认的是看到的那一次检查：`attempt`、`commit` 与当前不符，或 `confirmed`（页面上已有的确认次数，0 或 1）已经变了，返回 409。前端必须把两次确认做成两个明确动作。
+- 第二次确认后立即在后台执行配置里的命令；请求不能指定或改动命令。
+- 收件箱条目带 `InboxItem.release?: { repo, status }`：等确认的是 `decision`，检查没过、失败与查不清的是 `exception`。
 
 ## 9. 事件流
 

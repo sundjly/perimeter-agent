@@ -6,7 +6,7 @@
  * 失败一律抛 TnaError。命令在事件提交后即返回，执行在后台进行。
  */
 import type {
-	AutonomyLevel, Budget, Ctx, DecisionRequest, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, RequirementSize, ReviewCard, ReviewComment, SubtaskPlan, Task,
+	AutonomyLevel, Budget, Ctx, DecisionRequest, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, RequirementSize, ReviewCard, ReviewComment, SubtaskPlan, Task, TaskOrigin,
 } from "../types.ts";
 
 /** 自由文本入口的上限：接口层与编排器共用，避免接口放行、编排器又拒绝 */
@@ -96,6 +96,9 @@ export interface TriggerInput {
 	body?: string;
 	url?: string;
 	taskType?: string;
+	/** 缺省 task。requirement：标题就是目标，正文是资料 */
+	kind?: Task["kind"];
+	origin?: TaskOrigin;
 }
 
 export interface TnaCommands {

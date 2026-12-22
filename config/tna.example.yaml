@@ -7,6 +7,7 @@ server:
   port: 8788
   allowedOrigins: []       # production 必填：精确的 https origin，如 https://tna.example.internal
   # allowedHosts: ["tna.example.internal"]
+  # publicUrl: https://tna.example.internal   # 写进 PR 正文与 issue 评论的任务链接；不给就只写任务号
 
 db: /var/lib/tna/tna.sqlite
 # policyFile: ./policy.yaml     # 缺省用仓库自带的 config/policy.yaml
@@ -92,9 +93,23 @@ tenants:
             source: /srv/git/web-shop     # 本机 git 仓库：从它 clone，验收后向它推 tna/<任务号>
             checks:
               - { id: test, label: 单元测试, command: node --test }
+            # 验收后把同一个提交再推到 GitHub 并开 PR；要先有上面的 source
+            # github: { repo: acme/web-shop, tokenEnv: TNA_GITHUB_TOKEN }   # 可加 base: main；企业版加 apiUrl: https://ghe.example/api/v3
+            # 发布：检查通过后等人两次确认才执行，永不自动。写在项目上则对所有仓库生效
+            # release:
+            #   label: 正式环境
+            #   checks: ["npm ci && npm run test:smoke"]     # 在要发布的提交的干净检出里跑
+            #   command: ./scripts/deploy.sh production      # 可用 TNA_TASK、TNA_REPO、TNA_COMMIT
+            #   passEnv: [DEPLOY_TOKEN]                      # 只把这些环境变量传给发布命令
+            #   timeoutMin: 30
+        # 需求工具双向同步：带标签的 issue 建需求（等人确认契约），状态回写
+        # requirements:
+        #   - { id: issues, provider: github, repo: acme/web-shop, tokenEnv: TNA_GITHUB_TOKEN, label: tna, pollMinutes: 5 }
+        #   - { id: eng, provider: linear, team: ENG, tokenEnv: TNA_LINEAR_KEY, label: tna, states: { review: In Review } }
 
 # webhooks:
-#   alerts: { secretEnv: TNA_HOOK_ALERTS, tenant: acme, project: account }
+#   alerts: { secretEnv: TNA_HOOK_ALERTS, tenant: acme, project: account }                     # 自定义签名
+#   github: { kind: github, secretEnv: TNA_HOOK_GITHUB, tenant: acme, project: account }       # 还有 linear、alertmanager、sentry
 # schedules:
 #   - { id: weekly-deps, tenant: acme, project: account, title: 检查依赖更新, daily: "09:30", timeZone: Asia/Shanghai }
 

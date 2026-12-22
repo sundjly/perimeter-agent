@@ -776,3 +776,17 @@ dialog[open] { animation: pop .22s var(--ease); }
 @media (prefers-reduced-motion: reduce) {
 	*, ::backdrop { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+
+/* 集成、PR 与发布 */
+.connections { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s3); }
+.connection, .release-card { padding: var(--s3) var(--s4); }
+.connection .row, .release-card > .row:first-child { margin-top: 0; }
+.connection .row .btn { margin-left: auto; }
+.connection p, .release-card p { margin: 0 0 var(--s1); }
+.release-card h2 { margin: 0; }
+.release-card .btn.primary { margin-top: var(--s2); }
+.releases { display: grid; gap: var(--s3); margin: var(--s4) 0; }
+.checks-passed { color: var(--pass); }
+.checks-failed, .tag.bad { color: var(--bad); }
+.tag.ok { color: var(--pass); }
+.shipped { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); align-items: center; font-size: 13px; }

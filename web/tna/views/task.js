@@ -3,6 +3,7 @@ import { labels, tr, ts } from "../i18n.js";
 import { agentOptions, AUTONOMY_LABELS, describeChanges, describeEvent, doneCount, foldEvents, formatDuration, formatTime, formatUsd, parseExecutor, progressText, stateLabel, STATE_LABELS, toneOf } from "../model.js";
 import { button, copyable, field, heading, input, lazyBlock, riskChip, section, select, tag } from "../ui.js";
 import { decisionPanel } from "./decision.js";
+import { originSection, pullsSection, releasePanel } from "./release.js";
 
 const path = (id, action) => `/tasks/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
 const BALL = labels({ agent: "Agent 在做", human: "等人处理", system: "系统处理中", external: "等外部" });
@@ -189,8 +190,11 @@ export const taskView = {
 					timeline(ctx, task, events),
 					nowLine(ctx, task, total),
 					spotCheck(ctx, task),
+					releasePanel(ctx, task),
 					askDock(ctx, task)),
 				h("aside", { className: "facts-col", ariaLabel: tr`任务信息` },
+					originSection(task),
+					pullsSection(task, children),
 					task.plan.length > 0 && section(tr`计划`, h("ol", { className: "plan" }, task.plan.map((p) => h("li", { className: `step-${toneOf(p.status, Object.keys(PLAN))}` },
 						h("span", { className: "step-mark", ariaHidden: "true" }), h("span", null, p.text), h("span", { className: "hint" }, PLAN[p.status] ?? p.status))))),
 					children.length > 0 && section(tr`子任务`,
