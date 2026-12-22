@@ -52,7 +52,7 @@ function mergeVerifier(task: Task, children: Task[]): VerifierReport | undefined
 	return { ...worst, independentModel: reports.every((r) => r.independentModel), findings: reports.flatMap((r) => r.findings) };
 }
 
-function verdict(state: TaskState, criteria: Criterion[], risk: RiskAssessment, unverified: string[], verifier: VerifierReport | undefined): string {
+function verdict(state: TaskState, criteria: Criterion[], risk: RiskAssessment, unverified: string[], verifier: VerifierReport | undefined, slower: number): string {
 	const total = criteria.length;
 	const passed = criteria.filter((c) => c.status === "pass").length;
 	const failed = criteria.filter((c) => c.status === "fail").length;
@@ -72,6 +72,7 @@ function verdict(state: TaskState, criteria: Criterion[], risk: RiskAssessment, 
 	else if (verifier.conclusion === "fail") parts.push("独立验证未通过");
 	else if (verifier.conclusion === "mixed") parts.push("独立验证有异议");
 	if (blocked) parts.push("独立验证发现阻断问题");
+	if (slower > 0) parts.push(`${slower} 项性能变差`);
 	if (unverified.length > 0) parts.push(`${unverified.length} 项未验证`);
 	if (risk.irreversible.length > 0) parts.push("包含不可逆操作，需要你确认");
 	else if (risk.level === "R3") parts.push("风险无法排除，需要你确认");
@@ -97,7 +98,7 @@ function currentOutput(t: Task) {
 	const repo = [...diffs.keys()][0] ?? writableRepo(t);
 	const origin: CardOrigin = { taskId: t.id, ...(repo === undefined ? {} : { repo }) };
 	return {
-		artifacts: [...diffs.values(), ...t.artifacts.filter((a) => a.kind !== "diff")].map((a) => ({ ...origin, ...a, taskId: t.id })),
+		artifacts: [...diffs.values(), ...t.artifacts.filter((a) => a.kind !== "diff" && (a.kind !== "document" || a.runId === undefined || a.runId === t.submissionRunId))].map((a) => ({ ...origin, ...a, taskId: t.id })),
 		evidence: t.evidence.filter((e) => e.runId === undefined || e.runId === t.submissionRunId).map((e) => ({ ...e, ...origin })),
 		changeGroups: t.changeGroups.map((g): CardChangeGroup => ({ ...g, ...origin })),
 	};
@@ -194,7 +195,7 @@ export function buildCard(input: CardInput): ReviewCard {
 		state: task.state,
 		risk: risk.level,
 		riskReasons,
-		verdictLine: verdict(task.state, criteria, risk, unverified, verifier),
+		verdictLine: verdict(task.state, criteria, risk, unverified, verifier, evidence.filter((e) => e.kind === "perf" && e.ok === false).length),
 		criteria,
 		changeGroups: outputs.flatMap((o) => o.changeGroups),
 		sensitiveSurfaces: risk.sensitiveSurfaces,

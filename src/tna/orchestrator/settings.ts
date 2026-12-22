@@ -2,6 +2,7 @@
 import type { PolicyContext, Verdict } from "../../policy/engine.ts";
 import type { ActionDescriptor } from "../../protocol/types.ts";
 import type { TnaDb } from "../db.ts";
+import type { EvidenceCollector } from "../evidence/ports.ts";
 import type { AutonomyLevel, Budget, Contract, ContractDraft, Criterion, RiskLevel, Task, VerifierReport, Usage } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { Deliverer, Executor } from "./ports.ts";
@@ -70,9 +71,11 @@ export interface TnaAppOptions {
 	maxSelfCheckRetries?: number;
 	maxFormatRepairs?: number;
 	sweepMs?: number;
+	/** 采集截图、性能对比与文档；没有它就如实记成未验证 */
+	evidence?: EvidenceCollector;
 }
 
-export type Settings = Required<TnaAppOptions>;
+export type Settings = Required<Omit<TnaAppOptions, "evidence">> & Pick<TnaAppOptions, "evidence">;
 
 export function withDefaults(options: TnaAppOptions): Settings {
 	return {

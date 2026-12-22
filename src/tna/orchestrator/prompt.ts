@@ -49,7 +49,8 @@ const RULES = `你在一个隔离的代码工作区里执行一项已经由人�
 "learned":[{"content":"值得记住的事实","subject":"主题"}],
 "decision":{"question":"问题","options":[{"label":"选项","consequence":"后果"}],"recommended":0}}
 \`\`\`
-除 status 与 summary 外都可省略；decision 仅在 status=decision 时给出。`;
+除 status 与 summary 外都可省略；decision 仅在 status=decision 时给出。
+方案之间的差别一眼看得出来时，给选项加 preview：{"markdown":"…"}，或 {"file":"工作区内的相对路径"}（png、jpg、webp、html、md，1 MB 以内；html 按静态页展示，脚本与外部资源不会加载）。`;
 
 const REASONS: Record<RunReason, string> = {
 	first: "首次执行。",

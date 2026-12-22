@@ -14,9 +14,10 @@ import type {
 } from "../types.ts";
 import { cardFor, childrenOf, DELIVERY_COLUMNS, type DeliveryRow, deliveryJob, finishAccepted, isSampledNow, liveChildren, recordOutcome, release, startDeliveries, startDelivery, unitsOf } from "./acceptance.ts";
 import type {
-	AcceptInput, ConfirmInput, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
+	AcceptInput, ConfirmInput, WorkspaceRef, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
 } from "./commands.ts";
 import { Core, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
+import { evidenceConfig } from "./evidence.ts";
 import * as messages from "./messages.ts";
 import { rerunAffected, restartRun } from "./rerun.ts";
 import { askDecision, deliverApprovals, needsPlan, repoOf, resolveSkipped, sameMessages } from "./run-loop.ts";
@@ -545,6 +546,19 @@ export class TnaApp implements TnaCommands {
 			if (sampled) recordOutcome(core, plain, task, "spot_check_pass");
 			return { task: core.store.get(plain, taskId), confirmed: required, required };
 		});
+	}
+
+	/** 任务工作区在执行端的编号，以及送审的是哪一份内容；接管与活预览用 */
+	workspace(ctx: Ctx, taskId: string): WorkspaceRef {
+		const core = this.#core;
+		const task = core.actable(ctx, taskId);
+		if (isParent(task)) throw new TnaError("invalid_transition", "分解过的需求没有自己的工作区，请打开具体的子任务");
+		const repo = repoOf(core, task);
+		const diff = task.artifacts.findLast((a) => a.kind === "diff" && a.runId === task.submissionRunId);
+		return {
+			repo, sessionRef: core.sessionOf(ctx.tenantId, taskId, repo), config: evidenceConfig(core, ctx.tenantId, repo) ?? {},
+			...(task.state === "in_review" && diff?.meta ? { submitted: { baseCommit: String(diff.meta.baseCommit), tree: String(diff.meta.tree) } } : {}),
+		};
 	}
 
 	/** 父任务的返工落到哪些子任务：评论锚定到了某个子任务的产物就只退那几个，否则全部 */

@@ -423,7 +423,10 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			delete t.verifier;
 			delete t.reviewConfirmations;
 			for (const c of t.contract?.criteria ?? []) { c.status = "pending"; c.evidenceRefs = []; }
-			for (const c of t.comments) if (c.status === "open" && t.reworkCommentIds?.includes(c.id)) c.status = "addressed";
+			for (const c of t.comments) if (c.status === "open" && t.reworkCommentIds?.includes(c.id)) {
+				c.status = "addressed";
+				c.addressedIn = t.submissions + 1;
+			}
 			delete t.reworkCommentIds;
 			break;
 		case "criteria.evaluated":

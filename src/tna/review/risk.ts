@@ -57,6 +57,9 @@ export function classifyFile(path: string): FileKind {
 	return "source";
 }
 
+/** 有了具体原因（没有浏览器、起不来……）时由编排器用具体的替换它 */
+export const MISSING_SHOTS = "界面改动缺少改动前后两张截图";
+
 const exempt = (kind: FileKind): boolean => kind === "doc" || kind === "test";
 /** 重命名、删除要连旧路径一起看：把鉴权代码挪进 docs/ 等于删掉它。复制的来源没有被改动 */
 const touchedPaths = (file: DiffFile): string[] =>
@@ -195,6 +198,8 @@ function matchesCriteriaFile(entry: string, repo: string, path: string): boolean
 	return new RegExp(`^${re}$`).test(path);
 }
 
+/** 改动里有没有会影响界面的源文件（文档与测试不算） */
+export const touchesUi = (files: readonly string[]): boolean => files.some((f) => !exempt(classifyFile(f)) && UI_PATH.test(f));
 const UI_PATH = /\.(tsx|jsx|vue|svelte|css|scss|less|html)$|(^|\/)web\//i;
 
 function extensionOf(path: string): string {
@@ -239,7 +244,7 @@ function analyze(input: RiskInput): RiskAssessment {
 	const uncovered = new Set<string>();
 	let fileCount = 0;
 	let changedLines = 0;
-	let touchesUi = false;
+	let ui = false;
 	for (const { repo, text } of input.diffs) {
 		for (const file of parseDiff(text)) {
 			const path = (file.newPath ?? file.oldPath)!;
@@ -258,14 +263,14 @@ function analyze(input: RiskInput): RiskAssessment {
 			if (file.binary) out.unverified.add(`二进制文件无法逐行审阅：${path}`);
 			if (paths.some((p) => !exempt(classifyFile(p)))) {
 				if (!machine.some((c) => c.repo === undefined || c.repo === repo)) uncovered.add(repo);
-				if (UI_PATH.test(path)) touchesUi = true;
+				if (UI_PATH.test(path)) ui = true;
 			}
 		}
 	}
 	for (const repo of uncovered) out.unverified.add(`仓库 ${repo} 的源码改动没有任何机器判据覆盖`);
 	const shots = task.evidence.filter((e) => e.kind === "screenshot" && e.collectedBy !== "agent");
-	if (touchesUi && !(shots.some((e) => e.phase === "before") && shots.some((e) => e.phase === "after"))) {
-		out.unverified.add("界面改动缺少改动前后两张截图");
+	if (ui && !(shots.some((e) => e.phase === "before") && shots.some((e) => e.phase === "after"))) {
+		out.unverified.add(MISSING_SHOTS);
 	}
 
 	const criteria = task.contract?.criteria ?? [];

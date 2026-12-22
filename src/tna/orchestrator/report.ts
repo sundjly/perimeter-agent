@@ -13,8 +13,11 @@ export interface AgentReport {
 	uncertainties?: string[];
 	cited?: { cite: string; step?: string }[];
 	learned?: { content: string; subject?: string }[];
-	decision?: { question: string; options: { label: string; consequence: string }[]; recommended: number };
+	decision?: { question: string; options: ReportOption[]; recommended: number };
 }
+
+/** file 是工作区内的相对路径，此时还没读过，只校验了写法 */
+export interface ReportOption { label: string; consequence: string; preview?: { markdown: string } | { file: string } }
 
 export type ReportResult = { ok: true; report: AgentReport } | { ok: false; reason: string };
 
@@ -51,6 +54,19 @@ export function cleanList<T>(value: unknown, maxItems: number, map: (item: unkno
 	return out.length ? out : undefined;
 }
 
+const PREVIEW_FILE = /\.(png|jpe?g|webp|html?|md)$/i;
+
+/** 预览是锦上添花：写错了就当没有，不为它退回整份报告 */
+function parsePreview(value: unknown): ReportOption["preview"] {
+	const p = asObject(value);
+	if (!p) return undefined;
+	const markdown = cleanText(own(p, "markdown"), 8000);
+	if (markdown) return { markdown };
+	const file = cleanText(own(p, "file"), 300)?.replace(/^\.\//, "");
+	if (!file || !PREVIEW_FILE.test(file) || /^[/\\~]|\\|:/.test(file) || file.split("/").some((s) => s === "" || s === "." || s === ".." || s === ".git")) return undefined;
+	return { file };
+}
+
 const textList = (v: unknown) => cleanList(v, 20, (s) => cleanText(s, 500));
 
 /** 取最后一个 ```tna-report 围栏，且它之后只允许空白 */
@@ -75,13 +91,14 @@ function parseDecision(value: unknown): NonNullable<AgentReport["decision"]> | s
 	const raw = own(d, "options");
 	if (!Array.isArray(raw) || raw.length < 2) return "决策至少要两个选项";
 	if (raw.length > MAX_OPTIONS) return `决策选项最多 ${MAX_OPTIONS} 个`;
-	const options: { label: string; consequence: string }[] = [];
+	const options: ReportOption[] = [];
 	for (const item of raw) {
 		const o = asObject(item);
 		const label = o && cleanText(own(o, "label"), 200);
 		const consequence = o && cleanText(own(o, "consequence"), 500);
 		if (!label || !consequence) return "每个选项都要有 label 与 consequence";
-		options.push({ label, consequence });
+		const preview = parsePreview(own(o!, "preview"));
+		options.push({ label, consequence, ...(preview ? { preview } : {}) });
 	}
 	const recommended = own(d, "recommended");
 	if (typeof recommended !== "number" || !Number.isInteger(recommended) || recommended < 0 || recommended >= options.length) {

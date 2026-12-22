@@ -5,6 +5,7 @@
  * 不放行为，不引用网关 / durable / HTTP 的任何类型。改动这里等于改动三个模块的合同，
  * 需同步 docs/tna/technical-design.md。
  */
+import type { PerfInfo, Region, ReproInfo, ShotInfo, Viewport } from "./evidence/ports.ts";
 
 // ───────────────────────────── 通用 ─────────────────────────────
 
@@ -160,6 +161,12 @@ export interface EvidenceRef {
 	exitCode?: number;
 	/** 仅 screenshot */
 	phase?: "before" | "after";
+	/** 仅系统截的图：哪个页面、多大视口、变了多少 */
+	shot?: ShotInfo;
+	/** 仅 perf */
+	perf?: PerfInfo;
+	/** 仅 repro */
+	repro?: ReproInfo;
 }
 
 /** Agent 的取舍，或人对决策请求的批复 */
@@ -174,6 +181,10 @@ export interface Decision {
 	requestId?: string;
 }
 
+/** 方案稿：正文已经取进 blob，之后不再读工作区 */
+export interface OptionPreview { kind: "markdown" | "image" | "html"; blob: string; path?: string }
+export interface DecisionOption { label: string; consequence: string; preview?: OptionPreview }
+
 export interface DecisionRequest {
 	id: string;
 	taskId: string;
@@ -182,7 +193,7 @@ export interface DecisionRequest {
 	kind: "choice" | "plan_approval" | "step_approval" | "budget" | "contract";
 	question: string;
 	/** 至少 2 项；禁止开放式提问（R-6） */
-	options: { label: string; consequence: string }[];
+	options: DecisionOption[];
 	recommended: number;
 	timeout: { afterMin: number; defaultOption: number | "keep_waiting" };
 	createdAt: number;
@@ -251,14 +262,28 @@ export interface ChangeGroup {
 	files: string[];
 }
 
+/** artifactId 也可以是一张截图（证据 id）：那时 path 是页面路径，region 是框选的相对范围 */
+export interface CommentAnchor {
+	artifactId: string;
+	path?: string;
+	line?: number;
+	/** 文档里的第几段，形如 block:3 */
+	selector?: string;
+	quote?: string;
+	region?: Region;
+	viewport?: Viewport;
+}
+
 export interface ReviewComment {
 	id: string;
 	at: number;
 	by: string;
 	text: string;
 	/** 直接操作：锚定到产物的某一行/段落/元素（R-8） */
-	anchor?: { artifactId: string; path?: string; line?: number; selector?: string; quote?: string };
+	anchor?: CommentAnchor;
 	status: "open" | "addressed" | "withdrawn";
+	/** 处理它的是第几次提交；旧数据没有 */
+	addressedIn?: number;
 	/** 要求修改的归因，用于「上下文相关返工占比」 */
 	cause?: "context_missing" | "context_wrong" | "execution" | "contract" | "taste";
 }

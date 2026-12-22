@@ -7,7 +7,7 @@ import { PaceMonitor } from "../review/pace.ts";
 import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
 import { TraceStore } from "../trace/store.ts";
-import type { Actor, Ctx, Task, TaskEventBody, Usage } from "../types.ts";
+import type { Actor, Ctx, DecisionRequest, Task, TaskEventBody, Usage } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { RunHandle, WorkspaceDiff } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
@@ -73,7 +73,7 @@ export interface OrchState {
 	/** 换了全新会话，下一轮要带上历次人工决定与修改意见 */
 	replayHistory?: boolean;
 	/** 打断额度用完时扣下的 agent 提问 */
-	heldQuestion?: { run: ActiveRun; decision: NonNullable<AgentReport["decision"]> };
+	heldQuestion?: { run: ActiveRun; decision: Pick<DecisionRequest, "question" | "options" | "recommended"> };
 	/** 要求修改时没有勾选的评论 */
 	ignoredComments?: string[];
 	/** 换过几次全新的会话与工作区 */
