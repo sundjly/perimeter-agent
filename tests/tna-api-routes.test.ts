@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { SESSION_COOKIE } from "../src/tna/api/auth.ts";
+import { TnaError } from "../src/tna/db.ts";
 import { confirmed, createTask, harness, type Harness, HUMAN, ORIGIN, toReview } from "./tna-api-fixture.test.ts";
 
 interface World {
@@ -83,6 +84,9 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"POST /tasks/:id/reject": { path: `${t}/reject`, body: { expectedVersion: 1, reason: "r" } },
 		"POST /tasks/:id/comments": { path: `${t}/comments`, body: { text: "c" } },
 		"POST /batch/accept": { body: { items: [{ taskId: w.secret, expectedVersion: 1, inspected: [] }] } },
+		"POST /tasks/:id/comments/:commentId/withdraw": { path: `${t}/comments/c1/withdraw` },
+		"POST /tasks/:id/delivery/retry": { path: `${t}/delivery/retry`, body: {} },
+		"POST /tasks/:id/delivery/abandon": { path: `${t}/delivery/abandon`, body: { repo: "vault", reason: "r" } },
 		"POST /attention": { body: { taskId: w.secret, surface: "review", ms: 5 } },
 		"GET /memories": {},
 		"POST /memories": { body: { layer: "project", namespace: "project:vaultproj", content: "注入" } },
@@ -199,6 +203,8 @@ describe("各接口的正常路径", () => {
 			["POST", `${t}/request-changes`, { expectedVersion: 1, summary: "s", cause: "context_wrong", theme: "lint", commentIds: [] }],
 			["POST", `${t}/reject`, { expectedVersion: 1, reason: "r" }],
 			["POST", `${t}/comments`, { text: "c", anchor: { artifactId: "art1", path: "a.ts", line: 3 } }],
+			["POST", `${t}/delivery/retry`, { repo: "web" }],
+			["POST", `${t}/delivery/abandon`, { repo: "web", reason: "手工推过了" }],
 			["POST", "/batch/accept", { items: [{ taskId: w.task, expectedVersion: version(), inspected: [] }] }],
 			["POST", "/attention", { taskId: w.task, surface: "review", ms: 1200 }],
 			["GET", "/memories?layer=project&status=active&q=PNPM"],
@@ -338,6 +344,52 @@ describe("各接口的正常路径", () => {
 		assert.equal((await h.call("alice", "POST", `/manifests/${w.manifest}/remove`, { memoryId: w.mem })).status, 200);
 		// 世界是整组测试共用的，前面的用例可能已经剔除过；重复剔除结果不变
 		assert.deepEqual((await get()).removed, [w.mem]);
+	});
+
+	test("撤回评论：评论必须在本任务或看得见的子任务上", async () => {
+		const { h } = w;
+		const comment = (id: string, commentId: string) => h.app.store.append(HUMAN("alice"), id, [
+			{ type: "comment.added", comment: { id: commentId, at: 1, by: "alice", text: "x", status: "open" } },
+		]);
+		comment(w.task, "cm_own");
+		comment(w.child, "cm_child");
+		const withdraw = (commentId: string) => h.call("alice", "POST", `/tasks/${w.task}/comments/${commentId}/withdraw`);
+		for (const id of ["cm_own", "cm_child"]) assert.equal((await withdraw(id)).status, 200, id);
+		assert.deepEqual(h.calls.filter((c) => c.name === "withdrawComment").map((c) => c.args), [[w.task, "cm_own"], [w.task, "cm_child"]]);
+		assert.equal((await withdraw("cm_nothing")).status, 404);
+	});
+
+	test("消息改成新任务：project 透传，只能和 newTask 一起给", async () => {
+		const { h } = w;
+		const posted = await h.call("alice", "POST", "/messages", { text: "改一下", taskId: w.task });
+		const reassign = (body: unknown) => h.call("alice", "POST", `/messages/${posted.body.messageId}/reassign`, body);
+		assert.equal((await reassign({ newTask: true, project: "p1" })).status, 200);
+		assert.deepEqual(h.calls.filter((c) => c.name === "reassignMessage").at(-1)!.args[1], { newTask: true, project: "p1" });
+		assert.equal((await reassign({ taskId: w.task, project: "p1" })).status, 400);
+	});
+
+	test("重试交付：很快就结束的直接给结果，慢的先回 pending，错误照常映射", async () => {
+		const slow = await harness({ timeouts: { handlerMs: 200 } });
+		try {
+			const task = createTask(slow.app, "alice", "alpha", "交付").id;
+			const retry = () => slow.call("alice", "POST", `/tasks/${task}/delivery/retry`, {});
+			assert.equal((await retry()).body.pending, false);
+			let finish!: () => void;
+			slow.app.retryDelivery = () => new Promise((resolve) => (finish = () => resolve(slow.app.store.get(HUMAN("alice"), task))));
+			const res = await retry();
+			assert.equal(res.status, 200, res.text);
+			assert.equal(res.body.pending, true);
+			assert.equal(res.body.task.id, task);
+			finish();
+			slow.app.retryDelivery = async () => { throw new TnaError("invalid_transition", "没有需要处理的交付"); };
+			assert.equal((await retry()).status, 409);
+			// 超时之后才失败也不能变成未捕获的拒绝
+			slow.app.retryDelivery = () => new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 150));
+			assert.equal((await retry()).body.pending, true);
+			await new Promise((r) => setTimeout(r, 100));
+		} finally {
+			await slow.close();
+		}
 	});
 
 	test("治理：只有受影响范围的负责人或管理员", async () => {

@@ -1,6 +1,6 @@
 import { h } from "../dom.js";
 import { batchEligibility, categoryLabel, formatDuration, verdictView } from "../model.js";
-import { button, empty, riskChip, tag } from "../ui.js";
+import { button, empty, field, input, riskChip, tag } from "../ui.js";
 import { decisionPanel } from "./decision.js";
 
 const batches = new Map();
@@ -9,6 +9,43 @@ const openRoute = (item) =>
 	item.category === "review" ? { view: "review", id: item.taskId }
 		: item.id.startsWith("contract:") ? { view: "contract", id: item.taskId }
 			: { view: "task", id: item.taskId };
+
+const RETRY_FAILED = { conflict: "远端内容有冲突", failed: "分支还没推上去", manual: "无法确认有没有推上去，请到远端看一下" };
+
+/** 卡住的交付：再推一次，或声明自己已经处理掉了 */
+function deliveryActions(ctx, item) {
+	const key = `delivery:${item.id}`;
+	const reasonKey = `${key}:reason`;
+	const path = (action) => `/tasks/${encodeURIComponent(item.taskId)}/delivery/${action}`;
+	const { repo } = item.delivery;
+	const retry = () => ctx.act(key, async () => {
+		const { pending } = await ctx.api.write(path("retry"), { repo });
+		// 尝试结束后还挂在收件箱里，就是没成
+		const left = pending ? undefined : (await ctx.api.get("/inbox")).items.find((i) => i.id === item.id);
+		if (pending) ctx.say("还在推送，结果稍后出现在收件箱。");
+		else if (left) ctx.say(`重试没有成功：${RETRY_FAILED[left.delivery?.status] ?? "请看任务详情"}。`, "bad");
+		else ctx.say("已推送成功。");
+		await ctx.reload();
+	});
+	const abandon = () => {
+		const reason = ctx.draft(reasonKey, "").trim();
+		if (!reason) return ctx.say("写一下是怎么处理的", "bad");
+		return ctx.act(key, async () => {
+			await ctx.api.write(path("abandon"), { repo, reason });
+			ctx.clearDraft(reasonKey);
+			ctx.say("已记下，不再自动推送。");
+			await ctx.reload();
+		});
+	};
+	const open = ctx.isOpen(key);
+	return h("div", { className: "item-actions" },
+		h("div", { className: "row" },
+			button(ctx, "重试", retry, { busyKey: key, key: `${key}:retry` }),
+			button(ctx, "已人工处理", () => ctx.setOpen(key, !open), { ariaExpanded: String(open), key: `${key}:abandon` })),
+		open && h("div", { className: "panel" },
+			field("怎么处理的", input(ctx, reasonKey)),
+			button(ctx, "确定", abandon, { kind: "primary", busyKey: key })));
+}
 
 function row(ctx, item) {
 	const project = ctx.project(item.project)?.name ?? item.project;
@@ -25,7 +62,8 @@ function row(ctx, item) {
 				h("span", null, project),
 				item.blocking > 0 && h("strong", null, `阻塞 ${item.blocking} 个任务`),
 				h("span", null, `已等 ${formatDuration(Date.now() - item.since)}`))),
-		item.decision && decisionPanel(ctx, item.taskId, item.decision));
+		item.decision && decisionPanel(ctx, item.taskId, item.decision),
+		item.delivery && deliveryActions(ctx, item));
 }
 
 async function loadBatch(ctx, key, group) {

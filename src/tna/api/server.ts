@@ -61,13 +61,13 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	const webhooks = new Webhooks(app, options.hooks ?? {}, now);
 	const scheduler = new Scheduler(db, app, options.schedules ?? [], log);
 	const stream = new StreamHub(app, { ...STREAM_LIMITS, ...options.stream }, log);
+	const handlerMs = options.timeouts?.handlerMs ?? 60_000;
 	const routes: Route[] = [
-		...taskRoutes(app, db),
+		...taskRoutes(app, db, Math.min(10_000, handlerMs / 2)),
 		...memoryRoutes(app),
 		...governanceRoutes(app, options.tenants, stream, now),
 		...(options.auth.mode === "production" ? sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller)) : []),
 	];
-	const handlerMs = options.timeouts?.handlerMs ?? 60_000;
 
 	/** 模型调用可能很慢：超时只结束响应，客户端凭同一幂等键重试 */
 	const withDeadline = async (work: unknown): Promise<unknown> => {

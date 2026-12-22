@@ -102,17 +102,22 @@ function currentOutput(t: Task) {
 
 const PARTIAL = /^([^：]+)：([\s\S]*)$/;
 
-/** 各子任务的风险原因合在一起看：同类的只列一次，后面跟各仓库的具体文件 */
+/** 各子任务的风险原因合在一起看：同类的只列一次，同一处涉及的仓库并在一起 */
 function mergeReasons(entries: { text: string; repo: string | undefined }[]): string[] {
-	const heads = new Map<string, Set<string>>();
+	const heads = new Map<string, Map<string, Set<string>>>();
 	for (const { text, repo } of entries) {
-		const [, head = text, rest] = PARTIAL.exec(text) ?? [];
+		const [, head = text, rest = ""] = PARTIAL.exec(text) ?? [];
 		let items = heads.get(head);
-		if (!items) heads.set(head, items = new Set());
-		if (rest !== undefined) items.add(repo ? `${rest}（${repo}）` : rest);
-		else if (repo) items.add(repo);
+		if (!items) heads.set(head, items = new Map());
+		let repos = items.get(rest);
+		if (!repos) items.set(rest, repos = new Set());
+		if (repo) repos.add(repo);
 	}
-	return [...heads].map(([head, items]) => (items.size ? `${head}：${[...items].join("、")}` : head));
+	const named = ([item, repos]: [string, Set<string>]) => (repos.size === 0 ? item : item ? `${item}（${[...repos].join("、")}）` : [...repos].join("、"));
+	return [...heads].map(([head, items]) => {
+		const parts = [...items].map(named).filter(Boolean);
+		return parts.length ? `${head}：${parts.join("；")}` : head;
+	});
 }
 
 export function buildCard(input: CardInput): ReviewCard {

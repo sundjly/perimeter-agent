@@ -5,7 +5,7 @@ import { createApi } from "../web/tna/api.js";
 import { groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
 import {
 	acceptState, batchEligibility, confirmRequest, contractForm, contractProblem, createAttention, createInspection, createLatest,
-	decisionTiming, describeChanges, describeEvent, formatMetric, isStale, progressText, riskInfo, verdictView,
+	decisionTiming, describeChanges, describeEvent, formatMetric, formatSample, formatUsd, isStale, progressText, riskInfo, verdictView,
 } from "../web/tna/model.js";
 import { formatHash, parseHash } from "../web/tna/router.js";
 import { backoffDelay, connectStream, createSseParser } from "../web/tna/sse.js";
@@ -217,4 +217,32 @@ test("写请求可以带 keepalive 透传给 fetch", async () => {
 	await api.write("/attention", { ms: 1 }, "POST", { keepalive: true });
 	assert.equal(inits[0].keepalive, true);
 	assert.equal(inits[0].method, "POST");
+});
+
+test("很小的费用和样本量写成读得懂的数", () => {
+	assert.equal(formatUsd(0), "$0.00");
+	assert.equal(formatUsd(0.0004), "< $0.01");
+	assert.equal(formatUsd(1.2), "$1.20");
+	assert.equal(formatSample({ unit: "points_per_hour", numerator: 3, denominator: 0.002206388888888889 }), "3 点 / 不到 1 分钟");
+	assert.equal(formatSample({ unit: "points_per_hour", numerator: 0, denominator: 0 }), "0");
+	assert.equal(formatSample({ unit: "usd", numerator: 0.0001, denominator: 2 }), "2");
+	assert.equal(formatSample({ unit: "ratio", numerator: 18, denominator: 25 }), "18/25");
+});
+
+test("记忆纠正引起的重跑，时间线不说成要求修改", () => {
+	const { text } = describeEvent({ at: 1, actor: { kind: "human", id: "lin" }, body: { type: "rerun.requested", summary: "记忆已纠正（mem_1）", memoryIds: ["mem_1"] } } as any);
+	assert.equal(text, "记忆已纠正，自动重跑");
+});
+
+test("相同路径相同内容的改动合并，来源都记着；不同内容分开", async () => {
+	const { mergeIdentical, groupByIntent: group } = await import("../web/tna/diff.js");
+	const file = (taskId: string, text: string) => ({ path: "a.js", oldPath: "a.js", status: "added", artifactId: `art-${taskId}`, taskId, repo: `r-${taskId}`,
+		hunks: [{ header: "@@", lines: [{ kind: "add", text }] }], notes: [], binary: false, additions: 1, deletions: 0, size: 1 });
+	const merged = mergeIdentical([file("1", "x"), file("2", "x"), file("3", "y")] as any);
+	assert.deepEqual(merged.map((f: any) => [f.sources.map((s: any) => s.taskId), f.artifactIds]), [[["1", "2"], ["art-1", "art-2"]], [["3"], ["art-3"]]]);
+	const groups = group([{ intent: "甲", summary: "", artifactRefs: [], files: ["a.js"], taskId: "2" }, { intent: "乙", summary: "", artifactRefs: [], files: ["a.js"], taskId: "3" }] as any, merged);
+	assert.deepEqual(groups.map((g: any) => [g.intent, g.files.length, g.missing.length]), [["甲", 1, 0], ["乙", 1, 0]]);
+	// 几个子任务同名的意图合成一组
+	const same = group([{ intent: "接入", summary: "甲做法", files: ["a.js"], taskId: "2" }, { intent: "接入", summary: "乙做法", files: ["a.js"], taskId: "3" }] as any, merged);
+	assert.deepEqual(same.map((g: any) => [g.summary, g.files.length, g.missing.length]), [["甲做法；乙做法", 2, 0]]);
 });

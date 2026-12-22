@@ -1,6 +1,6 @@
 /** 契约确认：先看待澄清的问题，再看验收标准，一个主按钮确认。 */
 import { h } from "../dom.js";
-import { AUTONOMY_LABELS, confirmRequest, contractForm, contractProblem, describeChanges, EFFECT_LABELS, stateLabel } from "../model.js";
+import { AUTONOMY_LABELS, confirmRequest, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, restoreSubtask, stateLabel } from "../model.js";
 import { button, empty, field, input, section, select, tag } from "../ui.js";
 
 const openedAt = new Map();
@@ -19,7 +19,7 @@ function criterionRow(ctx, form, c, repoChecks) {
 	const check = repoChecks.find((x) => x.id === c.checkId && x.repo === c.repo);
 	return h("li", { className: "criterion-edit" },
 		h("textarea", {
-			rows: 2, maxLength: 4000, value: c.text, ariaLabel: "验收标准", data: { key: `crit:${c.key}` },
+			rows: 1, maxLength: 4000, value: c.text, ariaLabel: "验收标准", data: { key: `crit:${c.key}` },
 			on: { input: (e) => (c.text = e.target.value) },
 		}),
 		h("div", { className: "criterion-meta" },
@@ -58,6 +58,8 @@ function renderForm(ctx, task) {
 	const project = ctx.project(task.project);
 	const repoChecks = (project?.repos ?? []).flatMap((r) => r.checks.map((c) => ({ ...c, repo: r.id, repoName: r.name })));
 	const draft = task.draft;
+	const gone = droppedRepos(draft, form);
+	const resources = draft.scope.resources.filter((r) => !(r.kind === "repo" && r.access === "write" && gone.has(r.id)));
 	const busyKey = `confirm:${task.id}`;
 	const confirm = () => {
 		const problem = contractProblem(task, form);
@@ -101,7 +103,7 @@ function renderForm(ctx, task) {
 			}), { busyKey })),
 		section(`验收标准（${form.criteria.length}）`,
 			form.criteria.length ? h("ul", { className: "criteria-edit" }, form.criteria.map((c) => criterionRow(ctx, form, c, repoChecks))) : empty("没有验收标准就没法判断做得对不对，至少加一条。"),
-			addRow(ctx, task, form, repoChecks)),
+			addRow(ctx, task, form, repoChecks.filter((c) => !gone.has(c.repo)))),
 		task.kind === "requirement" && h("fieldset", { className: "sizes" },
 			h("legend", null, "需求规模（你来定）"),
 			["S", "M", "L"].map((s) => h("label", { className: "check" },
@@ -120,9 +122,15 @@ function renderForm(ctx, task) {
 				tag(s.repo),
 				h("input", { type: "text", value: s.goal, ariaLabel: `子任务 ${s.key} 的目标`, data: { key: `sub:${s.key}` }, on: { input: (e) => (s.goal = e.target.value) } }),
 				button(ctx, "不做", () => {
-					form.subtasks.splice(form.subtasks.indexOf(s), 1);
+					dropSubtask(form, s);
 					ctx.render();
-				}, { kind: "quiet" }))))),
+				}, { kind: "quiet" })))),
+			form.dropped.length > 0 && h("ul", { className: "dropped" }, form.dropped.map((d) => h("li", null,
+				h("span", { className: "hint" }, `不做：${d.subtask.goal}${d.criteria.length ? `（连同 ${d.subtask.repo} 的 ${d.criteria.length} 条机器检查）` : ""}`),
+				button(ctx, "撤销不做", () => {
+					restoreSubtask(form, d);
+					ctx.render();
+				}, { kind: "link", key: `undrop:${d.subtask.key}` }))))),
 		section("预算和自主程度",
 			h("div", { className: "grid-fields" },
 				budgetInput("timeMin", "时长（分钟）"), budgetInput("costUsd", "费用（美元）"), budgetInput("interrupts", "最多打断次数"),
@@ -133,7 +141,7 @@ function renderForm(ctx, task) {
 			field("约束（每行一条）", h("textarea", { rows: 3, value: form.constraints, data: { key: "constraints" }, on: { input: (e) => (form.constraints = e.target.value) } }))),
 		section("它能碰什么",
 			h("p", { className: "scope" },
-				draft.scope.resources.map((r) => tag(`${r.access === "write" ? "可改" : "只读"} ${r.id}`)),
+				resources.map((r) => tag(`${r.access === "write" ? "可改" : "只读"} ${r.id}`)),
 				draft.scope.effects.map((e) => tag(EFFECT_LABELS[e] ?? e, ["prod_deploy", "data_delete", "external_send", "payment"].includes(e) ? "strong" : "")))),
 		h("div", { className: "action-bar" },
 			button(ctx, ctx.isBusy(busyKey) ? "提交中" : "确认并开始", confirm, { kind: "primary", busyKey, key: "confirm" }),

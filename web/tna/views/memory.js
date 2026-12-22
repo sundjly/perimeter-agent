@@ -79,7 +79,7 @@ function addForm(ctx) {
 			await ctx.reload();
 		});
 	};
-	return section("记一条",
+	return h("div", { className: "panel add-panel" },
 		h("form", {
 			className: "add-memory",
 			on: {
@@ -113,8 +113,11 @@ export const memoryView = {
 	},
 	render(ctx, { memories, notices, queue }) {
 		const refilter = () => void ctx.reload();
+		const adding = ctx.isOpen("mem:add");
 		return h("div", { className: "memory" },
-			h("div", { className: "page-head" }, h("h1", null, "记忆库"), h("span", { className: "hint" }, `${memories.length} 条`)),
+			h("div", { className: "page-head" }, h("h1", null, "记忆库"), h("span", { className: "hint" }, `${memories.length} 条`),
+				button(ctx, "记一条", () => ctx.setOpen("mem:add", !adding), { ariaExpanded: String(adding), key: "mem:add:toggle" })),
+			adding && addForm(ctx),
 			h("form", {
 				className: "filters", role: "search",
 				on: {
@@ -128,7 +131,7 @@ export const memoryView = {
 				select(ctx, "mem:layer", [["", "所有层级"], ...Object.entries(LAYER_LABELS)], { ariaLabel: "层级", onChange: refilter }),
 				select(ctx, "mem:status", [["", "所有状态"], ...Object.entries(MEMORY_STATUS_LABELS)], { ariaLabel: "状态", onChange: refilter }),
 				h("button", { type: "submit", className: "btn" }, "筛选")),
-			addForm(ctx),
+			memories.length === 0 ? empty("没有符合条件的记忆。") : h("ul", { className: "memory-list" }, memories.map((m) => row(ctx, m))),
 			notices.length > 0 && section("通知", h("ul", { className: "plain" }, notices.map((n) => h("li", null, n.message, h("span", { className: "hint" }, ` ${formatTime(n.at)}`))))),
 			queue.length > 0 && section(`待清理（${queue.length}）`, h("ul", { className: "plain" }, queue.map((i) => h("li", null,
 				tag(i.reason), " ", i.entry.content, " ",
@@ -138,7 +141,6 @@ export const memoryView = {
 					ctx.setDraft("mem:status", "");
 					refilter();
 				}, { kind: "link" }))))),
-			memories.length === 0 ? empty("没有符合条件的记忆。") : h("ul", { className: "memory-list" }, memories.map((m) => row(ctx, m))),
 			section("导出",
 				button(ctx, "导出我的记忆", () => ctx.act("export", async () => {
 					exported = JSON.stringify(await ctx.api.get("/memories/export"), null, 2);

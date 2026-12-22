@@ -12,6 +12,8 @@ export interface UiDiffFile {
 }
 export function parseUnifiedDiff(text: string): UiDiffFile[];
 export function groupByIntent<F extends { path: string; oldPath: string }>(
-	changeGroups: { intent: string; summary: string; files: string[] }[],
+	changeGroups: { intent: string; summary: string; files: string[]; taskId?: string }[],
 	files: F[],
 ): { intent: string; summary: string; files: F[]; missing: string[] }[];
+export interface UiDiffSource { taskId?: string; repo?: string; title?: string }
+export function mergeIdentical<F extends UiDiffFile & UiDiffSource & { artifactId: string }>(files: F[]): (F & { sources: UiDiffSource[]; artifactIds: string[] })[];

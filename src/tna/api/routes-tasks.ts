@@ -110,7 +110,17 @@ function download(db: TnaDb, tenantId: string, item: { id: string; blob?: string
 	});
 }
 
-export function taskRoutes(app: TnaAppPort, db: TnaDb): Route[] {
+/** 在 ms 内结束返回 false（失败原样抛出）；还没结束返回 true，让它在后台跑完 */
+async function stillRunning(work: Promise<unknown>, ms: number): Promise<boolean> {
+	let timer: NodeJS.Timeout | undefined;
+	try {
+		return await Promise.race([work.then(() => false), new Promise<true>((resolve) => { timer = setTimeout(resolve, ms, true); })]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] {
 	const command = <B>(path: string, body: Schema<B> | undefined, run: (r: ApiRequest<B>, id: string) => Task) =>
 		route("POST", `/tasks/:id/${path}`, body ? { body } : {}, (r) => onTask(r, (id) => run(r as ApiRequest<B>, id)));
 
@@ -132,11 +142,12 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb): Route[] {
 			if (r.body.project !== undefined && !r.view.projectIds.has(r.body.project)) throw notFound();
 			return messageView(r.view, await app.postMessage(r.ctx, r.body));
 		}),
-		route("POST", "/messages/:id/reassign", { body: obj({ taskId: opt(ID), newTask: opt(bool) }) }, async (r) => {
-			const { taskId, newTask } = r.body;
+		route("POST", "/messages/:id/reassign", { body: obj({ taskId: opt(ID), newTask: opt(bool), project: opt(ID) }) }, async (r) => {
+			const { taskId, newTask, project } = r.body;
 			if ((taskId === undefined) === (newTask === undefined) || newTask === false) invalid("", "需要且只能给 taskId 或 newTask: true 之一");
+			if (taskId !== undefined && project !== undefined) invalid("project", "只能和 newTask 一起给");
 			if (taskId !== undefined) r.view.task(taskId);
-			return messageView(r.view, await app.reassignMessage(r.ctx, r.params.id!, taskId === undefined ? { newTask: true } : { taskId }));
+			return messageView(r.view, await app.reassignMessage(r.ctx, r.params.id!, taskId === undefined ? { newTask: true, ...(project === undefined ? {} : { project }) } : { taskId }));
 		}),
 		route("POST", "/messages/:id/undo", {}, async (r) => messageView(r.view, await app.undoMessage(r.ctx, r.params.id!))),
 		route("POST", "/tasks/:id/merge", { body: obj({ into: ID }) }, (r) => {
@@ -228,6 +239,21 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb): Route[] {
 			const out = app.comment(r.ctx, r.params.id!, r.body);
 			return { task: r.view.publicTask(out.task), commentId: out.commentId };
 		}),
+		route("POST", "/tasks/:id/comments/:commentId/withdraw", {}, (r) => onTask(r, (id) => {
+			const task = r.view.task(id);
+			// 父任务的卡片带着子任务的评论；看不见的子任务上的评论按不存在处理
+			const commentId = r.params.commentId!;
+			if (![task, ...readableChildren(r.view, task)].some((t) => t.comments.some((c) => c.id === commentId))) throw notFound();
+			return app.withdrawComment(r.ctx, id, commentId);
+		})),
+		// 推送可能很慢：不让请求陪着等，结果从收件箱和事件流得知
+		route("POST", "/tasks/:id/delivery/retry", { body: obj({ repo: opt(ID) }) }, async (r) => {
+			const id = r.params.id!;
+			r.view.task(id);
+			const pending = await stillRunning(app.retryDelivery(r.ctx, id, r.body.repo), slowMs);
+			return { task: r.view.publicTask(r.view.task(id)), pending };
+		}),
+		command("delivery/abandon", obj({ repo: ID, reason: TEXT }), (r, id) => app.abandonDelivery(r.ctx, id, r.body.repo, r.body.reason)),
 		route("POST", "/batch/accept", { body: obj({ items: arr(obj({ taskId: ID, expectedVersion: VERSION, inspected: INSPECTED }), 100) }) }, (r) => ({
 			results: r.body.items.map(({ taskId, ...input }) => {
 				try {

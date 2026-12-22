@@ -80,20 +80,56 @@ export function parseUnifiedDiff(text) {
 }
 
 /**
+ * 不同子任务在同一路径做了一模一样的改动时只留一份，来源都记在 sources 里。二进制内容看不到，不合并。
+ */
+export function mergeIdentical(files) {
+	const seen = new Map();
+	const out = [];
+	for (const f of files) {
+		const body = f.hunks.map((x) => x.lines.map((l) => [l.kind, l.text]));
+		const key = f.binary ? undefined : JSON.stringify([f.path, f.oldPath, f.status, f.notes, body]);
+		let kept = seen.get(key);
+		if (!kept) {
+			kept = { ...f, sources: [], artifactIds: [] };
+			if (key !== undefined) seen.set(key, kept);
+			out.push(kept);
+		}
+		kept.artifactIds.push(f.artifactId);
+		if (!kept.sources.some((s) => s.taskId === f.taskId && s.repo === f.repo)) kept.sources.push({ taskId: f.taskId, repo: f.repo, title: f.title });
+	}
+	return out;
+}
+
+/** 几个子任务写了同名的意图时合成一组看，记住每个任务各改了哪些文件 */
+function mergeIntents(changeGroups) {
+	const byIntent = new Map();
+	for (const g of changeGroups) {
+		let merged = byIntent.get(g.intent);
+		if (!merged) byIntent.set(g.intent, merged = { intent: g.intent, summaries: new Set(), parts: [] });
+		if (g.summary) merged.summaries.add(g.summary);
+		merged.parts.push({ taskId: g.taskId, files: g.files });
+	}
+	return [...byIntent.values()];
+}
+
+/**
  * 按意图分组。一个文件只归到第一个认领它的意图；没有任何意图认领的单独成组，不能藏起来。
  * missing 是意图里提到、但 diff 里没有的文件。
  */
 export function groupByIntent(changeGroups, files) {
 	const rest = new Set(files);
-	const groups = changeGroups.map((g) => {
+	const groups = mergeIntents(changeGroups).map((g) => {
 		const mine = [];
-		const missing = [];
-		for (const path of g.files) {
-			const hit = files.filter((f) => f.path === path || f.oldPath === path);
-			if (hit.length === 0) missing.push(path);
-			for (const f of hit) if (rest.delete(f)) mine.push(f);
+		const missing = new Set();
+		for (const { taskId, files: paths } of g.parts) {
+			for (const path of paths) {
+				// 同一路径在几个仓库里都有时，只认这个任务自己的那份
+				const hit = files.filter((f) => (f.path === path || f.oldPath === path) && (f.sources ?? [f]).some((s) => s.taskId === taskId));
+				if (hit.length === 0) missing.add(path);
+				for (const f of hit) if (rest.delete(f)) mine.push(f);
+			}
 		}
-		return { intent: g.intent, summary: g.summary, files: mine, missing };
+		return { intent: g.intent, summary: [...g.summaries].join("；"), files: mine, missing: [...missing] };
 	});
 	if (rest.size > 0) groups.push({ intent: "未归类的改动", summary: "这些文件没有出现在任何改动说明里。", files: [...rest], missing: [] });
 	return groups;

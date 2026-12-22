@@ -68,14 +68,15 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 | `work.submitted` | running | verifying | |
 | `self_check.failed` | verifying | running | |
 | `review.ready` | verifying | in_review | 必须已有 risk |
-| `changes.requested` | in_review | changes_requested | |
+| `changes.requested` | in_review | changes_requested | 人提出 |
+| `rerun.requested` | in_review | changes_requested | 记忆纠正引起的自动重跑，带记忆 id；算上下文返工，不算一次通过 |
 | `task.accepted` | in_review | accepted | human；或 policy，且风险恰为 R0、autonomy 为 L4、带 policyId。R3 需要两次确认（`review.confirmed`），其中第二次来自人 |
 | `task.taken_over` | clarifying 至 changes_requested 的任一状态 | running | executor 变为 `human:<id>`，自动运行停止 |
 | `task.failed` | 任一未终结 | failed | |
 | `task.retried` | failed | ready | 仅 human（PRD 图未画；失败的球在人手里，需要一个出口） |
 | `task.cancelled` | 任一未终结、failed | cancelled | 审阅「拒绝」= 取消，原因记为 `rejected` |
 
-其余事件不改变状态。终态（accepted、cancelled）只接受 `defect.escaped`、`attention.recorded`、`delivery.recorded`、`effect.*`、`relation.*`、`comment.added`。
+其余事件不改变状态。终态（accepted、cancelled）只接受 `defect.escaped`、`attention.recorded`、`delivery.recorded`、`effect.*`、`relation.*`、`comment.added`。`intent.revised`（契约确认前改写目标）与 `comment.withdrawn`（撤回未处理的评论）同样不改变状态。
 
 ### 4.2 存储与并发
 

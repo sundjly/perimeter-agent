@@ -118,7 +118,7 @@ function gatewayNotice(config: ServerConfig): string {
 		"请确认网关按下面设置启动（TNA 读不到网关的设置，无法代为检查）：",
 		`  PERIMETER_WORKSPACES=${config.gateway.workspaceRoot}`,
 		`  PERIMETER_MODEL=${config.executorModel}`,
-		"  PERIMETER_APPROVAL_TIMEOUT_MS=86400000   不设则 120 秒没人批就按拒绝处理，任务照常往下走",
+		"  PERIMETER_APPROVAL_TIMEOUT_MS=86400000   不设则 120 秒没人批就按拒绝处理，这一步不执行，跑完会来问你",
 		"  PERIMETER_MAX_SESSIONS=500               不设则只有 50 个会话，未结束的任务多了新的运行会失败",
 	].join("\n");
 }

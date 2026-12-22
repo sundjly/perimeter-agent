@@ -79,6 +79,8 @@ const ctx = {
 	render,
 	reload,
 	go(next) {
+		// 刚弹出的提示是说给跳转后的页面看的
+		if (flash && Date.now() - flash.at < 1000) flash.carry = true;
 		const hash = formatHash(next);
 		if (location.hash === hash) void reload();
 		else location.hash = hash;
@@ -86,7 +88,7 @@ const ctx = {
 	/** 渲染完成后执行（挂观察器、移动焦点） */
 	afterRender: (fn) => after.push(fn),
 	say(text, tone = "") {
-		flash = { text, tone };
+		flash = { text, tone, at: Date.now() };
 		clearTimeout(flashTimer);
 		flashTimer = setTimeout(() => {
 			flash = undefined;
@@ -154,12 +156,14 @@ async function reload() {
 	const current = latest("view");
 	const forRoute = route;
 	const view = VIEWS[forRoute.view];
+	// 本人的操作还在途时发起的重读，带回来的变化是自己造成的
+	const own = busy.size > 0;
 	try {
 		const next = await view.load(ctx, forRoute);
 		if (!current()) return;
 		if (isStale(data?.version, next?.version)) return;
 		const changed = JSON.stringify(next) !== JSON.stringify(data) || loadError !== "";
-		if (data !== undefined && changed) view.changed?.(ctx, data, next);
+		if (data !== undefined && changed) view.changed?.(ctx, data, next, own);
 		data = next;
 		loadError = "";
 		if (changed) render();
@@ -261,6 +265,9 @@ function onRoute() {
 	if (formatHash(next) === formatHash(route)) return;
 	flushAttention(route);
 	route = next;
+	// 提示只属于弹出它的页面
+	if (flash?.carry) flash.carry = false;
+	else flash = undefined;
 	data = undefined;
 	loadError = "";
 	notice = undefined;

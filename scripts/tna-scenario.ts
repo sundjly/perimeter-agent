@@ -93,14 +93,15 @@ export function seedRepos(dir: string): Record<string, string> {
 // ───────────────────────────── mock 模型的规则 ─────────────────────
 
 const captchaJs = lines("export const verifyCaptcha = (token) => token === \"ok\";");
+/** 只有商城这次要打点：event 为空时不带埋点 */
 const loginJs = (event: string, extraImport = "", guard = "options.captcha && ") => lines(
-	`import { track } from "../analytics.js";`,
+	...(event ? [`import { track } from "../analytics.js";`] : []),
 	`import { verifyCaptcha } from "./captcha.js";`,
 	...(extraImport ? [extraImport] : []),
 	"",
 	"export function login(user, password, options = {}) {",
 	`\tif (${guard}!verifyCaptcha(options.token)) return { ok: false, reason: "captcha" };`,
-	`\ttrack("${event}");`,
+	...(event ? [`\ttrack("${event}");`] : []),
 	"\treturn { ok: Boolean(user && password) };",
 	"}",
 );
@@ -144,11 +145,11 @@ export function mockRules(delayMs: number): unknown {
 			{ match: goal(childGoal("管理台")), matchLast: "人的决定", steps: [
 				paused(write("src/login/captcha.js", captchaJs)),
 				write("src/login/compat.js", lines("// 旧版 ui-kit 的适配层，统一升级后删除", "export const asLegacyEvent = (name) => name;")),
-				write("src/login/login.js", loginJs("login_submit", `export { asLegacyEvent } from "./compat.js";`)),
+				write("src/login/login.js", loginJs("", `export { asLegacyEvent } from "./compat.js";`)),
 				done("按决定加了兼容层，没有升级依赖。", { changeGroups: [{ intent: "兼容层接入", summary: "适配旧版组件库", files: ["src/login/captcha.js", "src/login/compat.js", "src/login/login.js"] }] }),
 			] },
 			{ match: goal(childGoal("帮助中心")), matchLast: "系统运行判据未通过", steps: [
-				write("src/login/login.js", loginJs("login_submit")),
+				write("src/login/login.js", loginJs("")),
 				done("修复：验证码只在灰度开启时校验。", { changeGroups: [{ intent: "接入验证码", summary: "加上灰度判断", files: ["src/login/captcha.js", "src/login/login.js"] }] }),
 			] },
 			{ match: goal(childGoal("商城")), steps: feature("login_submit_v1", { cited: [{ cite: "M1", step: "按埋点规范打点" }] }) },
@@ -170,10 +171,10 @@ export function mockRules(delayMs: number): unknown {
 			// 第一次漏了灰度判断：判据会真的失败，再由系统打回
 			{ match: goal(childGoal("帮助中心")), steps: [
 				paused(write("src/login/captcha.js", captchaJs)),
-				write("src/login/login.js", loginJs("login_submit", "", "")),
+				write("src/login/login.js", loginJs("", "", "")),
 				done("接入了验证码组件。"),
 			] },
-			{ match: goal(childGoal("旧版活动页")), steps: feature("login_submit") },
+			{ match: goal(childGoal("旧版活动页")), steps: feature("") },
 			{ match: "会话 5 秒就过期", steps: [
 				paused(write("src/timeout.js", lines("export const TTL_MS = 30 * 60_000;", "export const expired = (startedAt, now) => now - startedAt > TTL_MS;"))),
 				write("test/regression.test.js", lines(

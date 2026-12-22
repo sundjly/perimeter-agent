@@ -92,7 +92,7 @@ function spotCheck(ctx, task) {
 function usage(task) {
 	const budget = task.contract?.budget;
 	const rows = [
-		["时长", task.usage.activeMs / 60_000, budget?.timeMin, (v) => `${Math.round(v)} 分钟`],
+		["时长", task.usage.activeMs / 60_000, budget?.timeMin, (v) => (v > 0 && v < 1 ? "不到 1 分钟" : `${Math.round(v)} 分钟`)],
 		["费用", task.usage.costUsd, budget?.costUsd, formatUsd],
 		["打断", task.interruptsUsed, budget?.interrupts, (v) => `${v} 次`],
 	];

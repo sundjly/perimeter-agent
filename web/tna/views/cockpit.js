@@ -1,5 +1,5 @@
 import { h } from "../dom.js";
-import { AUTONOMY_LABELS, doneCount, formatMetric, formatTime, formatUsd, progressText, STATE_LABELS, stateLabel } from "../model.js";
+import { AUTONOMY_LABELS, doneCount, formatMetric, formatSample, formatTime, formatUsd, progressText, STATE_LABELS, stateLabel } from "../model.js";
 import { button, empty, field, input, section, tag } from "../ui.js";
 
 const GRANT = { active: "生效", revoked: "已撤销", downgraded: "已降级" };
@@ -93,7 +93,7 @@ export const cockpitView = {
 					h("th", { scope: "row" }, m.label, m.note && h("span", { className: "hint block-hint" }, m.note)),
 					h("td", { className: m.value === null ? "nodata" : "num" }, formatMetric(m)),
 					h("td", null, m.target ?? "—"),
-					h("td", { className: "num" }, m.unit === "ratio" ? `${m.numerator}/${m.denominator}` : String(m.denominator)))))))),
+					h("td", { className: "num" }, formatSample(m)))))))),
 			proposals && proposalSection(ctx, proposals),
 			grants && grantSection(ctx, grants));
 	},

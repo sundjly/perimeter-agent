@@ -113,7 +113,7 @@ function batchSummary(ctx, card, children) {
 	const title = (id) => children.find((t) => t.id === id)?.title ?? id;
 	return h("div", { className: "batch-diff" },
 		h("h4", null, `共性改动（${card.batch.taskIds.length} 个任务都做了）`),
-		card.batch.commonGroups.length === 0 ? h("p", { className: "hint" }, "没有完全相同的做法。")
+		card.batch.commonGroups.length === 0 ? h("p", { className: "hint" }, "没有哪类改动是每个任务都写明做了的；内容一模一样的文件单独列在下面。")
 			: h("ul", null, card.batch.commonGroups.map((g) => h("li", null, h("strong", null, g.intent), " ", g.summary))),
 		h("h4", null, "各任务的差异"),
 		h("ul", { className: "per-task" }, card.batch.taskIds.map((id) => h("li", null,
@@ -135,7 +135,7 @@ function changesBlock(ctx, card, children, addComment) {
 		body: () => [
 			card.batch && batchSummary(ctx, card, children),
 			before.length > 0 && h("div", { className: "shots" }, before.sort((a, b) => (a.phase === "before" ? -1 : 1) - (b.phase === "before" ? -1 : 1)).map((e) => screenshot(ctx, card, e))),
-			diffs.parts.length > 0 ? diffView(ctx, card, diffs, addComment)
+			diffs.parts.length > 0 ? diffView(ctx, card, children, diffs, addComment)
 				: h("ul", null, card.changeGroups.map((g) => h("li", null, h("strong", null, g.intent), " ", g.summary))),
 		],
 	});
@@ -190,13 +190,32 @@ function verifierBlock(ctx, card) {
 	});
 }
 
-function commentsSection(ctx, card, addComment) {
+/** 撤回按钮给作者和能操作任务的人；最终由服务端决定 */
+function withdrawButton(ctx, card, comment, mayAct) {
+	if (comment.status !== "open" || !(mayAct || comment.by === ctx.me.actor)) return null;
+	const busyKey = `comment:${card.taskId}`;
+	return button(ctx, "撤回", () => ctx.act(busyKey, async () => {
+		await ctx.api.write(taskPath(card.taskId, `comments/${encodeURIComponent(comment.id)}/withdraw`));
+		await ctx.reload();
+	}), { kind: "link", busyKey, key: `withdraw:${comment.id}` });
+}
+
+function commentsSection(ctx, card, addComment, mayAct) {
+	const current = new Set(card.artifacts.map((a) => a.id));
+	// 针对旧版本的评论在差异里已经没有位置，位置写成文字
+	const where = ({ anchor }) => {
+		if (!anchor) return "";
+		const at = anchor.path ? `${anchor.path}${anchor.line ? `:${anchor.line}` : ""} · ` : "";
+		return current.has(anchor.artifactId) ? at : `${at}针对旧版本 · `;
+	};
 	const key = `general:${card.taskId}`;
 	return h("section", { className: "block comments" },
 		h("h3", null, `评论（${card.comments.length}）`),
-		h("ul", { className: "plain" }, card.comments.map((c) => h("li", null,
+		h("ul", { className: "plain" }, card.comments.map((c) => h("li", { className: c.status === "withdrawn" ? "withdrawn" : "" },
+			c.status === "withdrawn" && tag("已撤回", "quiet"),
 			h("strong", null, c.by), " ", c.text,
-			h("span", { className: "hint" }, ` ${c.anchor?.path ? `${c.anchor.path}:${c.anchor.line} · ` : ""}${formatTime(c.at)}${c.status === "addressed" ? " · 已处理" : ""}`)))),
+			h("span", { className: "hint" }, ` ${where(c)}${formatTime(c.at)}${c.status === "addressed" ? " · 已处理" : ""}`),
+			withdrawButton(ctx, card, c, mayAct)))),
 		card.state === "in_review" && h("div", { className: "add-row" },
 			input(ctx, key, { placeholder: "留一条评论", ariaLabel: "评论" }),
 			button(ctx, "评论", () => addComment(key, "", undefined, () => {}), { busyKey: `comment:${card.taskId}` })));
@@ -312,21 +331,25 @@ function actionBar(ctx, card, version) {
 
 export const reviewView = {
 	async load(ctx, route) {
-		const { card, version } = await ctx.api.get(taskPath(route.id, "card"));
+		const [{ card, version }, { task }] = await Promise.all([ctx.api.get(taskPath(route.id, "card")), ctx.api.get(taskPath(route.id))]);
 		const children = card.batch ? (await ctx.api.get(`/tasks?parent=${encodeURIComponent(route.id)}`)).tasks : [];
-		return { card, version, children };
+		return { card, version, children, task };
 	},
 	snapshot: (data) => data && { ...data.card, version: data.version },
 	describe: describeChanges,
 	/** 后台刷新换掉了内容：变过的必看区块收起重看，接受按钮短暂停用 */
-	changed(ctx, prev, next) {
+	changed(ctx, prev, next, own) {
 		const changed = Object.keys(BLOCK_LABELS).filter((id) => blockSignature(prev.card, id) !== blockSignature(next.card, id));
 		if (changed.length === 0) return;
 		for (const id of changed) if (next.card.mustInspect.includes(id)) ctx.setOpen(blockKey(next.card, id), false);
 		hold(ctx, 1500);
-		if (!ctx.notice) ctx.setNotice({ tone: "warn", title: "内容刚刚更新了。", changes: describeChanges(prev.card, next.card), foot: "请看过再决定。" });
+		if (!own && !ctx.notice) ctx.setNotice({ tone: "warn", title: "内容刚刚更新了。", changes: describeChanges(prev.card, next.card), foot: "请看过再决定。" });
 	},
-	render(ctx, { card, version, children }) {
+	render(ctx, { card, version, children, task }) {
+		const me = ctx.me.actor;
+		const mayAct = task.ownership.delegator === me || task.ownership.reviewers.includes(me) || Boolean(ctx.project(task.project)?.isOwner);
+		// 撤回的评论不再带进修改要求，之前勾选过的记录一并丢掉
+		ctx.clearDraft(...card.comments.filter((c) => c.status === "withdrawn").map((c) => `changes:${card.taskId}:c:${c.id}`));
 		const verdict = verdictView(card);
 		const addComment = (textKey, causeKey, anchor, after) => {
 			const text = ctx.draft(textKey, "").trim();
@@ -350,7 +373,7 @@ export const reviewView = {
 			card.paceWarning && h("p", { className: "notice warn" }, card.paceWarning),
 			h("div", { className: "review-grid" },
 				h("div", { className: "col col-risk" }, riskBlock(ctx, card), unverifiedBlock(ctx, card), verifierBlock(ctx, card), notesBlock(ctx, card)),
-				h("div", { className: "col col-main" }, criteriaBlock(ctx, card), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment))),
+				h("div", { className: "col col-main" }, criteriaBlock(ctx, card), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment, mayAct))),
 			actionBar(ctx, card, version));
 	},
 };

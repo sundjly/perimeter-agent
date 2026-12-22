@@ -45,7 +45,10 @@ export function formatTime(ts) {
 	if (Number.isNaN(d.getTime())) return "时间未知";
 	return `${d.getMonth() + 1}月${d.getDate()}日 ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
-export const formatUsd = (n) => `$${(Number(n) || 0).toFixed(2)}`;
+export function formatUsd(n) {
+	const v = Number(n) || 0;
+	return v > 0 && v < 0.01 ? "< $0.01" : `$${v.toFixed(2)}`;
+}
 
 export function formatMetric(item) {
 	if (item.value === null || item.value === undefined) return "暂无数据";
@@ -55,6 +58,13 @@ export function formatMetric(item) {
 	if (item.unit === "usd") return formatUsd(v);
 	if (item.unit === "points_per_hour") return `${v.toFixed(1)} 点/小时`;
 	return String(v);
+}
+
+/** 指标的样本量一栏。「每小时点数」的分母是小时，直接显示会是一长串小数 */
+export function formatSample(item) {
+	if (item.unit === "ratio") return `${item.numerator}/${item.denominator}`;
+	if (item.unit === "points_per_hour" && item.denominator > 0) return `${item.numerator} 点 / ${formatDuration(item.denominator * 3_600_000)}`;
+	return String(Math.round(item.denominator));
 }
 
 /** 子任务和父任务一起验收，所以待审的子任务就算做完了 */
@@ -156,6 +166,8 @@ export function describeChanges(before, after) {
 	if (!same(before.changeGroups, after.changeGroups) || !same(before.artifacts, after.artifacts)) out.push("改动内容有变化");
 	const added = (after.comments?.length ?? 0) - (before.comments?.length ?? 0);
 	if (added > 0) out.push(`新增 ${added} 条评论`);
+	const withdrawn = (x) => (x.comments ?? []).filter((c) => c.status === "withdrawn").length;
+	if (withdrawn(after) > withdrawn(before)) out.push("有评论被撤回");
 	if (!same(before.confirmations, after.confirmations)) out.push("确认记录有变化");
 	if (out.length === 0) out.push("任务有更新，请核对后重试");
 	return out;
@@ -174,8 +186,37 @@ export function contractForm(task) {
 		autonomy: c.autonomy,
 		size: "",
 		subtasks: draft.subtasks.map((s) => ({ ...s })),
+		dropped: [],
 		added: 0,
 	};
+}
+
+/** 「不做」一个子任务。它的仓库没别的子任务用了，那个仓库的机器检查一起去掉（否则确认后没人能让它通过） */
+export function dropSubtask(form, subtask) {
+	const entry = { subtask, at: form.subtasks.indexOf(subtask), criteria: [] };
+	form.subtasks.splice(entry.at, 1);
+	if (!form.subtasks.some((s) => s.repo === subtask.repo)) {
+		for (let i = form.criteria.length - 1; i >= 0; i--) {
+			const c = form.criteria[i];
+			if (c.check === "machine" && c.repo === subtask.repo) entry.criteria.unshift({ item: form.criteria.splice(i, 1)[0], at: i });
+		}
+	}
+	form.dropped.push(entry);
+}
+
+export function restoreSubtask(form, entry) {
+	form.dropped.splice(form.dropped.indexOf(entry), 1);
+	form.subtasks.splice(entry.at, 0, entry.subtask);
+	// 同一仓库的检查可能记在另一条「不做」上，仓库重新用上了就都放回来
+	for (const holder of [entry, ...form.dropped.filter((d) => d.subtask.repo === entry.subtask.repo)]) {
+		for (const { item, at } of holder.criteria.splice(0)) form.criteria.splice(at, 0, item);
+	}
+}
+
+/** 原本有子任务、现在一个都不剩的仓库 */
+export function droppedRepos(draft, form) {
+	const kept = new Set(form.subtasks.map((s) => s.repo));
+	return new Set(draft.subtasks.map((s) => s.repo).filter((repo) => !kept.has(repo)));
 }
 
 const lines = (s) => s.split("\n").map((x) => x.trim()).filter(Boolean);
@@ -211,6 +252,7 @@ export function contractProblem(task, form) {
 	const b = form.budget;
 	if ([b.timeMin, b.costUsd, b.interrupts].some((v) => v === "" || !Number.isFinite(Number(v)) || Number(v) < 0)) return "预算要填非负数字";
 	if (task.kind === "requirement" && !form.size) return "请先选定需求规模";
+	if (task.draft.subtasks.length > 0 && form.subtasks.length === 0) return "子任务全部去掉了：至少保留一个，或者取消任务";
 	if (form.subtasks.some((s) => !s.goal.trim())) return "有子任务没写目标";
 	return "";
 }
@@ -241,7 +283,10 @@ const EVENTS = {
 	"self_check.failed": (b) => `自检未通过：${b.reason}`,
 	"review.ready": () => "进入审阅",
 	"comment.added": (b) => `评论：${b.comment.text}`,
+	"comment.withdrawn": () => "撤回了一条评论",
 	"changes.requested": (b) => `要求修改：${b.summary}`,
+	// 摘要里带着记忆 id，时间线上只说发生了什么
+	"rerun.requested": () => "记忆已纠正，自动重跑",
 	"review.confirmed": (b) => `${b.by} 完成一次确认`,
 	"task.accepted": (b) => (b.policyId ? "按自动验收策略验收" : "验收通过"),
 	"task.taken_over": (b) => `${b.by} 接管`,
@@ -257,7 +302,7 @@ const EVENTS = {
 	"effect.intended": (b) => `准备执行：${b.effect.description}`,
 	"effect.settled": (b) => (b.outcome === "done" ? "外部操作已完成" : b.outcome === "failed" ? "外部操作失败" : "外部操作未执行"),
 	"delivery.recorded": (b) => `已交付到 ${b.delivery.repo} 的 ${b.delivery.branch}`,
-	"attention.recorded": (b) => `${b.actor} 查看 ${formatDuration(b.ms)}`,
+	"attention.recorded": (b) => `查看了 ${formatDuration(b.ms)}`,
 	"defect.escaped": (b) => `验收后发现缺陷：${b.description}`,
 };
 const ACTOR = { human: "", agent: "Agent", verifier: "验证器", system: "系统", policy: "策略" };

@@ -37,7 +37,7 @@
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
 | `POST /messages` | `{ text, project?, taskId?, kind?: "task"\|"requirement", background? }` | `MessageResult` |
-| `POST /messages/:id/reassign` | `{ taskId }` 或 `{ newTask: true }` | `MessageResult` |
+| `POST /messages/:id/reassign` | `{ taskId }` 或 `{ newTask: true, project? }` | `MessageResult` |
 | `POST /messages/:id/undo` | — | `MessageResult` |
 | `POST /tasks/:id/merge` | `{ into }` | `{ task }`（`into` 的新状态） |
 
@@ -52,6 +52,8 @@ MessageResult = {
 ```
 
 `taskId` 给定时直接归入，不做判断。`action=ask` 时前端让人在 `options` 与「新任务」之间选，再调 `reassign`。
+
+`newTask` 建任务要有项目：依次取 `project`、消息自带的项目、本人最近任务的项目；都没有且不止一个项目时回 400 `invalid_input`「请指明项目」，前端让人选一个再发。闲聊判断（`chat`）也可以这样改成任务。
 
 ## 4. 任务
 
@@ -101,6 +103,9 @@ ConfirmRequest = {
 | `POST /tasks/:id/request-changes` | `{ expectedVersion, summary, commentIds?: string[], cause?, theme?, attentionMs? }` | `{ task }` |
 | `POST /tasks/:id/reject` | `{ expectedVersion, reason, attentionMs? }` | `{ task }` |
 | `POST /tasks/:id/comments` | `{ text, anchor?, cause? }` | `{ task, commentId }` |
+| `POST /tasks/:id/comments/:commentId/withdraw` | — | `{ task }` |
+| `POST /tasks/:id/delivery/retry` | `{ repo? }`（缺省 = 全部卡住的仓库） | `{ task, pending: boolean }` |
+| `POST /tasks/:id/delivery/abandon` | `{ repo, reason }` | `{ task }` |
 | `POST /batch/accept` | `{ items: { taskId, expectedVersion, inspected }[] }` | `{ results: { taskId, ok: boolean, error? }[] }` |
 | `POST /attention` | `{ taskId, surface: "contract"\|"decision"\|"review"\|"other", ms }` | `{}` |
 
@@ -108,6 +113,10 @@ ConfirmRequest = {
 - `inspected` 必须包含 `card.mustInspect` 的全部区块，否则 403。区块 id：`criteria`、`unverified`、`risk`、`notes`、`changes`、`verifier`。
 - 批量接受逐条校验、逐条生效；R3 不允许进批量。
 - `card.irreversible: EffectClass[]`：本次改动里的不可逆操作类别（父任务为子任务的并集），供第二步确认逐项列出。验收本身只推送分支，不执行这些操作。
+- 撤回评论：评论作者或能操作该任务的人，只限 `open` 的评论；撤回后 `ReviewComment.status` 为 `"withdrawn"`，仍出现在卡片里，但不能再带进要求修改。`:id` 可以是父任务（卡片里含子任务的评论）。
+- 卡住的交付：收件箱条目带 `InboxItem.delivery?: { repo, status: "conflict"|"failed"|"manual" }`（`manual` = 查不清推没推出去）。只对已验收任务；重试从不强推。
+- `delivery/retry` 最多等 10 秒（不超过处理超时的一半）。`pending: false` 表示这次尝试已结束，是否成功看收件箱里该条目还在不在（成功的同时有 `delivery.recorded` 事件与 `task.delivery` 记录）；`pending: true` 表示推送仍在后台进行，结果从收件箱和事件流得知，重复提交不会并发推送。
+- `delivery/abandon` 表示人已经自己处理掉了：不再尝试，原因记进任务日志；正在尝试时返回 409 `conflict`。
 
 ## 6. 记忆与上下文清单
 

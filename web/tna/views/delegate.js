@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 import { button, field, input, select, tag } from "../ui.js";
 
-const state = { result: undefined, moving: false, targets: [] };
+const state = { result: undefined, moving: false, targets: [], needProject: false };
 const HEAD = { attached: "归到已有任务", created: "新建了任务", undone: "已撤销", chat: "没有建任务", ask: "归到哪里？" };
 
 export function delegateBar(ctx) {
@@ -14,6 +14,7 @@ export function delegateBar(ctx) {
 		const kind = ctx.draft("delegate:kind", "");
 		state.result = await ctx.api.write("/messages", { text, ...(project ? { project } : {}), ...(kind ? { kind } : {}) });
 		state.moving = false;
+		state.needProject = false;
 		ctx.clearDraft("delegate:text");
 		await ctx.reload();
 	});
@@ -36,14 +37,27 @@ export function delegateBar(ctx) {
 
 function resultPanel(ctx, result) {
 	const follow = (path, body) => ctx.act("delegate", async () => {
-		state.result = await ctx.api.write(`/messages/${encodeURIComponent(result.messageId)}/${path}`, body);
+		try {
+			state.result = await ctx.api.write(`/messages/${encodeURIComponent(result.messageId)}/${path}`, body);
+		} catch (err) {
+			// 建任务要有项目；猜不出来时让人选一个再发
+			if (!(body?.newTask && err.code === "invalid_input" && err.message.includes("项目"))) throw err;
+			state.needProject = true;
+			return;
+		}
 		state.moving = false;
+		state.needProject = false;
 		await ctx.reload();
 	});
+	const newTask = () => {
+		const project = state.needProject ? ctx.draft("delegate:newproject", ctx.projects[0]?.id ?? "") : "";
+		return follow("reassign", { newTask: true, ...(project ? { project } : {}) });
+	};
 	const open = (task) => ctx.go({ view: task.state === "clarifying" ? "contract" : "task", id: task.id });
 	const close = () => {
 		state.result = undefined;
 		state.moving = false;
+		state.needProject = false;
 		ctx.render();
 	};
 	const actions = [];
@@ -55,9 +69,11 @@ function resultPanel(ctx, result) {
 			state.moving = true;
 			ctx.render();
 		}, { busyKey: "delegate" }));
-		if (result.action === "attached") actions.push(button(ctx, "拆成新任务", () => follow("reassign", { newTask: true }), { busyKey: "delegate" }));
+		if (result.action === "attached") actions.push(button(ctx, "拆成新任务", newTask, { busyKey: "delegate" }));
 		actions.push(button(ctx, "撤销", () => follow("undo"), { busyKey: "delegate" }));
 	}
+	// 判断错了也不能丢：原话还在服务端，一步就能建成任务
+	if (result.action === "chat") actions.push(button(ctx, "仍然建任务", newTask, { busyKey: "delegate" }));
 	return h("div", { className: "delegate-result", role: "status" },
 		h("div", { className: "delegate-line" },
 			tag(HEAD[result.action] ?? String(result.action)),
@@ -68,7 +84,9 @@ function resultPanel(ctx, result) {
 			(result.options ?? []).map((o) => h("li", null,
 				button(ctx, o.title, () => follow("reassign", { taskId: o.taskId }), { busyKey: "delegate" }),
 				h("span", { className: "hint" }, `${Math.round(o.confidence * 100)}% · ${o.reason}`))),
-			h("li", null, button(ctx, "新任务", () => follow("reassign", { newTask: true }), { kind: "primary", busyKey: "delegate" }))),
+			h("li", null, button(ctx, "新任务", newTask, { kind: "primary", busyKey: "delegate" }))),
+		state.needProject && h("div", { className: "row" },
+			field("建在哪个项目（选好后再点一次）", select(ctx, "delegate:newproject", ctx.projects.map((p) => [p.id, p.name]), { initial: ctx.projects[0]?.id }))),
 		actions.length > 0 && h("div", { className: "row" }, actions),
 		state.moving && h("div", { className: "row" },
 			state.targets.length === 0 ? h("span", { className: "hint" }, "没有其他进行中的任务。") : [

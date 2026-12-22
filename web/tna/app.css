@@ -170,10 +170,17 @@ summary { cursor: pointer; padding: var(--s1) 0; }
 .contract, .goal { max-width: 860px; }
 .questions { border: 2px solid var(--accent); border-radius: var(--radius); padding: var(--s3) var(--s4); background: var(--surface); }
 .criteria-edit, .subtasks-edit { list-style: none; padding: 0; }
-.criterion-edit { padding: var(--s2) 0; border-bottom: 1px solid var(--line); }
+.criterion-edit { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; padding: var(--s1) 0; border-bottom: 1px solid var(--line); }
+/* 平时一行，写长了跟着长高；不支持 field-sizing 的浏览器在编辑时展开 */
+.criterion-edit textarea { flex: 1 1 360px; min-width: 0; width: auto; field-sizing: content; resize: none; }
+@supports not (field-sizing: content) { .criterion-edit textarea:focus { min-height: 6em; } }
+.dropped { list-style: none; padding: 0; }
 .criterion-meta { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
 .criterion-meta details code { display: block; }
-.criterion-meta .btn { margin-left: auto; }
+.criterion-meta { margin-left: auto; }
+.file-head .origin { color: var(--muted); font-size: 12px; }
+.file .also { margin: 0; padding: var(--s1) var(--s3); font-size: 12px; color: var(--muted); }
+.add-panel { max-width: 860px; }
 .subtasks-edit li { display: flex; gap: var(--s2); align-items: center; padding: var(--s1) 0; }
 .subtasks-edit input { flex: 1; min-width: 0; }
 .grid-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 var(--s3); }
@@ -188,6 +195,8 @@ summary { cursor: pointer; padding: var(--s1) 0; }
 .panel-wrap { flex-basis: 100%; }
 .second-step { flex-basis: 100%; border: 2px solid var(--r3); border-radius: var(--radius); padding: var(--s3) var(--s4); }
 .second-step h3 { color: var(--r3); }
+.withdrawn { color: var(--muted); }
+.item-actions { padding: 0 var(--s4) var(--s3); }
 .second-step .irreversible { font-weight: 600; }
 .add-memory textarea { margin-bottom: var(--s2); }
 

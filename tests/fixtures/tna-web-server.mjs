@@ -167,6 +167,10 @@ function seed(now) {
 		verifier: verifier("mixed", [{ criterionId: "c3", severity: "warn", text: "拒绝时只返回错误码，客户端没有对应文案。" }]),
 		risk: risk("R2", { reasons: ["触及鉴权逻辑", "有 1 条标准需要人判断", "验证器有异议"], sensitiveSurfaces: ["鉴权", "依赖"], unverified: ["老版本 App 的兼容性没有任何测试覆盖", "并发登录时设备记录的写入没有验证"] }),
 		manifests: ["m-auth"],
+		comments: [
+			{ id: "cm-a", at: now - 90 * MIN, by: "lin", text: "指纹长度也要校验", status: "open", anchor: { artifactId: "a-auth-old", path: "src/auth/session.ts", line: 3 } },
+			{ id: "cm-b", at: now - 80 * MIN, by: "zhao", text: "日志先不用加", status: "withdrawn" },
+		],
 		decisions: [{ id: "dec-1", at: now - 3 * HOUR, by: { kind: "human", id: "lin" }, question: "指纹缺失时怎么办", choice: "拒绝登录", rationale: "安全优先", alternatives: ["放行并记录"] }],
 	}));
 
@@ -207,10 +211,10 @@ function seed(now) {
 			relations: { parent: "t-login", children: [], dependsOn: [], related: [] },
 			contract: contract([criterion("c1", "所有站点登录页使用新组件"), criterion("c2", "端到端登录测试通过")]),
 			changeGroups: [
-				{ intent: "替换验证码组件", summary: "换用统一的滑块验证组件。", artifactRefs: [`a-${k}`], files: [`sites/${k}/src/form.ts`] },
+				{ intent: "替换验证码组件", summary: "换用统一的滑块验证组件。", artifactRefs: [`a-${k}`], files: [`sites/${k}/src/form.ts`, "src/captcha.js"] },
 				...(k === "b" ? [{ intent: "保留图形验证码作为后备", summary: "内网环境加载不了滑块时回退。", artifactRefs: [`a-${k}`], files: [`sites/${k}/src/fallback.ts`] }] : []),
 			],
-			artifacts: [diffArtifact(`a-${k}`, `web-${k}`, bugDiff(k) + (k === "b" ? fileDiff("sites/b/src/fallback.ts", ["+export const fallback = imageCaptcha;"]) : ""))],
+			artifacts: [diffArtifact(`a-${k}`, `web-${k}`, bugDiff(k) + fileDiff("src/captcha.js", ["+export const verify = (token) => token === \"ok\";"]) + (k === "b" ? fileDiff("sites/b/src/fallback.ts", ["+export const fallback = imageCaptcha;"]) : ""))],
 			verifier: verifier("pass"),
 			risk: risk("R2", { reasons: ["触及登录页"], sensitiveSurfaces: ["鉴权"] }),
 		}));
@@ -301,6 +305,7 @@ function seed(now) {
 		],
 		messages: new Map(),
 		removals: new Map(),
+		deliveries: [{ taskId: "t-auto", repo: "web-help", status: "failed", detail: "远端拒绝连接", at: now - 2 * HOUR }],
 		events: new Map(),
 	};
 }
@@ -334,7 +339,8 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 	const csrfToken = "csrf-fixture";
 	const session = "session-fixture";
 	let gseq = 100;
-	const hooks = { delay: undefined, fail: undefined };
+	/** delivery: undefined = 重试成功；"fail" = 仍然推不上去；"pending" = 推得慢 */
+	const hooks = { delay: undefined, fail: undefined, delivery: undefined };
 	const history = [];
 
 	const get = (id) => db.tasks.get(id) ?? (() => { throw missing(); })();
@@ -470,7 +476,8 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 	});
 	route("POST", "/messages/:id/reassign", ({ params: [id], body }) => {
 		const msg = db.messages.get(id) ?? (() => { throw missing(); })();
-		const t = body.newTask ? newTask(msg.text, msg.project) : get(body.taskId);
+		if (body.newTask && hooks.needProject && !body.project) throw invalid("请指明项目");
+		const t = body.newTask ? newTask(msg.text, body.project ?? msg.project) : get(body.taskId);
 		if (msg.created && msg.taskId !== t.id) move(get(msg.taskId), "cancelled");
 		Object.assign(msg, { taskId: t.id, created: Boolean(body.newTask) });
 		return { messageId: id, action: body.newTask ? "created" : "attached", task: summary(t), reason: "按你的选择调整" };
@@ -592,6 +599,13 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 	route("GET", "/inbox", () => {
 		const tasks = [...db.tasks.values()];
 		const { items, digest } = buildInbox({ tasks, blocking: (id) => blocking(id), actor: "lin", now: Date.now(), interruptLimit: 8, interruptsToday: 3, notices: db.inboxNotices });
+		items.push(...db.deliveries.map((d) => {
+			const t = get(d.taskId);
+			return {
+				id: `delivery:${d.taskId}:${d.repo}`, category: "exception", taskId: d.taskId, title: t.title, project: t.project, blocking: 0, score: 4,
+				ask: `分支 tna/${d.taskId} 还没推上去：${d.detail}`, since: d.at, digestible: false, delivery: { repo: d.repo, status: d.status },
+			};
+		}));
 		return { items, digest, groups: groupHomogeneous(tasks), interruptsToday: 3, interruptLimit: 8 };
 	});
 	route("POST", "/decisions/:taskId/:requestId/resolve", ({ params: [id, requestId], body, actor }) => {
@@ -616,8 +630,37 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 		expect(t, body);
 		text(body.summary, "说明");
 		move(t, "changes_requested");
+		hooks.afterChanges?.(t);
 		emit(id, { type: "changes.requested", summary: body.summary, commentIds: body.commentIds ?? [], cause: body.cause }, actor);
 		return { task: t };
+	});
+	route("POST", "/tasks/:id/comments/:commentId/withdraw", ({ params: [id, commentId], actor }) => {
+		const t = get(id);
+		const holder = [t, ...childrenOf(id)].find((x) => x.comments.some((c) => c.id === commentId)) ?? (() => { throw missing(); })();
+		const comment = holder.comments.find((c) => c.id === commentId);
+		if (comment.by !== actor && !governor) throw new Fail(403, "forbidden", "只有评论作者或能操作任务的人可以撤回");
+		if (comment.status !== "open") throw new Fail(409, "invalid_transition", "只能撤回未处理的评论");
+		comment.status = "withdrawn";
+		emit(holder.id, { type: "comment.withdrawn", commentId }, actor);
+		return { task: t };
+	});
+	const stuck = (id, repo) => {
+		const rows = db.deliveries.filter((d) => d.taskId === id && (repo === undefined || d.repo === repo));
+		if (rows.length === 0) throw new Fail(409, "invalid_transition", "没有需要处理的交付");
+		return rows;
+	};
+	route("POST", "/tasks/:id/delivery/retry", ({ params: [id], body }) => {
+		const rows = stuck(id, body.repo);
+		if (hooks.delivery === undefined) db.deliveries = db.deliveries.filter((d) => !rows.includes(d));
+		emit(id);
+		return { task: get(id), pending: hooks.delivery === "pending" };
+	});
+	route("POST", "/tasks/:id/delivery/abandon", ({ params: [id], body }) => {
+		const rows = stuck(id, text(body.repo, "仓库"));
+		text(body.reason, "原因");
+		db.deliveries = db.deliveries.filter((d) => !rows.includes(d));
+		emit(id);
+		return { task: get(id) };
 	});
 	route("POST", "/tasks/:id/reject", ({ params: [id], body, actor }) => {
 		const t = get(id);
