@@ -50,6 +50,9 @@ jobs:
       - run: npm run build
       # 像用户那样装进空目录再跑一遍
       - run: node scripts/package-smoke.ts dist
+      # 发布流水线用同一份 Dockerfile，坏了要在合并前知道
+      - run: docker build -q -t perimeter-agent:ci -f deploy/tna.Dockerfile dist
+      - run: docker run --rm perimeter-agent:ci --version
 
   test:
     name: test (${{ matrix.shard }}/6)
@@ -98,4 +101,4 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
       # 没有浏览器时这个文件会整体跳过：先确认能启动
       - run: node -e 'require("playwright").chromium.launch().then((b) => b.close())'
-      - run: node --test --test-reporter=spec tests/tna-web-ui.test.ts tests/tna-web-ui-knowledge.test.ts tests/web-lang.test.ts
+      - run: node --test --test-reporter=spec tests/tna-web-ui.test.ts tests/tna-web-ui-knowledge.test.ts tests/tna-web-enterprise.test.ts tests/tna-web-review-ui.test.ts tests/web-lang.test.ts
