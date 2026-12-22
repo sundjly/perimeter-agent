@@ -7,7 +7,7 @@ import { PaceMonitor } from "../review/pace.ts";
 import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
 import { TraceStore } from "../trace/store.ts";
-import type { Actor, Ctx, Task, TaskEventBody, Usage } from "../types.ts";
+import type { Actor, Ctx, InboxItem, Task, TaskEventBody, Usage } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { RunHandle, WorkspaceDiff } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
@@ -144,6 +144,9 @@ ALTER TABLE tna_orch_delivery ADD COLUMN escalated INTEGER NOT NULL DEFAULT 0;
 UPDATE tna_orch_delivery SET escalated=1 WHERE status='conflict' OR attempts>=2;
 `;
 
+/** 非空 = 已经推到本机仓库，正在往代码托管送 */
+const DELIVERY_STAGE = "ALTER TABLE tna_orch_delivery ADD COLUMN stage TEXT;";
+
 /** settled = 放行确实送到了执行端，或有人在执行端那边批复过；reported = 已经问过人且按原样提交 */
 const APPROVAL_OUTCOME = `
 ALTER TABLE tna_orch_approvals ADD COLUMN operation TEXT NOT NULL DEFAULT '';
@@ -199,6 +202,10 @@ export class Core {
 	stopped = false;
 	#tenants: Map<string, TenantConfig>;
 	#pumpQueued = false;
+	/** 推到本机仓库之后的下一站（代码托管）。这个仓库没配就返回空；送的过程抛错按卡住的交付处理 */
+	publisher: (tenantId: string, repo: string) => ((task: Task, commit: string, submission: number) => Promise<void>) | undefined = () => undefined;
+	/** 集成模块往收件箱里放的条目 */
+	inboxExtras: ((ctx: Ctx, mine: (task: Task) => boolean) => InboxItem[]) | undefined;
 	/** 由调度器装上 */
 	pump: () => void = () => {};
 
@@ -212,7 +219,7 @@ export class Core {
 		this.autonomy = new AutonomyService(db);
 		this.pace = new PaceMonitor(db);
 		this.trace = new TraceStore(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }]);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
 		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));
 	}

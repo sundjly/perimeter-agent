@@ -215,6 +215,49 @@ export interface Delivery {
 	at: number;
 }
 
+/** 任务从哪个外部系统来 */
+export interface TaskOrigin {
+	provider: "github" | "linear" | "alertmanager" | "sentry";
+	kind: "issue" | "ci" | "alert";
+	/** 在来源系统里稳定的标识 */
+	key: string;
+	/** 给人看的短名，如 acme/web#12 */
+	label: string;
+	url?: string;
+}
+
+/** 交付之后在代码托管上的合并请求。只记事实，由轮询或 webhook 更新 */
+export interface PullRequest {
+	repo: string;
+	number: number;
+	url: string;
+	state: "open" | "merged" | "closed";
+	/** 分支当前指向；与交付的提交不同 = 审阅之后又有人往分支上加了东西 */
+	head: string;
+	checks?: { state: "pending" | "passed" | "failed"; total: number; passed: number; failing: string[] };
+	mergeCommit?: string;
+	mergedAt?: number;
+	mergedBy?: string;
+}
+
+/** 一次发布的审批与执行。confirmations 只认具名的人 */
+export interface Release {
+	repo: string;
+	label: string;
+	/** 每做一次发布前检查加一；人的确认只对这一次有效 */
+	attempt: number;
+	status: "proposed" | "ready" | "blocked" | "releasing" | "released" | "failed" | "unknown" | "abandoned";
+	commit?: string;
+	/** 将要执行的命令原文：人确认的就是这一条 */
+	command?: string;
+	checks: { command: string; ok: boolean }[];
+	confirmations: string[];
+	detail?: string;
+	/** 命令输出的末尾一段，已去掉传入的密钥 */
+	log?: string;
+	at: number;
+}
+
 export interface RiskAssessment {
 	level: RiskLevel;
 	reasons: string[];
@@ -312,6 +355,12 @@ export interface Task {
 	/** 提交审阅的次数；1 且最终 accepted = 一次通过 */
 	submissions: number;
 	delivery: Delivery[];
+	/** 旧库里没有这几个字段，读的地方都要当它可能缺 */
+	origin?: TaskOrigin;
+	pullRequests?: PullRequest[];
+	releases?: Release[];
+	/** 最近一次上线（或合并）的时间 */
+	releasedAt?: number;
 	attentionMs: number;
 	escapedDefects: number;
 	/** 本次运行开始后又重新提交过的上游任务标题：当前结果基于它们的旧版 */
@@ -374,12 +423,22 @@ export type TaskEventBody =
 	| { type: "relation.added"; relation: "child" | "dependsOn" | "related" | "duplicateOf"; taskId: string }
 	| { type: "relation.removed"; relation: "child" | "dependsOn" | "related" | "duplicateOf"; taskId: string }
 	/** 契约确认前人对目标与背景的修订 */
-	| { type: "intent.revised"; goal: string; background?: string }
+	| { type: "intent.revised"; goal: string; background?: string; title?: string }
 	| { type: "utterance.attached"; utteranceId: string }
 	| { type: "utterance.detached"; utteranceId: string }
 	| { type: "effect.intended"; effect: EffectIntent }
 	| { type: "effect.settled"; key: string; outcome: "done" | "failed" | "not_executed"; result?: string }
 	| { type: "delivery.recorded"; delivery: Delivery }
+	| { type: "origin.linked"; origin: TaskOrigin }
+	/** 来源系统后来的动静。只进时间线，不进提示词 */
+	| { type: "origin.noted"; text: string; url?: string }
+	| { type: "pull_request.updated"; pullRequest: PullRequest }
+	| { type: "release.proposed"; repo: string; label: string }
+	| { type: "release.checked"; repo: string; ok: boolean; checks: Release["checks"]; commit?: string; command?: string; detail?: string }
+	| { type: "release.confirmed"; repo: string; attempt: number; commit: string }
+	| { type: "release.finished"; repo: string; outcome: "released" | "failed" | "unknown" | "abandoned"; detail?: string; log?: string }
+	/** 已合并 / 已上线：交付周期从这里算到头 */
+	| { type: "release.recorded"; repo: string; at: number; ref: string; by: string }
 	| { type: "attention.recorded"; actor: string; surface: "contract" | "decision" | "review" | "other"; ms: number }
 	| { type: "defect.escaped"; description: string; reportedBy: string }
 	| { type: "dependency.resubmitted"; taskId: string; title: string };
@@ -574,6 +633,7 @@ export interface InboxItem {
 	decision?: DecisionRequest;
 	/** 有这个字段 = 需要人处理的交付：可重试或放弃 */
 	delivery?: { repo: string; status: "conflict" | "failed" | "manual" };
+	release?: { repo: string; status: Release["status"] };
 	/** 可并入定时摘要（R-12）；R3 与已阻塞下游的决策恒为 false */
 	digestible: boolean;
 }

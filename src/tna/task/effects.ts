@@ -1,6 +1,9 @@
 import { hashOf, TnaDb, TnaError } from "../db.ts";
-import { type Ctx, type EffectClass, IRREVERSIBLE_EFFECTS, type TaskEventBody } from "../types.ts";
+import { type Ctx, type EffectClass, IRREVERSIBLE_EFFECTS, type Release, type TaskEventBody } from "../types.ts";
 import type { EffectRecord, TaskStore } from "./store.ts";
+
+/** 每次重新检查都换一个键：上一次的确认与执行结果不会被下一次沿用 */
+export const releaseKey = (r: Pick<Release, "repo" | "attempt">): string => `release:${r.repo}:${r.attempt}`;
 
 export interface EffectRequest { key: string; class: EffectClass; description: string; args: unknown }
 
@@ -64,9 +67,9 @@ export class EffectLedger {
 				return seen.result;
 			}
 			if (seen.happened !== false) throw new TnaError("unavailable", "无法确认副作用是否已经发生，需要人工处理");
-			this.#assertPermitted(ctx, taskId, intent.class);
+			this.#assertPermitted(ctx, taskId, intent);
 		} else {
-			this.#assertPermitted(ctx, taskId, intent.class);
+			this.#assertPermitted(ctx, taskId, intent);
 			write({ type: "effect.intended", effect: { key: intent.key, class: intent.class, description: intent.description, argsHash } });
 		}
 
@@ -91,10 +94,11 @@ export class EffectLedger {
 		return result;
 	}
 
-	/** 不可逆动作只在人已完成 R3 两次确认并验收之后执行 */
-	#assertPermitted(ctx: Ctx, taskId: string, cls: EffectClass): void {
+	/** 不可逆动作只在人已完成 R3 两次确认并验收之后执行；发布另有自己的两次确认，凭那一次的键放行 */
+	#assertPermitted(ctx: Ctx, taskId: string, { class: cls, key }: EffectRequest): void {
 		if (!IRREVERSIBLE_EFFECTS.has(cls)) return;
 		const task = this.#store.get(ctx, taskId);
+		if (cls === "prod_deploy" && task.releases?.some((r) => r.status === "releasing" && releaseKey(r) === key)) return;
 		if (task.state !== "accepted" || task.acceptedBy?.actor.kind !== "human" || task.risk?.level !== "R3") {
 			throw new TnaError("forbidden", "不可逆副作用需要先完成 R3 的人工确认");
 		}
