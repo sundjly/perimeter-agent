@@ -610,7 +610,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 			const t = get(d.taskId);
 			return {
 				id: `delivery:${d.taskId}:${d.repo}`, category: "exception", taskId: d.taskId, title: t.title, project: t.project, blocking: 0, score: 4,
-				ask: `分支 tna/${d.taskId} 还没推上去：${d.detail}`, since: d.at, digestible: false, delivery: { repo: d.repo, status: d.status },
+				ask: `分支 tna/${d.taskId} 还没推上去（已尝试 1 次，稍后自动重试；任务仍是已验收）：${d.detail}`, since: d.at, digestible: false, delivery: { repo: d.repo, status: d.status },
 			};
 		}));
 		return { items, digest, groups: groupHomogeneous(tasks), interruptsToday: 3, interruptLimit: 8 };

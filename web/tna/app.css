@@ -444,8 +444,10 @@ details[open] > summary::after { transform: rotate(45deg); }
 .col-risk { grid-area: risk; }
 .col { display: flex; flex-direction: column; gap: var(--s3); min-width: 0; }
 .block { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-lg); min-width: 0; scroll-margin: 56px 0 140px; }
-.block-head { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; width: 100%; min-height: 42px; padding: var(--s2) var(--s4); background: none; border: 0; border-radius: var(--radius-lg); font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.block-head { position: relative; display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; width: 100%; min-height: 42px; padding: var(--s2) 44px var(--s2) var(--s4); background: none; border: 0; border-radius: var(--radius-lg); font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .block-title { font-weight: 600; }
+/* 标题和标签再长也只是它们自己折行，箭头始终在右侧 */
+.block-head > .chevron { position: absolute; right: var(--s4); }
 .chevron { display: inline-flex; margin-left: auto; color: var(--faint); }
 .chevron .icon { width: 16px; height: 16px; transition: transform .15s; }
 [aria-expanded="true"] > .chevron .icon { transform: rotate(180deg); }
@@ -459,7 +461,7 @@ details[open] > summary::after { transform: rotate(45deg); }
 .criteria li > div { min-width: 0; flex: 1; }
 .criteria.compact li { padding: 3px 0; }
 .criteria p { margin: 0; }
-.status { flex: none; min-width: 5.6em; text-align: center; font-size: 12px; font-weight: 600; line-height: 20px; border-radius: var(--pill); border: 1px solid var(--line); }
+.status { flex: none; min-width: 5.6em; padding: 0 var(--s2); text-align: center; font-size: 12px; font-weight: 600; line-height: 20px; border-radius: var(--pill); border: 1px solid var(--line); }
 .status-pass { color: var(--pass); border-color: currentcolor; }
 .status-fail { color: var(--bg); background: var(--text); border-color: var(--text); }
 .status-needs_judgment, .status-pending, .status-unknown { color: var(--text); border: 2px dashed var(--text); line-height: 18px; }
@@ -545,7 +547,7 @@ thead th { font-size: 12px; color: var(--muted); background: var(--sunken); }
 .segmented .choices { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 3px; border-radius: var(--pill); background: var(--sunken); }
 .segmented .choice { display: flex; align-items: center; justify-content: center; min-height: 32px; border-radius: var(--pill); font-size: 13px; color: var(--muted); transition: background .16s; }
 .segmented .choice:has(:checked) { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgb(0 0 0 / .14); }
-.switch-row { justify-content: space-between; align-items: center; }
+.switch-row { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); }
 input.switch { appearance: none; position: relative; width: 44px; height: 26px; margin: 0; padding: 0; border: 0; border-radius: var(--pill); corner-shape: round; background: var(--line-strong); cursor: pointer; transition: background .2s; }
 input.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .3); transition: transform .22s var(--ease); }
 input.switch:checked { background: var(--accent); }
@@ -670,8 +672,10 @@ dialog[open] { animation: pop .22s var(--ease); }
 
 .login { max-width: 400px; margin: 14vh auto; padding: 0 var(--s4); }
 .login-card { padding: 28px 28px 20px; border-radius: var(--radius-xl); }
+.login-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); }
 .login h1 { font-size: 20px; }
-.login .btn { width: 100%; min-height: 44px; }
+.login .btn { min-height: 44px; }
+.login form .btn { width: 100%; }
 .login input { min-height: 44px; }
 .login details { margin-top: var(--s4); }
 
@@ -720,7 +724,7 @@ dialog[open] { animation: pop .22s var(--ease); }
 	.inbox .chip { flex: none; }
 	summary { padding: 10px 0; }
 	.link, .btn.link { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; }
-	.check { min-height: 44px; align-items: center; }
+	.check { min-width: 44px; min-height: 44px; align-items: center; }
 	/* 没在写的时候只占一行 */
 	.delegate { flex-direction: row; flex-wrap: wrap; align-items: center; }
 	.delegate .delegate-text { flex: 1 1 60%; width: auto; padding: 10px var(--s3); }

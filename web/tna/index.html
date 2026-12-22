@@ -6,6 +6,8 @@
 		<meta name="color-scheme" content="light dark" />
 		<title>TNA</title>
 		<link rel="icon" href="/tna/icon.svg" type="image/svg+xml" />
+		<link rel="apple-touch-icon" href="/tna/icon-192.png" />
+		<link rel="manifest" href="/tna/manifest.webmanifest" />
 		<link rel="stylesheet" href="/tna/app.css" />
 	</head>
 	<body>
@@ -28,7 +30,7 @@
 				<div class="side-foot">
 					<span id="who" class="who"></span>
 					<span id="conn" class="conn" data-status="retrying" role="status"><span class="dot" aria-hidden="true"></span><span id="conn-text">连接中</span></span>
-					<button type="button" class="icon-btn" data-do="appearance" data-icon="appearance" aria-label="外观" title="外观"></button>
+					<button type="button" class="icon-btn" data-do="settings" data-icon="settings" aria-label="设置" title="设置"></button>
 					<button type="button" id="logout" class="btn quiet" hidden>退出</button>
 				</div>
 			</aside>
@@ -49,7 +51,7 @@
 		</div>
 		<div id="login" class="login" hidden>
 			<div class="login-card">
-				<h1>登录 TNA</h1>
+				<div class="login-head"><h1>登录 TNA</h1><button type="button" id="login-lang" class="btn quiet" lang="en">English</button></div>
 				<p id="login-error" class="error-text" role="alert"></p>
 				<form id="login-form">
 					<label class="field"><span class="field-label">访问令牌</span><input id="token" type="password" autocomplete="off" required /></label>
@@ -66,7 +68,7 @@
 			</div>
 		</div>
 		<dialog id="palette" class="palette" aria-label="搜索"></dialog>
-		<dialog id="appearance" class="appearance" aria-label="外观"></dialog>
+		<dialog id="appearance" class="appearance" aria-label="设置"></dialog>
 		<div id="tip" class="tip" role="tooltip" hidden></div>
 		<div id="flash" class="flash" role="status" aria-live="polite"></div>
 
@@ -91,7 +93,7 @@
 			<svg data-name="risk" viewBox="0 0 24 24"><path d="M12 4 2.5 20h19z" /><path d="M12 10v4M12 17v.1" /></svg>
 			<svg data-name="close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg>
 			<svg data-name="trace" viewBox="0 0 24 24"><path d="M4 6h9M8 12h9M13 18h7" /></svg>
-			<svg data-name="appearance" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 3v18" /><path d="M12 7.5h7.8M12 12h9M12 16.5h7.8" /></svg>
+			<svg data-name="settings" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9" /><circle cx="16" cy="7" r="2.5" /><circle cx="8" cy="17" r="2.5" /></svg>
 			<svg data-name="work" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>
 		</template>
 		<script type="module" src="/tna/app.js"></script>

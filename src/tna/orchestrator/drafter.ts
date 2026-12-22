@@ -170,7 +170,8 @@ const SYSTEM = `[tna:drafter]
 "subtasks":[{"key":"a","goal":"…","repo":"仓库 id","criteriaIds":["c1"],"dependsOn":[]}]}
 machine 判据只能用 checkId 引用给定的检查，不能自己写命令。
 同一仓库的子任务之间不能有依赖（后者拿不到前者的代码），要依赖就合成一个。
-同一仓库的同一个检查只写一条判据；现有检查证明不了的要求用 human，不要写成 machine。`;
+同一仓库的同一个检查只写一条判据；现有检查证明不了的要求用 human，不要写成 machine。
+给人看的文字（判据、约束、问题、子任务目标）用 goal 所用的语言写。`;
 
 /** failure：配了模型却没用上它的回答，要让确认契约的人知道 */
 async function propose(input: DraftInput, repos: readonly ProjectRepo[]): Promise<{ proposed?: Proposed; failure?: string }> {

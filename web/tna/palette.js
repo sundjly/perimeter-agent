@@ -1,5 +1,6 @@
 /** ⌘K：跳到任意任务或页面。只有页面、动作和本人看得见的任务，不另发请求。 */
 import { h } from "./dom.js";
+import { onLang, tr } from "./i18n.js";
 import { searchEntries } from "./model.js";
 
 const MAX_SHOWN = 40;
@@ -7,9 +8,9 @@ const MAX_SHOWN = 40;
 export function createPalette(dialog, entries) {
 	let shown = [];
 	let at = 0;
-	const list = h("div", { className: "palette-list", role: "listbox", ariaLabel: "结果" });
+	const list = h("div", { className: "palette-list", role: "listbox" });
 	const input = h("input", {
-		type: "text", autocomplete: "off", spellcheck: false, placeholder: "搜任务、页面或操作", role: "combobox", ariaLabel: "搜任务、页面或操作", ariaExpanded: "true", className: "palette-input",
+		type: "text", autocomplete: "off", spellcheck: false, role: "combobox", ariaExpanded: "true", className: "palette-input",
 		on: {
 			input: () => {
 				at = 0;
@@ -17,7 +18,15 @@ export function createPalette(dialog, entries) {
 			},
 		},
 	});
-	dialog.append(input, list, h("p", { className: "palette-foot" }, "↑↓ 选择 · 回车打开 · Esc 关闭 · J/K 在列表里移动 · 数字键选决策选项"));
+	const foot = h("p", { className: "palette-foot" });
+	const texts = () => {
+		list.ariaLabel = tr`结果`;
+		input.placeholder = input.ariaLabel = tr`搜任务、页面或操作`;
+		foot.textContent = tr`↑↓ 选择 · 回车打开 · Esc 关闭 · J/K 在列表里移动 · 数字键选决策选项`;
+	};
+	texts();
+	onLang(texts);
+	dialog.append(input, list, foot);
 
 	function mark() {
 		for (const [i, el] of [...list.querySelectorAll(".palette-item")].entries()) {
@@ -45,7 +54,7 @@ export function createPalette(dialog, entries) {
 			group = e.group;
 			return head ? [head, item] : [item];
 		}));
-		if (shown.length === 0) list.replaceChildren(h("p", { className: "palette-group" }, "没有匹配的结果。"));
+		if (shown.length === 0) list.replaceChildren(h("p", { className: "palette-group" }, tr`没有匹配的结果。`));
 		mark();
 	}
 	function open(i) {

@@ -1,5 +1,6 @@
 /** 侧栏：需要你 / 进行中 / 已结束。独立于主视图取数和重绘，谁也不拖累谁。 */
 import { h, icon } from "./dom.js";
+import { labels, tr } from "./i18n.js";
 import { createLatest, formatWhen, sidebarGroups } from "./model.js";
 
 const ACTIVE = "draft,clarifying,ready,running,waiting,verifying,in_review,changes_requested";
@@ -9,9 +10,9 @@ const SETTLED_LIMIT = 30;
 const SETTLED_SHOWN = 8;
 /** 200 × 5：足够覆盖单人上百个并发任务连同它们的子任务 */
 const MAX_PAGES = 5;
-const GROUPS = [["needs", "需要你"], ["working", "进行中"], ["settled", "已结束"]];
+const GROUPS = labels([["needs", "需要你"], ["working", "进行中"], ["settled", "已结束"]]);
 
-export function createSide(ctx, { box, count, onCount }) {
+export function createSide(ctx, { box, count, onCount, onItems = () => {} }) {
 	const latest = createLatest();
 	const folded = new Set();
 	let tasks = [];
@@ -50,7 +51,10 @@ export function createSide(ctx, { box, count, onCount }) {
 			const byId = new Map();
 			for (const t of [...open, ...settled.tasks]) if (!(byId.get(t.id)?.version > t.version)) byId.set(t.id, t);
 			tasks = [...byId.values()];
-			if (inbox) items = inbox.items;
+			if (inbox) {
+				items = inbox.items;
+				onItems(items);
+			}
 			loaded = true;
 			error = "";
 		} catch (err) {
@@ -74,7 +78,7 @@ export function createSide(ctx, { box, count, onCount }) {
 		const here = [ctx.route.id, ctx.route.task].includes(t.id);
 		const status = group === "needs" ? h("span", { className: "side-status needs" }, t.status)
 			: t.moving ? h("span", { className: "spinner", role: "img", ariaLabel: t.status, title: t.status })
-				: h("span", { className: "side-status" }, group === "settled" && t.status === "已验收" ? formatWhen(t.at, Date.now()) : t.status);
+				: h("span", { className: "side-status" }, group === "settled" && t.status === tr`已验收` ? formatWhen(t.at, Date.now()) : t.status);
 		return h("li", null, h("button", {
 			type: "button", role: "link", className: `side-row ${group}`, ariaCurrent: here ? "page" : undefined, title: t.title,
 			data: { key: `side:${group}:${t.id}` }, on: { click: () => ctx.go(t.route) },
@@ -105,7 +109,7 @@ export function createSide(ctx, { box, count, onCount }) {
 						render();
 					},
 				},
-			}, `再看 ${rows.length - shown.length} 个`));
+			}, tr`再看 ${rows.length - shown.length} 个`));
 	}
 
 	function chips(waiting) {
@@ -118,8 +122,8 @@ export function createSide(ctx, { box, count, onCount }) {
 					render();
 				},
 			},
-		}, waiting.has(id) && h("span", { className: "needs-dot", role: "img", ariaLabel: "有事等你" }), name);
-		return h("div", { className: "chips", role: "group", ariaLabel: "按项目看" }, chip("", "全部"), ctx.projects.map((p) => chip(p.id, p.name)));
+		}, waiting.has(id) && h("span", { className: "needs-dot", role: "img", ariaLabel: tr`有事等你` }), name);
+		return h("div", { className: "chips", role: "group", ariaLabel: tr`按项目看` }, chip("", tr`全部`), ctx.projects.map((p) => chip(p.id, p.name)));
 	}
 
 	function render() {
@@ -132,8 +136,8 @@ export function createSide(ctx, { box, count, onCount }) {
 		box.replaceChildren(...[
 			chips(groups.waiting),
 			...GROUPS.map(([name, title]) => groupView(name, title, groups[name])),
-			error && h("p", { className: "side-empty" }, `任务列表没读到：${error} `, h("button", { type: "button", className: "link", on: { click: refresh } }, "重试")),
-			loaded && empty && h("p", { className: "side-empty" }, "还没有任务。"),
+			error && h("p", { className: "side-empty" }, tr`任务列表没读到：${error} `, h("button", { type: "button", className: "link", on: { click: refresh } }, tr`重试`)),
+			loaded && empty && h("p", { className: "side-empty" }, tr`还没有任务。`),
 		].filter(Boolean));
 		if (active) box.querySelector(`[data-key="${CSS.escape(active)}"]`)?.focus({ preventScroll: true });
 	}
@@ -144,6 +148,7 @@ export function createSide(ctx, { box, count, onCount }) {
 		/** 收件箱页读到的结果直接用 */
 		setInbox(next) {
 			items = next;
+			onItems(items);
 			render();
 		},
 		rows: () => sidebarGroups(tasks, items),

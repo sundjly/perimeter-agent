@@ -201,7 +201,7 @@ data: { "gseq", "taskId", "type", "state", "version", "at" }
 | `GET /observability?project&hours` | 一段时间内的汇总，`hours` 1–168，缺省 24。只统计本人看得见的任务 |
 | `GET /observability/integrity?project` | 重算事件日志的哈希链。一次最多查 500 个任务，`total` 大于 `checked` 说明没查全 |
 | `GET /me/preferences` | `{ preferences }`；没设过为 `null` |
-| `POST /me/preferences` | `{ theme, mode, glass }`，整份覆盖 |
+| `POST /me/preferences` | `{ theme, mode, glass, lang?, notify? }`，整份覆盖。`lang` 为 `auto` / `zh` / `en`，`notify` 为是否弹系统提醒；不传的按 `auto` 和开处理 |
 
 ```ts
 Span = {

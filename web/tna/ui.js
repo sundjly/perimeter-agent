@@ -1,5 +1,6 @@
 /** 视图共用的小部件。 */
 import { h } from "./dom.js";
+import { tr } from "./i18n.js";
 import { riskInfo } from "./model.js";
 
 /** 在途时禁用的按钮。busyKey 相同的按钮一起禁用 */
@@ -85,19 +86,19 @@ export const empty = (text) => h("p", { className: "empty" }, text);
 /** 长文本（日志、简报、导出）：只读、可复制 */
 export function copyable(ctx, text, key) {
 	return h("div", { className: "copyable" },
-		h("textarea", { readOnly: true, value: text, rows: 10, ariaLabel: "可复制的内容", data: { key } }),
-		button(ctx, "复制", async () => {
+		h("textarea", { readOnly: true, value: text, rows: 10, ariaLabel: tr`可复制的内容`, data: { key } }),
+		button(ctx, tr`复制`, async () => {
 			try {
 				await navigator.clipboard.writeText(text);
-				ctx.say("已复制");
+				ctx.say(tr`已复制`);
 			} catch {
-				ctx.say("无法自动复制，请选中文字后手动复制。", "bad");
+				ctx.say(tr`无法自动复制，请选中文字后手动复制。`, "bad");
 			}
 		}));
 }
 
 export function lazyBlock(res, render) {
-	if (res.state === "loading") return h("p", { className: "hint" }, "读取中…");
-	if (res.state === "error") return h("p", { className: "error-text" }, res.error, " ", h("button", { type: "button", className: "link", on: { click: res.retry } }, "重试"));
+	if (res.state === "loading") return h("p", { className: "hint" }, tr`读取中…`);
+	if (res.state === "error") return h("p", { className: "error-text" }, res.error, " ", h("button", { type: "button", className: "link", on: { click: res.retry } }, tr`重试`));
 	return render(res.value);
 }

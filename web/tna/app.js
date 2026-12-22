@@ -1,10 +1,12 @@
 import { createApi } from "./api.js";
 import { h, icon } from "./dom.js";
+import { bindStatic, currentLang, labels, LANGS, onLang, tr } from "./i18n.js";
 import { createAttention, createInspection, createLatest, isStale } from "./model.js";
 import { createAppearance, MODES, THEMES } from "./appearance.js";
+import { createReminders } from "./notify.js";
 import { createPalette } from "./palette.js";
 import { railItems } from "./rail.js";
-import { formatHash, parseHash } from "./router.js";
+import { formatHash, parseCommand, parseHash } from "./router.js";
 import { createSide } from "./side.js";
 import { connectStream } from "./sse.js";
 import { createTip } from "./tip.js";
@@ -21,7 +23,7 @@ import { traceView } from "./views/trace.js";
 
 const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView };
 const SURFACE = { review: "review", contract: "contract" };
-const TITLES = { inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", observe: "运行观测" };
+const TITLES = labels({ inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", observe: "运行观测" });
 /** 委派框常驻在这些页的底部；其余页的底部留给操作条，按需弹出 */
 const DOCKED = ["inbox", "task"];
 
@@ -38,9 +40,13 @@ const attention = createAttention(Date.now);
 let auth = {};
 // 上一页退出时只留下原因，记在本条历史记录上：不写浏览器存储，也不拼地址跳转
 const left = history.state?.signout;
-if (left) history.replaceState(null, "");
+/** 登录前在这一页选的语言；登录后存到服务端 */
+let pickedLang = history.state?.lang;
+if (left) history.replaceState(pickedLang ? { lang: pickedLang } : null, "");
 let me;
 let projects = [];
+/** 登录前就带着动作打开的（桌面壳菜单、外部链接），登录后再执行 */
+let pendingCommand = parseCommand(location.hash);
 let route = parseHash(location.hash);
 let data;
 let loadError = "";
@@ -152,9 +158,9 @@ const ctx = {
 			if (err.status === 409) {
 				await reload();
 				const changes = view.describe?.(before, view.snapshot?.(data)) ?? [];
-				notice = { tone: "warn", title: `${err.message}。没有执行你的操作。`.replace("。。", "。"), changes, foot: "你写的内容还在，核对后再试。" };
+				notice = { tone: "warn", title: tr`${err.message}。没有执行你的操作。`.replace(tr`。。`, tr`。`), changes, foot: tr`你写的内容还在，核对后再试。` };
 			} else {
-				ctx.say(err.message ?? "操作失败，请重试。", "bad");
+				ctx.say(err.message ?? tr`操作失败，请重试。`, "bad");
 				if (!err.status) console.warn(err);
 			}
 			return undefined;
@@ -191,7 +197,7 @@ async function reload() {
 		// 已经有内容时，刷新失败不清空屏幕
 		if (data === undefined || err.status === 404) {
 			data = undefined;
-			loadError = err.status === 404 ? "找不到这个对象，或你没有权限查看。" : err.message;
+			loadError = err.status === 404 ? tr`找不到这个对象，或你没有权限查看。` : err.message;
 			render();
 		} else ctx.say(err.message, "bad");
 	}
@@ -245,8 +251,8 @@ function paint() {
 	}
 	if (loadError) {
 		children.push(h("div", { className: "notice bad", role: "alert" }, h("strong", null, loadError),
-			h("button", { type: "button", className: "btn", on: { click: () => void reload() } }, "重试")));
-	} else if (data === undefined) children.push(h("p", { className: "empty" }, "读取中…"));
+			h("button", { type: "button", className: "btn", on: { click: () => void reload() } }, tr`重试`)));
+	} else if (data === undefined) children.push(h("p", { className: "empty" }, tr`读取中…`));
 	else children.push(view.render(ctx, data, route));
 	$("view").dataset.view = route.view;
 	$("view").replaceChildren(...children);
@@ -292,6 +298,14 @@ function release() {
 }
 
 function onRoute() {
+	const command = parseCommand(location.hash);
+	if (command) {
+		// 动作不留在地址里：刷新不该再执行一次
+		history.replaceState(history.state, "", formatHash(route));
+		if (me) DO[COMMAND_DO[command]]();
+		else pendingCommand = command;
+		return;
+	}
 	const next = parseHash(location.hash);
 	if (formatHash(next) === formatHash(route)) return;
 	flushAttention(route);
@@ -320,7 +334,7 @@ function toggleSide() {
 }
 
 function setTitle() {
-	const name = TITLES[route.view] ?? data?.task?.title ?? "任务";
+	const name = TITLES[route.view] ?? data?.task?.title ?? tr`任务`;
 	document.title = `${waitingCount ? `(${waitingCount}) ` : ""}${name} · TNA`;
 }
 
@@ -339,44 +353,86 @@ const side = createSide(ctx, {
 	onCount: (n) => {
 		waitingCount = n;
 		setTitle();
+		// 装成独立窗口时，数字显示在程序坞或任务栏图标上
+		navigator.setAppBadge?.(n).catch(() => {});
 	},
+	onItems: (items) => reminders.update(items),
 });
 
 function paletteEntries() {
 	const { needs, working, settled } = side.rows();
 	const project = (id) => ctx.project(id)?.name ?? id;
 	const tasks = (group, rows) => rows.map((t) => ({ group, title: t.title, hint: `${project(t.project)} · ${t.status}`, keywords: t.id, run: () => ctx.go(t.route) }));
-	const page = (view, keywords) => ({ group: "页面", title: TITLES[view], keywords, run: () => ctx.go({ view }) });
+	const page = (view, keywords) => ({ group: tr`页面`, title: TITLES[view], keywords, run: () => ctx.go({ view }) });
 	return [
-		...tasks("需要你", needs),
-		{ group: "操作", title: "交办新任务", hint: "C", keywords: "new compose 委派", run: compose },
-		{ group: "操作", title: "记一条记忆", keywords: "memory 规范", run: () => {
+		...tasks(tr`需要你`, needs),
+		{ group: tr`操作`, title: tr`交办新任务`, hint: "C", keywords: tr`new compose 委派`, run: compose },
+		{ group: tr`操作`, title: tr`记一条记忆`, keywords: tr`memory 规范`, run: () => {
 			openState.set("mem:add", true);
 			ctx.go({ view: "memory" });
 		} },
-		{ group: "操作", title: sideVisible() ? "收起侧栏" : "展开侧栏", hint: "⌘B", keywords: "sidebar", run: toggleSide },
-		{ group: "操作", title: "外观", hint: "配色、深浅、毛玻璃", keywords: "theme appearance 主题 换肤", run: () => appearance.open() },
-		...Object.entries(THEMES).map(([theme, name]) => ({ group: "操作", quiet: true, title: `配色：${name}`, keywords: `theme 主题 ${theme}`, run: () => appearance.set({ theme }) })),
-		...Object.entries(MODES).map(([mode, name]) => ({ group: "操作", quiet: true, title: `深浅：${name}`, keywords: `dark light mode ${mode}`, run: () => appearance.set({ mode }) })),
-		page("inbox", "inbox 待办"), page("memory", "memory"), page("cockpit", "cockpit 指标 花费 授权"), page("observe", "observability 观测 延迟 出错 排队 接口"),
-		...(data?.task ? [{ group: "页面", title: "这个任务的链路", keywords: "trace 耗时 步骤", run: () => ctx.go({ view: "trace", id: data.task.id }) }] : []),
-		...tasks("进行中", working),
-		...tasks("已结束", settled),
+		{ group: tr`操作`, title: sideVisible() ? tr`收起侧栏` : tr`展开侧栏`, hint: "⌘B", keywords: "sidebar", run: toggleSide },
+		{ group: tr`操作`, title: tr`设置`, hint: tr`语言、配色、提醒`, keywords: "settings theme appearance language notification 外观 主题 换肤 语言 提醒", run: () => appearance.open() },
+		...Object.entries(THEMES).map(([theme, name]) => ({ group: tr`操作`, quiet: true, title: tr`配色：${name}`, keywords: tr`theme 主题 ${theme}`, run: () => appearance.set({ theme }) })),
+		...Object.entries(MODES).map(([mode, name]) => ({ group: tr`操作`, quiet: true, title: tr`深浅：${name}`, keywords: `dark light mode ${mode}`, run: () => appearance.set({ mode }) })),
+		...Object.entries(LANGS).map(([lang, name]) => ({ group: tr`操作`, quiet: true, title: tr`语言：${name}`, keywords: `language 语言 english chinese ${lang}`, run: () => appearance.set({ lang }) })),
+		page("inbox", tr`inbox 待办`), page("memory", "memory"), page("cockpit", tr`cockpit 指标 花费 授权`), page("observe", tr`observability 观测 延迟 出错 排队 接口`),
+		...(data?.task ? [{ group: tr`页面`, title: tr`这个任务的链路`, keywords: tr`trace 耗时 步骤`, run: () => ctx.go({ view: "trace", id: data.task.id }) }] : []),
+		...tasks(tr`进行中`, working),
+		...tasks(tr`已结束`, settled),
 	];
 }
 const palette = createPalette($("palette"), paletteEntries);
 const tip = createTip($("tip"));
-const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement });
+const reminders = createReminders({ enabled: () => appearance.current.notify, go: ctx.go });
+let installPrompt;
+window.addEventListener("beforeinstallprompt", (e) => {
+	e.preventDefault();
+	installPrompt = e;
+});
+window.addEventListener("appinstalled", () => (installPrompt = undefined));
+const install = {
+	ready: () => Boolean(installPrompt),
+	async run() {
+		const prompt = installPrompt;
+		installPrompt = undefined;
+		await prompt?.prompt();
+	},
+};
+bindStatic(document.documentElement);
+const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement, preferred: navigator.language, reminders, install });
+if (pickedLang) appearance.preview(pickedLang);
+
+/** 登录前没有个人设置可读，也得能换语言。按钮上写的是要换成的那种语言 */
+function syncLoginLang() {
+	const next = currentLang() === "zh" ? "en" : "zh";
+	$("login-lang").textContent = LANGS[next];
+	$("login-lang").lang = next === "zh" ? "zh-CN" : "en";
+}
+$("login-lang").addEventListener("click", () => {
+	pickedLang = currentLang() === "zh" ? "en" : "zh";
+	history.replaceState({ ...history.state, lang: pickedLang }, "");
+	$("login-error").textContent = "";
+	appearance.preview(pickedLang);
+});
+syncLoginLang();
+onLang(() => {
+	syncLoginLang();
+	setStatus($("conn").dataset.status);
+	side.render();
+	render();
+});
 
 for (const el of document.querySelectorAll("[data-icon]")) el.prepend(icon(el.dataset.icon));
-const DO = { side: toggleSide, search: () => palette.toggle(), compose, appearance: () => appearance.open(), back: () => history.back(), forward: () => history.forward() };
+const DO = { side: toggleSide, search: () => palette.toggle(), compose, settings: () => appearance.open(), back: () => history.back(), forward: () => history.forward() };
+const COMMAND_DO = { new: "compose", search: "search", settings: "settings" };
 for (const el of document.querySelectorAll("[data-do]")) el.addEventListener("click", DO[el.dataset.do]);
 
 function setStatus(status) {
 	const el = $("conn");
 	el.dataset.status = status;
-	el.title = status === "live" ? "实时更新中" : "连接断开，正在重连";
-	$("conn-text").textContent = status === "live" ? "实时" : "重连中";
+	el.title = status === "live" ? tr`实时更新中` : tr`连接断开，正在重连`;
+	$("conn-text").textContent = status === "live" ? tr`实时` : tr`重连中`;
 	$("offline").hidden = status === "live" || !wasLive;
 	if (status === "live") wasLive = true;
 }
@@ -384,16 +440,22 @@ function setStatus(status) {
 async function start() {
 	try {
 		me = await api.get("/me");
-		[{ projects }] = await Promise.all([api.get("/projects"), appearance.load()]);
+		[{ projects }] = await Promise.all([api.get("/projects"), appearance.load(pickedLang)]);
 	} catch (err) {
 		me = undefined;
 		if (err.status !== 401) $("login-error").textContent = err.message;
-		else if (auth.token) $("login-error").textContent = "访问令牌无效，请重新输入。";
+		else if (auth.token) $("login-error").textContent = tr`访问令牌无效，请重新输入。`;
 		paint();
 		return;
 	}
+	pickedLang = undefined;
 	render();
 	side.refresh();
+	if (pendingCommand) {
+		history.replaceState(history.state, "", formatHash(route));
+		DO[COMMAND_DO[pendingCommand]]();
+		pendingCommand = undefined;
+	}
 	await reload();
 	stream?.stop();
 	stream = connectStream({
@@ -421,7 +483,7 @@ function signOut(reason = "expired") {
 	stream?.stop();
 	$("shell").hidden = true;
 	// 路由也清掉：下一个人不该落在上一个人看的任务上
-	history.replaceState({ signout: reason }, "", location.pathname);
+	history.replaceState({ signout: reason, lang: currentLang() }, "", location.pathname);
 	location.reload();
 }
 
@@ -444,7 +506,7 @@ $("credential-form").addEventListener("submit", async (e) => {
 	try {
 		await api.login(credential);
 	} catch (err) {
-		$("login-error").textContent = err.status === 401 ? "凭证无效或已过期。" : err.message;
+		$("login-error").textContent = err.status === 401 ? tr`凭证无效或已过期。` : err.message;
 		return;
 	}
 	await start();
@@ -531,5 +593,5 @@ new ResizeObserver(([entry]) => {
 	document.documentElement.style.setProperty("--dock", `${$("delegate").classList.contains("docked") ? Math.ceil(entry.target.offsetHeight) : 0}px`);
 }).observe($("delegate"));
 
-if (left) $("login-error").textContent = left === "user" ? "已退出。" : "登录已失效，请重新登录。";
+if (left) $("login-error").textContent = left === "user" ? tr`已退出。` : tr`登录已失效，请重新登录。`;
 void start();

@@ -1,12 +1,13 @@
 /** 链路页与观测页的纯逻辑：分类、时间占用、坐标换算、文案。不碰 DOM。 */
+import { labels, tr, ts } from "./i18n.js";
 
-export const KIND_LABELS = {
+export const KIND_LABELS = labels({
 	route: "归属", draft: "起草", context: "上下文", run: "运行", model: "模型", tool: "工具",
 	verify: "验证", check: "检查", diff: "改动", deliver: "交付", human: "等人", queue: "排队",
-};
-export const SPAN_STATUS_LABELS = { running: "进行中", ok: "完成", error: "出错", denied: "被拦下", cancelled: "已取消", lost: "中断" };
+});
+export const SPAN_STATUS_LABELS = labels({ running: "进行中", ok: "完成", error: "出错", denied: "被拦下", cancelled: "已取消", lost: "中断" });
 /** 时间占用的分类，颜色跟着它走；顺序就是图例顺序 */
-export const LANE_LABELS = { human: "等人", model: "模型", tool: "工具", system: "其他处理", queue: "排队", idle: "空档" };
+export const LANE_LABELS = labels({ human: "等人", model: "模型", tool: "工具", system: "其他处理", queue: "排队", idle: "空档" });
 const LANES = { human: "human", queue: "queue", model: "model", tool: "tool" };
 /** 同一时刻有几件事时，算在排前面的那件头上：有人在干活就不算等 */
 const PRIORITY = ["tool", "model", "system", "human", "queue"];
@@ -21,9 +22,9 @@ const endOf = (span, now) => Math.max(span.startedAt, span.endedAt ?? now);
 /** 从毫秒到天，保留两级单位 */
 export function formatSpan(ms) {
 	const v = Math.max(0, Number(ms) || 0);
-	if (v < 1000) return `${Math.round(v)} 毫秒`;
-	if (v < 59_950) return `${(v / 1000).toFixed(1)} 秒`;
-	const steps = [[86_400_000, "天", 3_600_000, "小时"], [3_600_000, "小时", 60_000, "分"], [60_000, "分", 1000, "秒"]];
+	if (v < 1000) return tr`${Math.round(v)} 毫秒`;
+	if (v < 59_950) return tr`${(v / 1000).toFixed(1)} 秒`;
+	const steps = [[86_400_000, tr`天`, 3_600_000, tr`小时`], [3_600_000, tr`小时`, 60_000, tr`分`], [60_000, tr`分`, 1000, tr`秒`]];
 	const [big, bigName, small, smallName] = steps.find(([unit]) => v >= unit) ?? steps[2];
 	const total = Math.round(v / small);
 	const per = big / small;
@@ -115,7 +116,7 @@ export function buildTree(spans) {
 	return roots;
 }
 
-export const FILTERS = { all: "全部", human: "等人", model: "模型", tool: "工具", bad: "只看问题" };
+export const FILTERS = labels({ all: "全部", human: "等人", model: "模型", tool: "工具", bad: "只看问题" });
 export function filterSpans(spans, filter) {
 	if (filter === "bad") return spans.filter(spanFailed);
 	return filter === "all" ? spans : spans.filter((s) => laneOf(s.kind) === filter);
@@ -134,21 +135,21 @@ export function usageOf(spans) {
 	return out;
 }
 
-const PURPOSE = { agent: "执行任务", work: "执行任务", plan: "先出计划" };
-const RESULT = { pass: "通过", fail: "未通过", mixed: "有异议", unavailable: "不可用", needs_judgment: "需人判断" };
+const PURPOSE = labels({ agent: "执行任务", work: "执行任务", plan: "先出计划" });
+const RESULT = labels({ pass: "通过", fail: "未通过", mixed: "有异议", unavailable: "不可用", needs_judgment: "需人判断" });
 const TOKENS = (v) => formatTokens(v);
-const ATTRS = {
+const ATTRS = labels({
 	model: ["模型"], purpose: ["用途", (v) => own(PURPOSE, v) ?? v], repo: ["仓库"], tool: ["工具"], command: ["命令"], path: ["文件"],
 	error: ["错误"], reason: ["原因"], rule: ["命中规则"], by: ["处理人"], firstTokenMs: ["首字用时", formatSpan],
 	inputTokens: ["输入 token", TOKENS], outputTokens: ["输出 token", TOKENS], cacheReadTokens: ["缓存命中", TOKENS],
-	exitCode: ["退出码"], commit: ["提交"], branch: ["分支"], files: ["文件数"], bytes: ["大小", (v) => `${formatTokens(v)} 字节`], truncated: ["截断", () => "内容过长，只取了前面一段"],
+	exitCode: ["退出码"], commit: ["提交"], branch: ["分支"], files: ["文件数"], bytes: ["大小", (v) => tr`${formatTokens(v)} 字节`], truncated: ["截断", () => tr`内容过长，只取了前面一段`],
 	checks: ["检查项"], failed: ["未通过"], risk: ["风险"], verifier: ["验证结论", (v) => own(RESULT, v) ?? v],
-	result: ["结果", (v) => own(RESULT, v) ?? v], timedOut: ["超时", () => "到时间被停止"], evidence: ["证据"], criterion: ["对应标准"],
-	candidates: ["候选任务"], action: ["处理", (v) => own({ created: "新建任务", create: "新建任务", attached: "归入已有任务", attach: "归入已有任务", ask: "请人选择", chat: "只是对话" }, v) ?? v],
-	origin: ["来源", (v) => own({ model: "模型", template: "模板", fallback: "通用模板" }, v) ?? v], criteria: ["标准"], subtasks: ["子任务"], submission: ["第几次提交"],
-	session: ["会话"], manifest: ["上下文清单"], resumed: ["续跑", () => "重启后接上的"], replayed: ["补报", () => "重连后补上，没有真实时长"], lost: ["中断", () => "执行端失去联系"],
+	result: ["结果", (v) => own(RESULT, v) ?? v], timedOut: ["超时", () => tr`到时间被停止`], evidence: ["证据"], criterion: ["对应标准"],
+	candidates: ["候选任务"], action: ["处理", (v) => own({ new: tr`新建任务`, created: tr`新建任务`, create: tr`新建任务`, attached: tr`归入已有任务`, attach: tr`归入已有任务`, ask: tr`请人选择`, chat: tr`只是对话` }, v) ?? v],
+	origin: ["来源", (v) => own({ model: tr`模型`, template: tr`模板`, fallback: tr`通用模板` }, v) ?? v], criteria: ["标准"], subtasks: ["子任务"], submission: ["第几次提交"],
+	session: ["会话"], manifest: ["上下文清单"], items: ["条目"], tokens: ["占用 token", TOKENS], tokenBudget: ["token 上限", TOKENS], resumed: ["续跑", () => tr`重启后接上的`], replayed: ["补报", () => tr`重连后补上，没有真实时长`], lost: ["中断", () => tr`执行端失去联系`],
 	costUsd: ["费用", (v) => (v > 0 && v < 0.01 ? "< $0.01" : `$${Number(v).toFixed(2)}`)],
-};
+});
 
 /** 展开一步时的明细。没登记过的字段用原名，不丢 */
 export function detailRows(span) {
@@ -158,7 +159,7 @@ export function detailRows(span) {
 	for (const [k, v] of Object.entries(span.attrs ?? {}).sort((a, b) => rank(a[0]) - rank(b[0]))) {
 		if (v === undefined || v === null || v === "") continue;
 		const [label, format] = own(ATTRS, k) ?? [k];
-		rows.push([label, String(format ? format(v) : v)]);
+		rows.push([label, String(format ? format(v) : ts(v))]);
 	}
 	return rows;
 }
@@ -167,8 +168,8 @@ export function detailRows(span) {
 export function describeSpan(span, now) {
 	const kind = own(KIND_LABELS, span.kind) ?? String(span.kind);
 	const status = own(SPAN_STATUS_LABELS, span.status) ?? String(span.status);
-	const took = span.attrs?.replayed ? "时长未知" : formatSpan(endOf(span, now) - span.startedAt);
-	return `${kind} · ${span.name} · ${status} · ${took}`;
+	const took = span.attrs?.replayed ? tr`时长未知` : formatSpan(endOf(span, now) - span.startedAt);
+	return `${kind} · ${ts(span.name)} · ${status} · ${took}`;
 }
 
 /** 每条事件都把前一条的哈希算进来，任何一条被改过都会在这里断开 */
@@ -176,6 +177,6 @@ export function chainSummary(tasks) {
 	const broken = tasks.filter((t) => !t.chain.ok);
 	const events = tasks.reduce((n, t) => n + t.events, 0);
 	return broken.length === 0
-		? { ok: true, text: `事件日志完整，${events} 条都对得上` }
-		: { ok: false, text: broken.map((t) => `「${t.title}」的事件日志从第 ${t.chain.brokenAt} 条起对不上`).join("；") };
+		? { ok: true, text: tr`事件日志完整，${events} 条都对得上` }
+		: { ok: false, text: broken.map((t) => tr`「${t.title}」的事件日志从第 ${t.chain.brokenAt} 条起对不上`).join(tr`；`) };
 }

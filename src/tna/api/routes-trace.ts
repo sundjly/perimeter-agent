@@ -20,8 +20,8 @@ const LISTED = 20;
 const VERIFY_LIMIT = 500;
 
 export const THEMES = ["graphite", "ocean", "forest", "dusk", "amber", "rose"] as const;
-const PREFERENCES = obj({ theme: oneOf(THEMES), mode: oneOf(["auto", "light", "dark"]), glass: bool });
-export interface Preferences { theme: typeof THEMES[number]; mode: "auto" | "light" | "dark"; glass: boolean }
+const PREFERENCES = obj({ theme: oneOf(THEMES), mode: oneOf(["auto", "light", "dark"]), glass: bool, lang: opt(oneOf(["auto", "zh", "en"])), notify: opt(bool) });
+export interface Preferences { theme: typeof THEMES[number]; mode: "auto" | "light" | "dark"; glass: boolean; lang?: "auto" | "zh" | "en"; notify?: boolean }
 
 export function traceRoutes(app: TnaAppPort, db: TnaDb, stats: RequestStats, now: () => number): Route[] {
 	db.migrate([{

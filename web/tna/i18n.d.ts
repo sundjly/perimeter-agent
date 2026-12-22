@@ -1,0 +1,10 @@
+export type Lang = "zh" | "en";
+export const LANGS: Record<"auto" | Lang, string>;
+export function currentLang(): Lang;
+export function onLang(fn: (lang: Lang) => void): void;
+export function resolveLang(choice: string | undefined, preferred?: string): Lang;
+export function setLang(next: Lang): void;
+export function tr(strings: TemplateStringsArray, ...args: unknown[]): string;
+export function labels<T>(source: T): T;
+export function ts<T>(text: T): T;
+export function bindStatic(root: Node): void;

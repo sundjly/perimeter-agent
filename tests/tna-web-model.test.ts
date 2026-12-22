@@ -394,9 +394,10 @@ test("链路文案：时长保留两级单位；没登记的字段用原名；�
 });
 
 test("外观：不认识的配色和坏数据退回默认；列表与服务端一致", () => {
-	assert.deepEqual(normalizeAppearance({ theme: "constructor", mode: 3, glass: "no" }), { theme: "graphite", mode: "auto", glass: true });
-	assert.deepEqual(normalizeAppearance(null), { theme: "graphite", mode: "auto", glass: true });
-	assert.deepEqual(normalizeAppearance({ theme: "rose", mode: "dark", glass: false }), { theme: "rose", mode: "dark", glass: false });
+	const base = { theme: "graphite", mode: "auto", glass: true, lang: "auto", notify: true };
+	assert.deepEqual(normalizeAppearance({ theme: "constructor", mode: 3, glass: "no", lang: "fr", notify: 1 }), base);
+	assert.deepEqual(normalizeAppearance(null), base);
+	assert.deepEqual(normalizeAppearance({ theme: "rose", mode: "dark", glass: false, lang: "en", notify: false }), { theme: "rose", mode: "dark", glass: false, lang: "en", notify: false });
 	assert.deepEqual(Object.keys(THEMES), [...SERVER_THEMES]);
 });
 

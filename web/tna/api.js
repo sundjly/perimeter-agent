@@ -1,8 +1,11 @@
 /** HTTP 客户端。写请求带幂等键：同一个意图在结果不明时重试，复用同一个键和同一份请求体。 */
+import { tr, ts } from "./i18n.js";
 
 export class ApiError extends Error {
-	constructor(status, code, message) {
+	/** source 是服务端的原文：程序要认内容时看它，message 是给人看的、已经翻译过 */
+	constructor(status, code, message, source = message) {
 		super(message);
+		this.source = source;
 		this.name = "ApiError";
 		this.status = status;
 		this.code = code;
@@ -31,7 +34,7 @@ export function createApi({ fetch, auth, uuid, onUnauthenticated = () => {} }) {
 		try {
 			res = await fetch(`/api/v1${path}`, { credentials: "same-origin", cache: "no-store", ...init });
 		} catch {
-			throw new ApiError(0, "network", "连不上服务器，请检查网络后重试。");
+			throw new ApiError(0, "network", tr`连不上服务器，请检查网络后重试。`);
 		}
 		if (res.ok) return res;
 		let error;
@@ -43,14 +46,15 @@ export function createApi({ fetch, auth, uuid, onUnauthenticated = () => {} }) {
 		if (res.status === 401) onUnauthenticated();
 		// 服务端的错误日志里是同一个编号，报给管理员就能直接定位
 		const id = res.status >= 500 ? res.headers?.get("x-request-id") : undefined;
-		throw new ApiError(res.status, String(error?.code ?? "unknown"), `${error?.message ?? `请求失败（${res.status}）`}${id ? `（请求编号 ${id}）` : ""}`);
+		const source = error?.message;
+		throw new ApiError(res.status, String(error?.code ?? "unknown"), `${ts(source) ?? tr`请求失败（${res.status}）`}${id ? tr`（请求编号 ${id}）` : ""}`, source);
 	}
 
 	async function body(res, read) {
 		try {
 			return await read(res);
 		} catch {
-			throw new ApiError(0, "network", "响应不完整，请重试。");
+			throw new ApiError(0, "network", tr`响应不完整，请重试。`);
 		}
 	}
 

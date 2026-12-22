@@ -1,11 +1,12 @@
 import { h } from "../dom.js";
+import { labels, tr, ts } from "../i18n.js";
 import { batchEligibility, categoryLabel, CATEGORY_LABELS, formatDuration, inboxRoute, toneOf, verdictView } from "../model.js";
 import { button, empty, field, input, riskChip } from "../ui.js";
 import { decisionPanel } from "./decision.js";
 
 const batches = new Map();
 
-const RETRY_FAILED = { conflict: "远端内容有冲突", failed: "分支还没推上去", manual: "无法确认有没有推上去，请到远端看一下" };
+const RETRY_FAILED = labels({ conflict: "远端内容有冲突", failed: "分支还没推上去", manual: "无法确认有没有推上去，请到远端看一下" });
 
 /** 卡住的交付：再推一次，或声明自己已经处理掉了 */
 function deliveryActions(ctx, item) {
@@ -17,36 +18,36 @@ function deliveryActions(ctx, item) {
 		const { pending } = await ctx.api.write(path("retry"), { repo });
 		// 尝试结束后还挂在收件箱里，就是没成
 		const left = pending ? undefined : (await ctx.api.get("/inbox")).items.find((i) => i.id === item.id);
-		if (pending) ctx.say("还在推送，结果稍后出现在收件箱。");
-		else if (left) ctx.say(`重试没有成功：${RETRY_FAILED[left.delivery?.status] ?? "请看任务详情"}。`, "bad");
-		else ctx.say("已推送成功。");
+		if (pending) ctx.say(tr`还在推送，结果稍后出现在收件箱。`);
+		else if (left) ctx.say(tr`重试没有成功：${RETRY_FAILED[left.delivery?.status] ?? tr`请看任务详情`}。`, "bad");
+		else ctx.say(tr`已推送成功。`);
 		await ctx.reload();
 	});
 	const abandon = () => {
 		const reason = ctx.draft(reasonKey, "").trim();
-		if (!reason) return ctx.say("写一下是怎么处理的", "bad");
+		if (!reason) return ctx.say(tr`写一下是怎么处理的`, "bad");
 		return ctx.act(key, async () => {
 			await ctx.api.write(path("abandon"), { repo, reason });
 			ctx.clearDraft(reasonKey);
-			ctx.say("已记下，不再自动推送。");
+			ctx.say(tr`已记下，不再自动推送。`);
 			await ctx.reload();
 		});
 	};
 	const open = ctx.isOpen(key);
 	return h("div", { className: "item-actions" },
 		h("div", { className: "row" },
-			button(ctx, "重试", retry, { busyKey: key, key: `${key}:retry` }),
-			button(ctx, "已人工处理", () => ctx.setOpen(key, !open), { ariaExpanded: String(open), key: `${key}:abandon` })),
+			button(ctx, tr`重试`, retry, { busyKey: key, key: `${key}:retry` }),
+			button(ctx, tr`已人工处理`, () => ctx.setOpen(key, !open), { ariaExpanded: String(open), key: `${key}:abandon` })),
 		open && h("div", { className: "panel" },
-			field("怎么处理的", input(ctx, reasonKey)),
-			button(ctx, "确定", abandon, { kind: "primary", busyKey: key })));
+			field(tr`怎么处理的`, input(ctx, reasonKey)),
+			button(ctx, tr`确定`, abandon, { kind: "primary", busyKey: key })));
 }
 
 function row(ctx, item) {
 	const project = ctx.project(item.project)?.name ?? item.project;
 	// 审阅和契约的请求语是固定的，认任务靠标题
 	const titleFirst = item.category === "review" || item.id.startsWith("contract:");
-	const [lead, sub] = titleFirst ? [item.title, item.ask] : [item.ask, item.title];
+	const [lead, sub] = titleFirst ? [item.title, ts(item.ask)] : [ts(item.ask), item.title];
 	return h("li", { className: "item", data: { id: item.id } },
 		h("button", { type: "button", className: "item-row", data: { row: "1", key: `row:${item.id}` }, on: { click: () => ctx.go(inboxRoute(item)) } },
 			h("span", { className: "item-ask" }, lead),
@@ -55,8 +56,8 @@ function row(ctx, item) {
 				h("span", { className: `ask ask-${toneOf(item.category, ["decision", "review", "exception", "notice"])}` }, categoryLabel(item.category)),
 				item.risk && riskChip(item.risk),
 				h("span", null, project),
-				item.blocking > 0 && h("strong", null, `阻塞 ${item.blocking} 个任务`),
-				h("span", null, `已等 ${formatDuration(Date.now() - item.since)}`))),
+				item.blocking > 0 && h("strong", null, tr`阻塞 ${item.blocking} 个任务`),
+				h("span", null, tr`已等 ${formatDuration(Date.now() - item.since)}`))),
 		item.decision && decisionPanel(ctx, item.taskId, item.decision),
 		item.delivery && deliveryActions(ctx, item));
 }
@@ -78,8 +79,8 @@ function batchPanel(ctx, group) {
 	const key = JSON.stringify(group.taskIds);
 	const batch = batches.get(key);
 	const head = h("div", { className: "batch-head" },
-		h("span", null, `${ctx.project(group.project)?.name ?? group.project} · ${group.taskIds.length} 个同类任务（${group.taskType}）`),
-		!batch?.cards && button(ctx, batch?.loading ? "读取中" : "一起看结论", () => loadBatch(ctx, key, group), { disabled: batch?.loading }));
+		h("span", null, tr`${ctx.project(group.project)?.name ?? group.project} · ${group.taskIds.length} 个同类任务（${group.taskType}）`),
+		!batch?.cards && button(ctx, batch?.loading ? tr`读取中` : tr`一起看结论`, () => loadBatch(ctx, key, group), { disabled: batch?.loading }));
 	if (!batch?.cards) return h("li", { className: "batch" }, head);
 	const eligible = batch.cards.filter((c) => !batchEligibility(c.card));
 	const accept = () => ctx.act(`batch:${key}`, async () => {
@@ -97,12 +98,12 @@ function batchPanel(ctx, group) {
 			h("button", { type: "button", className: "link", on: { click: () => ctx.go({ view: "review", id: card.taskId }) } }, card.title),
 			riskChip(card.risk),
 			h("span", { className: `verdict-small ${verdict.tone}` }, verdict.text),
-			result ? h("strong", { className: result.ok ? "ok-text" : "error-text" }, result.ok ? "已接受" : `未接受：${result.error?.message ?? "未知原因"}`)
-				: why && h("span", { className: "hint" }, `不在本批：${why}`));
+			result ? h("strong", { className: result.ok ? "ok-text" : "error-text" }, result.ok ? tr`已接受` : tr`未接受：${ts(result.error?.message) ?? tr`未知原因`}`)
+				: why && h("span", { className: "hint" }, tr`不在本批：${why}`));
 	}));
 	return h("li", { className: "batch" }, head, list,
 		!batch.results && h("div", { className: "row" },
-			button(ctx, `接受这 ${eligible.length} 个`, accept, { kind: "primary", busyKey: `batch:${key}`, disabled: eligible.length === 0 })));
+			button(ctx, tr`接受这 ${eligible.length} 个`, accept, { kind: "primary", busyKey: `batch:${key}`, disabled: eligible.length === 0 })));
 }
 
 /** 按类别看；只有一类时不出现 */
@@ -118,7 +119,7 @@ function categoryChips(ctx, items, picked) {
 			},
 		},
 	}, text, h("span", { className: "chip-count" }, n));
-	return h("div", { className: "chips", role: "group", ariaLabel: "按类别看" }, chip("", "全部", items.length), counts.map(([c, n]) => chip(c, categoryLabel(c), n)));
+	return h("div", { className: "chips", role: "group", ariaLabel: tr`按类别看` }, chip("", tr`全部`, items.length), counts.map(([c, n]) => chip(c, categoryLabel(c), n)));
 }
 
 export const inboxView = {
@@ -136,22 +137,22 @@ export const inboxView = {
 		const groups = [
 			...data.groups.map((g) => batchPanel(ctx, g)),
 			// 提交后分组会从服务端消失，结果仍要能逐条看到
-			...done.map(([key]) => batchPanel(ctx, { taskIds: JSON.parse(key), project: batches.get(key).cards[0].card.project ?? "", taskType: "批量结果" })),
+			...done.map(([key]) => batchPanel(ctx, { taskIds: JSON.parse(key), project: batches.get(key).cards[0].card.project ?? "", taskType: tr`批量结果` })),
 		];
 		return h("div", { className: "inbox" },
 			h("div", { className: "page-head" },
-				h("h1", null, "收件箱"),
-				h("span", { className: "hint" }, `${data.items.length} 件等你 · 今日打断 ${data.interruptsToday}/${data.interruptLimit}`)),
+				h("h1", null, tr`收件箱`),
+				h("span", { className: "hint" }, tr`${data.items.length} 件等你 · 今日打断 ${data.interruptsToday}/${data.interruptLimit}`)),
 			categoryChips(ctx, data.items, picked),
 			data.items.length === 0
-				? empty("没有要你处理的事。在下面写一句话可以交办新任务。")
+				? empty(tr`没有要你处理的事。在下面写一句话可以交办新任务。`)
 				: h("ul", { className: "items" }, items.map((i) => row(ctx, i))),
-			groups.length > 0 && h("section", { className: "section" }, h("h2", null, "可以一起处理"), h("ul", { className: "batches" }, groups)),
+			groups.length > 0 && h("section", { className: "section" }, h("h2", null, tr`可以一起处理`), h("ul", { className: "batches" }, groups)),
 			data.digest.length > 0 && h("details", {
 				className: "digest", open: ctx.isOpen("digest"),
 				on: { toggle: (e) => e.target.open !== ctx.isOpen("digest") && ctx.setOpen("digest", e.target.open) },
 			},
-				h("summary", null, `定时摘要（${data.digest.length}）`),
+				h("summary", null, tr`定时摘要（${data.digest.length}）`),
 				h("ul", { className: "items" }, data.digest.map((i) => row(ctx, i)))));
 	},
 };

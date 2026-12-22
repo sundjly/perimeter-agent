@@ -25,18 +25,19 @@ interface Session {
 	close(): Promise<void>;
 }
 
-async function open(options: { fixture?: Record<string, unknown>; viewport?: { width: number; height: number }; hash?: string; login?: boolean; allow?: number[]; allowNetwork?: string } = {}): Promise<Session> {
+async function open(options: { fixture?: Record<string, unknown>; viewport?: { width: number; height: number }; hash?: string; login?: boolean; allow?: number[]; allowNetwork?: string; locale?: string; init?: () => void } = {}): Promise<Session> {
 	const fx = await startFixture(options.fixture);
 	fixtures.add(fx);
 	const viewport = options.viewport ?? { width: 1280, height: 800 };
 	const mobile = viewport.width < 600;
-	const context = await browser.newContext({ viewport, hasTouch: mobile, isMobile: mobile });
+	const context = await browser.newContext({ viewport, hasTouch: mobile, isMobile: mobile, locale: options.locale ?? "zh-CN" });
 	context.setDefaultTimeout(5000);
 	const problems: string[] = [];
 	// 令牌只在内存里：打开和刷新页面后先收到一次 401，再登录
 	let signedIn = options.login === false;
 	await context.exposeBinding("__violation", (_: unknown, v: string) => problems.push(`CSP ${v}`));
 	await context.addInitScript(() => document.addEventListener("securitypolicyviolation", (e) => (window as any).__violation(`${e.violatedDirective} ${e.blockedURI}`)));
+	if (options.init) await context.addInitScript(options.init);
 	const page = await context.newPage();
 	page.on("pageerror", (e: Error) => problems.push(e.stack ?? e.message));
 	page.on("dialog", (d: any) => {
@@ -635,7 +636,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		const s = await open();
 		const { page, fx } = s;
 		const item = page.locator('li[data-id="delivery:t-auto:web-help"]');
-		const retry = item.getByRole("button", { name: "重试" });
+		const retry = item.getByRole("button", { name: "重试", exact: true });
 		const flash = (text: string) => page.locator(".flash", { hasText: text }).waitFor();
 		fx.hooks.delivery = "fail";
 		await retry.click();
@@ -876,8 +877,8 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.match(await view.locator(".legend").innerText(), /等人[\s\S]*模型[\s\S]*工具/);
 		// 最后一次运行默认展开，前一次收着
 		const row = (name: string) => view.locator(".wf-row", { hasText: name });
-		assert.equal(await row("第 1 次运行").getAttribute("aria-expanded"), "false");
-		assert.equal(await row("第 2 次运行").getAttribute("aria-expanded"), "true");
+		assert.equal(await row("执行").first().getAttribute("aria-expanded"), "false");
+		assert.equal(await row("执行").last().getAttribute("aria-expanded"), "true");
 		const bars = await view.locator(".track .bar").evaluateAll((els: Element[]) => els.map((el) => {
 			const [a, b] = [el.getBoundingClientRect(), el.parentElement!.getBoundingClientRect()];
 			return a.width >= 2.9 && a.left >= b.left - 1 && a.right <= b.right + 4;
@@ -916,7 +917,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.equal(await heads.count(), 4);
 		assert.equal(await heads.nth(1).getAttribute("aria-expanded"), "false");
 		await heads.nth(1).click();
-		await page.locator(".wf-row", { hasText: "第 1 次运行" }).waitFor();
+		await page.locator(".wf-row", { hasText: "执行" }).first().waitFor();
 
 		await go(page, "#/trace/t-running");
 		const step = page.locator(".wf-row", { has: page.locator(".bar.lane-model.is-running") });
@@ -956,21 +957,178 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await plain.close();
 	});
 
+	test("语言：浏览器是英文就用英文；登录前能换，登录后记住，设置里能换回来", async () => {
+		const s = await open({ login: false, allow: [401], locale: "en-US" });
+		const { page, fx } = s;
+		const lang = () => page.evaluate(() => document.documentElement.lang);
+		assert.equal(await lang(), "en");
+		assert.equal(await page.locator(".login h1").innerText(), "Sign in to TNA");
+		await page.click("#login-lang");
+		assert.equal(await page.locator(".login h1").innerText(), "登录 TNA");
+		await page.click("#login-lang");
+		await page.click("#login-lang");
+		await page.reload();
+		assert.equal(await page.locator(".login h1").innerText(), "登录 TNA", "刷新后还是刚选的");
+
+		await page.fill("#token", fx.token);
+		await page.fill("#actor", "lin");
+		await page.click("#login-form button");
+		await page.locator(".item-row").first().waitFor();
+		assert.equal(await page.locator("#view h1").innerText(), "收件箱");
+		await until(() => fx.preferences.get("lin")?.lang === "zh", "登录前选的语言存到服务端");
+
+		await page.locator(".side-foot [data-do='settings']").click();
+		await page.locator("#appearance .choice", { hasText: "English" }).click();
+		assert.equal(await lang(), "en");
+		assert.equal(await page.locator("#appearance h2").innerText(), "Settings", "对话框自己也换了");
+		assert.equal(await page.evaluate(() => (document.activeElement as HTMLInputElement).value), "en", "焦点还在刚才那一项上");
+		await page.locator("#view h1", { hasText: "Inbox" }).waitFor();
+		await page.getByRole("button", { name: "Done" }).click();
+		await until(() => fx.preferences.get("lin")?.lang === "en", "存到服务端");
+		await until(async () => (await page.title()).endsWith("Inbox · TNA"), "标题也换了");
+		await page.keyboard.press("Control+k");
+		await page.keyboard.type("中文");
+		await page.keyboard.press("Enter");
+		await until(async () => (await lang()) === "zh-CN", "⌘K 换回中文");
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+		test(`英文界面 ${viewport.width}px：每一页都没有漏译，不横向溢出`, async () => {
+			const s = await open({ locale: "en-US", viewport });
+			const { page } = s;
+			const { setLang, ts: say } = await import("../web/tna/i18n.js");
+			setLang("en");
+			try {
+				/** 词典认得、却还以中文出现的文字，就是忘了翻译的地方；任务内容本来就是中文，词典不认得 */
+				const untranslated = async () => {
+					const texts: string[] = await page.evaluate(() => {
+						const out: string[] = [];
+						const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+						for (let n = walker.nextNode() as any; n; n = walker.nextNode()) {
+							if (n.nodeType === Node.TEXT_NODE) {
+								if (!n.parentElement.closest("#login, [name=lang] ~ span, textarea")) out.push(n.data);
+							} else out.push(n.ariaLabel, n.title, n.placeholder);
+						}
+						return out.filter((x) => typeof x === "string" && /[\u4e00-\u9fff]/.test(x)).map((x) => x.trim());
+					});
+					return [...new Set(texts)].filter((x) => say(x) !== x);
+				};
+				for (const hash of ["#/inbox", "#/review/t-auth", "#/review/t-purge", "#/review/t-login", "#/contract/t-contract", "#/task/t-decide", "#/task/t-failed", "#/task/t-running", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/trace/t-auth", "#/observe"]) {
+					await go(page, hash);
+					await page.evaluate(async () => {
+						for (let i = 0; i < 12; i++) {
+							const head = document.querySelector<HTMLElement>('#view .block-head[aria-expanded="false"], #view .wf-row[aria-expanded="false"]');
+							if (!head) return;
+							head.click();
+							await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+						}
+					});
+					assert.deepEqual(await untranslated(), [], hash);
+					assert.ok((await overflow(page)) <= 0, `${hash} 横向溢出 ${await overflow(page)}px`);
+					if (viewport.width < 600) assert.deepEqual(await smallTargets(page), [], hash);
+				}
+				await page.evaluate(() => (location.hash = "#/settings"));
+				await page.locator("#appearance[open]").waitFor();
+				assert.deepEqual(await untranslated(), []);
+				assert.ok(await page.evaluate(() => document.getElementById("appearance")!.scrollWidth <= document.getElementById("appearance")!.clientWidth), "设置里也不横向溢出");
+				assert.deepEqual(s.problems, []);
+			} finally {
+				setLang("zh");
+			}
+			await s.close();
+		});
+	}
+
+	test("动作地址：#/new、#/settings 直接打开入口，登录前带着也算数，地址里不留下", async () => {
+		const s = await open({ hash: "#/settings" });
+		const { page } = s;
+		await page.locator("#appearance[open]").waitFor();
+		assert.equal(await page.evaluate(() => location.hash), "#/inbox");
+		await page.keyboard.press("Escape");
+		await go(page, "#/task/t-running");
+		await page.evaluate(() => (location.hash = "#/new"));
+		await until(() => page.evaluate(() => document.activeElement?.classList.contains("delegate-text")), "光标在委派框里");
+		assert.equal(await page.evaluate(() => location.hash), "#/task/t-running", "还停在原来的页面");
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("提醒：在后台时新的事弹通知、点开就到；图标上有数字；关掉就不弹", async () => {
+		const s = await open({ init: () => {
+			const w = window as any;
+			w.shown = [];
+			w.background = false;
+			w.Notification = class extends EventTarget {
+				static permission = "default";
+				static requestPermission = async () => (w.Notification.permission = "granted");
+				constructor(title: string, options: any) {
+					super();
+					w.shown.push({ title, ...options, click: () => this.dispatchEvent(new Event("click")) });
+				}
+				close() {}
+			};
+			Object.defineProperty(Document.prototype, "visibilityState", { get: () => (w.background ? "hidden" : "visible") });
+			Object.defineProperty(Navigator.prototype, "setAppBadge", { value: async (n: number) => void (w.badge = n), configurable: true });
+		} });
+		const { page, fx } = s;
+		const stuck = (taskId: string) => {
+			fx.db.deliveries.push({ taskId, repo: "web-shop", status: "failed", detail: "远端拒绝连接", at: Date.now() });
+			fx.touch(taskId);
+		};
+		const shown = () => page.evaluate(() => (window as any).shown.map((n: any) => ({ title: n.title, body: n.body })));
+		await until(() => page.evaluate(() => (window as any).badge > 0), "图标上有数字");
+		const before = await page.evaluate(() => (window as any).badge);
+
+		// 没授权时开关是关着的，点了才弹授权框
+		await page.locator(".side-foot [data-do='settings']").click();
+		const box = page.locator("#appearance [name='notify']");
+		assert.equal(await box.isChecked(), false);
+		await box.click();
+		await until(() => box.isChecked(), "授权后打开");
+		await page.keyboard.press("Escape");
+
+		stuck("t-auth");
+		await until(() => page.evaluate((n: number) => (window as any).badge > n, before), "数字更新");
+		assert.deepEqual(await shown(), [], "人正看着页面，不弹");
+
+		await page.evaluate(() => ((window as any).background = true));
+		stuck("t-purge");
+		await until(async () => (await shown()).length === 1, "弹出一条");
+		assert.deepEqual(await shown(), [{ title: "例外 · 清理 90 天前的验证码记录", body: "分支 tna/t-purge 还没推上去（已尝试 1 次，稍后自动重试；任务仍是已验收）：远端拒绝连接" }]);
+		await page.evaluate(() => (window as any).shown[0].click());
+		await until(() => page.evaluate(() => location.hash.endsWith("/t-purge")), "点开就到那个任务");
+
+		await page.evaluate(() => ((window as any).background = false));
+		await page.locator(".side-foot [data-do='settings']").click();
+		await box.click();
+		await until(() => fx.preferences.get("lin")?.notify === false, "关掉也存");
+		await page.keyboard.press("Escape");
+		await page.evaluate(() => ((window as any).background = true));
+		const now = await page.evaluate(() => (window as any).badge);
+		stuck("t-login");
+		await until(() => page.evaluate((n: number) => (window as any).badge > n, now), "数字照样更新");
+		assert.equal((await shown()).length, 1);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
 	test("外观：立刻生效、刷新后还在；关掉毛玻璃就没有半透明；⌘K 也能换", async () => {
 		const s = await open();
 		const { page, fx } = s;
 		const root = () => page.evaluate(() => ({ ...document.documentElement.dataset }));
 		const blur = () => page.evaluate(() => getComputedStyle(document.getElementById("side")!).backdropFilter);
 		assert.match(await blur(), /blur/);
-		await page.locator(".side-foot [data-do='appearance']").click();
+		await page.locator(".side-foot [data-do='settings']").click();
 		await page.locator(".swatches .choice", { hasText: "海洋" }).click();
 		await page.locator(".segmented .choice", { hasText: "深色" }).click();
-		await page.locator("#appearance .switch").click();
+		await page.locator("#appearance [name='glass']").click();
 		assert.deepEqual(await root(), { theme: "ocean", mode: "dark", glass: "off" });
 		assert.equal(await blur(), "none");
 		assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), "dark");
 		await until(() => fx.preferences.get("lin")?.glass === false, "存到服务端");
-		assert.deepEqual(writes(fx, "/me/preferences").at(-1).body, { theme: "ocean", mode: "dark", glass: false });
+		assert.deepEqual(writes(fx, "/me/preferences").at(-1).body, { theme: "ocean", mode: "dark", glass: false, lang: "auto", notify: true });
 		await s.reload();
 		await until(async () => (await root()).theme === "ocean", "刷新后还在");
 

@@ -37,7 +37,7 @@ export function traceData({ tasks, taskEvents, childrenOf, startedAt }) {
 		for (let r = 1; r <= runs; r++) {
 			const runId = `r-${r}`;
 			add("context", "编译上下文", at - 700, 600, { runId, attrs: { manifest: "m-auth" } });
-			const run = add("run", `第 ${r} 次运行`, at, undefined, { runId, attrs: { purpose: "work", model: "sonnet", repo: "web-shop", session: `s-${t.id}` } });
+			const run = add("run", "执行", at, undefined, { runId, attrs: { purpose: "work", model: "sonnet", repo: "web-shop", session: `s-${t.id}` } });
 			const last = r === runs;
 			let c = at + 800;
 			let inTok = 0;
