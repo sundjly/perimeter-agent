@@ -3,6 +3,7 @@ import { TnaError } from "../db.ts";
 import { buildCard } from "../review/card.ts";
 import type { Outcome } from "../review/autonomy.ts";
 import type { Ctx, ReviewCard, Task } from "../types.ts";
+import { DELIVERY_BACKOFF_MIN } from "./settings.ts";
 import { type Core, clip, driverKey, errorText, isParent, sessionRefOf, writableRepos } from "./context.ts";
 import type { DeliverInput } from "./ports.ts";
 import { repoOf } from "./run-loop.ts";
@@ -106,11 +107,11 @@ export function release(core: Core, task: Task): void {
 
 interface DeliveryRow { tenant_id: string; task_id: string; repo: string; submission: number; tree: string }
 
-/** 启动所有待交付项；失败过的只在启动时（retry=true）重试 */
-export function startDeliveries(core: Core, retry = false): void {
+/** 启动待交付与退避到点的项。冲突（远端内容不同）不自动重试 */
+export function startDeliveries(core: Core): void {
 	if (!core.started || core.stopped) return;
 	const rows = core.settings.db.all<DeliveryRow & Record<string, unknown>>(
-		`SELECT tenant_id, task_id, repo, submission, tree FROM tna_orch_delivery WHERE status IN (${retry ? "'pending','failed','manual'" : "'pending'"})`);
+		"SELECT tenant_id, task_id, repo, submission, tree FROM tna_orch_delivery WHERE status='pending' OR (status IN ('failed','manual') AND next_at<=?)", core.now());
 	for (const row of rows) {
 		if (core.tenant(row.tenant_id)) void core.job(`deliver\0${row.tenant_id}\0${row.task_id}\0${row.repo}`, () => deliver(core, row));
 	}
@@ -127,8 +128,13 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 		date: task.enteredAt.accepted!,
 		expectedTree: row.tree,
 	};
-	const mark = (status: string, detail: string | null) => core.settings.db.run(
-		"UPDATE tna_orch_delivery SET status=?, detail=? WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?", status, detail, tenantId, taskId, repo, submission);
+	const mark = (status: string, detail: string | null) => core.tx(() => {
+		const where = [tenantId, taskId, repo, submission] as const;
+		const match = "WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?";
+		const { attempts } = core.settings.db.get<{ attempts: number }>(`SELECT attempts FROM tna_orch_delivery ${match}`, ...where)!;
+		const wait = DELIVERY_BACKOFF_MIN[Math.min(attempts, DELIVERY_BACKOFF_MIN.length - 1)]! * 60_000;
+		core.settings.db.run(`UPDATE tna_orch_delivery SET status=?, detail=?, attempts=?, next_at=? ${match}`, status, detail, attempts + 1, core.now() + wait, ...where);
+	});
 	try {
 		const commit = await core.tasks.effects.perform(ctx, taskId,
 			{ key: `deliver:${taskId}:${repo}:${submission}`, class: "branch_push", description: `推送 tna/${taskId}（${repo}）`, args: input },
@@ -144,6 +150,7 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 	} catch (err) {
 		if (core.stopped) return;
 		// 验收不回退；交付问题进收件箱。unavailable = 查不清推没推出去，要人看
-		mark(err instanceof TnaError && err.code === "unavailable" ? "manual" : "failed", clip(errorText(err), 300));
+		const code = err instanceof TnaError ? err.code : undefined;
+		mark(code === "unavailable" ? "manual" : code === "conflict" ? "conflict" : "failed", clip(errorText(err), 300));
 	}
 }

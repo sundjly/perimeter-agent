@@ -4,8 +4,8 @@ import type { Criterion, EvidenceRef, RiskAssessment, RiskLevel, Task, TaskEvent
 import { autoDecide } from "./acceptance.ts";
 import { clip, type Core, type Driver, errorText, humanExecuted, sessionRefOf, type Submission } from "./context.ts";
 import type { WorkspaceDiff } from "./ports.ts";
-import { diffArtifact } from "./run-loop.ts";
-import type { VerifyRequest } from "./settings.ts";
+import { diffArtifact, sameMessages } from "./run-loop.ts";
+import type { Meter, VerifyRequest } from "./settings.ts";
 
 const OUTPUT_LIMIT = 64 * 1024;
 const FEEDBACK_TAIL = 2000;
@@ -87,6 +87,7 @@ async function verify(core: Core, driver: Driver): Promise<void> {
 	let task = current(core, driver);
 	if (!task) return;
 	const submission = core.state(tenantId, taskId).submission!;
+	if (bounce(core, task)) return;
 	const machine = (task.contract?.criteria ?? []).filter((c) => c.check === "machine" && (c.repo === undefined || c.repo === submission.repo));
 
 	const checks: Check[] = [];
@@ -137,7 +138,7 @@ async function verify(core: Core, driver: Driver): Promise<void> {
 	driver.discardable = true;
 	const report = await verifierReport(core, {
 		contract: assessed.contract!,
-		goal: core.intentOf(task, state).goal,
+		goal: task.intent.goal,
 		diffs: diff ? [{ repo: submission.repo, text: diff.text, files: diff.files, truncated: diff.truncated }] : [],
 		checkResults: checks.map((c) => ({
 			criterionId: c.criterion.id, status: c.status,
@@ -145,13 +146,14 @@ async function verify(core: Core, driver: Driver): Promise<void> {
 		})),
 		executorModel: core.settings.executorModel,
 		risk: preRisk.level,
-	}, diff !== undefined);
+	}, diff !== undefined, core.meter(tenantId, taskId));
 	await new Promise<void>((r) => setImmediate(r));
 	if (!current(core, driver)) return;
 
 	const risk = harden(assessRisk({ ...input, verifier: report }), diff, unverified, state.commandsDropped ?? false);
 	core.tx(() => {
-		if (!current(core, driver)) return;
+		const fresh = current(core, driver);
+		if (!fresh || bounce(core, fresh)) return;
 		core.append(tenantId, core.sys(tenantId).actor, taskId,
 			...evidence.map((e): TaskEventBody => ({ type: "evidence.attached", evidence: e })),
 			...(artifact ? [artifact] : []),
@@ -172,6 +174,21 @@ async function verify(core: Core, driver: Driver): Promise<void> {
 		// 子任务随父任务一起验收
 		if (!task!.relations.parent) autoDecide(core, tenantId, taskId);
 	});
+}
+
+/** 提交之后补充说明变了：退回重跑，不算自检失败的次数 */
+function bounce(core: Core, task: Task): boolean {
+	const { tenantId, id } = task;
+	const state = core.state(tenantId, id);
+	if (state.submission!.manual || humanExecuted(task) || sameMessages(core, task, state.seen ?? [])) return false;
+	core.tx(() => {
+		core.append(tenantId, core.sys(tenantId).actor, id, { type: "self_check.failed", reason: "提交之后补充说明有变化，带上最新内容重新执行" });
+		core.update(tenantId, id, (s) => {
+			s.nextReason = "changes";
+			delete s.submission;
+		});
+	});
+	return true;
 }
 
 function retry(core: Core, tenantId: string, taskId: string, checks: Check[], failed: Check[]): void {
@@ -208,7 +225,7 @@ function riskInput(core: Core, task: Task, repo: string, diff: WorkspaceDiff | u
 	};
 }
 
-async function verifierReport(core: Core, request: VerifyRequest, haveDiff: boolean): Promise<VerifierReport> {
+async function verifierReport(core: Core, request: VerifyRequest, haveDiff: boolean, meter: Meter): Promise<VerifierReport> {
 	const unavailable = (why: string): VerifierReport => ({
 		id: core.newId("vr"), model: "", independentModel: false, conclusion: "unavailable",
 		findings: [{ severity: "warn", text: `独立验证不可用：${why}` }], at: core.now(),
@@ -216,7 +233,7 @@ async function verifierReport(core: Core, request: VerifyRequest, haveDiff: bool
 	// 没有改动内容时让验证器判断，等于让它对空气下结论
 	if (!haveDiff) return unavailable("没有取到改动内容");
 	try {
-		return await core.withTimeout(core.settings.verify(request));
+		return await core.withTimeout(core.settings.verify(request, meter));
 	} catch (err) {
 		return unavailable(clip(errorText(err), 200));
 	}

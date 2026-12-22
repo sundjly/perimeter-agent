@@ -152,3 +152,14 @@ test("两千个任务在 200ms 内", () => {
 	assert.ok(performance.now() - started < 200);
 	assert.equal(items.length, 667);
 });
+
+test("审阅卡列出不可逆操作类别，父任务取子任务的并集", () => {
+	const parent = reviewed("p");
+	const child = (id: string, irreversible: ("data_delete" | "payment")[]) => {
+		const t = reviewed(id);
+		t.risk = { ...t.risk!, irreversible };
+		return t;
+	};
+	assert.deepEqual(buildCard({ task: parent }).irreversible, []);
+	assert.deepEqual(buildCard({ task: parent, children: [child("a", ["data_delete"]), child("b", ["payment", "data_delete"])] }).irreversible, ["data_delete", "payment"]);
+});

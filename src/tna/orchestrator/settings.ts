@@ -2,7 +2,7 @@
 import type { PolicyContext, Verdict } from "../../policy/engine.ts";
 import type { ActionDescriptor } from "../../protocol/types.ts";
 import type { TnaDb } from "../db.ts";
-import type { AutonomyLevel, Budget, Contract, ContractDraft, Criterion, RiskLevel, Task, VerifierReport } from "../types.ts";
+import type { AutonomyLevel, Budget, Contract, ContractDraft, Criterion, RiskLevel, Task, VerifierReport, Usage } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { Deliverer, Executor } from "./ports.ts";
 
@@ -22,14 +22,17 @@ export interface DraftRequest {
 	kind: Task["kind"];
 	memoryDefaults: Criterion[];
 }
-export type DraftFn = (request: DraftRequest) => Promise<ContractDraft>;
+export type DraftFn = (request: DraftRequest, meter: Meter) => Promise<ContractDraft>;
+
+/** 模型适配器报告一次调用的花费 */
+export type Meter = (usage: Usage) => void;
 
 export type RouteResult =
 	| { action: "attach"; taskId: string; reason: string }
 	| { action: "new"; project?: string; kind?: Task["kind"]; taskType?: string; reason: string }
 	| { action: "ask"; options: { taskId: string; title: string; confidence: number; reason: string }[]; reason: string }
 	| { action: "chat"; reason: string };
-export type RouteFn = (text: string, actor: string, tasks: Task[], projects: ProjectConfig[], confirmationsLeft: number) => Promise<RouteResult>;
+export type RouteFn = (text: string, actor: string, tasks: Task[], projects: ProjectConfig[], confirmationsLeft: number, meter: Meter) => Promise<RouteResult>;
 
 export interface VerifyRequest {
 	contract: Contract;
@@ -40,7 +43,7 @@ export interface VerifyRequest {
 	/** 预风险 */
 	risk: RiskLevel;
 }
-export type VerifyFn = (request: VerifyRequest) => Promise<VerifierReport>;
+export type VerifyFn = (request: VerifyRequest, meter: Meter) => Promise<VerifierReport>;
 
 /** 与 PolicyEngine 同形：可直接传入引擎实例 */
 export interface CommandPolicy {
@@ -86,5 +89,7 @@ export const AGENT_DECISION_TIMEOUT_MIN = 30;
 export const PLAN_TIMEOUT_MIN = 24 * 60;
 /** 同一任务连续接不回运行这么多次就停下来交给人 */
 export const MAX_LOST_RUNS = 3;
-export const MAX_ASKS_PER_DAY = 3;
+/** 交付重试的退避（分钟），超出后按最后一档 */
+export const DELIVERY_BACKOFF_MIN = [1, 5, 15, 60, 240];
+export const MAX_ASKS_PER_DAY = 5;
 export const MAX_COMMANDS_PER_TASK = 5000;

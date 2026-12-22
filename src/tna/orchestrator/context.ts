@@ -6,7 +6,7 @@ import { AutonomyService } from "../review/autonomy.ts";
 import { PaceMonitor } from "../review/pace.ts";
 import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
-import type { Actor, Ctx, Task, TaskEventBody } from "../types.ts";
+import type { Actor, Ctx, Task, TaskEventBody, Usage } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { RunHandle } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
@@ -21,6 +21,8 @@ export interface ActiveRun {
 	manifestId: string;
 	purpose: "plan" | "work";
 	approvers: string[];
+	/** 提示词里带了哪些补充消息 */
+	messageIds: string[];
 }
 
 export interface Submission {
@@ -40,7 +42,7 @@ export interface OrchState {
 	nextReason?: RunReason;
 	feedback?: string;
 	/** 非空：下一次运行只要求重写报告块 */
-	repair?: { reason: string; purpose: ActiveRun["purpose"] };
+	repair?: { reason: string; purpose: ActiveRun["purpose"]; messageIds: string[] };
 	formatRepairs: number;
 	selfRetries: number;
 	lost: number;
@@ -52,8 +54,12 @@ export interface OrchState {
 	reworked?: boolean;
 	/** 已经带进过提示词的决策请求 */
 	answered: string[];
-	/** 起草后人改过的目标与背景（事件里的 intent 不可变） */
-	intent?: { goal: string; background?: string };
+	/** 当前提交对应的运行带过的补充消息 */
+	seen?: string[];
+	/** 当前契约草案考虑过的补充消息 */
+	drafted?: string[];
+	/** 发话人撤销了的评论：事件里删不掉，只是不再带给 agent */
+	retracted?: string[];
 	progress?: string;
 	commandsDropped?: boolean;
 }
@@ -94,6 +100,14 @@ CREATE TABLE tna_orch_outcomes (tenant_id TEXT NOT NULL, task_type TEXT NOT NULL
 CREATE TABLE tna_orch_extensions (tenant_id TEXT NOT NULL, repo TEXT NOT NULL, ext TEXT NOT NULL, PRIMARY KEY (tenant_id, repo, ext)) STRICT;
 CREATE TABLE tna_orch_idem (tenant_id TEXT NOT NULL, actor TEXT NOT NULL, key TEXT NOT NULL, hash TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (tenant_id, actor, key)) STRICT;
 `;
+
+const DELIVERY_RETRY = `
+ALTER TABLE tna_orch_delivery ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tna_orch_delivery ADD COLUMN next_at INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX tna_orch_delivery_due ON tna_orch_delivery (status, next_at);
+`;
+
+export const L0_WAIT = "自主等级为 L0，agent 不执行；请接管或调高等级";
 
 export const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
 export const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -139,7 +153,7 @@ export class Core {
 		this.memory = new MemoryService(db, { authority: this.#authority() });
 		this.autonomy = new AutonomyService(db);
 		this.pace = new PaceMonitor(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }]);
 	}
 
 	#authority(): MemoryAuthority {
@@ -258,10 +272,6 @@ export class Core {
 		});
 	}
 
-	intentOf(task: Task, state: OrchState): { goal: string; background?: string } {
-		return state.intent ?? task.intent;
-	}
-
 	// ───────────── 在途工作 ─────────────
 
 	usedSlots(): number {
@@ -318,6 +328,18 @@ export class Core {
 	}
 	stopHandle(d: Driver): void {
 		void d.handle?.abort().catch((err) => console.error("[tna] 中止运行失败", err));
+	}
+
+	/** 模型调用的花费记到任务上；终态任务不再记账 */
+	meter(tenantId: string, taskId: string): (usage: Usage) => void {
+		return (usage) => {
+			try {
+				const task = this.store.find(this.sys(tenantId), taskId);
+				if (task && task.state !== "accepted" && task.state !== "cancelled") this.append(tenantId, this.sys(tenantId).actor, taskId, { type: "usage.recorded", usage });
+			} catch (err) {
+				console.error("[tna] 记录模型用量失败", err);
+			}
+		};
 	}
 
 	/** 模型类调用不许无限等 */

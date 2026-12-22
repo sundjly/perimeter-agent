@@ -1,7 +1,7 @@
 /** 调度（技术方案 §6.1）：依赖就绪、并发闸、按阻塞数→风险→年龄排序。 */
 import { RISK_ORDER } from "../review/risk.ts";
 import type { Task } from "../types.ts";
-import { type Core, driverKey, humanExecuted, isParent } from "./context.ts";
+import { type Core, L0_WAIT, driverKey, humanExecuted, isParent } from "./context.ts";
 import { launchRun } from "./run-loop.ts";
 import { STARVATION_MS } from "./settings.ts";
 import { aggregate } from "./subtasks.ts";
@@ -80,7 +80,15 @@ function consider(core: Core, task: Task, out: Candidate[]): void {
 		if (run && run.runId === task.currentRunId) launchRun(core, tenantId, id);
 		return;
 	}
-	if (humanExecuted(task) || !task.contract || task.contract.autonomy === "L0") return;
+	if (humanExecuted(task) || !task.contract) return;
+	if (task.contract.autonomy === "L0") {
+		// 不能停在「执行中但没人执行」：进入人看得见的等待
+		if (task.state === "running") {
+			core.update(tenantId, id, (s) => { delete s.activeRun; });
+			core.append(tenantId, core.sys(tenantId).actor, id, { type: "waiting.entered", on: { kind: "human", reason: L0_WAIT } });
+		}
+		return;
+	}
 	if (task.state !== "running") {
 		const ctx = core.sys(tenantId);
 		const pending = core.store.pendingDependencies(ctx, task);

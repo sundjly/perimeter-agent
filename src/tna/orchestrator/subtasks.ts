@@ -50,7 +50,7 @@ export function createChildren(core: Core, parent: Task, plans: SubtaskPlan[]): 
 	for (const plan of plans) {
 		const child = core.store.create(ctx, {
 			kind: "task", taskType: parent.taskType, project: parent.project, title: clip(plan.goal, 80), parent: parent.id,
-			intent: { ...core.intentOf(parent, core.state(parent.tenantId, parent.id)), goal: plan.goal, utteranceRefs: parent.intent.utteranceRefs },
+			intent: { ...parent.intent, goal: plan.goal },
 			ownership: parent.ownership, dependsOn: plan.dependsOn.map((key) => ids.get(key)!),
 		});
 		ids.set(plan.key, child.id);
@@ -97,7 +97,7 @@ export function aggregate(core: Core, tenantId: string, parentId: string): void 
 
 		const state = core.state(tenantId, parentId);
 		const runId = core.newId("aggregate");
-		const { manifest } = compileManifest(core, parent, state, runId, repoOf(core, parent));
+		const { manifest } = compileManifest(core, parent, runId, repoOf(core, parent));
 		core.append(tenantId, ctx.actor, parentId,
 			{ type: "run.started", runId, manifestId: manifest.id, model: core.settings.executorModel, reason: state.nextReason ?? (parent.state === "changes_requested" ? "changes" : "first") },
 			{ type: "work.submitted", runId, changeGroups: [], notes: { tradeoffs: [], rejectedOptions: [], uncertainties: [] } },

@@ -22,8 +22,8 @@ const planApproved = (task: Task): boolean =>
 /** 时长与费用超限即停；打断次数只在要再打断人时才算数 */
 export const spendExceeded = (core: Core, task: Task): BudgetDimension[] => core.tasks.checkBudget(task).exceeded.filter((d) => d !== "interrupts");
 
-export function compileManifest(core: Core, task: Task, state: OrchState, runId: string, repo: string) {
-	const intent = core.intentOf(task, state);
+export function compileManifest(core: Core, task: Task, runId: string, repo: string) {
+	const { intent } = task;
 	return core.memory.compileFor(core.sys(task.tenantId), {
 		id: task.id, taskType: task.taskType, project: task.project, goal: intent.goal,
 		...(intent.background ? { background: intent.background } : {}),
@@ -35,12 +35,18 @@ export function compileManifest(core: Core, task: Task, state: OrchState, runId:
 }
 
 /** 归到本任务、但建任务之后才说的话：撤销归属后自然从提示词里消失 */
-function attachedMessages(core: Core, task: Task): string[] {
+export function attachedMessages(core: Core, task: Task): { id: string; text: string }[] {
 	return task.intent.utteranceRefs.flatMap((id) => {
 		const row = core.settings.db.get<{ data: string }>("SELECT data FROM tna_orch_messages WHERE tenant_id=? AND id=?", task.tenantId, id);
 		const data = row && JSON.parse(row.data) as { text: string; createdTaskId?: string };
-		return data && data.createdTaskId !== task.id ? [data.text] : [];
+		return data && data.createdTaskId !== task.id ? [{ id, text: data.text }] : [];
 	});
+}
+
+/** 任务现在的补充消息与某次运行带过的是否一致（新增与撤销都算不一致） */
+export function sameMessages(core: Core, task: Task, ids: string[]): boolean {
+	const now = attachedMessages(core, task);
+	return now.length === ids.length && now.every((m) => ids.includes(m.id));
 }
 
 function unconsumedAnswer(task: Task, state: OrchState): DecisionRequest | undefined {
@@ -52,11 +58,12 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 	const answer = unconsumedAnswer(task, state);
 	const feedback = [
 		state.feedback,
-		...task.comments.filter((c) => c.status === "open").map((c) => `评论（${c.by}）：${c.text}${c.anchor?.path ? ` @${c.anchor.path}:${c.anchor.line ?? ""}` : ""}`),
-		...attachedMessages(core, task).map((m) => `补充说明：${m}`),
+		...task.comments.filter((c) => c.status === "open" && !state.retracted?.includes(c.id)).map((c) => `评论（${c.by}）：${c.text}${
+			c.anchor?.path ? ` @${c.anchor.path}:${c.anchor.line ?? ""}` : ""}${c.anchor?.quote ? `（所指原文：${c.anchor.quote}）` : ""}`),
+		...attachedMessages(core, task).map((m) => `补充说明：${m.text}`),
 	].filter(Boolean).join("\n");
 	const prior = [task.checkpoints.at(-1)?.summary, state.progress].filter(Boolean).join("\n");
-	const intent = core.intentOf(task, state);
+	const { intent } = task;
 	const input = {
 		task: {
 			id: task.id, title: task.title, taskType: task.taskType, project: task.project,
@@ -90,7 +97,7 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		const runId = core.newId("run");
 		const purpose = state.repair?.purpose ?? (task.contract!.autonomy === "L2" && !planApproved(task) ? "plan" : "work");
 		const reason: RunReason = state.nextReason ?? (task.state === "changes_requested" ? "changes" : task.runs === 0 ? "first" : "resumed");
-		const { manifest, sections } = compileManifest(core, task, state, runId, repo);
+		const { manifest, sections } = compileManifest(core, task, runId, repo);
 		const prompt = state.repair ? buildFormatRepairPrompt(state.repair.reason) : buildPrompt(core, task, state, reason, purpose, sections);
 		const agent = core.agent(tenantId).actor;
 		const started = core.append(tenantId, agent, id, { type: "run.started", runId, manifestId: manifest.id, model: core.settings.executorModel, reason });
@@ -102,6 +109,8 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		const run: ActiveRun = {
 			runId, repo, sessionRef: sessionRefOf(tenantId, id, repo), manifestId: manifest.id, purpose, approvers: approversOf(task),
 			promptBlob: core.settings.db.putBlob(tenantId, prompt),
+			// 只重写报告块的运行沿用原运行带过的内容
+			messageIds: state.repair?.messageIds ?? attachedMessages(core, task).map((m) => m.id),
 		};
 		core.update(tenantId, id, (s) => { s.activeRun = run; });
 		return run;
@@ -278,7 +287,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 	if (!parsed.ok && state.formatRepairs < core.settings.maxFormatRepairs) {
 		core.update(tenantId, taskId, (s) => {
 			s.formatRepairs++;
-			s.repair = { reason: parsed.reason, purpose: run.purpose };
+			s.repair = { reason: parsed.reason, purpose: run.purpose, messageIds: run.messageIds };
 			delete s.activeRun;
 		});
 		return;
@@ -311,7 +320,9 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			// 只重写报告块的那次运行没带决定
 			if (!state.repair) s.answered = fresh.decisionRequests.filter((r) => r.status === "resolved" || r.status === "expired").map((r) => r.id);
 		});
-		if (report.status === "decision") askDecision(core, fresh, run, report.decision!);
+		// 运行期间又有人补充了话：这份结果没有考虑它，带上再跑一轮
+		if (report.status === "done" && !sameMessages(core, fresh, run.messageIds)) core.update(tenantId, taskId, (s) => { s.nextReason = "changes"; });
+		else if (report.status === "decision") askDecision(core, fresh, run, report.decision!);
 		else if (report.status === "blocked") askBlocked(core, fresh, run, report.summary);
 		else if (run.purpose === "plan") askPlan(core, fresh, run, report, !parsed.ok);
 		else submit(core, fresh, run, report, diff, !parsed.ok);
@@ -429,6 +440,7 @@ function submit(core: Core, task: Task, run: ActiveRun, report: AgentReport, dif
 		notes: { tradeoffs: report.tradeoffs ?? [], rejectedOptions: report.rejectedOptions ?? [], uncertainties: report.uncertainties ?? [] },
 	});
 	core.update(tenantId, id, (s) => {
+		s.seen = run.messageIds;
 		s.submission = {
 			seq: ++s.seq, runId: run.runId, repo: run.repo, manual: false, unverified,
 			...(diff ? { artifactId: refs[0]!, tree: diff.tree, files: diff.files } : {}),

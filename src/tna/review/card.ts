@@ -133,6 +133,7 @@ export function buildCard(input: CardInput): ReviewCard {
 		criteria,
 		changeGroups: all.flatMap((t) => t.changeGroups),
 		sensitiveSurfaces: risk.sensitiveSurfaces,
+		irreversible: [...risk.irreversible],
 		unverified,
 		agentNotes,
 		evidence: all.flatMap((t) => t.evidence),

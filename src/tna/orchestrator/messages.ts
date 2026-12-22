@@ -1,10 +1,12 @@
 /** 委派入口：归属判断、归属更正与合并、外部触发、契约起草。 */
 import { hashOf, TnaError } from "../db.ts";
-import type { AutonomyLevel, ContractDraft, Ctx, Task } from "../types.ts";
+import type { AutonomyLevel, ContractDraft, Ctx, Task, Usage } from "../types.ts";
 import type { MessageInput, MessageResult, ProjectConfig, TriggerInput } from "./commands.ts";
-import { clip, type Core, errorText } from "./context.ts";
+import { clip, type Core, errorText, humanExecuted, isParent } from "./context.ts";
+import { childrenOf, liveChildren } from "./acceptance.ts";
+import { attachedMessages, sameMessages } from "./run-loop.ts";
 import { restartRun } from "./rerun.ts";
-import type { DraftRequest, RouteResult } from "./settings.ts";
+import type { DraftRequest, Meter, RouteResult } from "./settings.ts";
 import { MAX_ASKS_PER_DAY } from "./settings.ts";
 import { reopenParent } from "./subtasks.ts";
 
@@ -20,6 +22,8 @@ interface MessageRecord {
 	action: MessageResult["action"];
 	taskId?: string;
 	createdTaskId?: string;
+	/** 这段话实际落到了哪些任务上 */
+	placed?: Placement[];
 	project?: string;
 	kind?: Task["kind"];
 	background?: string;
@@ -79,9 +83,11 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 			if (task.state !== "draft" && task.state !== "clarifying") return;
 			const project = core.project(tenantId, task.project);
 			if (!project) return;
-			const intent = core.intentOf(task, core.state(tenantId, taskId));
+			const { goal } = task.intent;
+			const supplements = attachedMessages(core, task);
+			const background = [task.intent.background, ...supplements.map((m) => `补充说明：${m.text}`)].filter(Boolean).join("\n");
 			const request: DraftRequest = {
-				goal: intent.goal, ...(intent.background ? { background: intent.background } : {}),
+				goal, ...(background ? { background } : {}),
 				project: {
 					id: project.id, name: project.name, owner: project.owners[0] ?? "", aliases: project.aliases, repos: project.repos,
 					defaults: { ...project.defaults, maxAutonomy: project.maxAutonomy }, taskTypes: project.taskTypes,
@@ -91,17 +97,21 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 			};
 			let draft: ContractDraft;
 			try {
-				draft = await core.withTimeout(core.settings.draft(request));
+				draft = await core.withTimeout(core.settings.draft(request, core.meter(tenantId, taskId)));
 			} catch (err) {
 				console.error("[tna] 契约起草失败", errorText(err));
-				draft = fallbackDraft(project, intent.goal);
+				draft = fallbackDraft(project, goal);
 			}
 			if (core.stopped) return;
 			const fresh = core.store.get(ctx, taskId);
 			if (fresh.state !== "draft" && fresh.state !== "clarifying") return;
-			// 起草期间目标又改了：按新的再来一次
-			if (hashOf(core.intentOf(fresh, core.state(tenantId, taskId))) !== hashOf(intent)) continue;
-			core.append(tenantId, ctx.actor, taskId, { type: "contract.drafted", draft });
+			const ids = supplements.map((m) => m.id);
+			// 起草期间目标或补充说明又变了：按新的再来一次
+			if (hashOf(fresh.intent) !== hashOf(task.intent) || !sameMessages(core, fresh, ids)) continue;
+			core.tx(() => {
+				core.append(tenantId, ctx.actor, taskId, { type: "contract.drafted", draft });
+				core.update(tenantId, taskId, (s) => { s.drafted = ids; });
+			});
 			return;
 		}
 	});
@@ -115,13 +125,13 @@ function actableTasks(core: Core, ctx: Ctx, projects: ProjectConfig[]): Task[] {
 		.filter((t) => ids.has(t.project) && !t.relations.parent && core.mayAct(ctx, t));
 }
 
-async function routeMessage(core: Core, ctx: Ctx, text: string, tasks: Task[], projects: ProjectConfig[]): Promise<RouteResult> {
+async function routeMessage(core: Core, ctx: Ctx, text: string, tasks: Task[], projects: ProjectConfig[], meter: Meter): Promise<RouteResult> {
 	const asked = core.settings.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tna_orch_messages WHERE tenant_id=? AND actor=? AND action='ask' AND at>=?",
 		ctx.tenantId, ctx.actor.id, Math.floor(core.now() / DAY) * DAY)!.n;
 	const left = Math.max(0, MAX_ASKS_PER_DAY - asked);
 	let result: RouteResult;
 	try {
-		result = await core.withTimeout(core.settings.route(text, ctx.actor.id, tasks, projects, left));
+		result = await core.withTimeout(core.settings.route(text, ctx.actor.id, tasks, projects, left, meter));
 	} catch (err) {
 		console.error("[tna] 归属判断失败", errorText(err));
 		// 按新任务处理最安全：契约要人确认后才会执行
@@ -137,9 +147,46 @@ async function routeMessage(core: Core, ctx: Ctx, text: string, tasks: Task[], p
 	return result;
 }
 
-/** 把一段话归到任务上；它会进入该任务之后运行的提示词 */
-function attach(core: Core, ctx: Ctx, task: Task, messageId: string): void {
-	core.store.append(ctx, task.id, [{ type: "utterance.attached", utteranceId: messageId }]);
+interface Placement { taskId: string; commentId?: string }
+
+function redraftAfterCommit(core: Core, task: Task): void {
+	core.settings.db.afterCommit(() => void draftTask(core, task.tenantId, task.id));
+}
+
+/**
+ * 把一段话落到任务上，保证之后有人处理它，并说明会发生什么。
+ * 需求自己不执行，要发到每个还没结束的子任务；审阅中的任务只记评论，误归的消息不能推翻审阅。
+ */
+function place(core: Core, speaker: Ctx, task: Task, messageId: string, text: string): { placed: Placement[]; effect: string } {
+	const attach = () => core.store.append(speaker, task.id, [{ type: "utterance.attached", utteranceId: messageId }]);
+	if (isParent(task)) {
+		const placed: Placement[] = [];
+		if (task.state !== "in_review") {
+			attach();
+			placed.push({ taskId: task.id });
+		}
+		const results = liveChildren(core, task).filter((c) => !terminal(c)).map((c) => place(core, speaker, c, messageId, text));
+		placed.push(...results.flatMap((r) => r.placed));
+		const effects = [...new Set(results.map((r) => r.effect))].join("；");
+		return { placed, effect: results.length ? `已分发给 ${results.length} 个子任务：${effects}` : "子任务都已结束，只记在需求上" };
+	}
+	if (task.state === "in_review") {
+		const commentId = core.newId("cmt");
+		core.store.append(speaker, task.id, [{ type: "comment.added", comment: { id: commentId, at: core.now(), by: speaker.actor.id, text, status: "open" } }]);
+		return { placed: [{ taskId: task.id, commentId }], effect: "任务正在审阅，已记为评论，等审阅决定" };
+	}
+	attach();
+	const placed = [{ taskId: task.id }];
+	if (task.state === "draft" || task.state === "clarifying") {
+		redraftAfterCommit(core, task);
+		return { placed, effect: "将据此重新起草契约" };
+	}
+	const effect = humanExecuted(task) ? "任务由人接管，已记在任务上"
+		: core.state(task.tenantId, task.id).activeRun ? "本次运行结束后会带着它再跑一轮"
+		: task.state === "verifying" ? "验证结束前会退回，带着它重新执行"
+		: task.state === "failed" ? "重试时带进下一次运行"
+		: "将带进下一次运行";
+	return { placed, effect };
 }
 
 function requireSpeaker(core: Core, ctx: Ctx): ProjectConfig[] {
@@ -186,10 +233,11 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 	if (replayed !== undefined) return JSON.parse(replayed) as MessageResult;
 
 	let routed: RouteResult | undefined;
+	const spent: Usage[] = [];
 	if (input.taskId !== undefined) core.actable(plain, input.taskId);
 	else {
 		if (input.project !== undefined && !projects.some((p) => p.id === input.project)) throw new TnaError("not_found", "项目不存在");
-		routed = await routeMessage(core, plain, text, actableTasks(core, plain, projects), projects);
+		routed = await routeMessage(core, plain, text, actableTasks(core, plain, projects), projects, (usage) => spent.push(usage));
 	}
 
 	const messageId = core.newId("msg");
@@ -204,10 +252,11 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 		let result: MessageResult;
 		let created: Task | undefined;
 		if (target && !terminal(target)) {
-			attach(core, plain, target, messageId);
+			const { placed, effect } = place(core, plain, target, messageId, text);
 			record.action = "attached";
 			record.taskId = target.id;
-			result = { messageId, action: "attached", taskId: target.id, reason: routed?.reason ?? "按指定任务归入" };
+			record.placed = placed;
+			result = { messageId, action: "attached", taskId: target.id, reason: routed ? `${routed.reason}；${effect}` : effect };
 		} else if (input.taskId !== undefined) {
 			throw new TnaError("invalid_transition", "任务已经结束，不能再补充");
 		} else if (routed?.action === "ask") {
@@ -225,6 +274,8 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 		core.remember(ctx, hash, result);
 		return { result, created };
 	});
+	// 归属判断的花费记到消息最终去的任务上
+	if (result.taskId) spent.forEach(core.meter(ctx.tenantId, result.taskId));
 	if (created) await draftTask(core, ctx.tenantId, created.id);
 	return result;
 }
@@ -247,34 +298,46 @@ export function cancelTask(core: Core, ctx: Ctx, task: Task, reason: string): vo
 	core.update(task.tenantId, task.id, (s) => { delete s.activeRun; });
 }
 
-/** 解除消息与任务的关系；为它新建的任务一并取消 */
-function detach(core: Core, ctx: Ctx, messageId: string, record: MessageRecord): void {
+/** 解除消息与任务的关系；为它新建的任务一并取消。返回撤不掉的评论数 */
+function detach(core: Core, ctx: Ctx, messageId: string, record: MessageRecord): number {
+	let comments = 0;
 	if (record.taskId) {
-		const task = core.actable(ctx, record.taskId);
-		const others = task.intent.utteranceRefs.filter((id) => id !== messageId);
-		if (record.createdTaskId === task.id && others.length === 0 && task.state !== "cancelled") {
-			if (task.state === "accepted") throw new TnaError("invalid_transition", "任务已验收，不能撤销");
-			for (const child of task.relations.children.map((id) => core.store.get(ctx, id))) {
-				if (!terminal(child)) cancelTask(core, ctx, child, "归属更正");
+		const primary = core.actable(ctx, record.taskId);
+		const others = primary.intent.utteranceRefs.filter((id) => id !== messageId);
+		if (record.createdTaskId === primary.id && others.length === 0 && primary.state !== "cancelled") {
+			if (primary.state === "accepted") throw new TnaError("invalid_transition", "任务已验收，不能撤销");
+			for (const child of childrenOf(core, primary)) if (!terminal(child)) cancelTask(core, ctx, child, "归属更正");
+			cancelTask(core, ctx, primary, "归属更正");
+			reopenParent(core, ctx.actor, primary);
+		} else {
+			const placed = record.placed ?? [{ taskId: primary.id }];
+			// 分解时子任务抄走了父任务的消息引用
+			const targets: Placement[] = [...placed, ...childrenOf(core, primary).filter((c) => !placed.some((p) => p.taskId === c.id)).map((c) => ({ taskId: c.id }))];
+			for (const { taskId, commentId } of targets) {
+				const task = core.store.get(ctx, taskId);
+				if (commentId) {
+					core.update(ctx.tenantId, taskId, (s) => { (s.retracted ??= []).push(commentId); });
+					comments++;
+				} else if (!terminal(task) && task.intent.utteranceRefs.includes(messageId)) {
+					core.store.append(ctx, taskId, [{ type: "utterance.detached", utteranceId: messageId }]);
+					// 正在跑的运行拿着这段话
+					if (core.state(ctx.tenantId, taskId).activeRun?.messageIds.includes(messageId)) restartRun(core, ctx.tenantId, taskId, "context_corrected");
+					if (task.state === "clarifying") redraftAfterCommit(core, task);
+				}
 			}
-			cancelTask(core, ctx, task, "归属更正");
-			reopenParent(core, ctx.actor, task);
-		} else if (!terminal(task)) {
-			core.store.append(ctx, task.id, [{ type: "utterance.detached", utteranceId: messageId }]);
-			// 正在跑的运行拿着这段话
-			if (core.state(ctx.tenantId, task.id).activeRun) restartRun(core, ctx.tenantId, task.id, "context_corrected");
 		}
 	}
 	dropLearned(core, ctx.tenantId, { message: messageId });
+	return comments;
 }
 
 export function undoMessage(core: Core, ctx: Ctx, messageId: string): MessageResult {
 	return core.once(ctx, "undoMessage", messageId, (plain) => {
 		const record = load(core, plain, messageId);
 		if (record.action === "undone") throw new TnaError("conflict", "已经撤销过了");
-		detach(core, plain, messageId, record);
+		const reason = detach(core, plain, messageId, record) ? "已撤销；当时记下的评论删不掉（仍显示为未处理），但不会再带给 agent" : "已撤销";
 		save(core, plain, messageId, { ...record, action: "undone" });
-		return { messageId, action: "undone", ...(record.taskId ? { taskId: record.taskId } : {}), reason: "已撤销" } satisfies MessageResult;
+		return { messageId, action: "undone", ...(record.taskId ? { taskId: record.taskId } : {}), reason } satisfies MessageResult;
 	});
 }
 
@@ -289,19 +352,36 @@ export async function reassignMessage(core: Core, ctx: Ctx, messageId: string, t
 			const target = core.actable(plain, to.taskId);
 			if (terminal(target)) throw new TnaError("invalid_transition", "任务已经结束，不能再补充");
 			detach(core, plain, messageId, record);
-			attach(core, plain, target, messageId);
-			save(core, plain, messageId, { ...record, action: "attached", taskId: target.id });
-			return { result: { messageId, action: "attached", taskId: target.id, reason: "已改归属" } satisfies MessageResult, created };
+			const { placed, effect } = place(core, plain, target, messageId, record.text);
+			save(core, plain, messageId, { ...record, action: "attached", taskId: target.id, placed });
+			return { result: { messageId, action: "attached", taskId: target.id, reason: `已改归属；${effect}` } satisfies MessageResult, created };
 		}
 		if (record.createdTaskId !== undefined && record.createdTaskId === record.taskId) throw new TnaError("conflict", "这条消息已经是独立任务");
 		detach(core, plain, messageId, record);
 		const task = newTaskFromMessage(core, plain, messageId, record, projects);
 		created = task.id;
-		save(core, plain, messageId, { ...record, action: "created", taskId: task.id, createdTaskId: task.id });
+		save(core, plain, messageId, { ...record, action: "created", taskId: task.id, createdTaskId: task.id, placed: [{ taskId: task.id }] });
 		return { result: { messageId, action: "created", taskId: task.id, reason: "已改为新任务" } satisfies MessageResult, created };
 	});
 	if (created) await draftTask(core, ctx.tenantId, created);
 	return result;
+}
+
+/** 来源任务上的话（含创建它的那句）按同一套规则落到目标任务 */
+function carryMessages(core: Core, ctx: Ctx, source: Task, target: Task): void {
+	const commented = core.settings.db.all<{ id: string }>(
+		"SELECT id FROM tna_orch_messages WHERE tenant_id=? AND action!='undone' AND EXISTS (SELECT 1 FROM json_each(data, '$.placed') WHERE json_extract(value, '$.taskId')=?)",
+		ctx.tenantId, source.id).map((r) => r.id);
+	for (const id of new Set([...source.intent.utteranceRefs, ...commented])) {
+		const row = core.settings.db.get<{ actor: string; data: string }>("SELECT actor, data FROM tna_orch_messages WHERE tenant_id=? AND id=?", ctx.tenantId, id);
+		// 外部触发的引用没有消息原文：补一条，内容取任务标题
+		const record: MessageRecord = row ? JSON.parse(row.data) as MessageRecord : { text: source.title, action: "attached" };
+		const speaker: Ctx = { tenantId: ctx.tenantId, actor: { kind: "human", id: row?.actor ?? ctx.actor.id } };
+		const current = core.store.get(ctx, target.id);
+		if (current.intent.utteranceRefs.includes(id)) continue;
+		const { placed } = place(core, speaker, current, id, record.text);
+		save(core, speaker, id, { ...record, taskId: target.id, placed });
+	}
 }
 
 export function mergeTask(core: Core, ctx: Ctx, taskId: string, into: string): Task {
@@ -311,10 +391,8 @@ export function mergeTask(core: Core, ctx: Ctx, taskId: string, into: string): T
 		if (source.id === target.id || source.project !== target.project) throw new TnaError("invalid_input", "只能合并到同一项目的另一个任务");
 		if (terminal(source) || terminal(target)) throw new TnaError("invalid_transition", "已结束的任务不能合并");
 		if (source.relations.children.length || source.relations.parent) throw new TnaError("invalid_transition", "分解过的需求与子任务不能被合并");
-		core.store.append(plain, target.id, [
-			...source.intent.utteranceRefs.map((id) => ({ type: "utterance.attached" as const, utteranceId: id })),
-			{ type: "relation.added", relation: "related", taskId: source.id },
-		]);
+		carryMessages(core, plain, source, target);
+		core.store.append(plain, target.id, [{ type: "relation.added", relation: "related", taskId: source.id }]);
 		core.store.append(plain, source.id, [{ type: "relation.added", relation: "duplicateOf", taskId: target.id }]);
 		cancelTask(core, plain, source, `已并入任务 ${target.id}`);
 		dropLearned(core, plain.tenantId, { task: source.id });

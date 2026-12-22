@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { alice, hang, harness, type Harness } from "./fixtures/tna-fakes.ts";
-
-function latch() {
-	let open = () => {};
-	const opened = new Promise<void>((r) => { open = r; });
-	return { open, opened };
-}
+import { alice, hang, harness, latch, type Harness } from "./fixtures/tna-fakes.ts";
 
 /** 驱动闭环直到验收并交付完；每一步都可能被故障点截住 */
 async function drive(h: Harness): Promise<void> {
@@ -114,11 +108,12 @@ test("运行丢失：新 runId、原因 recovered、带检查点", async () => {
 
 test("等待审批时崩溃：接回后审批重新提出，人的答复送达", async () => {
 	const h = await crashAt((h) => new Promise<void>((resolve) => {
-		const timer = setInterval(() => {
-			if (h.executor.pending.size === 0) return;
-			clearInterval(timer);
-			resolve();
-		}, 1);
+		const set = h.executor.pending.set.bind(h.executor.pending);
+		h.executor.pending.set = (key, request) => {
+			// 审批决策落盘（同步）之后立刻杀，赶在驱动脚本替人批复之前
+			queueMicrotask(resolve);
+			return set(key, request);
+		};
 	}), { approval: true });
 	try {
 		const id = check(h);

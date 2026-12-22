@@ -364,6 +364,8 @@ export type TaskEventBody =
 	| { type: "ownership.changed"; ownership: Ownership; reason: string }
 	| { type: "relation.added"; relation: "child" | "dependsOn" | "related" | "duplicateOf"; taskId: string }
 	| { type: "relation.removed"; relation: "child" | "dependsOn" | "related" | "duplicateOf"; taskId: string }
+	/** 契约确认前人对目标与背景的修订 */
+	| { type: "intent.revised"; goal: string; background?: string }
 	| { type: "utterance.attached"; utteranceId: string }
 	| { type: "utterance.detached"; utteranceId: string }
 	| { type: "effect.intended"; effect: EffectIntent }
@@ -517,6 +519,8 @@ export interface ReviewCard {
 	criteria: Criterion[];
 	changeGroups: ChangeGroup[];
 	sensitiveSurfaces: string[];
+	/** 本次改动里的不可逆操作类别；父任务为子任务的并集 */
+	irreversible: EffectClass[];
 	unverified: string[];
 	agentNotes: AgentNotes;
 	verifier?: VerifierReport;

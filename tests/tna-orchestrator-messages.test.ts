@@ -34,8 +34,8 @@ it("归属拿不准只问当天限定次数；闲聊不建任务；判断器出�
 		? { action: "ask", options: [{ taskId: tasks[0]!.id, title: tasks[0]!.title, confidence: 0.4, reason: "像" }], reason: "不确定" }
 		: { action: "new", reason: "额度用完" });
 	const actions: string[] = [];
-	for (let i = 0; i < 4; i++) actions.push((await h.app.postMessage(alice, { text: `那个 ${i}`, project: "web" })).action);
-	assert.deepEqual(actions, ["ask", "ask", "ask", "created"]);
+	for (let i = 0; i < 6; i++) actions.push((await h.app.postMessage(alice, { text: `那个 ${i}`, project: "web" })).action);
+	assert.deepEqual(actions, ["ask", "ask", "ask", "ask", "ask", "created"]);
 	h.route = async () => ({ action: "chat", reason: "寒暄" });
 	assert.equal((await h.app.postMessage(alice, { text: "早", project: "web" })).action, "chat");
 	h.route = async () => { throw new Error("模型挂了"); };

@@ -451,38 +451,6 @@ it("抽中的留给人审，人接受记为抽检通过；没有授权时 L4 请
 	assert.ok(h.db.get("SELECT 1 AS ok FROM tna_orch_outcomes WHERE task_id=? AND outcome='spot_check_pass'", id));
 });
 
-it("交付失败不撤销验收，进收件箱，重启后重试；查不清转人", async (h) => {
-	h.deliverer.fail = new Error("远端拒绝");
-	const id = await h.run();
-	h.accept(id);
-	await h.idle();
-	assert.equal(h.task(id).state, "accepted");
-	assert.equal(h.executor.released.length, 0, "交付完成前保留工作区");
-	assert.ok(h.app.inbox(alice).items.some((i) => i.category === "exception" && i.ask.includes("远端拒绝")));
-	await h.app.stop();
-	h.db.close();
-	h.deliverer.fail = undefined;
-	await h.restart();
-	await h.idle();
-	assert.equal(h.deliverer.pushes.length, 1);
-	assert.equal(h.task(id).delivery.length, 1);
-	assert.equal(h.executor.released.length, 1);
-	assert.equal(h.app.inbox(alice).items.length, 0);
-
-	const other = await h.run("修复二");
-	h.deliverer.unknown = true;
-	h.deliverer.fail = new Error("网络断了");
-	h.accept(other);
-	await h.idle();
-	await h.app.stop();
-	h.db.close();
-	h.deliverer.fail = undefined;
-	await h.restart();
-	await h.idle();
-	assert.equal(h.deliverer.pushes.length, 1, "查不清时绝不重放");
-	assert.ok(h.app.inbox(alice).items.some((i) => i.ask.includes("人工核对")));
-});
-
 it("决策与打断计数按人按天持久化，超限的进摘要", async (h) => {
 	for (let i = 0; i < 3; i++) await h.run(`修复 ${i}`);
 	const inbox = h.app.inbox(alice);

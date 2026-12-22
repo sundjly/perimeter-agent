@@ -58,6 +58,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"risk.assessed": { from: OPEN_STATES, actors: ["system"] },
 	"autonomy.changed": { from: LIVE_STATES, actors: HS },
 	"ownership.changed": { from: OPEN_STATES, actors: HS },
+	"intent.revised": { from: ["draft", "clarifying"], actors: H },
 	"utterance.attached": { from: OPEN_STATES, actors: HS },
 	"utterance.detached": { from: OPEN_STATES, actors: HS },
 
@@ -292,6 +293,7 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 	"effect.intended": (_t, b) => need(text(b.effect?.key) && EFFECTS.includes(b.effect.class) && text(b.effect.argsHash), "副作用登记缺少字段"),
 	"effect.settled": (_t, b) => need(["done", "failed", "not_executed"].includes(b.outcome), "未知的结算结果"),
 	"delivery.recorded": (_t, b) => need(text(b.delivery?.repo) && text(b.delivery.commit), "交付记录缺少仓库或提交"),
+	"intent.revised": (_t, b) => need(text(b.goal) && (b.background === undefined || typeof b.background === "string"), "缺少目标"),
 	"utterance.attached": (_t, b) => need(text(b.utteranceId), "缺少 utteranceId"),
 };
 
@@ -421,6 +423,9 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "risk.assessed": t.risk = b.risk; break;
 		case "self_check.failed": break;
 		case "review.ready": t.submissions++; break;
+		case "intent.revised":
+			t.intent = { ...t.intent, goal: b.goal, ...(b.background === undefined ? {} : { background: b.background }) };
+			break;
 		case "comment.added": t.comments.push(b.comment); break;
 		case "changes.requested":
 			delete t.reviewConfirmations;

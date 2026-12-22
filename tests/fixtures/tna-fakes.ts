@@ -13,6 +13,12 @@ import type { DeliverInput, Deliverer, ExecResult, Executor, ReconcileResult, Ru
 import type { DraftRequest, RouteFn, TnaAppOptions, VerifyRequest } from "../../src/tna/orchestrator/settings.ts";
 import type { ContractDraft, Ctx, Task, VerifierReport } from "../../src/tna/types.ts";
 
+export function latch() {
+	let open = () => {};
+	const opened = new Promise<void>((r) => { open = r; });
+	return { open, opened };
+}
+
 export const hang = <T>(): Promise<T> => new Promise<T>(() => {});
 
 /** 故障点：armed 时走到这里就永远不返回，并通知测试「可以杀进程了」 */
@@ -173,6 +179,7 @@ export class FakeDeliverer implements Deliverer {
 	pushes: DeliverInput[] = [];
 	fail: Error | undefined;
 	unknown = false;
+	attempts = 0;
 
 	constructor(faults: Faults) {
 		this.faults = faults;
@@ -180,6 +187,7 @@ export class FakeDeliverer implements Deliverer {
 	#key = (i: DeliverInput) => `${i.taskId}/${i.repo}/${i.expectedTree}`;
 
 	async deliver(input: DeliverInput): Promise<string> {
+		this.attempts++;
 		await this.faults.hit("deliver:before");
 		if (this.fail) throw this.fail;
 		this.pushes.push(input);
@@ -232,6 +240,7 @@ export function harness(options: HarnessOptions = {}) {
 		faults, executor, deliverer, clock, verifications,
 		route: (async () => ({ action: "new", reason: "新任务" })) as RouteFn,
 		verifyResult: (): Partial<VerifierReport> => ({}),
+		verifyGate: undefined as Promise<void> | undefined,
 		draft: async (r: DraftRequest): Promise<ContractDraft> => ({
 			contract: {
 				criteria: r.project.repos.map((repo, i) => ({ id: `c${i + 1}`, text: `${repo.id} 单测通过`, check: "machine", command: "npm test", ...(r.project.repos.length > 1 ? { repo: repo.id } : {}), status: "pending", evidenceRefs: [] })),
@@ -258,6 +267,7 @@ export function harness(options: HarnessOptions = {}) {
 				verify: async (r) => {
 					await faults.hit("verify");
 					verifications.push(r);
+					await h.verifyGate;
 					return { id: `vr_${++ids}`, model: "other-model", independentModel: true, conclusion: "pass", findings: [], at: clock.now(), ...h.verifyResult() };
 				},
 				policy: { evaluate: (a) => (a.command?.includes("forbidden") ? { decision: "deny", rule: "no", reason: "不行" } : { decision: "allow" }) },

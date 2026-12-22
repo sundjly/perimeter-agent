@@ -14,16 +14,15 @@ import { cardFor, childrenOf, finishAccepted, isSampledNow, liveChildren, record
 import type {
 	AcceptInput, ConfirmInput, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
 } from "./commands.ts";
-import { clip, Core, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
+import { Core, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
 import * as messages from "./messages.ts";
 import { rerunAffected, restartRun } from "./rerun.ts";
-import { deliverApprovals, repoOf } from "./run-loop.ts";
+import { deliverApprovals, repoOf, sameMessages } from "./run-loop.ts";
 import { pump } from "./scheduler.ts";
 import { type TnaAppOptions, withDefaults } from "./settings.ts";
 import { createChildren, planSubtasks, reopenParent } from "./subtasks.ts";
 
 const DAY = 86_400_000;
-const L0_WAIT = "自主等级为 L0，agent 不执行；请接管或调高等级";
 const SURFACES = ["contract", "decision", "review", "other"] as const;
 
 const settled = (task: Task): boolean => task.state === "accepted" || task.state === "cancelled";
@@ -64,11 +63,13 @@ export class TnaApp implements TnaCommands {
 		this.#timer = setInterval(() => this.#sweep(), core.settings.sweepMs);
 		this.#timer.unref();
 		// 运行与验证由调度器接回；这里只补不经调度器的两类：待交付与没起草完的
-		startDeliveries(core, true);
+		startDeliveries(core);
 		for (const tenantId of core.tenantIds()) {
 			// 崩溃可能发生在进入终态与释放工作区之间
 			for (const task of core.store.list(core.sys(tenantId), { states: ["accepted", "cancelled"] })) release(core, task);
-			for (const task of core.store.list(core.sys(tenantId), { states: ["draft"], parent: null })) void messages.draftTask(core, tenantId, task.id);
+			for (const task of core.store.list(core.sys(tenantId), { states: ["draft", "clarifying"], parent: null })) {
+				if (task.state === "draft" || !sameMessages(core, task, core.state(tenantId, task.id).drafted ?? [])) void messages.draftTask(core, tenantId, task.id);
+			}
 		}
 		core.kick();
 	}
@@ -114,6 +115,7 @@ export class TnaApp implements TnaCommands {
 		} catch (err) {
 			console.error("[tna] 决策超时结算失败", err);
 		}
+		startDeliveries(core);
 		core.kick();
 	}
 
@@ -196,16 +198,12 @@ export class TnaApp implements TnaCommands {
 		core.once(ctx, "redraft", { taskId, input }, (plain) => {
 			const task = core.actable(plain, taskId);
 			if ((task.state !== "draft" && task.state !== "clarifying") || task.relations.parent) throw new TnaError("invalid_transition", "只有待确认的契约可以重新起草");
-			const before = core.intentOf(task, core.state(plain.tenantId, taskId));
-			const goal = input.goal === undefined ? before.goal : text(input.goal, "目标");
-			const background = input.background === undefined ? before.background : input.background.slice(0, 16_000);
 			if (input.goal === undefined && input.background === undefined) return null;
-			// 事件里的 intent 不可变：修订记成一条决定，简报里看得到
-			core.store.append(plain, taskId, [{
-				type: "decision.recorded",
-				decision: { id: core.newId("dec"), at: core.now(), by: plain.actor, question: "修订目标", choice: clip(goal, 500), rationale: clip(background ?? "", 500), alternatives: [before.goal] },
-			}]);
-			core.update(plain.tenantId, taskId, (s) => { s.intent = { goal, ...(background ? { background } : {}) }; });
+			const goal = input.goal === undefined ? task.intent.goal : text(input.goal, "目标");
+			// 契约页填的背景是对待澄清问题的补充：接在原有内容后面
+			const background = [task.intent.background, input.background?.trim()].filter(Boolean).join("\n");
+			if (background.length > 32_000) throw new TnaError("invalid_input", "背景过长");
+			core.store.append(plain, taskId, [{ type: "intent.revised", goal, ...(background ? { background } : {}) }]);
 			return null;
 		});
 		await messages.draftTask(core, ctx.tenantId, taskId);
@@ -261,7 +259,7 @@ export class TnaApp implements TnaCommands {
 				autonomy: this.#cappedAutonomy(plain, task, repos.length ? repos : [repoOf(core, { ...task, scope: draft.scope })], input.autonomy ?? draft.contract.autonomy),
 			};
 			// 草案分解引用的判据可能被人删掉了，planSubtasks 之后按现存判据取
-			const plans = planSubtasks(core.intentOf(task, core.state(plain.tenantId, taskId)).goal, draft.scope, contract, input.subtasks ?? draft.subtasks);
+			const plans = planSubtasks(task.intent.goal, draft.scope, contract, input.subtasks ?? draft.subtasks);
 			const confirmed = core.store.append(plain, taskId, [
 				{ type: "contract.confirmed", contract, scope: draft.scope, subtasks: plans, ...(input.size ? { size: input.size } : {}), ...(millis(input.tookMs) ? { tookMs: millis(input.tookMs) } : {}) },
 				...(millis(input.tookMs) ? [{ type: "attention.recorded" as const, actor: plain.actor.id, surface: "contract" as const, ms: millis(input.tookMs) }] : []),
@@ -359,9 +357,10 @@ export class TnaApp implements TnaCommands {
 			for (const t of [task, ...liveChildren(core, task).filter((c) => !settled(c))]) {
 				const capped = this.#cappedAutonomy(plain, t, writableRepos(t.scope), level);
 				const next = core.store.append(plain, t.id, [{ type: "autonomy.changed", level: capped, reason: reason ?? "" }]);
-				if (capped === "L0" && next.state === "running" && !humanExecuted(next) && !isParent(next)) {
-					restartRun(core, plain.tenantId, t.id, "resumed");
-					core.store.append(plain, t.id, [{ type: "waiting.entered", on: { kind: "human", reason: L0_WAIT } }]);
+				if (capped === "L0" && (next.state === "running" || next.state === "waiting") && !humanExecuted(next) && !isParent(next)) {
+					// 停掉在跑的运行；没有运行可停的等待由调度器在答复后接手
+					if (core.state(plain.tenantId, t.id).activeRun) restartRun(core, plain.tenantId, t.id, "resumed");
+					if (core.store.get(plain, t.id).state === "running") core.store.append(plain, t.id, [{ type: "waiting.entered", on: { kind: "human", reason: L0_WAIT } }]);
 				} else if (capped !== "L0" && next.waitingOn?.reason === L0_WAIT) {
 					core.store.append(plain, t.id, [{ type: "waiting.left", to: "running", reason: "自主等级已调高" }]);
 				}
@@ -414,13 +413,15 @@ export class TnaApp implements TnaCommands {
 		const notices: InboxInput["notices"] = [];
 		for (const t of tasks) {
 			if (t.state === "in_review" && isSampledNow(core, t)) notices.push({ id: `spot:${t.id}`, taskId: t.id, kind: "spot_check", ask: "抽中复核：请仔细审阅", since: t.enteredAt.in_review ?? t.updatedAt });
-			if (t.state === "ready" && t.contract?.autonomy === "L0" && !isParent(t) && mine(t)) extra(t, "exception", `exception:${t.id}`, L0_WAIT, t.updatedAt);
+			if ((t.state === "ready" || t.state === "changes_requested") && t.contract?.autonomy === "L0" && !isParent(t) && mine(t)) extra(t, "exception", `exception:${t.id}`, L0_WAIT, t.updatedAt);
 		}
-		for (const row of db.all<{ task_id: string; repo: string; status: string; detail: string | null; at: number }>(
-			"SELECT task_id, repo, status, detail, at FROM tna_orch_delivery WHERE tenant_id=? AND status IN ('failed','manual')", ctx.tenantId)) {
+		for (const row of db.all<{ task_id: string; repo: string; status: string; detail: string | null; attempts: number; at: number }>(
+			"SELECT task_id, repo, status, detail, attempts, at FROM tna_orch_delivery WHERE tenant_id=? AND (status='conflict' OR (status IN ('failed','manual') AND attempts>=2))", ctx.tenantId)) {
 			const t = core.store.find(ctx, row.task_id);
 			if (!t || !projects.has(t.project) || !mine(t)) continue;
-			const ask = row.status === "manual" ? "无法确认交付分支是否已推送，请人工核对" : `交付失败（任务仍已验收，重启后重试）：${row.detail ?? ""}`;
+			const ask = row.status === "conflict" ? `交付分支 tna/${t.id} 与远端内容冲突，不会自动重试，请人工处理：${row.detail ?? ""}`
+				: row.status === "manual" ? `无法确认分支 tna/${t.id} 是否已推送：系统不会重复推送，会继续核对，也请到远端看一下`
+				: `分支 tna/${t.id} 还没推上去（已尝试 ${row.attempts} 次，稍后自动重试；任务仍是已验收）：${row.detail ?? ""}`;
 			extra(t, "exception", `delivery:${t.id}:${row.repo}`, ask, row.at);
 		}
 		for (const p of core.autonomy.listProposals(ctx, "open")) {
@@ -512,7 +513,7 @@ export class TnaApp implements TnaCommands {
 	#reworkTargets(task: Task, commentIds: string[]): Task[] {
 		const children = liveChildren(this.#core, task).filter((c) => c.state === "in_review");
 		const anchored = new Set(task.comments.filter((c) => commentIds.includes(c.id) && c.anchor).map((c) => c.anchor!.artifactId));
-		const hit = children.filter((c) => c.artifacts.some((a) => anchored.has(a.id)));
+		const hit = children.filter((c) => c.artifacts.some((a) => anchored.has(a.id)) || c.comments.some((x) => commentIds.includes(x.id)));
 		return hit.length ? hit : children;
 	}
 
@@ -529,11 +530,15 @@ export class TnaApp implements TnaCommands {
 			const parent = isParent(task);
 			const targets = parent ? this.#reworkTargets(task, commentIds) : [task];
 			this.#seen(plain, task, card, "request_changes", millis(input.attentionMs));
-			const comments = task.comments.filter((c) => commentIds.includes(c.id)).map((c) => c.text);
+			const all = [task, ...(parent ? liveChildren(core, task) : [])];
+			const picked = all.flatMap((t) => t.comments.filter((c) => commentIds.includes(c.id) && !core.state(t.tenantId, t.id).retracted?.includes(c.id)));
+			if (commentIds.some((id) => !all.some((t) => t.comments.some((c) => c.id === id)))) throw new TnaError("invalid_input", "引用了不存在的评论");
+			const comments = picked.map((c) => c.text);
+			const own = (t: Task) => commentIds.filter((id) => t.comments.some((c) => c.id === id));
 			const changes = (ids: string[]): TaskEventBody => ({ type: "changes.requested", summary, commentIds: ids, ...(input.cause ? { cause: input.cause } : {}) });
-			core.store.append(plain, taskId, [changes(commentIds)]);
+			core.store.append(plain, taskId, [changes(own(task))]);
 			for (const target of targets) {
-				if (parent) core.store.append(plain, target.id, [changes([])]);
+				if (parent) core.store.append(plain, target.id, [changes(own(target))]);
 				core.update(plain.tenantId, target.id, (s) => {
 					s.nextReason = "changes";
 					s.feedback = [summary, ...comments].join("\n");
