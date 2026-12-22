@@ -7,4 +7,5 @@ export function setLang(next: Lang): void;
 export function tr(strings: TemplateStringsArray, ...args: unknown[]): string;
 export function labels<T>(source: T): T;
 export function ts<T>(text: T): T;
+export function toEnglish(text: string): string;
 export function bindStatic(root: Node): void;

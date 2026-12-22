@@ -124,6 +124,9 @@ function lookup(text) {
 	return CJK.test(text) ? exact(text) ?? byParts(text) ?? byPattern(text) ?? byShape(text) : text;
 }
 
+/** 不看当前语言，译成英文；认不出的原样返回。给要发到外部系统的文字用 */
+export const toEnglish = (text) => lookup(text) ?? text;
+
 /**
  * 服务端生成的文案（错误、风险原因、收件箱标题、事件里的说明……）。
  * 事件日志只追加，存着的中文不能改写，所以在显示时翻译；人和 agent 写的内容认不出来，原样返回。
