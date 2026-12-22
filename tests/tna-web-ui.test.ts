@@ -1,0 +1,458 @@
+/** 浏览器端到端：真实 Chromium 对着假服务端走完主要流程。要求零控制台错误、零 CSP 违规。 */
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, describe, test } from "node:test";
+
+let chromium: any;
+try {
+	chromium = createRequire(import.meta.url)("playwright").chromium;
+} catch {
+	chromium = undefined;
+}
+const FIXTURE = "./fixtures/tna-web-server.mjs";
+let startFixture: (options?: Record<string, unknown>) => Promise<any>;
+let hostileMarker: string;
+let browser: any;
+/** 断言失败时场景里的 close 走不到，这里兜底，否则假服务端让测试进程退不出去 */
+const fixtures = new Set<any>();
+
+interface Session {
+	fx: any;
+	page: any;
+	problems: string[];
+	close(): Promise<void>;
+}
+
+async function open(options: { fixture?: Record<string, unknown>; viewport?: { width: number; height: number }; hash?: string; login?: boolean; allow?: number[]; allowNetwork?: string } = {}): Promise<Session> {
+	const fx = await startFixture(options.fixture);
+	fixtures.add(fx);
+	const viewport = options.viewport ?? { width: 1280, height: 800 };
+	const mobile = viewport.width < 600;
+	const context = await browser.newContext({ viewport, hasTouch: mobile, isMobile: mobile });
+	context.setDefaultTimeout(5000);
+	const problems: string[] = [];
+	await context.exposeBinding("__violation", (_: unknown, v: string) => problems.push(`CSP ${v}`));
+	await context.addInitScript(() => document.addEventListener("securitypolicyviolation", (e) => (window as any).__violation(`${e.violatedDirective} ${e.blockedURI}`)));
+	if (options.login !== false) await context.addInitScript((token: string) => sessionStorage.setItem("tna.auth", JSON.stringify({ token, actor: "lin" })), fx.token);
+	const page = await context.newPage();
+	page.on("pageerror", (e: Error) => problems.push(e.stack ?? e.message));
+	page.on("dialog", (d: any) => {
+		problems.push(`dialog ${d.message()}`);
+		void d.dismiss();
+	});
+	page.on("console", (m: any) => {
+		if (m.type() !== "error" && m.type() !== "warning") return;
+		// 只放过本场景里故意制造的状态码
+		const status = /status of (\d{3})/.exec(m.text())?.[1];
+		if (options.allowNetwork && m.text().includes(options.allowNetwork)) return;
+		if (!status || !options.allow?.includes(Number(status))) problems.push(m.text());
+	});
+	await page.goto(`${fx.url}/${options.hash ?? ""}`);
+	return {
+		fx, page, problems,
+		async close() {
+			await context.close();
+			fixtures.delete(fx);
+			await fx.close();
+		},
+	};
+}
+
+const go = async (page: any, hash: string) => {
+	await page.evaluate((h: string) => (location.hash = h), hash);
+	await page.locator(`#view[data-view="${hash.split("/")[1]}"] > :not(p.empty)`).first().waitFor();
+};
+const until = async (check: () => unknown, what: string) => {
+	for (let i = 0; i < 250; i++) {
+		if (await check()) return;
+		await new Promise((r) => setTimeout(r, 20));
+	}
+	assert.fail(`等不到：${what}`);
+};
+const writes = (fx: any, suffix: string) => fx.log.filter((e: any) => e.method !== "GET" && e.path.endsWith(suffix));
+const state = (fx: any, id: string) => fx.db.tasks.get(id).state;
+const acceptButton = (page: any) => page.locator(".action-bar .btn.accept");
+const expand = async (page: any, block: string) => {
+	const head = page.locator(`[data-block="${block}"] .block-head`);
+	if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+	await page.locator(`[data-block="${block}"] .tag.quiet`).waitFor();
+};
+const overflow = (page: any) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+const smallTargets = (page: any) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("button, input, select, textarea, summary, nav a, label.check")]
+	.filter((el) => el.offsetParent !== null && !["checkbox", "radio"].includes((el as HTMLInputElement).type))
+	.map((el) => ({ text: (el.textContent || el.getAttribute("aria-label") || el.tagName).slice(0, 20), box: el.getBoundingClientRect() }))
+	.filter((x) => x.box.width > 0 && (x.box.height < 43.5 || x.box.width < 43.5))
+	.map((x) => `${x.text} ${Math.round(x.box.width)}x${Math.round(x.box.height)}`));
+
+describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", concurrency: 4 }, () => {
+	before(async () => {
+		({ startFixture, HOSTILE: hostileMarker } = await import(FIXTURE));
+		browser = await chromium.launch();
+	});
+	after(async () => {
+		await browser?.close();
+		for (const fx of fixtures) await fx.close();
+	});
+
+	test("主流程：登录、收件箱、决策、委派、契约、审阅、R3、清单", async () => {
+		const s = await open({ login: false, allow: [401] });
+		const { page, fx } = s;
+		await page.fill("#token", fx.token);
+		await page.fill("#actor", "lin");
+		await page.click("#login-form button");
+		await page.locator(".item-row").first().waitFor();
+
+		await page.keyboard.press("j");
+		await page.keyboard.press("j");
+		await page.keyboard.press("k");
+		assert.equal(await page.evaluate(() => document.activeElement === document.querySelector("#view [data-row]")), true);
+
+		const decision = page.locator('li[data-id="decision:t-decide:d-1"]');
+		assert.match(await decision.innerText(), /阻塞 2 个任务[\s\S]*推荐[\s\S]*不回应，按「加兼容层」处理/);
+		await decision.locator(".btn.option").nth(1).click();
+		await until(() => state(fx, "t-decide") === "running", "决策生效");
+		assert.equal(writes(fx, "/resolve")[0].body.option, 1);
+		await decision.waitFor({ state: "detached" });
+
+		// 委派：归属不明 → 选新任务 → 撤销
+		await page.fill(".delegate-text", "验证码在小程序里也要换");
+		await page.click('.delegate button[type="submit"]');
+		await page.locator(".candidates").waitFor();
+		assert.match(await page.locator(".delegate-result").innerText(), /归到哪里[\s\S]*55%/);
+		await page.locator(".candidates .btn.primary").click();
+		await page.getByRole("button", { name: "撤销" }).click();
+		await page.locator(".delegate-result", { hasText: "已撤销" }).waitFor();
+		await page.fill(".delegate-text", "首页改版加一个公告条");
+		await page.press(".delegate-text", "Enter");
+		await page.locator(".delegate-result", { hasText: "新建了任务" }).waitFor();
+
+		await go(page, "#/contract/t-contract");
+		assert.ok((await page.locator(".questions").boundingBox()).y < (await page.locator(".criteria-edit").boundingBox()).y, "待澄清问题排在最前");
+		assert.equal(await page.locator(".criterion-edit code").first().isVisible(), false);
+		await page.locator(".criterion-edit textarea").first().fill("导出金额与订单一致");
+		await page.getByLabel("新的验收标准").fill("导出有审计记录");
+		await page.getByLabel("检查方式").selectOption("1");
+		await page.getByRole("button", { name: "添加", exact: true }).click();
+		await page.getByRole("button", { name: "确认并开始" }).click();
+		assert.equal(writes(fx, "/confirm").length, 0, "没选规模不提交");
+		await page.getByRole("radio", { name: /M/ }).check();
+		await page.getByRole("button", { name: "确认并开始" }).click();
+		await until(() => state(fx, "t-contract") === "ready", "契约确认");
+		const confirmed = writes(fx, "/confirm")[0].body;
+		assert.deepEqual(confirmed.criteria.map((c: any) => [c.id, c.checkId]), [["c1", undefined], ["c2", undefined], ["c3", undefined], [undefined, "lint"]]);
+		assert.ok(confirmed.tookMs > 0 && !("command" in confirmed.criteria[0]));
+		assert.equal(fx.db.tasks.get("t-contract").contract.criteria[0].command, "npm run test:export");
+
+		// 审阅卡：第一屏有结论、风险、标准、未验证项、操作
+		await page.locator('#view[data-view="task"]').waitFor();
+		await go(page, "#/review/t-auth");
+		await page.locator(".block-changes canvas").nth(1).waitFor();
+		const firstScreen = await page.evaluate(() => [".verdict", ".block-risk .reasons", ".block-criteria .block-head", ".block-unverified ul.unverified", ".action-bar .actions"]
+			.filter((selector) => {
+				const box = document.querySelector(selector)?.getBoundingClientRect();
+				return !box || box.top < 0 || box.bottom > 800;
+			}));
+		assert.deepEqual(firstScreen, [], "这些内容应在第一屏");
+		assert.match(await page.locator(".verdict").innerText(), /2 项未验证/);
+		assert.equal(await page.locator(".verdict.ok").count(), 0);
+		assert.equal(await acceptButton(page).isDisabled(), true);
+		for (const block of ["criteria", "unverified", "risk", "notes", "verifier"]) {
+			assert.equal(await page.locator(`[data-block="${block}"] .block-head`).getAttribute("aria-expanded"), "false", `${block} 默认收起`);
+		}
+
+		// 行内评论
+		await page.getByRole("button", { name: "评论第 41 行" }).first().click();
+		await page.getByLabel("对第 41 行的意见").fill("这里要记日志");
+		await page.getByRole("button", { name: "添加评论" }).click();
+		await page.locator(".line-comment", { hasText: "这里要记日志" }).waitFor();
+		const comment = writes(fx, "/comments")[0].body;
+		assert.equal(comment.anchor.path, "src/auth/login.ts");
+		assert.equal(comment.anchor.line, 41);
+
+		// 大文件默认收起，打开后分段渲染
+		const lock = page.getByRole("button", { name: /package-lock\.json/ });
+		assert.equal(await lock.getAttribute("aria-expanded"), "false");
+		await lock.click();
+		await page.getByRole("button", { name: /再显示 300 行/ }).waitFor();
+		assert.ok((await page.locator(".line").count()) < 400);
+
+		await expand(page, "criteria");
+		await expand(page, "risk");
+		assert.match(await page.locator(".missing").innerText(), /未验证项[\s\S]*独立验证/);
+		assert.equal(await acceptButton(page).isDisabled(), true);
+		for (const block of ["unverified", "notes", "verifier"]) await expand(page, block);
+		await until(async () => !(await acceptButton(page).isDisabled()), "接受可用");
+		await acceptButton(page).click();
+		await until(() => state(fx, "t-auth") === "accepted", "验收");
+		const accepted = writes(fx, "/accept")[0].body;
+		for (const block of ["criteria", "unverified", "risk", "notes", "verifier", "changes"]) assert.ok(accepted.inspected.includes(block), block);
+		assert.ok(accepted.attentionMs > 0);
+
+		// R3：双击只算一次；第二步是单独的动作
+		await go(page, "#/review/t-purge");
+		assert.equal(await acceptButton(page).isDisabled(), true);
+		await expand(page, "risk");
+		await expand(page, "changes");
+		await until(async () => !(await acceptButton(page).isDisabled()), "第一步可用");
+		await acceptButton(page).dblclick();
+		await page.locator(".second-step").waitFor();
+		assert.equal(writes(fx, "t-purge/accept").length, 1);
+		assert.equal(state(fx, "t-purge"), "in_review");
+		assert.match(await page.locator(".second-step").innerText(), /无法恢复[\s\S]*无法撤销/);
+		const final = page.getByRole("button", { name: "确认并验收" });
+		assert.equal(await final.isDisabled(), true);
+		assert.equal(await acceptButton(page).count(), 0, "第一步按钮不留在原处");
+		await page.locator(".second-step input").check();
+		await until(async () => !(await final.isDisabled()), "第二步解锁");
+		await final.click();
+		await until(() => state(fx, "t-purge") === "accepted", "R3 验收");
+		const keys = writes(fx, "t-purge/accept").map((e: any) => e.headers["idempotency-key"]);
+		assert.equal(new Set(keys).size, 2);
+
+		// 清单剔除 → 重跑提示
+		fx.touch("t-login", (t: any) => (t.manifests = ["m-auth"]));
+		fx.db.tasks.get("t-auth").state = "in_review";
+		await go(page, "#/context/m-auth/t-auth");
+		assert.match(await page.locator(".memory-item").nth(1).innerText(), /有新版本[\s\S]*影响：补充埋点/);
+		await page.getByLabel("搜索没带上的记忆").fill("Node 18");
+		await page.getByRole("button", { name: "构建使用 Node 18" }).click();
+		await page.locator(".answer", { hasText: "已过期" }).waitFor();
+		await page.locator(".memory-item").first().getByRole("button", { name: "剔除" }).click();
+		await page.locator(".flash", { hasText: "重跑" }).waitFor();
+		await page.locator(".memory-item.removed").waitFor();
+		await page.getByRole("button", { name: "看最新的" }).click();
+		await until(async () => (await page.locator(".memory-item").count()) === 2, "新清单");
+		assert.equal(state(fx, "t-auth"), "running");
+
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("批量接受、任务详情、记忆库、驾驶舱", async () => {
+		const s = await open();
+		const { page, fx } = s;
+		await page.getByRole("button", { name: "一起看结论" }).click();
+		await page.getByRole("button", { name: "接受这 3 个" }).click();
+		await until(async () => (await page.locator(".batch-list .ok-text").count()) === 3, "逐条结果");
+		assert.equal(state(fx, "t-bug3"), "accepted");
+		assert.deepEqual(writes(fx, "/batch/accept")[0].body.items.map((i: any) => i.inspected), [[], [], []]);
+
+		await go(page, "#/task/t-failed");
+		assert.match(await page.locator(".timeline").innerText(), /创建任务/);
+		await page.getByRole("button", { name: "查看简报" }).click();
+		await page.locator(".copyable textarea").waitFor();
+		await page.getByRole("button", { name: "重试", exact: true }).click();
+		await page.getByLabel("重试原因").fill("依赖源已修好");
+		await page.getByRole("button", { name: "确定重试" }).click();
+		await until(() => state(fx, "t-failed") === "ready", "重试");
+
+		await go(page, "#/task/t-auto");
+		await page.getByRole("button", { name: "报告缺陷" }).click();
+		await page.getByLabel("验收后发现了什么问题").fill("链接失效");
+		await page.getByRole("button", { name: "确定报告缺陷" }).click();
+		await page.getByRole("button", { name: "没问题" }).click();
+		await until(() => writes(fx, "/spot-checks/t-auto").length === 1, "抽检");
+
+		await go(page, "#/memory");
+		await page.locator('[data-id="mem-react"]').getByRole("button", { name: "确认", exact: true }).click();
+		await until(() => fx.db.memories.get("mem-react").status === "active", "记忆确认");
+		await page.locator('[data-id="mem-track2"]').getByRole("button", { name: "历史" }).click();
+		await page.locator(".history li").nth(1).waitFor();
+		const old = page.locator('[data-id="mem-old"]');
+		await old.getByRole("button", { name: "删除", exact: true }).click();
+		assert.equal(fx.db.memories.has("mem-old"), true, "删除要二次确认");
+		await old.getByRole("button", { name: "确定删除" }).click();
+		await old.waitFor({ state: "detached" });
+		await page.getByRole("button", { name: "导出我的记忆" }).click();
+		assert.match(await page.locator(".copyable textarea").inputValue(), /"owner": "lin"/);
+
+		await go(page, "#/cockpit");
+		assert.match(await page.locator("table").innerText(), /暂无数据/);
+		assert.match(await page.locator('[data-id="pr-1"] .payload').innerText(), /npm run test:flags -- --strict/);
+		await page.locator('[data-id="pr-1"]').getByRole("button", { name: "确认生效" }).click();
+		await until(() => fx.db.proposals[0].status === "confirmed", "提议确认");
+		await page.getByRole("button", { name: "回滚", exact: true }).click();
+		await page.getByLabel("回滚原因").fill("先停一停");
+		await page.getByRole("button", { name: "确定回滚" }).click();
+		await until(() => fx.db.grants[0].status === "revoked", "回滚");
+
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("409 保留输入并说明变化；丢失的响应用同一幂等键重试", async () => {
+		const s = await open({ hash: "#/review/t-auth", allow: [409, 503] });
+		const { page, fx } = s;
+		await page.getByRole("button", { name: "要求修改" }).click();
+		await page.getByLabel("要改什么").fill("补上老版本的提示文案");
+		fx.bump("t-auth", (t: any) => t.risk.unverified.push("新发现的缺口"));
+		await page.getByRole("button", { name: "提交修改要求" }).click();
+		const notice = page.locator(".notice[role=alert]");
+		await notice.waitFor();
+		assert.match(await notice.innerText(), /没有执行[\s\S]*未验证项有变化/);
+		assert.equal(await page.getByLabel("要改什么").inputValue(), "补上老版本的提示文案");
+		assert.equal(state(fx, "t-auth"), "in_review");
+
+		// R3 第一次确认的响应丢了：重试不能被算成第二次
+		await go(page, "#/review/t-purge");
+		await expand(page, "risk");
+		await expand(page, "changes");
+		let lost = false;
+		fx.hooks.fail = (e: any) => (!lost && e.path.endsWith("/accept") ? ((lost = true), "after") : undefined);
+		await until(async () => !(await acceptButton(page).isDisabled()), "可接受");
+		// 服务端已执行但没发事件给本页之前就重试
+		fx.hooks.delay = async (e: any) => {
+			if (e.path.endsWith("/card")) await new Promise((r) => setTimeout(r, 600));
+		};
+		await acceptButton(page).click();
+		await page.locator(".flash.bad").waitFor();
+		if ((await acceptButton(page).count()) > 0 && !(await acceptButton(page).isDisabled())) await acceptButton(page).click();
+		await page.locator(".second-step").waitFor();
+		assert.equal(fx.db.tasks.get("t-purge").reviewConfirmations.length, 1);
+		assert.equal(state(fx, "t-purge"), "in_review");
+		const keys = writes(fx, "t-purge/accept").map((e: any) => e.headers["idempotency-key"]);
+		assert.equal(new Set(keys).size, 1);
+
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("事件流：断线重连、后台刷新收起变过的区块、乱序响应不覆盖", async () => {
+		// 掐断事件流时 Chromium 自己会记一条网络错误
+		const s = await open({ hash: "#/review/t-auth", allowNetwork: "ERR_INCOMPLETE_CHUNKED_ENCODING" });
+		const { page, fx } = s;
+		await page.locator('#conn[data-status="live"]').waitFor();
+		await expand(page, "unverified");
+		fx.touch("t-auth", (t: any) => t.risk.unverified.push("后台新增的缺口"));
+		await page.locator(".notice", { hasText: "内容刚刚更新" }).waitFor();
+		assert.equal(await page.locator('[data-block="unverified"] .block-head').getAttribute("aria-expanded"), "false");
+		assert.match(await page.locator(".block-unverified").innerText(), /后台新增的缺口[\s\S]*/);
+		assert.match(await page.locator(".block-unverified").innerText(), /接受前要看/);
+
+		assert.equal(fx.log.filter((e: any) => e.path === "/stream")[0].since, 0, "首次订阅不带游标");
+		fx.dropStreams();
+		await page.locator('#conn[data-status="retrying"]').waitFor();
+		await page.locator('#conn[data-status="live"]').waitFor();
+		fx.touch("t-auth", (t: any) => (t.title = "改过标题"));
+		await page.locator("#view h1", { hasText: "改过标题" }).waitFor();
+
+		let release: (() => void) | undefined;
+		fx.hooks.delay = (e: any) => (e.path === "/tasks/t-purge/card" ? new Promise<void>((r) => (release = r)) : undefined);
+		await page.evaluate(() => (location.hash = "#/review/t-purge"));
+		await until(() => release, "慢请求发出");
+		await go(page, "#/review/t-bug1");
+		release!();
+		await page.waitForTimeout(150);
+		assert.match(await page.locator("#view h1").innerText(), /商城站重复提交/);
+
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("手机：无横向滚动、点按区域足够大、决策与 R3 审阅可完成", async () => {
+		const s = await open({ viewport: { width: 390, height: 844 } });
+		const { page, fx } = s;
+		await page.locator(".item-row").first().waitFor();
+		assert.equal(await overflow(page), 0);
+		assert.deepEqual(await smallTargets(page), []);
+		await page.locator('li[data-id="decision:t-decide:d-1"] .btn.option').first().tap();
+		await until(() => state(fx, "t-decide") === "running", "手机决策");
+
+		for (const hash of ["#/contract/t-contract", "#/task/t-auth", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/review/t-login", "#/review/t-auth"]) {
+			await go(page, hash);
+			assert.equal(await overflow(page), 0, hash);
+		}
+		assert.deepEqual(await smallTargets(page), []);
+
+		await go(page, "#/review/t-purge");
+		assert.equal(await acceptButton(page).isDisabled(), true);
+		assert.equal(await page.locator(".block-changes .line").count(), 0);
+		await expand(page, "risk");
+		await expand(page, "changes");
+		await until(async () => !(await acceptButton(page).isDisabled()), "手机第一步");
+		assert.deepEqual(await smallTargets(page), []);
+		await acceptButton(page).tap();
+		await page.locator(".second-step input").check();
+		const final = page.getByRole("button", { name: "确认并验收" });
+		await until(async () => !(await final.isDisabled()), "手机第二步");
+		assert.equal(await overflow(page), 0);
+		await final.tap();
+		await until(() => state(fx, "t-purge") === "accepted", "手机 R3");
+
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("production：凭证换 cookie 会话，写请求带 CSRF，可退出，401 回到登录", async () => {
+		const s = await open({ fixture: { mode: "production", token: "corp-jwt" }, login: false, allow: [401] });
+		const { page, fx } = s;
+		const signIn = async () => {
+			await page.locator("#login details").evaluate((el: HTMLDetailsElement) => (el.open = true));
+			await page.fill("#credential", "corp-jwt");
+			await page.click("#credential-form button");
+			await page.locator(".item-row").first().waitFor();
+		};
+		await signIn();
+		assert.equal(await page.inputValue("#credential"), "");
+		assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]).includes("corp-jwt")), false);
+		await page.locator('li[data-id="decision:t-decide:d-1"] .btn.option').first().click();
+		await until(() => state(fx, "t-decide") === "running", "cookie 写入");
+		const sent = writes(fx, "/resolve")[0].headers;
+		assert.equal(sent["x-csrf-token"], "csrf-fixture");
+		assert.equal(sent.authorization, undefined);
+		assert.equal(fx.log.filter((e: any) => e.headers.authorization).every((e: any) => e.path === "/session" || e.path === "/me"), true);
+
+		await page.click("#logout");
+		await page.locator("#login-error", { hasText: "已退出" }).waitFor();
+		assert.equal((await page.context().cookies()).length, 0);
+		assert.equal(await page.locator("#shell").isVisible(), false);
+
+		await signIn();
+		await page.context().clearCookies();
+		await page.locator('#nav a[data-view="memory"]').click();
+		await page.locator("#login-error", { hasText: "登录已失效" }).waitFor();
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	for (const hostile of ["text", "all"]) {
+		test(`恶意字符串（${hostile === "text" ? "文本与 id" : "含枚举字段"}）只作为文字显示`, async () => {
+			const s = await open({ fixture: { hostile } });
+			const { page } = s;
+			await page.locator(".item-row").first().waitFor();
+			const payload = encodeURIComponent(hostileMarker);
+			const id = (x: string) => encodeURIComponent(x) + (hostile ? payload : "");
+			const inert = async (where: string) => {
+				const injected = await page.evaluate(() => ({
+					ran: (window as any).__xss,
+					nodes: document.querySelectorAll("#view img, #delegate img, iframe, object, embed, body script:not([src]), [onerror], [onclick], a:not(#nav a, .skip)").length,
+				}));
+				assert.deepEqual(injected, { ran: undefined, nodes: 0 }, where);
+			};
+			await page.locator("details.digest summary").click();
+			await inert("inbox");
+			await page.fill(".delegate-text", "验证码");
+			await page.press(".delegate-text", "Enter");
+			await page.locator(".delegate-result").waitFor();
+			await inert("delegate");
+			const views = [`#/review/${id("t-auth")}`, `#/review/${id("t-login")}`, `#/contract/${id("t-contract")}`, `#/task/${id("t-decide")}`, `#/context/${id("m-auth")}/${id("t-auth")}`, "#/memory", "#/cockpit"];
+			for (const hash of views) {
+				await page.evaluate((h: string) => (location.hash = h), hash);
+				await page.locator(`#view[data-view="${hash.split("/")[1]}"] > :not(p.empty)`).first().waitFor();
+				// 把能展开的都展开
+				await page.evaluate(async () => {
+					for (let i = 0; i < 12; i++) {
+						const head = document.querySelector<HTMLElement>('#view .block-head[aria-expanded="false"], #view .file-head[aria-expanded="false"]');
+						if (!head) return;
+						head.click();
+						await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+					}
+				});
+				await inert(hash);
+				assert.ok((await page.locator("#view").innerText()).includes("<img src=x"), `${hash} 应原样显示`);
+			}
+			assert.deepEqual(s.problems, []);
+			await s.close();
+		});
+	}
+});

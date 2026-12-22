@@ -1,0 +1,19 @@
+export class ApiError extends Error {
+	status: number;
+	code: string;
+	constructor(status: number, code: string, message: string);
+}
+export interface Api {
+	get(path: string): Promise<any>;
+	text(path: string): Promise<{ text: string; truncated: boolean }>;
+	blob(path: string): Promise<Blob>;
+	stream(since: number, signal: AbortSignal): Promise<Response>;
+	login(credential: string): Promise<void>;
+	write(path: string, payload?: unknown, method?: string): Promise<any>;
+}
+export function createApi(options: {
+	fetch: (url: string, init: any) => Promise<Response>;
+	auth: () => { token?: string; actor?: string; csrfToken?: string };
+	uuid: () => string;
+	onUnauthenticated?: () => void;
+}): Api;

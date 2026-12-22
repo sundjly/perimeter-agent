@@ -1,0 +1,29 @@
+/** 唯一的建节点入口：字符串一律走文本节点，服务端内容永远不被当成标记解析。 */
+
+export function h(tag, props, ...children) {
+	const el = document.createElement(tag);
+	// value 最后设：select 要先有选项才选得中
+	const { value: initial, ...rest } = props ?? {};
+	for (const [name, value] of Object.entries(rest)) {
+		if (value === undefined || value === null || value === false) continue;
+		if (name === "on") for (const [type, fn] of Object.entries(value)) el.addEventListener(type, fn);
+		else if (name === "data") Object.assign(el.dataset, value);
+		else el[name] = value;
+	}
+	append(el, children);
+	if (initial !== undefined && initial !== null) el.value = initial;
+	return el;
+}
+
+export function append(el, children) {
+	for (const child of children) {
+		if (child === undefined || child === null || child === false || child === "") continue;
+		if (Array.isArray(child)) append(el, child);
+		else if (child instanceof Node) el.append(child);
+		else {
+			const text = document.createTextNode("");
+			text.textContent = String(child);
+			el.append(text);
+		}
+	}
+}

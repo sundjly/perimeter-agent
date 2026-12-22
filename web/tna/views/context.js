@@ -1,0 +1,130 @@
+/** 上下文清单：这次运行带了什么、为什么带、影响了哪一步，逐条可纠正。 */
+import { h } from "../dom.js";
+import { EXCLUSION_LABELS, formatTime, layerLabel, SOURCE_LABELS } from "../model.js";
+import { button, empty, field, input, lazyBlock, section, select, tag } from "../ui.js";
+
+const removed = new Set();
+const done = new Map();
+const mem = (id) => encodeURIComponent(id);
+
+function afterChange(ctx, rerun, message) {
+	done.set(ctx.route.id, rerun ? "rerun" : "next");
+	ctx.say(rerun ? "已纠正，任务正带着修正后的上下文重跑。" : message);
+}
+
+function item(ctx, manifest, i, memory, memories) {
+	const key = `item:${manifest.id}:${i.memoryId}`;
+	const busyKey = key;
+	const gone = removed.has(key);
+	const stale = memory?.status === "stale";
+	const outdated = i.supersededBy ?? memory?.supersededBy;
+	const panel = ctx.draft(`${key}:panel`, "");
+	const toggle = (name) => {
+		ctx.setDraft(`${key}:panel`, panel === name ? "" : name);
+		ctx.render();
+	};
+	const run = (fn) => ctx.act(busyKey, async () => {
+		await fn();
+		ctx.setDraft(`${key}:panel`, "");
+		await ctx.reload();
+	});
+	const pinned = memory ? memory.pinnedFor.length > 0 : i.pinned;
+	const url = `/manifests/${mem(manifest.id)}`;
+	return h("li", { className: gone ? "memory-item removed" : "memory-item" },
+		h("div", { className: "memory-head" },
+			h("span", { className: "cite" }, i.cite),
+			tag(layerLabel(i.layer)),
+			pinned && tag("置顶"),
+			gone && tag("已剔除", "strong"),
+			stale && tag("已过期", "strong"),
+			outdated && tag("有新版本", "strong"),
+			i.addedMidRun && tag("运行中追加"),
+			h("span", { className: i.usage?.cited ? "used" : "hint" }, i.usage?.cited ? `被引用${i.usage.influencedSteps.length ? `，影响：${i.usage.influencedSteps.join("、")}` : ""}` : "本次未引用")),
+		h("p", { className: "memory-content" }, i.content),
+		i.form === "summary_with_pointer" && h("p", { className: "hint" }, "这里装的是摘要。"),
+		h("dl", { className: "facts" },
+			h("dt", null, "来源"), h("dd", null, `${SOURCE_LABELS[i.source.kind] ?? i.source.kind} · ${i.source.ref}${i.source.author ? ` · ${i.source.author}` : ""}`, i.source.quote && h("blockquote", null, i.source.quote)),
+			h("dt", null, "为什么带上"), h("dd", null, i.reason),
+			h("dt", null, "确认时间"), h("dd", null, i.confirmedAt ? formatTime(i.confirmedAt) : "未经人确认")),
+		!gone && h("div", { className: "row" },
+			button(ctx, "剔除", () => run(async () => {
+				const { rerun } = await ctx.api.write(`${url}/remove`, { memoryId: i.memoryId });
+				removed.add(key);
+				afterChange(ctx, rerun, "已剔除，本任务不再使用这一条。");
+			}), { busyKey, key: `${key}:remove` }),
+			button(ctx, pinned ? "取消置顶" : "置顶", () => run(async () => {
+				await ctx.api.write(`${url}/pin`, { memoryId: i.memoryId, on: !pinned });
+				ctx.say(pinned ? "已取消置顶" : "已置顶，同类任务都会带上。");
+			}), { busyKey, key: `${key}:pin` }),
+			button(ctx, "纠正", () => toggle("correct"), { ariaExpanded: String(panel === "correct"), key: `${key}:correct` }),
+			button(ctx, "标过期", () => toggle("stale"), { ariaExpanded: String(panel === "stale"), key: `${key}:stale` })),
+		panel === "correct" && h("div", { className: "panel" },
+			field("正确的内容", input(ctx, `${key}:content`, { tagName: "textarea", rows: 3, initial: i.content })),
+			button(ctx, "保存纠正", () => {
+				const content = ctx.draft(`${key}:content`, i.content).trim();
+				if (!content || content === i.content) return ctx.say("内容没有变化", "bad");
+				return run(async () => {
+					const { rerun } = await ctx.api.write(`/memories/${mem(i.memoryId)}/correct`, { content });
+					ctx.clearDraft(`${key}:content`);
+					afterChange(ctx, rerun, "已纠正，下次运行生效。");
+				});
+			}, { kind: "primary", busyKey })),
+		panel === "stale" && h("div", { className: "panel" },
+			field("换成哪一条（可选）", select(ctx, `${key}:replacement`, [["", "没有替代"], ...memories.filter((m) => m.id !== i.memoryId && m.status === "active").map((m) => [m.id, m.content.slice(0, 60)])])),
+			button(ctx, "确定标过期", () => run(async () => {
+				const replacementId = ctx.draft(`${key}:replacement`, "");
+				const { rerun } = await ctx.api.write(`/memories/${mem(i.memoryId)}/stale`, replacementId ? { replacementId } : {});
+				afterChange(ctx, rerun, "已标为过期。");
+			}), { kind: "primary", busyKey })));
+}
+
+function whySection(ctx, manifest, memories) {
+	const searchKey = `why:${manifest.id}`;
+	const q = ctx.draft(searchKey, "").trim().toLowerCase();
+	const inside = new Set(manifest.items.map((i) => i.memoryId));
+	const matches = q ? memories.filter((m) => !inside.has(m.id) && (m.content.toLowerCase().includes(q) || m.id.toLowerCase() === q)).slice(0, 8) : [];
+	const picked = ctx.draft(`${searchKey}:picked`, "");
+	const res = picked && ctx.lazy(`${searchKey}:${picked}`, () => ctx.api.get(`/manifests/${mem(manifest.id)}/why/${mem(picked)}`));
+	return section("为什么没带上某一条",
+		input(ctx, searchKey, { placeholder: "搜记忆内容", ariaLabel: "搜索没带上的记忆", onInput: ctx.render }),
+		q && matches.length === 0 && h("p", { className: "hint" }, "没有匹配的记忆。"),
+		h("ul", { className: "plain" }, matches.map((m) => h("li", null,
+			button(ctx, m.content, () => {
+				ctx.setDraft(`${searchKey}:picked`, m.id);
+				ctx.render();
+			}, { kind: "link", key: `${searchKey}:${m.id}` }),
+			picked === m.id && lazyBlock(res, (v) => h("p", { className: "answer" },
+				v.included ? "这一条其实带上了：" : `没带上（${EXCLUSION_LABELS[v.cause] ?? v.cause ?? "原因"}）：`, v.detail))))));
+}
+
+export const contextView = {
+	async load(ctx, route) {
+		const [{ manifest }, { memories }, detail] = await Promise.all([
+			ctx.api.get(`/manifests/${mem(route.id)}`),
+			ctx.api.get("/memories"),
+			route.task ? ctx.api.get(`/tasks/${mem(route.task)}`) : undefined,
+		]);
+		return { manifest, memories, title: detail?.task.title, latest: detail?.task.manifests.at(-1) };
+	},
+	render(ctx, { manifest, memories, title, latest }) {
+		const byId = new Map(memories.map((m) => [m.id, m]));
+		const counts = Object.entries(manifest.excludedCounts).filter(([, n]) => n > 0);
+		const changed = done.get(manifest.id);
+		const total = counts.reduce((sum, [, n]) => sum + n, 0);
+		return h("div", { className: "context" },
+			h("div", { className: "page-head" },
+				ctx.route.task && button(ctx, "← 回任务", () => ctx.go({ view: "task", id: ctx.route.task }), { kind: "link" }),
+				h("h1", null, "上下文清单"),
+				h("span", { className: "hint" }, `${title ? `${title} · ` : ""}带了 ${manifest.items.length} 条 · ${manifest.tokensUsed}/${manifest.tokenBudget} 令牌`)),
+			latest && latest !== manifest.id && h("div", { className: "notice warn" }, "这是之前一次运行的清单。",
+				button(ctx, "看最新的", () => ctx.go({ view: "context", id: latest, task: ctx.route.task }))),
+			changed === "rerun" && h("div", { className: "notice", role: "status" }, "任务正在重跑，新一次运行会生成新的清单。"),
+			manifest.items.length === 0 ? empty("这次运行没有装载任何记忆。")
+				: h("ul", { className: "memory-list" }, manifest.items.map((i) => item(ctx, manifest, i, byId.get(i.memoryId), memories))),
+			section(`没带上 ${total} 条`,
+				h("p", null, counts.length ? counts.map(([c, n]) => tag(`${EXCLUSION_LABELS[c] ?? c} ${n}`)) : "没有被排除的记忆。"),
+				manifest.excludedSample.length > 0 && h("ul", { className: "plain" }, manifest.excludedSample.map((e) => h("li", null,
+					tag(EXCLUSION_LABELS[e.cause] ?? e.cause), " ", byId.get(e.memoryId)?.content ?? e.memoryId, h("span", { className: "hint" }, ` ${e.detail}`))))),
+			whySection(ctx, manifest, memories));
+	},
+};

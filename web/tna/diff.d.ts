@@ -1,0 +1,17 @@
+export interface UiDiffLine { kind: "add" | "del" | "context"; text: string; oldLine?: number; newLine?: number }
+export interface UiDiffFile {
+	path: string;
+	oldPath: string;
+	status: "added" | "deleted" | "renamed" | "modified";
+	binary: boolean;
+	hunks: { header: string; lines: UiDiffLine[] }[];
+	notes: string[];
+	additions: number;
+	deletions: number;
+	size: number;
+}
+export function parseUnifiedDiff(text: string): UiDiffFile[];
+export function groupByIntent<F extends { path: string; oldPath: string }>(
+	changeGroups: { intent: string; summary: string; files: string[] }[],
+	files: F[],
+): { intent: string; summary: string; files: F[]; missing: string[] }[];

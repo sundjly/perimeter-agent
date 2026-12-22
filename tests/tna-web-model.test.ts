@@ -1,0 +1,202 @@
+/** 界面纯模块：门槛、确认请求、diff 解析、幂等重试、事件流续传。 */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createApi } from "../web/tna/api.js";
+import { groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
+import {
+	acceptState, batchEligibility, confirmRequest, contractForm, contractProblem, createAttention, createInspection, createLatest,
+	decisionTiming, describeChanges, describeEvent, formatMetric, isStale, riskInfo, verdictView,
+} from "../web/tna/model.js";
+import { formatHash, parseHash } from "../web/tna/router.js";
+import { backoffDelay, connectStream, createSseParser } from "../web/tna/sse.js";
+
+const card = (over: Record<string, unknown> = {}) => ({
+	taskId: "t1", risk: "R2", riskReasons: ["鉴权"], sensitiveSurfaces: [], unverified: ["并发"], mustInspect: ["risk", "unverified"],
+	criteria: [{ id: "c1", status: "pass" }], evidence: [], changeGroups: [], artifacts: [], agentNotes: {},
+	verifier: { conclusion: "pass", findings: [] }, verdictLine: "1 条验收标准全部通过", actions: ["accept"], confirmations: { required: 1, by: [] as string[] }, ...over,
+});
+
+test("看过的区块在内容变化后作废", () => {
+	const inspection = createInspection();
+	inspection.record(card(), "risk");
+	inspection.record(card(), "unverified");
+	assert.deepEqual(inspection.list(card()).sort(), ["risk", "unverified"]);
+	assert.equal(acceptState(card(), inspection.list(card()), "lin").ready, true);
+	const changed = card({ unverified: ["并发", "迁移"] });
+	assert.deepEqual(inspection.list(changed), ["risk"]);
+	assert.deepEqual(acceptState(changed, inspection.list(changed), "lin").missing, ["unverified"]);
+	assert.deepEqual(inspection.list(card({ taskId: "t2" })), [], "别的任务不沿用");
+});
+
+test("R3：第一次确认后进入第二步", () => {
+	const r3 = (by: string[]) => card({ risk: "R3", mustInspect: [], confirmations: { required: 2, by } });
+	assert.equal(acceptState(r3([]), [], "lin").step, 1);
+	const second = acceptState(r3(["lin"]), [], "lin");
+	assert.equal(second.step, 2);
+	assert.equal(second.confirmedByMe, true);
+	assert.equal(batchEligibility(r3([])), "R3 只能单独审阅");
+	assert.match(batchEligibility(card()), /要先查看/);
+	assert.equal(batchEligibility(card({ mustInspect: [] })), "");
+});
+
+test("有未验证项时结论不能是通过色，且一定写出未验证", () => {
+	const verdict = verdictView(card({ risk: "R1" }));
+	assert.equal(verdict.tone, "plain");
+	assert.match(verdict.text, /1 项未验证/);
+	assert.equal(verdictView(card({ risk: "R1", unverified: [] })).tone, "ok");
+	assert.equal(verdictView(card({ risk: "R2", unverified: [] })).tone, "plain");
+	assert.equal(verdictView(card({ risk: "R1", unverified: [], verifier: undefined })).tone, "plain");
+	assert.equal(verdictView(card({ risk: "R1", unverified: [], criteria: [] })).tone, "plain");
+});
+
+const task = () => ({
+	kind: "requirement", version: 3,
+	draft: {
+		contract: { criteria: [{ id: "c1", text: "甲", check: "machine", command: "rm -rf x" }, { id: "c2", text: "乙", check: "human" }], constraints: ["不改库"], budget: { timeMin: 10, costUsd: 1, interrupts: 2 }, autonomy: "L2" },
+		subtasks: [{ key: "a", goal: "做甲", repo: "r", criteriaIds: ["c1"], dependsOn: [] }, { key: "b", goal: "做乙", repo: "r", criteriaIds: ["c2"], dependsOn: ["a"] }],
+		openQuestions: [],
+	},
+});
+
+test("确认请求只带改过的部分，且从不带命令", () => {
+	const form = contractForm(task());
+	assert.deepEqual(confirmRequest(task(), form, 1000), { expectedVersion: 3, tookMs: 1000 });
+	assert.equal(contractProblem(task(), form), "请先选定需求规模");
+	form.size = "M";
+	assert.equal(contractProblem(task(), form), "");
+	form.criteria.splice(0, 1);
+	form.criteria.push({ key: "n1", text: " 丙 ", check: "machine", checkId: "e2e", repo: "r" });
+	form.subtasks.splice(0, 1);
+	const request = confirmRequest(task(), form, 1) as Record<string, any>;
+	assert.deepEqual(request.criteria, [{ id: "c2", text: "乙", check: "human" }, { text: "丙", check: "machine", checkId: "e2e", repo: "r" }]);
+	assert.deepEqual(request.subtasks, [{ key: "b", goal: "做乙", repo: "r", criteriaIds: ["c2"], dependsOn: [] }], "删掉的子任务和判据不能再被引用");
+	assert.equal(request.size, "M");
+	assert.ok(!JSON.stringify(request).includes("rm -rf"));
+	assert.equal(request.budget, undefined);
+	form.budget.costUsd = "";
+	assert.equal(contractProblem(task(), form), "预算要填非负数字");
+});
+
+test("标签、时间与指标", () => {
+	assert.equal(riskInfo("R3").tone, "r3");
+	assert.deepEqual(riskInfo('x" onload="'), { label: 'x" onload="', tone: "unknown" });
+	assert.equal(riskInfo("__proto__").tone, "unknown");
+	assert.equal(formatMetric({ value: null, unit: "ratio" }), "暂无数据");
+	assert.equal(formatMetric({ value: 0, unit: "ratio" }), "0.0%");
+	const request = { createdAt: 0, timeout: { afterMin: 30, defaultOption: 1 }, options: [{ label: "甲" }, { label: "乙" }] };
+	assert.equal(decisionTiming(request, 10 * 60_000), "20 分钟内不回应，按「乙」处理。");
+	assert.match(decisionTiming(request, 31 * 60_000), /已超时/);
+	assert.match(decisionTiming({ ...request, timeout: { afterMin: 1, defaultOption: "keep_waiting" } }, 0), /一直等你/);
+	assert.equal(describeEvent({ at: 1, actor: { kind: "human", id: "lin" }, body: { type: "review.ready" } }).text, "进入审阅");
+	assert.equal(describeEvent({ at: 1, actor: { kind: "system", id: "s" }, body: { type: "constructor" } }).text, "constructor");
+	assert.equal(describeEvent({ at: 1, actor: { kind: "system", id: "s" }, body: { type: "run.started" } }).who, "系统");
+	assert.deepEqual(describeChanges({ state: "in_review", comments: [] }, { state: "accepted", comments: [{}] }), ["状态从「待审阅」变为「已验收」", "新增 1 条评论"]);
+});
+
+test("乱序与旧版本不覆盖新状态", () => {
+	const latest = createLatest();
+	const first = latest("view");
+	const second = latest("view");
+	assert.equal(first(), false);
+	assert.equal(second(), true);
+	assert.equal(isStale(5, 4), true);
+	assert.equal(isStale(5, 5), false);
+	assert.equal(isStale(undefined, 1), false);
+});
+
+test("注意力只计可见聚焦且有操作的时间", () => {
+	let t = 0;
+	const attention = createAttention(() => t);
+	t = 30_000;
+	attention.touch();
+	t = 200_000;
+	assert.equal(attention.take(), 90_000, "无操作超过 60 秒后停表");
+	attention.touch();
+	attention.setActive(false);
+	t = 260_000;
+	assert.equal(attention.take(), 0);
+	attention.setActive(true);
+	t = 265_000;
+	assert.equal(attention.take(), 5000);
+});
+
+test("diff：内容里像文件头的行仍是内容；没被意图认领的文件单列", () => {
+	const text = [
+		"diff --git a/a.md b/a.md", "--- a/a.md", "+++ b/a.md", "@@ -1,2 +1,2 @@", "--- a/fake", "+++ b/fake", " tail",
+		"diff --git a/new.ts b/new.ts", "new file mode 100644", "--- /dev/null", "+++ b/new.ts", "@@ -0,0 +1 @@", "+x", "\\ No newline at end of file",
+		"diff --git a/logo.png b/logo.png", "Binary files a/logo.png and b/logo.png differ",
+	].join("\n");
+	const files = parseUnifiedDiff(text);
+	assert.deepEqual(files.map((f) => [f.path, f.status, f.additions, f.deletions, f.binary]), [["a.md", "modified", 1, 1, false], ["new.ts", "added", 1, 0, false], ["logo.png", "modified", 0, 0, true]]);
+	assert.deepEqual(files[0]!.hunks[0]!.lines.map((l) => [l.kind, l.text, l.oldLine, l.newLine]), [["del", "-- a/fake", 1, undefined], ["add", "++ b/fake", undefined, 1], ["context", "tail", 2, 2]]);
+	const groups = groupByIntent([{ intent: "甲", summary: "", files: ["a.md", "gone.ts"] }, { intent: "乙", summary: "", files: ["a.md"] }], files);
+	assert.deepEqual(groups.map((g) => [g.intent, g.files.map((f) => f.path), g.missing]), [["甲", ["a.md"], ["gone.ts"]], ["乙", [], []], ["未归类的改动", ["new.ts", "logo.png"], []]]);
+	assert.deepEqual(parseUnifiedDiff("乱写的内容")[0]!.notes, ["乱写的内容"], "看不懂也不丢");
+});
+
+test("路由往返，坏输入回收件箱", () => {
+	const route = { view: "context" as const, id: "m/1 #?", task: "t%" };
+	assert.deepEqual(parseHash(formatHash(route)), route);
+	for (const bad of ["", "#/nope", "#/review", "#/review/%E0%A4%A"]) assert.deepEqual(parseHash(bad), { view: "inbox" });
+});
+
+test("结果不明时重试复用幂等键和请求体，明确拒绝后换新键", async () => {
+	const sent: { key: string; body: string; headers: Record<string, string> }[] = [];
+	const replies = [0, 503, 200, 409, 200];
+	let n = 0;
+	const api = createApi({
+		auth: () => ({ token: "t", actor: "小林", csrfToken: "c" }),
+		uuid: () => `k${++n}`,
+		fetch: async (_url, init) => {
+			sent.push({ key: init.headers["idempotency-key"], body: init.body, headers: init.headers });
+			const status = replies.shift()!;
+			if (status === 0) throw new TypeError("offline");
+			return new Response(JSON.stringify(status === 200 ? {} : { error: { code: "conflict", message: "旧版本" } }), { status });
+		},
+	});
+	const call = (attentionMs: number) => api.write("/tasks/t/accept", { expectedVersion: 1, attentionMs });
+	await assert.rejects(call(1), { status: 0 });
+	await assert.rejects(call(2), { status: 503 });
+	await call(3);
+	await assert.rejects(call(4), { status: 409, message: "旧版本" });
+	await call(5);
+	assert.deepEqual(sent.map((s) => s.key), ["k1", "k1", "k1", "k2", "k3"]);
+	assert.equal(sent[2]!.body, sent[0]!.body);
+	assert.equal(sent[0]!.headers["x-actor"], encodeURIComponent("小林"));
+	assert.equal(sent[0]!.headers["x-csrf-token"], undefined, "Bearer 请求不需要 CSRF");
+});
+
+test("SSE 解析与带游标续传、reset", async () => {
+	const messages: string[] = [];
+	const feed = createSseParser((m) => messages.push(`${m.id}|${m.event}|${m.data}`));
+	for (const c of ": hi\r\nid: 5\nevent: task\nda") feed(c);
+	feed("ta: {}\n\nevent: reset\ndata: {}\n\n");
+	assert.deepEqual(messages, ["5|task|{}", "5|reset|{}"]);
+	assert.equal(backoffDelay(20, () => 1), 30_000);
+	assert.ok(backoffDelay(0, () => 0) >= 250);
+
+	const cursors: number[] = [];
+	const statuses: string[] = [];
+	let events = 0;
+	let resets = 0;
+	const chunks = ["id: 7\nevent: task\ndata: {\"taskId\":\"a\"}\n\n", "event: reset\ndata: {}\n\n"];
+	await new Promise<void>((done) => {
+		const stream = connectStream({
+			delay: () => 1,
+			open: async (since) => {
+				cursors.push(since);
+				if (cursors.length === 3) {
+					stream.stop();
+					done();
+				}
+				return new Response(chunks.shift() ?? "");
+			},
+			onEvent: () => events++,
+			onReset: () => resets++,
+			onStatus: (s) => statuses.push(s),
+		});
+	});
+	assert.deepEqual(cursors, [0, 7, 7]);
+	assert.deepEqual([events, resets], [1, 1]);
+	assert.deepEqual(statuses.slice(0, 3), ["live", "retrying", "live"]);
+});

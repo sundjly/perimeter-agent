@@ -1,0 +1,394 @@
+import { createApi } from "./api.js";
+import { h } from "./dom.js";
+import { createAttention, createInspection, createLatest, isStale } from "./model.js";
+import { formatHash, parseHash } from "./router.js";
+import { connectStream } from "./sse.js";
+import { delegateBar } from "./views/delegate.js";
+import { cockpitView } from "./views/cockpit.js";
+import { contextView } from "./views/context.js";
+import { contractView } from "./views/contract.js";
+import { inboxView } from "./views/inbox.js";
+import { memoryView } from "./views/memory.js";
+import { reviewView } from "./views/review.js";
+import { taskView } from "./views/task.js";
+
+const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView };
+const SURFACE = { review: "review", contract: "contract" };
+const AUTH_KEY = "tna.auth";
+
+const $ = (id) => document.getElementById(id);
+const drafts = new Map();
+const openState = new Map();
+const busy = new Set();
+const resources = new Map();
+const latest = createLatest();
+const after = [];
+const attention = createAttention(Date.now);
+
+let auth = readAuth();
+let me;
+let projects = [];
+let route = parseHash(location.hash);
+let data;
+let loadError = "";
+let notice;
+let flash;
+let flashTimer;
+let stream;
+let composing = false;
+let frame = 0;
+let reloadTimer;
+
+function readAuth() {
+	try {
+		return JSON.parse(sessionStorage.getItem(AUTH_KEY)) ?? {};
+	} catch {
+		return {};
+	}
+}
+
+const api = createApi({
+	fetch: (url, init) => fetch(url, init),
+	auth: () => ({ ...auth, csrfToken: me?.csrfToken }),
+	uuid: () => crypto.randomUUID(),
+	onUnauthenticated: () => signOut(),
+});
+
+const ctx = {
+	api,
+	attention,
+	inspection: createInspection(),
+	get me() { return me; },
+	get projects() { return projects; },
+	get route() { return route; },
+	get data() { return data; },
+	get notice() { return notice; },
+	project: (id) => projects.find((p) => p.id === id),
+	draft(key, initial) {
+		if (!drafts.has(key)) drafts.set(key, initial);
+		return drafts.get(key);
+	},
+	setDraft: (key, value) => drafts.set(key, value),
+	clearDraft: (...keys) => keys.forEach((k) => drafts.delete(k)),
+	isOpen: (key, fallback = false) => openState.get(key) ?? fallback,
+	setOpen(key, value) {
+		openState.set(key, value);
+		render();
+	},
+	isBusy: (key) => busy.has(key),
+	render,
+	reload,
+	go(next) {
+		const hash = formatHash(next);
+		if (location.hash === hash) void reload();
+		else location.hash = hash;
+	},
+	/** 渲染完成后执行（挂观察器、移动焦点） */
+	afterRender: (fn) => after.push(fn),
+	say(text, tone = "") {
+		flash = { text, tone };
+		clearTimeout(flashTimer);
+		flashTimer = setTimeout(() => {
+			flash = undefined;
+			renderFlash();
+		}, 6000);
+		renderFlash();
+	},
+	/** 只读资源按键缓存；读到后重绘 */
+	lazy(key, load) {
+		let res = resources.get(key);
+		if (!res) {
+			const retry = () => {
+				resources.delete(key);
+				render();
+			};
+			res = { state: "loading", retry };
+			resources.set(key, res);
+			load().then(
+				(value) => Object.assign(res, { state: "ok", value }),
+				(err) => Object.assign(res, { state: "error", error: err.message }),
+			).then(render);
+		}
+		return res;
+	},
+	forget(prefix) {
+		for (const key of resources.keys()) if (key.startsWith(prefix)) resources.delete(key);
+	},
+	/**
+	 * 所有写操作走这里：在途时按钮禁用；409 时重读并说明什么变了，输入保留。
+	 * 返回 fn 的结果；失败返回 undefined。
+	 */
+	async act(key, fn) {
+		if (busy.has(key)) return undefined;
+		busy.add(key);
+		const view = VIEWS[route.view];
+		const before = view.snapshot?.(data);
+		notice = undefined;
+		render();
+		try {
+			const result = await fn();
+			return result ?? true;
+		} catch (err) {
+			if (err.status === 409) {
+				await reload();
+				const changes = view.describe?.(before, view.snapshot?.(data)) ?? [];
+				notice = { tone: "warn", title: `${err.message}。没有执行你的操作。`.replace("。。", "。"), changes, foot: "你写的内容还在，核对后再试。" };
+			} else {
+				ctx.say(err.message ?? "操作失败，请重试。", "bad");
+				if (!err.status) console.warn(err);
+			}
+			return undefined;
+		} finally {
+			busy.delete(key);
+			render();
+		}
+	},
+	setNotice(value) {
+		notice = value;
+		render();
+	},
+};
+
+async function reload() {
+	if (!me) return;
+	const current = latest("view");
+	const forRoute = route;
+	const view = VIEWS[forRoute.view];
+	try {
+		const next = await view.load(ctx, forRoute);
+		if (!current()) return;
+		if (isStale(data?.version, next?.version)) return;
+		const changed = JSON.stringify(next) !== JSON.stringify(data) || loadError !== "";
+		if (data !== undefined && changed) view.changed?.(ctx, data, next);
+		data = next;
+		loadError = "";
+		if (changed) render();
+	} catch (err) {
+		if (!current() || err.status === 401) return;
+		// 已经有内容时，刷新失败不清空屏幕
+		if (data === undefined || err.status === 404) {
+			data = undefined;
+			loadError = err.status === 404 ? "找不到这个对象，或你没有权限查看。" : err.message;
+			render();
+		} else ctx.say(err.message, "bad");
+	}
+}
+
+function scheduleReload() {
+	clearTimeout(reloadTimer);
+	reloadTimer = setTimeout(() => (composing ? scheduleReload() : void reload()), 150);
+}
+
+/** 下一帧重绘；输入法组字期间不动 DOM */
+function render() {
+	if (frame || composing) return;
+	frame = requestAnimationFrame(() => {
+		frame = 0;
+		if (!composing) paint();
+	});
+}
+
+function paint() {
+	const active = document.activeElement;
+	const focusKey = active?.dataset?.key;
+	const caret = focusKey && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : undefined;
+	const scrolls = new Map([...document.querySelectorAll("[data-scroll]")].map((el) => [el.dataset.scroll, [el.scrollLeft, el.scrollTop]]));
+	after.length = 0;
+
+	$("shell").hidden = !me;
+	$("login").hidden = Boolean(me);
+	if (!me) return;
+	$("who").textContent = me.actor;
+	// 只有 cookie 会话可以登出；共享令牌模式关掉标签页即可
+	$("logout").hidden = !me.csrfToken;
+	for (const link of document.querySelectorAll("#nav a")) {
+		link.ariaCurrent = link.dataset.view === route.view ? "page" : "false";
+	}
+	$("delegate").replaceChildren(delegateBar(ctx));
+
+	const view = VIEWS[route.view];
+	const children = [];
+	if (notice) {
+		children.push(h("div", { className: `notice ${notice.tone}`, role: "alert" },
+			h("strong", null, notice.title),
+			notice.changes?.length ? h("ul", null, notice.changes.map((c) => h("li", null, c))) : null,
+			notice.foot && h("span", null, notice.foot)));
+	}
+	if (loadError) {
+		children.push(h("div", { className: "notice bad", role: "alert" }, h("strong", null, loadError),
+			h("button", { type: "button", className: "btn", on: { click: () => void reload() } }, "重试")));
+	} else if (data === undefined) children.push(h("p", { className: "empty" }, "读取中…"));
+	else children.push(view.render(ctx, data, route));
+	$("view").dataset.view = route.view;
+	$("view").replaceChildren(...children);
+	renderFlash();
+
+	for (const el of document.querySelectorAll("[data-scroll]")) {
+		const at = scrolls.get(el.dataset.scroll);
+		if (at) [el.scrollLeft, el.scrollTop] = at;
+	}
+	if (focusKey) {
+		const target = document.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
+		if (target) {
+			target.focus({ preventScroll: true });
+			if (caret && target.setSelectionRange && target.type !== "number") target.setSelectionRange(...caret);
+		}
+	}
+	for (const fn of after.splice(0)) fn();
+}
+
+function renderFlash() {
+	const box = $("flash");
+	box.textContent = flash?.text ?? "";
+	box.className = flash ? `flash show ${flash.tone}` : "flash";
+}
+
+/** 离开审阅或契约页时，把没有随操作提交的查看时间记下来 */
+function flushAttention(from) {
+	const ms = attention.take();
+	const surface = SURFACE[from.view];
+	if (surface && me && ms >= 1000) api.write("/attention", { taskId: from.id, surface, ms }).catch(() => {});
+}
+
+/** 丢掉缓存的只读资源；解码过的截图要显式释放 */
+function release() {
+	for (const res of resources.values()) res.value?.close?.();
+	resources.clear();
+}
+
+function onRoute() {
+	const next = parseHash(location.hash);
+	if (formatHash(next) === formatHash(route)) return;
+	flushAttention(route);
+	route = next;
+	data = undefined;
+	loadError = "";
+	notice = undefined;
+	release();
+	window.scrollTo(0, 0);
+	render();
+	void reload();
+}
+
+function setStatus(status) {
+	const el = $("conn");
+	el.dataset.status = status;
+	el.title = status === "live" ? "实时更新中" : "连接断开，正在重连";
+	$("conn-text").textContent = status === "live" ? "实时" : "重连中";
+}
+
+async function start() {
+	try {
+		me = await api.get("/me");
+		projects = (await api.get("/projects")).projects;
+	} catch (err) {
+		me = undefined;
+		if (err.status !== 401) $("login-error").textContent = err.message;
+		else if (auth.token) $("login-error").textContent = "访问令牌无效，请重新输入。";
+		paint();
+		return;
+	}
+	render();
+	await reload();
+	stream?.stop();
+	stream = connectStream({
+		open: (since, signal) => api.stream(since, signal),
+		onEvent: scheduleReload,
+		onReset: () => {
+			release();
+			scheduleReload();
+		},
+		onStatus: (status) => {
+			setStatus(status);
+			// 订阅建立前和断线期间的变化靠一次重读补上
+			if (status === "live") scheduleReload();
+		},
+	});
+}
+
+function forgetAuth() {
+	auth = {};
+	sessionStorage.removeItem(AUTH_KEY);
+}
+
+function signOut(message = "登录已失效，请重新登录。") {
+	if (!me) return;
+	me = undefined;
+	stream?.stop();
+	stream = undefined;
+	data = undefined;
+	release();
+	drafts.clear();
+	forgetAuth();
+	$("login-error").textContent = message;
+	paint();
+}
+
+$("logout").addEventListener("click", async () => {
+	try {
+		await api.write("/session", undefined, "DELETE");
+		signOut("已退出。");
+	} catch (err) {
+		if (err.status !== 401) ctx.say(err.message, "bad");
+	}
+});
+
+$("credential-form").addEventListener("submit", async (e) => {
+	e.preventDefault();
+	const input = $("credential");
+	const credential = input.value.trim();
+	input.value = "";
+	forgetAuth();
+	$("login-error").textContent = "";
+	try {
+		await api.login(credential);
+	} catch (err) {
+		$("login-error").textContent = err.status === 401 ? "凭证无效或已过期。" : err.message;
+		return;
+	}
+	await start();
+});
+
+$("login-form").addEventListener("submit", (e) => {
+	e.preventDefault();
+	auth = { token: $("token").value.trim(), actor: $("actor").value.trim() };
+	$("token").value = "";
+	sessionStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+	void start();
+});
+
+window.addEventListener("hashchange", onRoute);
+document.addEventListener("compositionstart", () => (composing = true));
+document.addEventListener("compositionend", () => {
+	composing = false;
+	render();
+});
+
+const syncActive = () => attention.setActive(document.visibilityState === "visible" && document.hasFocus());
+document.addEventListener("visibilitychange", () => {
+	syncActive();
+	if (document.visibilityState !== "visible") return;
+	stream?.kick();
+	render();
+});
+window.addEventListener("focus", syncActive);
+window.addEventListener("blur", syncActive);
+window.addEventListener("online", () => stream?.kick());
+for (const type of ["pointerdown", "keydown", "scroll", "pointermove"]) {
+	document.addEventListener(type, () => attention.touch(), { passive: true, capture: true });
+}
+
+/** j / k 在列表行之间移动，Enter 由按钮原生处理 */
+document.addEventListener("keydown", (e) => {
+	if ((e.key !== "j" && e.key !== "k") || e.ctrlKey || e.metaKey || e.altKey) return;
+	if (e.target.matches("input, textarea, select")) return;
+	const rows = [...document.querySelectorAll("#view [data-row]")];
+	if (rows.length === 0) return;
+	const at = rows.findIndex((r) => r === document.activeElement || r.closest("li")?.contains(document.activeElement));
+	const next = at < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, at + (e.key === "j" ? 1 : -1)));
+	rows[next].focus();
+	rows[next].scrollIntoView({ block: "nearest" });
+	e.preventDefault();
+});
+
+void start();
