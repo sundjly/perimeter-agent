@@ -229,11 +229,12 @@ test("父任务聚合与整体验收：任一子任务不满足则全部不写",
 	const two = running(h, { parent: parent.id, dependsOn: [] });
 	const three = h.create({ parent: parent.id, dependsOn: [one] });
 	h.store.append(human, three.id, confirmed);
+	assert.deepEqual(h.service.aggregateProgress(human, parent.id).blocked, [{ taskId: three.id, reason: `依赖未完成：${one}` }]);
 	h.store.append(sys, one, finish("R1"));
 	h.store.append(sys, two, [{ type: "waiting.entered", on: { kind: "human", reason: "等密钥" } }]);
 	assert.deepEqual(h.service.aggregateProgress(human, parent.id), {
 		total: 3, byState: { in_review: 1, waiting: 1, ready: 1 },
-		blocked: [{ taskId: two, reason: "等密钥" }, { taskId: three.id, reason: `依赖未完成：${one}` }],
+		blocked: [{ taskId: two, reason: "等密钥" }],
 	});
 
 	h.store.append(sys, parent.id, [run, ...finish("R3")]);

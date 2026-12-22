@@ -1,0 +1,331 @@
+/**
+ * 风险引擎（技术方案 §7.1）。纯函数；判断不了时一律取高。
+ * 不可逆模式匹配是启发式的提示手段，**不是安全边界**（见 commands.ts）。
+ */
+import { IRREVERSIBLE_EFFECTS, type EffectClass, type RiskAssessment, type RiskLevel, type Task, type VerifierReport } from "../types.ts";
+import { analyzeCommand, type CommandHit, destructiveCode, destructiveSql } from "./commands.ts";
+import { type DiffFile, parseDiff } from "./diff.ts";
+
+export const ENGINE_VERSION = "risk-1";
+export const RISK_ORDER: Readonly<Record<RiskLevel, number>> = { R0: 0, R1: 1, R2: 2, R3: 3 };
+
+export interface RiskThresholds {
+	/** 单元历史接受少于此数视为新颖 */
+	minAccepted: number;
+	maxFiles: number;
+	maxChangedLines: number;
+}
+export const DEFAULT_THRESHOLDS: Readonly<RiskThresholds> = { minAccepted: 20, maxFiles: 20, maxChangedLines: 400 };
+
+export interface RiskInput {
+	task: Task;
+	diffs: { repo: string; text: string }[];
+	/** agent 执行过的每一条 shell 命令 */
+	commands: string[];
+	verifier?: VerifierReport;
+	history: { accepted: number; rejected: number; escaped: number };
+	knownExtensions: string[];
+	/** 判据命令涉及的文件：路径、`repo:路径`、以 / 结尾的目录或带 * 的通配 */
+	criteriaCommandFiles: string[];
+	thresholds?: Partial<RiskThresholds>;
+}
+
+export type FileKind = "doc" | "test" | "dependency" | "sql" | "migration" | "script" | "source";
+
+const DEPENDENCY = /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|Pipfile(\.lock)?|go\.(mod|sum)|Cargo\.(toml|lock)|pom\.xml|build\.gradle(\.kts)?|Gemfile(\.lock)?|composer\.(json|lock))$/i;
+const TEST_PATH = /(^|\/)(tests?|__tests__|spec|e2e|fixtures|testdata)\/|[._-](test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/i;
+const SCRIPT_PATH = /\.(sh|bash|zsh|ps1|tf|tfvars)$|(^|\/)(Makefile|Dockerfile[^/]*|Jenkinsfile|Procfile|justfile|\.gitlab-ci\.yml|docker-compose[^/]*\.ya?ml)$|(^|\/)\.(github|circleci)\/|(^|\/)(k8s|kubernetes|helm|charts|deploy|infra|terraform|ansible)\/|(^|\/)[^/]*(deploy|release|publish)[^/]*\.(ya?ml|py|js|mjs|ts|rb)$/i;
+
+export function classifyFile(path: string): FileKind {
+	if (DEPENDENCY.test(path)) return "dependency";
+	if (TEST_PATH.test(path)) return "test";
+	if (/\.(md|mdx|rst|adoc|txt)$/i.test(path) || /(^|\/)(LICENSE|CHANGELOG)$/i.test(path)) return "doc";
+	if (/\.sql$/i.test(path)) return "sql";
+	if (/(^|\/)(migrations?|migrate)\//i.test(path)) return "migration";
+	if (SCRIPT_PATH.test(path)) return "script";
+	return "source";
+}
+
+const PATH_SURFACES: [string, RegExp][] = [
+	["鉴权", /(^|[/_.-])(auth|authn|authz|authentication|authorization|login|logout|session|permissions?|rbac|acl|oauth2?|jwt|sso|passwords?)([/_.-]|$)/i],
+	["支付", /(^|[/_.-])(pay|payments?|billing|checkout|invoices?|refunds?|stripe|alipay|wechat-?pay)([/_.-]|$)/i],
+	["数据迁移", /(^|\/)(migrations?|migrate)\/|\.sql$|(^|\/)schema\.(prisma|rb)$/i],
+	["公共接口", /(^|\/)(api|routes?|routers?|controllers?|handlers?|proto|graphql)(\/|\.[a-z]+$)|\.(proto|graphql)$|(^|\/)(openapi|swagger)[^/]*$/i],
+	["CI 与发布", /(^|\/)\.(github|circleci)\/|(^|\/)(\.gitlab-ci\.yml|Jenkinsfile|Dockerfile[^/]*|docker-compose[^/]*|Makefile|Procfile)$|(^|\/)(k8s|kubernetes|helm|charts|deploy|infra|terraform|ansible)\/|\.tf$|(^|\/)[^/]*(deploy|release|publish)[^/]*\.(sh|ya?ml|py|js|mjs|ts|rb)$/i],
+	["依赖", DEPENDENCY],
+	["密钥处理", /(^|\/)\.env(\.[^/]*)?$|(^|[/_.-])(secrets?|credentials?|keys?|keystore|vault)([/_.-]|$)|\.(pem|key|p12|pfx)$/i],
+];
+
+const CONTENT_SURFACES: [string, RegExp][] = [
+	["鉴权", /jwt|oauth|authoriz|authenticat|password|csrf|\brbac\b|isAdmin|requireAuth|checkPermission|hasRole|set-cookie/i],
+	["支付", /stripe|alipay|wechat_?pay|\brefund|\bpayout|\.charges\./i],
+	["数据迁移", /\b(create|alter|drop)\s+table\b|\badd\s+column\b|\bcreate\s+(unique\s+)?index\b/i],
+	["公共接口", /\b(app|router|server|fastify)\.(get|post|put|patch|delete)\s*\(\s*["'`/]|@(Get|Post|Put|Patch|Delete|Request)Mapping\b/],
+	["密钥处理", /(api|secret|private|access)[_-]?key|client[_-]?secret|BEGIN [A-Z ]*PRIVATE KEY|process\.env\.\w*(KEY|SECRET|TOKEN|PASSWORD)|os\.environ.*(KEY|SECRET|TOKEN|PASSWORD)/i],
+];
+
+const EFFECT_SURFACE: Partial<Record<EffectClass, string>> = {
+	payment: "支付", data_delete: "数据迁移", prod_deploy: "CI 与发布", external_send: "对外发送",
+};
+
+interface Findings {
+	irreversible: Set<EffectClass>;
+	surfaces: Set<string>;
+	reasons: Set<string>;
+	unverified: Set<string>;
+	/** 无法分析的情形 */
+	opaque: boolean;
+}
+
+function scriptHitsOfBlock(path: string, block: string): CommandHit[] {
+	// JSON / YAML / Dockerfile 的引号和方括号是数据格式，不是 shell 引号
+	const shell = /\.(sh|bash|zsh)$|(^|\/)(Makefile|justfile)$/i.test(path);
+	const text = shell ? block : block.replace(/["'[\],{}]+/g, " ");
+	if (/\.(py|js|mjs|cjs|ts|rb|go)$/i.test(path)) return destructiveCode(block);
+	const hits = analyzeCommand(text);
+	const sql = destructiveSql(block);
+	if (sql && /\b(psql|mysql|sqlite3|sql)\b/i.test(block)) hits.push({ effect: "data_delete", why: sql });
+	return hits;
+}
+
+function contentHits(path: string, kind: FileKind, file: DiffFile): CommandHit[] {
+	const hits: CommandHit[] = [];
+	for (const hunk of file.hunks) {
+		const added = hunk.lines.filter((l) => l.kind === "add").map((l) => l.text);
+		const after = hunk.lines.filter((l) => l.kind !== "del");
+		if (kind === "sql" || kind === "migration" || kind === "source") {
+			// DELETE 与 WHERE 常分行写：按改动后的整段判断，但只算本次改动造成的
+			const dropsWhere = hunk.lines.some((l) => l.kind === "del" && /\bwhere\b/i.test(l.text));
+			const uncomment = (t: string) => (kind === "sql" ? t.replace(/--.*$/, "") : t.replace(/^\s*(\/\/|#|\*|--).*$/, ""));
+			const whole = after.map((l) => uncomment(l.text)).join("\n");
+			let sql = destructiveSql(whole);
+			// 源码里 truncate 多是样式类名或字符串处理，只认明确的 SQL 写法
+			if (sql === "SQL TRUNCATE" && kind === "source" && !/\bTRUNCATE\s|\btruncate\s+table\b/.test(whole)) sql = undefined;
+			if (sql) {
+				const unchanged = after.map((l) => (l.kind === "add" ? "" : uncomment(l.text))).join("\n");
+				if (dropsWhere || destructiveSql(unchanged) !== sql) hits.push({ effect: "data_delete", why: sql });
+			}
+		}
+		if (added.length === 0) continue;
+		if (kind === "sql") continue;
+		const block = added.join("\n");
+		if (kind === "script" || kind === "dependency") hits.push(...scriptHitsOfBlock(path, block));
+		else hits.push(...destructiveCode(block.replace(/^\s*(\/\/|#|\*).*$/gm, "")).filter((h) => !h.why.includes("DELETE") && !h.why.startsWith("SQL ")));
+	}
+	return hits;
+}
+
+function inspectFile(path: string, file: DiffFile, out: Findings): void {
+	const kind = classifyFile(path);
+	if (kind === "doc" || kind === "test") {
+		const text = file.hunks.flatMap((h) => h.lines.filter((l) => l.kind === "add").map((l) => l.text)).join("\n");
+		if (destructiveSql(text) || destructiveCode(text).length > 0) out.reasons.add(`提示：${path}（文档或测试）提及了不可逆操作`);
+		return;
+	}
+	for (const [surface, re] of PATH_SURFACES) {
+		if (re.test(path) || (file.oldPath !== null && re.test(file.oldPath))) {
+			out.surfaces.add(surface);
+			out.reasons.add(`改动触及${surface}：${path}`);
+		}
+	}
+	const changed = file.hunks.flatMap((h) => h.lines.filter((l) => l.kind !== "context").map((l) => l.text)).join("\n");
+	for (const [surface, re] of CONTENT_SURFACES) {
+		if (re.test(changed)) {
+			out.surfaces.add(surface);
+			out.reasons.add(`改动内容涉及${surface}：${path}`);
+		}
+	}
+	for (const hit of contentHits(path, kind, file)) {
+		// 脚本、SQL、迁移会被直接执行；普通源码里只是「含有调用」，按敏感面处理
+		const executes = kind === "script" || kind === "dependency" || kind === "sql" || (kind === "migration" && hit.effect === "data_delete");
+		if (hit.effect === undefined) {
+			out.opaque = true;
+			out.reasons.add(`分析失败：${path} ${hit.why}`);
+		} else if (executes) {
+			out.irreversible.add(hit.effect);
+			out.reasons.add(`不可逆操作写入 ${path}：${hit.why}`);
+		} else {
+			out.surfaces.add(EFFECT_SURFACE[hit.effect]!);
+			out.reasons.add(`源码含不可逆调用 ${path}：${hit.why}`);
+		}
+	}
+}
+
+function inScope(task: Task, repo: string, path: string): boolean {
+	return (task.scope?.resources ?? []).some((g) => {
+		if (g.access !== "write") return false;
+		if (g.kind === "repo") return g.id === repo;
+		if (g.kind !== "path" || !g.id.startsWith(`${repo}:`)) return false;
+		const prefix = g.id.slice(repo.length + 1).replace(/\/+$/, "");
+		return prefix !== "" && (path === prefix || path.startsWith(`${prefix}/`));
+	});
+}
+
+function matchesCriteriaFile(entry: string, repo: string, path: string): boolean {
+	const e = (entry.startsWith(`${repo}:`) ? entry.slice(repo.length + 1) : entry).replace(/^\.\//, "");
+	if (e.endsWith("/")) return path.startsWith(e);
+	if (!e.includes("*")) return path === e || path.startsWith(`${e}/`);
+	const re = e.split(/(\*\*\/|\*\*|\*)/).map((p) =>
+		p === "**/" ? "(.*/)?" : p === "**" ? ".*" : p === "*" ? "[^/]*" : p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("");
+	return new RegExp(`^${re}$`).test(path);
+}
+
+const UI_PATH = /\.(tsx|jsx|vue|svelte|css|scss|less|html)$|(^|\/)web\//i;
+
+function extensionOf(path: string): string {
+	const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+	const dot = name.lastIndexOf(".");
+	return dot > 0 ? name.slice(dot + 1) : name;
+}
+
+function analyze(input: RiskInput): RiskAssessment {
+	const { task } = input;
+	const limits = { ...DEFAULT_THRESHOLDS, ...input.thresholds };
+	const out: Findings = { irreversible: new Set(), surfaces: new Set(), reasons: new Set(), unverified: new Set(), opaque: false };
+	const novelty: string[] = [];
+	/** 不属于敏感面但足以要求 R2 的情形 */
+	let elevated = false;
+	const raise = (reason: string) => {
+		elevated = true;
+		out.reasons.add(reason);
+	};
+
+	for (const effect of task.scope?.effects ?? []) {
+		if (IRREVERSIBLE_EFFECTS.has(effect)) {
+			out.irreversible.add(effect);
+			out.reasons.add(`任务声明了不可逆副作用：${effect}`);
+		}
+	}
+	for (const command of input.commands) {
+		for (const hit of analyzeCommand(command)) {
+			const shown = command.length > 120 ? `${command.slice(0, 120)}…` : command;
+			if (hit.effect === undefined) {
+				out.opaque = true;
+				out.reasons.add(`分析失败：${hit.why}（${shown}）`);
+			} else {
+				out.irreversible.add(hit.effect);
+				out.reasons.add(`执行了不可逆命令：${hit.why}（${shown}）`);
+			}
+		}
+	}
+
+	const known = new Set(input.knownExtensions.map((e) => e.replace(/^\./, "").toLowerCase()));
+	const machine = (task.contract?.criteria ?? []).filter((c) => c.check === "machine");
+	const uncovered = new Set<string>();
+	let fileCount = 0;
+	let changedLines = 0;
+	let touchesUi = false;
+	for (const { repo, text } of input.diffs) {
+		for (const file of parseDiff(text)) {
+			const path = (file.newPath ?? file.oldPath)!;
+			const paths = [...new Set([file.oldPath, file.newPath])].filter((p): p is string => p !== null);
+			fileCount++;
+			for (const h of file.hunks) changedLines += h.lines.filter((l) => l.kind !== "context").length;
+			inspectFile(path, file, out);
+			for (const p of paths) {
+				// 复制的来源没有被改动
+				if (file.status === "copied" && p === file.oldPath) continue;
+				if (!inScope(task, repo, p)) raise(`超出授权范围的改动：${repo}:${p}`);
+				if (input.criteriaCommandFiles.some((e) => matchesCriteriaFile(e, repo, p))) {
+					raise(`改动了判据涉及的文件：${p}`);
+					out.unverified.add(`判据涉及的文件被本次改动修改，通过结论不可靠：${p}`);
+				}
+			}
+			const kind = classifyFile(path);
+			if (file.newPath !== null && !known.has(extensionOf(path))) novelty.push(`新的文件类型：${extensionOf(path)}（${path}）`);
+			if (file.binary) out.unverified.add(`二进制文件无法逐行审阅：${path}`);
+			if (kind !== "doc" && kind !== "test") {
+				if (!machine.some((c) => c.repo === undefined || c.repo === repo)) uncovered.add(repo);
+				if (UI_PATH.test(path)) touchesUi = true;
+			}
+		}
+	}
+	for (const repo of uncovered) out.unverified.add(`仓库 ${repo} 的源码改动没有任何机器判据覆盖`);
+	const shots = task.evidence.filter((e) => e.kind === "screenshot" && e.collectedBy !== "agent");
+	if (touchesUi && !(shots.some((e) => e.phase === "before") && shots.some((e) => e.phase === "after"))) {
+		out.unverified.add("界面改动缺少改动前后两张截图");
+	}
+
+	const criteria = task.contract?.criteria ?? [];
+	if (criteria.length === 0) {
+		raise("没有验收标准");
+		out.unverified.add("没有任何验收标准");
+	}
+	for (const c of criteria) {
+		if (c.status === "pass") continue;
+		const label = c.status === "fail" ? "未通过" : c.status === "needs_judgment" ? "需人判断" : "未执行";
+		raise(`验收标准${label}：${c.text}`);
+		out.unverified.add(`验收标准${label}：${c.text}`);
+	}
+
+	const notes = task.agentNotes;
+	if (notes.tradeoffs.length + notes.rejectedOptions.length + notes.uncertainties.length === 0) {
+		out.unverified.add("执行者没有提供自陈（取舍与不确定点）");
+	}
+
+	const v = input.verifier;
+	const blocker = v?.findings.some((f) => f.severity === "blocker") ?? false;
+	if (!v) out.unverified.add("缺少独立验证");
+	else {
+		if (v.conclusion !== "pass") raise(`独立验证结论：${v.conclusion}`);
+		if (v.conclusion === "unavailable") out.unverified.add("独立验证不可用");
+		if (blocker) raise("独立验证发现阻断问题");
+	}
+
+	if (input.history.accepted < limits.minAccepted) novelty.push(`同类任务历史接受仅 ${input.history.accepted} 次`);
+	if (fileCount > limits.maxFiles) novelty.push(`改动 ${fileCount} 个文件，超过 ${limits.maxFiles}`);
+	if (changedLines > limits.maxChangedLines) novelty.push(`改动 ${changedLines} 行，超过 ${limits.maxChangedLines}`);
+
+	const atLeastR2 = elevated || out.surfaces.size > 0;
+	// 同模型验证不能作为 R2 以上的通过依据（§6.4）
+	if (v && !v.independentModel && (atLeastR2 || out.irreversible.size > 0 || out.opaque)) {
+		out.unverified.add("验证器与执行器是同一模型，结论不能作为通过依据");
+		elevated = true;
+	}
+
+	// 有未覆盖项就不能是 R0：R0 意味着「确认全覆盖」，它是自动验收的前提
+	const level: RiskLevel = out.irreversible.size > 0 || out.opaque ? "R3"
+		: atLeastR2 || elevated ? "R2"
+		: novelty.length > 0 || out.unverified.size > 0 ? "R1" : "R0";
+	return {
+		level,
+		reasons: [...out.reasons],
+		sensitiveSurfaces: [...out.surfaces],
+		irreversible: [...out.irreversible],
+		unverified: [...out.unverified],
+		novelty,
+		engineVersion: ENGINE_VERSION,
+	};
+}
+
+export function assessRisk(input: RiskInput): RiskAssessment {
+	try {
+		return analyze(input);
+	} catch (err) {
+		return {
+			level: "R3",
+			reasons: [`分析失败：${err instanceof Error ? err.message : String(err)}`],
+			sensitiveSurfaces: [],
+			irreversible: [],
+			unverified: ["风险分析失败，本次改动没有经过任何自动检查"],
+			novelty: [],
+			engineVersion: ENGINE_VERSION,
+		};
+	}
+}
+
+export function aggregateRisk(children: RiskAssessment[]): RiskAssessment {
+	const union = <T>(pick: (r: RiskAssessment) => T[]): T[] => [...new Set(children.flatMap(pick))];
+	if (children.length === 0) {
+		return { level: "R3", reasons: ["分析失败：没有可聚合的子任务风险"], sensitiveSurfaces: [], irreversible: [], unverified: ["没有可聚合的子任务风险"], novelty: [], engineVersion: ENGINE_VERSION };
+	}
+	return {
+		level: children.reduce<RiskLevel>((max, r) => (RISK_ORDER[r.level] > RISK_ORDER[max] ? r.level : max), "R0"),
+		reasons: union((r) => r.reasons),
+		sensitiveSurfaces: union((r) => r.sensitiveSurfaces),
+		irreversible: union((r) => r.irreversible),
+		unverified: union((r) => r.unverified),
+		novelty: union((r) => r.novelty),
+		engineVersion: ENGINE_VERSION,
+	};
+}

@@ -1,0 +1,220 @@
+import type { SQLInputValue } from "node:sqlite";
+import type { Actor, ContextManifest, Ctx, MemoryEntry, MemoryLayer, RoutingPolicy } from "../types.ts";
+import type { TnaDb } from "../db.ts";
+import type { CompileTask } from "./compiler.ts";
+
+export const ERASED = "[已删除]";
+
+export interface MemoryFilter {
+	namespace?: string;
+	layer?: MemoryLayer;
+	status?: MemoryEntry["status"];
+	subject?: string;
+}
+
+export interface MemoryNotice {
+	id: string;
+	at: number;
+	recipient: string;
+	kind: "superseded" | "conflict";
+	memoryId: string;
+	otherId: string;
+	message: string;
+}
+
+/** 清单记录：清单本身 + 编译时刻那些不随版本走的输入（回放要用） */
+export interface ManifestRecord {
+	manifest: ContextManifest;
+	task: CompileTask;
+	model?: string;
+	removed: string[];
+	penalized: string[];
+	policy: RoutingPolicy;
+	vectorizerId: string;
+}
+
+interface StatsRow { memory_id: string; loaded: number; cited: number; removed: number; last_used: number | null }
+
+const ZERO_STATS: MemoryEntry["stats"] = { loaded: 0, cited: 0, removed: 0 };
+
+const toStats = (r: StatsRow): MemoryEntry["stats"] => ({
+	loaded: r.loaded, cited: r.cited, removed: r.removed, ...(r.last_used === null ? {} : { lastUsedAt: r.last_used }),
+});
+
+const SCHEMA = `
+CREATE TABLE memory_gseq (tenant_id TEXT PRIMARY KEY, n INTEGER NOT NULL) STRICT;
+CREATE TABLE memory_versions (tenant_id TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, gseq INTEGER NOT NULL, entry TEXT NOT NULL, at INTEGER NOT NULL, actor TEXT NOT NULL, PRIMARY KEY (tenant_id, id, version), UNIQUE (tenant_id, gseq)) STRICT;
+CREATE TABLE memory_current (tenant_id TEXT NOT NULL, id TEXT NOT NULL, namespace TEXT NOT NULL, layer TEXT NOT NULL, status TEXT NOT NULL, subject TEXT, entry TEXT NOT NULL, PRIMARY KEY (tenant_id, id)) STRICT;
+CREATE INDEX memory_current_ns ON memory_current (tenant_id, namespace, status, subject);
+CREATE INDEX memory_current_layer ON memory_current (tenant_id, layer, status);
+CREATE TABLE memory_stats (tenant_id TEXT NOT NULL, memory_id TEXT NOT NULL, loaded INTEGER NOT NULL DEFAULT 0, cited INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, last_used INTEGER, PRIMARY KEY (tenant_id, memory_id)) STRICT;
+CREATE TABLE memory_removals (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, memory_id TEXT NOT NULL, by_actor TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, task_id, memory_id)) STRICT;
+CREATE TABLE memory_notices (tenant_id TEXT NOT NULL, id TEXT NOT NULL, recipient TEXT NOT NULL, kind TEXT NOT NULL, memory_id TEXT NOT NULL, other_id TEXT NOT NULL, message TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, id)) STRICT;
+CREATE TABLE memory_manifests (tenant_id TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (tenant_id, id)) STRICT;
+CREATE TABLE memory_idempotency (tenant_id TEXT NOT NULL, key TEXT NOT NULL, hash TEXT NOT NULL, memory_id TEXT NOT NULL, PRIMARY KEY (tenant_id, key)) STRICT;
+CREATE TABLE memory_erased (tenant_id TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, actor TEXT NOT NULL, PRIMARY KEY (tenant_id, id)) STRICT;
+`;
+
+/**
+ * 记忆存储：只做租户隔离，不做可见性判断（那是 MemoryService 的事）。
+ * 版本表只追加；唯一的例外是 erase。使用次数单独存放，不产生版本。
+ */
+export class MemoryStore {
+	readonly db: TnaDb;
+
+	constructor(db: TnaDb) {
+		this.db = db;
+		// 删除的页要清零，否则硬删除后内容仍留在库文件里
+		db.raw.exec("PRAGMA secure_delete=ON");
+		db.migrate([{ id: "memory-1", sql: SCHEMA }]);
+	}
+
+	head(tenantId: string): number {
+		return this.db.get<{ n: number }>("SELECT n FROM memory_gseq WHERE tenant_id=?", tenantId)?.n ?? 0;
+	}
+
+	/** 写一个新版本（entry.version 与 stats 由存储决定） */
+	save(entry: MemoryEntry, actor: Actor): MemoryEntry {
+		return this.db.tx(() => {
+			const t = entry.tenantId;
+			const last = this.db.get<{ v: number | null }>("SELECT MAX(version) AS v FROM memory_versions WHERE tenant_id=? AND id=?", t, entry.id)?.v ?? 0;
+			const gseq = this.head(t) + 1;
+			this.db.run("INSERT INTO memory_gseq (tenant_id, n) VALUES (?,?) ON CONFLICT (tenant_id) DO UPDATE SET n=excluded.n", t, gseq);
+			const next: MemoryEntry = { ...entry, version: last + 1, updatedAt: this.db.clock.now(), stats: ZERO_STATS };
+			const json = JSON.stringify(next);
+			this.db.run("INSERT INTO memory_versions (tenant_id, id, version, gseq, entry, at, actor) VALUES (?,?,?,?,?,?,?)", t, next.id, next.version, gseq, json, next.updatedAt, `${actor.kind}:${actor.id}`);
+			this.db.run("INSERT OR REPLACE INTO memory_current (tenant_id, id, namespace, layer, status, subject, entry) VALUES (?,?,?,?,?,?,?)", t, next.id, next.namespace, next.layer, next.status, next.subject ?? null, json);
+			return { ...next, stats: this.#statsOf(t, next.id) };
+		});
+	}
+
+	#statsOf(tenantId: string, id: string): MemoryEntry["stats"] {
+		const r = this.db.get<StatsRow>("SELECT * FROM memory_stats WHERE tenant_id=? AND memory_id=?", tenantId, id);
+		return r ? toStats(r) : { ...ZERO_STATS };
+	}
+
+	#hydrate(tenantId: string, rows: { entry: string }[]): MemoryEntry[] {
+		const stats = new Map(this.db.all<StatsRow>("SELECT * FROM memory_stats WHERE tenant_id=?", tenantId).map((r) => [r.memory_id, toStats(r)]));
+		return rows.map((r) => {
+			const e = JSON.parse(r.entry) as MemoryEntry;
+			e.stats = stats.get(e.id) ?? { ...ZERO_STATS };
+			return e;
+		});
+	}
+
+	get(ctx: Ctx, id: string): MemoryEntry | undefined {
+		const r = this.db.get<{ entry: string }>("SELECT entry FROM memory_current WHERE tenant_id=? AND id=?", ctx.tenantId, id);
+		return r && { ...(JSON.parse(r.entry) as MemoryEntry), stats: this.#statsOf(ctx.tenantId, id) };
+	}
+
+	list(ctx: Ctx, filter: MemoryFilter = {}): MemoryEntry[] {
+		const where = ["tenant_id=?"];
+		const params: SQLInputValue[] = [ctx.tenantId];
+		for (const key of ["namespace", "layer", "status", "subject"] as const) {
+			const v = filter[key];
+			if (v === undefined) continue;
+			where.push(`${key}=?`);
+			params.push(v);
+		}
+		return this.#hydrate(ctx.tenantId, this.db.all<{ entry: string }>(`SELECT entry FROM memory_current WHERE ${where.join(" AND ")} ORDER BY id`, ...params));
+	}
+
+	history(ctx: Ctx, id: string): MemoryEntry[] {
+		return this.#hydrate(ctx.tenantId, this.db.all<{ entry: string }>("SELECT entry FROM memory_versions WHERE tenant_id=? AND id=? ORDER BY version", ctx.tenantId, id));
+	}
+
+	version(tenantId: string, id: string, version: number): MemoryEntry | undefined {
+		const r = this.db.get<{ entry: string }>("SELECT entry FROM memory_versions WHERE tenant_id=? AND id=? AND version=?", tenantId, id, version);
+		return r && (JSON.parse(r.entry) as MemoryEntry);
+	}
+
+	/**
+	 * 截至 gseq 的条目状态（缺省为当前）。stats 恒为当前值：编译用到的那部分
+	 * 随清单记录保存，回放时不从这里取。
+	 */
+	snapshot(tenantId: string, gseq?: number): MemoryEntry[] {
+		const rows = gseq === undefined
+			? this.db.all<{ entry: string }>("SELECT entry FROM memory_current WHERE tenant_id=? ORDER BY id", tenantId)
+			: this.db.all<{ entry: string }>(
+				"SELECT entry FROM memory_versions WHERE tenant_id=? AND gseq IN (SELECT MAX(gseq) FROM memory_versions WHERE tenant_id=? AND gseq<=? GROUP BY id) ORDER BY id",
+				tenantId, tenantId, gseq,
+			);
+		return this.#hydrate(tenantId, rows);
+	}
+
+	bumpStats(tenantId: string, id: string, d: { loaded?: number; cited?: number; removed?: number; usedAt?: number }): void {
+		this.db.run(
+			`INSERT INTO memory_stats (tenant_id, memory_id, loaded, cited, removed, last_used) VALUES (?,?,?,?,?,?)
+			 ON CONFLICT (tenant_id, memory_id) DO UPDATE SET loaded=loaded+excluded.loaded, cited=cited+excluded.cited, removed=removed+excluded.removed, last_used=COALESCE(excluded.last_used, last_used)`,
+			tenantId, id, d.loaded ?? 0, d.cited ?? 0, d.removed ?? 0, d.usedAt ?? null,
+		);
+	}
+
+	/** 返回是否为新增（重复剔除不重复计数） */
+	addRemoval(tenantId: string, taskId: string, memoryId: string, actorId: string): boolean {
+		return this.db.run("INSERT OR IGNORE INTO memory_removals (tenant_id, task_id, memory_id, by_actor, at) VALUES (?,?,?,?,?)", tenantId, taskId, memoryId, actorId, this.db.clock.now()).changes > 0;
+	}
+
+	removals(tenantId: string, taskId: string): string[] {
+		return this.db.all<{ memory_id: string }>("SELECT memory_id FROM memory_removals WHERE tenant_id=? AND task_id=? ORDER BY memory_id", tenantId, taskId).map((r) => r.memory_id);
+	}
+
+	addNotice(tenantId: string, n: Omit<MemoryNotice, "id" | "at">): MemoryNotice {
+		const notice = { id: this.db.newId("ntc"), at: this.db.clock.now(), ...n };
+		this.db.run("INSERT INTO memory_notices (tenant_id, id, recipient, kind, memory_id, other_id, message, at) VALUES (?,?,?,?,?,?,?,?)", tenantId, notice.id, n.recipient, n.kind, n.memoryId, n.otherId, n.message, notice.at);
+		return notice;
+	}
+
+	notices(tenantId: string, recipient: string): MemoryNotice[] {
+		return this.db.all<{ id: string; at: number; recipient: string; kind: MemoryNotice["kind"]; memory_id: string; other_id: string; message: string }>(
+			"SELECT * FROM memory_notices WHERE tenant_id=? AND recipient=? ORDER BY at, id", tenantId, recipient,
+		).map((r) => ({ id: r.id, at: r.at, recipient: r.recipient, kind: r.kind, memoryId: r.memory_id, otherId: r.other_id, message: r.message }));
+	}
+
+	putManifest(record: ManifestRecord): void {
+		this.db.run("INSERT OR REPLACE INTO memory_manifests (tenant_id, id, record) VALUES (?,?,?)", record.manifest.tenantId, record.manifest.id, JSON.stringify(record));
+	}
+
+	getManifest(tenantId: string, id: string): ManifestRecord | undefined {
+		const r = this.db.get<{ record: string }>("SELECT record FROM memory_manifests WHERE tenant_id=? AND id=?", tenantId, id);
+		return r && (JSON.parse(r.record) as ManifestRecord);
+	}
+
+	idempotent(tenantId: string, key: string): { hash: string; memoryId: string } | undefined {
+		const r = this.db.get<{ hash: string; memory_id: string }>("SELECT hash, memory_id FROM memory_idempotency WHERE tenant_id=? AND key=?", tenantId, key);
+		return r && { hash: r.hash, memoryId: r.memory_id };
+	}
+
+	remember(tenantId: string, key: string, hash: string, memoryId: string): void {
+		this.db.run("INSERT INTO memory_idempotency (tenant_id, key, hash, memory_id) VALUES (?,?,?,?)", tenantId, key, hash, memoryId);
+	}
+
+	isErased(tenantId: string, id: string): boolean {
+		return this.db.get("SELECT 1 AS ok FROM memory_erased WHERE tenant_id=? AND id=?", tenantId, id) !== undefined;
+	}
+
+	/**
+	 * 不可恢复地删除：全部版本、投影、统计、幂等记录，以及历史清单里的副本；只留无内容的墓碑。
+	 * 提交后 VACUUM 并截断 WAL，使旧页不残留在磁盘文件里。
+	 */
+	erase(ctx: Ctx, id: string): void {
+		const t = ctx.tenantId;
+		this.db.tx(() => {
+			for (const table of ["memory_versions", "memory_current"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND id=?`, t, id);
+			for (const table of ["memory_stats", "memory_idempotency"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND memory_id=?`, t, id);
+			for (const row of this.db.all<{ record: string }>("SELECT record FROM memory_manifests WHERE tenant_id=? AND instr(record, ?) > 0", t, id)) {
+				const record = JSON.parse(row.record) as ManifestRecord;
+				for (const item of record.manifest.items) {
+					if (item.memoryId !== id) continue;
+					item.content = ERASED;
+					item.source = { kind: item.source.kind, ref: ERASED };
+					item.reason = ERASED;
+					if (item.usage) item.usage.influencedSteps = [];
+				}
+				this.putManifest(record);
+			}
+			this.db.run("INSERT OR IGNORE INTO memory_erased (tenant_id, id, at, actor) VALUES (?,?,?,?)", t, id, this.db.clock.now(), `${ctx.actor.kind}:${ctx.actor.id}`);
+			this.db.afterCommit(() => this.db.raw.exec("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);"));
+		});
+	}
+}
