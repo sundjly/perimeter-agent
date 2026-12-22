@@ -9,6 +9,7 @@ import { SERVER_REVIEW_EN, UI_REVIEW_EN } from "./locale-review-en.js";
 export const UI_EN = {
 	"这个登录链接已经失效，请重新运行 tna。": "This sign-in link no longer works. Run tna again.",
 	...UI_REVIEW_EN,
+	"更多": "More",
 	// 通用
 	"。": ".", "。。": "..", "；": "; ", "、": ", ", "，": ", ", "：{0}": ": {0}", "（{0}）": " ({0})", "{0}：": "{0}: ", "{0}（{1}）": "{0} ({1})", "{0} {1} {2}": "{0} × {1}",
 	"次": "", "项": "", "条": "", "个": "",

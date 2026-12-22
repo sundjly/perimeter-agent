@@ -245,7 +245,10 @@ function paint() {
 	$("who").textContent = me.actor;
 	$("logout").hidden = !me.csrfToken;
 	for (const link of document.querySelectorAll("#nav a")) {
-		link.ariaCurrent = link.dataset.view === route.view ? "page" : "false";
+		const here = link.dataset.view === route.view;
+		// 刚进「更多」里的页面时展开；之后收不收由人
+		if (here && link.ariaCurrent !== "page") link.closest("details")?.setAttribute("open", "");
+		link.ariaCurrent = here ? "page" : "false";
 	}
 	const docked = DOCKED.includes(route.view);
 	const composer = $("delegate");

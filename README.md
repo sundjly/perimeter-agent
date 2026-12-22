@@ -10,7 +10,7 @@ npx perimeter-agent
 
 Run it inside a git repository. It finds your installed agents, recognizes your test command and opens the browser. No API key, no Docker, nothing uploaded. Needs Node.js 22.19+ and git.
 
-![Reviewing a change: verdict, risk and evidence on one screen](docs/images/review-en.png)
+![Reviewing a change: verdict, risk and evidence on one screen](docs/images/review-en.webp)
 
 ## How it differs from a chat window for agents
 

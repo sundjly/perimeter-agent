@@ -10,7 +10,7 @@ npx perimeter-agent
 
 在一个 git 仓库的目录里运行：自动找到装好的 agent、认出测试命令、打开浏览器。不需要 API key，不需要 Docker，不上传任何东西。需要 Node.js 22.19+ 和 git。
 
-![审阅一个改动：结论、风险、证据在同一屏](docs/images/review-zh.png)
+![审阅一个改动：结论、风险、证据在同一屏](docs/images/review-zh.webp)
 
 ## 它和「给 agent 套个聊天界面」有什么不同
 
