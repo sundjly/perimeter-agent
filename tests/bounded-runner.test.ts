@@ -100,7 +100,8 @@ test("bounded-runner: 正常退出码保留原 exitCode (如 42)", async () => {
 test("bounded-runner: 真实触发短 deadline，hang 命令超时被终结并返回 124", async () => {
 	const res = await runBounded({
 		command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
-		timeoutMs: 400,
+		// 400 只给启动核验留 50ms，忙时一次 ps 就超了；4000 → target=800ms
+		timeoutMs: 4000,
 		graceMs: 200,
 		stdio: "pipe",
 	});
@@ -416,7 +417,7 @@ test("R41负控：exit 事件 wall 与 close(stdio) wall 分开且 exit ≤ clos
 test("R41负控：超时处置=同代核验后才组杀；residue/verification/targetExitProven 如实上报", async () => {
 	const res = await runBounded({
 		command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
-		timeoutMs: 400,
+		timeoutMs: 4000,
 		graceMs: 200,
 		stdio: "pipe",
 	});

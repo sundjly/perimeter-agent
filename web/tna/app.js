@@ -26,9 +26,9 @@ const attention = createAttention(Date.now);
 
 // 令牌只在内存里：web/ 不写任何浏览器存储，刷新后重新登录（production 走会话 cookie，不受影响）
 let auth = {};
-// 上一页退出时只留下原因（放在地址里：这里不写浏览器存储）
-const left = new URLSearchParams(location.search).get("signout");
-if (left) history.replaceState(null, "", location.pathname);
+// 上一页退出时只留下原因，记在本条历史记录上：不写浏览器存储，也不拼地址跳转
+const left = history.state?.signout;
+if (left) history.replaceState(null, "");
 let me;
 let projects = [];
 let route = parseHash(location.hash);
@@ -317,7 +317,9 @@ function signOut(reason = "expired") {
 	me = undefined;
 	stream?.stop();
 	$("shell").hidden = true;
-	location.replace(`${location.pathname}?signout=${reason}`);
+	// 路由也清掉：下一个人不该落在上一个人看的任务上
+	history.replaceState({ signout: reason }, "", location.pathname);
+	location.reload();
 }
 
 $("logout").addEventListener("click", async () => {

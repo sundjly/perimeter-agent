@@ -57,12 +57,18 @@ function makeFixture(): { sdkRoot: string; repoRoot: string; sources: Record<str
 	writeFileSync(join(sdkRoot, "package.json"), '{"type":"module"}');
 	// 正控需要 emit：fixture 的 typescript/@types/tsconfig.base symlink 或复制自真实包（只读使用；零安装/零依赖变更）
 	mkdirSync(join(sdkRoot, "node_modules"), { recursive: true });
-	symlinkSync(join(REPO, "..", "..", "pi-mono", "node_modules", "typescript"), join(sdkRoot, "node_modules", "typescript"), "dir");
-	symlinkSync(join(REPO, "..", "..", "pi-mono", "node_modules", "@types"), join(sdkRoot, "node_modules", "@types"), "dir");
-	writeFileSync(join(sdkRoot, "tsconfig.base.json"), readFileSync(join(REPO, "..", "..", "pi-mono", "tsconfig.base.json"), "utf8"));
-	// fixture HEAD 必须是未打补丁基线：先以真实 pi-mono HEAD 版本覆盖两份补丁源，再提交
-	for (const f of ["connection.ts", "remote-env.ts"]) {
-		writeFileSync(join(src, f), git(join(REPO, "..", "..", "pi-mono"), ["show", `HEAD:packages/env/src/${f}`]).toString());
+	symlinkSync(join(REPO, "node_modules", "typescript"), join(sdkRoot, "node_modules", "typescript"), "dir");
+	symlinkSync(join(REPO, "node_modules", "@types"), join(sdkRoot, "node_modules", "@types"), "dir");
+	writeFileSync(join(sdkRoot, "tsconfig.base.json"), JSON.stringify({ compilerOptions: {
+		target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext", strict: true, declaration: true, sourceMap: true, declarationMap: true,
+		inlineSources: true, skipLibCheck: true, esModuleInterop: true, allowImportingTsExtensions: false, rewriteRelativeImportExtensions: true,
+	} }));
+	// fixture HEAD 必须是未打补丁基线：取安装包 source map 里的原始源码，并核对它就是 manifest 固定的那一版
+	const pinned = JSON.parse(readFileSync(join(REPO, "vendor", "pi-env", "manifest.json"), "utf8")).base.sourceBaseHashes as Record<string, string>;
+	for (const f of ["connection", "remote-env"]) {
+		const map = JSON.parse(readFileSync(join(REPO, "node_modules", "@earendil-works", "pi-env", "dist", `${f}.js.map`), "utf8")) as { sourcesContent: string[] };
+		writeFileSync(join(src, `${f}.ts`), map.sourcesContent[0]!);
+		assert.equal(sha(join(src, `${f}.ts`)), pinned[`packages/env/src/${f}.ts`], `${f}.ts 不是 manifest 固定的基线`);
 	}
 	git(sdkRoot, ["init", "-q"]);
 	git(sdkRoot, ["config", "user.email", "t@local"]);
