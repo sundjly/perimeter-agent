@@ -3,6 +3,7 @@
  *
  * 前面隔一层只绑回环的代理，为的是两件事：知道有没有人在用（闲置就停），
  * 以及不让待审阅的代码拿到 TNA 自己的会话 cookie（同一主机名下 cookie 不分端口）。
+ * 代理只管得住经过它的请求：页面还能直接请求被审代码自己的端口，所以给人的地址也要换一个主机名，见 apartFrom。
  */
 import { createServer, type IncomingHttpHeaders, request as httpRequest, type Server } from "node:http";
 import { createConnection, type Socket } from "node:net";
@@ -37,7 +38,7 @@ interface Entry {
 	done: Promise<void>;
 }
 
-const SESSION = /^__Host-/i;
+const SESSION = /^(__Host-|tna_local_)/i;
 
 /** 去掉 TNA 自己的 cookie；其余原样转给预览 */
 function forwarded(headers: IncomingHttpHeaders, host: string): IncomingHttpHeaders {
@@ -47,6 +48,14 @@ function forwarded(headers: IncomingHttpHeaders, host: string): IncomingHttpHead
 	if (kept) out.cookie = kept;
 	delete out.authorization;
 	return out;
+}
+
+/** 换成与 TNA 不同站点的回环主机名：TNA 的 cookie 是 SameSite=Strict，跨站的请求与跳转都不会带上它 */
+export function apartFrom(status: LiveStatus, tnaHost: string | undefined): LiveStatus {
+	if (status.state !== "running") return status;
+	const host = /^localhost(:\d+)?$/i.test(tnaHost ?? "") ? "127.0.0.1" : "localhost";
+	const move = (value: string) => value.replace(/^(https?:\/\/)[^/:]+/, `$1${host}`);
+	return { ...status, origin: move(status.origin), urls: status.urls.map(move) };
 }
 
 export class LivePreviews {

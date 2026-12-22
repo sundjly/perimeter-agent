@@ -60,6 +60,8 @@ function settings(context: AgentRunContext): object {
 	writeFileSync(file, JSON.stringify(context.hook), { mode: 0o600 });
 	const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 	return {
+		// 用户或仓库的设置里关掉钩子，等于关掉策略
+		disableAllHooks: false,
 		hooks: {
 			PreToolUse: [{
 				matcher: "*",

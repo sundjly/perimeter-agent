@@ -4,7 +4,7 @@ import { createServer, request } from "node:http";
 import { connect } from "node:net";
 import { type TestContext, test } from "node:test";
 import { TnaError } from "../src/tna/db.ts";
-import { type LiveOptions, LivePreviews, type LiveTarget } from "../src/tna/evidence/live.ts";
+import { apartFrom, type LiveOptions, LivePreviews, type LiveStatus, type LiveTarget } from "../src/tna/evidence/live.ts";
 import { EvidenceService } from "../src/tna/evidence/service.ts";
 import { evidenceRepo, page, SITE_SERVER } from "./fixtures/tna-evidence-repo.ts";
 
@@ -81,15 +81,25 @@ test("闲置到点自动停，有人在用就续上；数量有上限", async (t
 });
 
 test("预览拿不到 TNA 的会话 cookie，也种不进去；非回环 Host 不认", async (t) => {
-	const echo = `import { createServer } from "node:http";createServer((q,s)=>{s.setHeader("set-cookie",["__Host-perimeter_session=evil; Path=/","ok=1"]);s.end(JSON.stringify(q.headers))}).listen(process.env.PORT,"127.0.0.1")`;
+	const echo = `import { createServer } from "node:http";createServer((q,s)=>{s.setHeader("set-cookie",["__Host-perimeter_session=evil; Path=/","tna_local_0a1b2c=evil; Path=/api/","ok=1"]);s.end(JSON.stringify(q.headers))}).listen(process.env.PORT,"127.0.0.1")`;
 	const { live, target, running } = setup(t, {}, echo);
 	live.start(target("a"));
 	const { origin } = await running("a");
-	const r = await raw(origin, "/", { cookie: "__Host-perimeter_session=s3cret; theme=dark", authorization: "Bearer s3cret" });
+	const r = await raw(origin, "/", { cookie: "__Host-perimeter_session=s3cret; tna_local_0a1b2c=s3cret; theme=dark", authorization: "Bearer s3cret" });
 	assert.ok(!r.body.includes("s3cret"));
 	assert.equal(JSON.parse(r.body).cookie, "theme=dark");
 	assert.deepEqual(r.headers["set-cookie"], ["ok=1"]);
 	assert.equal((await raw(origin, "/", { host: "evil.example" })).status, 421);
+});
+
+test("给人的预览地址与 TNA 不同站点：页面绕过代理直连也带不出会话 cookie", () => {
+	const status = { state: "running", origin: "http://127.0.0.1:4100", urls: ["http://127.0.0.1:4100/login?next=http://127.0.0.1:1/"], since: 0, idleStopMs: 1 } satisfies LiveStatus;
+	for (const [tna, preview] of [["127.0.0.1:8788", "localhost"], ["localhost:8788", "127.0.0.1"], ["LOCALHOST", "127.0.0.1"], [undefined, "localhost"]] as const) {
+		const out = apartFrom(status, tna);
+		assert.ok(out.state === "running");
+		assert.deepEqual([out.origin, ...out.urls], [`http://${preview}:4100`, `http://${preview}:4100/login?next=http://127.0.0.1:1/`]);
+	}
+	assert.deepEqual(apartFrom({ state: "off" }, "x"), { state: "off" });
 });
 
 test("热更新用的 WebSocket 能穿过去", async (t) => {

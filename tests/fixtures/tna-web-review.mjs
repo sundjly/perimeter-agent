@@ -135,7 +135,7 @@ export function addReview({ db, route, get, missing, on }) {
 	route("GET", "/tasks/:id/preview", ({ params: [id] }) => {
 		get(id);
 		const now = status(id);
-		if (now.state === "starting") state.previews.set(id, { state: "running", origin: "http://127.0.0.1:43117", urls: ["http://127.0.0.1:43117/login", "http://127.0.0.1:43117/"], since: Date.now(), idleStopMs: 15 * MIN });
+		if (now.state === "starting") state.previews.set(id, { state: "running", origin: "http://localhost:43117", urls: ["http://localhost:43117/login", "http://localhost:43117/"], since: Date.now(), idleStopMs: 15 * MIN });
 		return now;
 	});
 	route("POST", "/tasks/:id/preview", ({ params: [id] }) => {

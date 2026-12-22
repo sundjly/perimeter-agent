@@ -50,7 +50,7 @@
     "soak": "node scripts/soak.ts",
     "backup": "node scripts/backup.ts",
     "restore": "node scripts/restore.ts",
-    "build": "node scripts/build-package.ts",
+    "build": "node scripts/pi-env-patch.ts apply && node scripts/build-package.ts",
     "prepublishOnly": "node -e \"console.error('发布的是 dist/：先 npm run build，再 npm publish ./dist');process.exit(1)\""
   },
   "dependencies": {

@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { type TnaDb, TnaError } from "../db.ts";
-import type { LivePreviews } from "../evidence/live.ts";
+import { apartFrom, type LivePreviews } from "../evidence/live.ts";
 import type { WorkspaceRef } from "../orchestrator/commands.ts";
 import type { PushService } from "../push/service.ts";
 import type { Ctx, OptionPreview, TaskEvent } from "../types.ts";
@@ -77,7 +77,7 @@ export function reviewRoutes(app: TnaAppPort, db: TnaDb, services: ReviewService
 	const live = (r: ApiRequest<unknown, unknown>, id: string) => {
 		const { state } = r.view.task(id);
 		const available = state === "in_review" && !!previews && !!services && configured(r.ctx, id);
-		return { available, sameMachine: sameMachine(r.req), ...(previews ? previews.status(r.ctx.tenantId, id) : { state: "off" as const }) };
+		return { available, sameMachine: sameMachine(r.req), ...(previews ? apartFrom(previews.status(r.ctx.tenantId, id), r.req.headers.host) : { state: "off" as const }) };
 	};
 	const configured = (ctx: Ctx, id: string): boolean => {
 		try {

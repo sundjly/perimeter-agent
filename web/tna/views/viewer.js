@@ -37,9 +37,6 @@ export function openViewer({ title, body, foot, prev, next }) {
 /** 地址由服务端一次发一个；再核对一遍前缀，别的地址一律不放进框里 */
 export function sandboxFrame(url, title) {
 	if (!/^\/tna-sandbox\/[\w-]{43}$/.test(url)) return h("p", { className: "error-text" }, tr`方案稿打不开。`);
-	const frame = h("iframe", { title, className: "mock", referrerPolicy: "no-referrer" });
-	// 空的 sandbox：没有脚本、没有表单、没有同源身份。必须先设再给地址
-	frame.setAttribute("sandbox", "");
-	frame.src = url;
-	return frame;
+	// 空的 sandbox：没有脚本、没有表单、没有同源身份。h 按顺序赋值，必须写在地址前面
+	return h("iframe", { title, className: "mock", referrerPolicy: "no-referrer", sandbox: "", src: url });
 }

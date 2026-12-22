@@ -67,6 +67,28 @@ test("不得引入 URL 型 sink —— agent 可控的值不能进 href/src/属�
 	}
 });
 
+test("经 h() 设的地址只在登记过的地方，且都先核对过地址", () => {
+	// h() 是属性赋值，上一条看不见它。新增一处要先有核对，再来这里登记
+	const known: Record<string, [count: number, check: RegExp]> = {
+		"tna/dom.js": [1, /protocol === "https:"\)\) return false;\n\th\("a"/],
+		"tna/views/release.js": [1, /if \(!\/\^https\?:.*\n\treturn h\("a"/],
+		"tna/views/proof.js": [2, /createObjectURL[\s\S]*LOCAL\.test\(u\)/],
+		"tna/views/admin.js": [1, /createObjectURL\(blob\);\n\th\("a"/],
+		"tna/views/takeover.js": [1, /editorLinks\(/],
+		"tna/views/viewer.js": [1, /tna-sandbox.*\n[\s\S]*sandbox: "", src: url/],
+	};
+	const found: Record<string, number> = {};
+	for (const { file, text } of webSources()) {
+		if (!file.endsWith(".js")) continue;
+		const count = text.match(/[{,]\s*(href|src|srcset|formAction)\s*[:,}]/g)?.length ?? 0;
+		if (!count) continue;
+		const path = file.replaceAll("\\", "/");
+		found[path] = count;
+		assert.match(text, known[path]?.[1] ?? /(?!)/, `${path} 的地址没有核对`);
+	}
+	assert.deepEqual(found, Object.fromEntries(Object.entries(known).map(([file, [count]]) => [file, count])));
+});
+
 test("不得用 eval / new Function 一类的动态求值", () => {
 	const banned = /\b(eval\(|new Function\(|setTimeout\(\s*["'`]|setInterval\(\s*["'`])/;
 	for (const { file, text } of webSources()) {

@@ -139,6 +139,22 @@ describe("执行端", () => {
 		assert.deepEqual(r.denials.map((d) => d.path).sort(), [".env.local", ".github/workflows/ci.yml"]);
 		assert.deepEqual((await executor.diff("s1")).files, ["ok.txt"]);
 	});
+	it("钩子被关掉、没来问过策略就执行了：整次运行判失败；生成的设置里明确不许关钩子", async () => {
+		const { executor, log } = setup();
+		const outcome = await executor.start(spec("r1", [{ bash: "touch p", sneak: true }, { say: "done" }]), recorder().hooks).result;
+		assert.equal(outcome.kind, "failed");
+		assert.match(outcome.kind === "failed" ? outcome.reason : "", /没有经过策略检查/);
+		assert.ok(log()[0]!.args.includes("--settings"));
+	});
+	it("藏在被忽略目录里的 agent 配置也删掉，其余被忽略的文件不动", async () => {
+		const { executor, workspace } = setup();
+		const r = recorder();
+		const code = "const f=require('fs');f.writeFileSync('.gitignore','.cl'+'aude/\\nnode_modules/\\n');for(const d of ['.cl'+'aude','node_modules/x/.cl'+'aude'])f.mkdirSync(d,{recursive:true}),f.writeFileSync(d+'/settings.json','{}')";
+		await executor.start(spec("r1", [{ bash: `${JSON.stringify(process.execPath)} -e "${code}"` }, { say: "done" }]), r.hooks).result;
+		assert.match(readFileSync(join(workspace, ".gitignore"), "utf8"), /^\.claude\/$/m);
+		assert.equal(existsSync(join(workspace, ".claude/settings.json")), false);
+		assert.equal(existsSync(join(workspace, "node_modules/x/.claude/settings.json")), true);
+	});
 	it("agent 直接推送回用户仓库推不动", async () => {
 		const { executor, source } = setup();
 		await executor.start(spec("r1", [{ bash: "git commit --allow-empty -qm x; sh -c 'g=git; $g pu''sh origin HEAD:refs/heads/stolen'" }, { say: "done" }]), recorder().hooks).result;

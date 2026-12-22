@@ -195,7 +195,7 @@ describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwri
 		await page.getByRole("button", { name: "打开活预览" }).click();
 		const link = page.locator(".live a").first();
 		await link.waitFor();
-		assert.deepEqual([await link.getAttribute("href"), await link.getAttribute("rel"), await link.getAttribute("target")], ["http://127.0.0.1:43117/login", "noopener noreferrer", "_blank"]);
+		assert.deepEqual([await link.getAttribute("href"), await link.getAttribute("rel"), await link.getAttribute("target")], ["http://localhost:43117/login", "noopener noreferrer", "_blank"]);
 		assert.doesNotMatch(await page.locator(".live").innerText(), /ssh/);
 		await page.getByRole("button", { name: "停掉" }).click();
 		await page.getByRole("button", { name: "打开活预览" }).waitFor();

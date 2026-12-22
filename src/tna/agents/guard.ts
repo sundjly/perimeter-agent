@@ -30,6 +30,8 @@ export interface GuardOptions {
 	web?: boolean;
 }
 
+/** 各 agent 在工作区根上放配置的位置 */
+export const AGENT_CONFIG_ROOTS = [".claude", ".mcp.json", ".codex", ".opencode", "opencode.json", "opencode.jsonc", ".cursor", ".gemini"];
 /** 这些文件会改变 agent 自己下次启动时的行为：改了等于给自己放权 */
 const AGENT_CONFIG = ["**/.claude/settings*.json", "**/.claude/hooks/**", "**/.mcp.json", "**/.codex/**", "**/.opencode/**", "**/opencode.json", "**/opencode.jsonc", "**/.cursor/**", "**/.gemini/**"]
 	.map((glob) => ({ glob, re: pathGlobToRegex(glob) }));
@@ -161,21 +163,46 @@ function strip(words: string[]): string[] {
 /** 参数就是要改的文件；cp / mv 的来源也一并算上，宁可多拒 */
 const WRITERS = new Set(["rm", "rmdir", "mv", "cp", "touch", "tee", "truncate", "ln", "install", "chmod", "chown", "patch", "unlink", "shred", "mkdir", "rsync"]);
 /** 只看不改，且参数不会引出别的程序 */
-const READERS = new Set(["ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "pwd", "echo", "printf", "file", "stat", "du", "df", "diff", "cmp", "tree", "which", "type", "true", "false", "test", "[", "cd", "basename", "dirname", "realpath", "readlink", "uniq", "cut", "tr", "nl", "jq", "sha256sum", "md5sum", "date", "uname", "whoami", "id", "column", "comm", "tac", "rev", "strings", "less", "more"]);
+const READERS = new Set(["ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "pwd", "echo", "printf", "stat", "du", "df", "diff", "cmp", "which", "type", "true", "false", "test", "[", "cd", "basename", "dirname", "realpath", "readlink", "cut", "tr", "nl", "jq", "sha256sum", "md5sum", "uname", "whoami", "id", "column", "comm", "tac", "rev", "strings"]);
 const GIT_READERS = new Set(["status", "log", "diff", "show", "ls-files", "ls-tree", "rev-parse", "blame", "grep", "describe", "shortlog", "cat-file", "merge-base", "rev-list", "name-rev"]);
+
+/** 只认「打印哪几行」；sed 的 e、w 以及 s///e、s///w 都能执行命令或写文件 */
+const SED_ADDRESS = String.raw`(?:\d+|\$|/(?:[^/\\\n]|\\[^\n])*/)`;
+const SED_PRINT = new RegExp(`^\\s*${SED_ADDRESS}(?:,${SED_ADDRESS})?p\\s*(?:;\\s*${SED_ADDRESS}(?:,${SED_ADDRESS})?p\\s*)*$`);
+function sedPrints(args: string[]): boolean {
+	const scripts: string[] = [];
+	const files: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i]!;
+		if (/^-[nErsuz]*e$/.test(a)) scripts.push(args[++i] ?? "");
+		else if (a.startsWith("-") && a !== "-") { if (!/^(-[nErsuz]+|--quiet|--silent|--regexp-extended)$/.test(a)) return false; }
+		else files.push(a);
+	}
+	if (!scripts.length) scripts.push(files.shift() ?? "");
+	return scripts.every((s) => SED_PRINT.test(s));
+}
 
 function readsOnly(words: string[]): boolean {
 	const [name, ...args] = strip(words);
+	const prefix = words.slice(0, words.length - args.length - (name === undefined ? 0 : 1));
+	// PATH、LD_PRELOAD、GIT_EXTERNAL_DIFF 之类能让后面的命令变成别的程序
+	if (prefix.some((w) => w.includes("="))) return false;
 	if (name === undefined) return true;
+	// xargs 接上来的参数看不见，只有怎么传都不写的命令才行
+	if (prefix.includes("xargs") && (name === "rg" || !READERS.has(name))) return false;
 	if (name === "git") {
 		// -c / --output / --ext-diff 能带出别的程序或写文件
 		const at = args.findIndex((a) => !a.startsWith("-"));
-		return at === 0 && GIT_READERS.has(args[0]!) && !args.some((a) => /^(--output|--ext-diff|--textconv|--open-files-in-pager|-O)/.test(a));
+		return at === 0 && GIT_READERS.has(args[0]!) && !args.some((a) => /^(--ou|--ext|--textc|--op|-O)/.test(a));
 	}
 	if (name === "find") return !args.some((a) => /^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/.test(a));
-	if (name === "sed") return !args.some((a) => /^(-[a-zA-Z]*i|--in-place|-f|--file)/.test(a)) && args.some((a) => /^-[a-zA-Z]*n/.test(a)) && !args.some((a) => /[we]\s*\S*$/.test(a) && !a.startsWith("-") && /^[\d,$/].*[we](\s|$)/.test(a));
+	if (name === "sed") return sedPrints(args);
+	// 第二个文件参数是输出
+	if (name === "uniq") return args.filter((a) => !a.startsWith("-")).length <= 1;
+	if (name === "tree") return !args.some((a) => /^-[a-zA-Z]*o|^--output/.test(a));
+	if (name === "date") return args.every((a) => a.startsWith("+") || a === "-u");
 	if (name === "rg") return !args.some((a) => /^--(pre|hostname-bin)/.test(a));
-	if (name === "sort") return !args.some((a) => /^(-[a-zA-Z]*o|--output|--compress-program)/.test(a));
+	if (name === "sort") return !args.some((a) => /^(-[a-zA-Z]*o|--o|--co)/.test(a));
 	return READERS.has(name);
 }
 

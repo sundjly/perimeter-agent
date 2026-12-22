@@ -19,7 +19,7 @@ import { runAcp } from "./acp.ts";
 import { Bridge, type RunTool } from "./bridge.ts";
 import { claudeAction, type HookInput, runClaude } from "./claude.ts";
 import { runCodex } from "./codex.ts";
-import { RunGuard } from "./guard.ts";
+import { AGENT_CONFIG_ROOTS, RunGuard } from "./guard.ts";
 import { processIdentity, runShell, stopGroup, TIMEOUT_CODE } from "./proc.ts";
 import type { AgentConfig, AgentDriver, AgentKind, AgentResult, Authorization, Conversation, TokenTotals, ToolAction } from "./types.ts";
 
@@ -79,6 +79,8 @@ class AgentRun implements RunHandle {
 	readonly #hooks: RunHooks;
 	readonly #cancel = new AbortController();
 	readonly #pending = new Map<string, Pending>();
+	/** 来问过策略的调用，不论放没放行 */
+	readonly #asked = new Set<string>();
 	readonly #tools = new Map<string, ToolAction>();
 	/** 本次运行里人已经批准过改的文件，不必每改一次问一次 */
 	readonly #granted = new Set<string>();
@@ -119,9 +121,13 @@ class AgentRun implements RunHandle {
 		try {
 			hook();
 		} catch (err) {
-			this.#hookError = `回调失败：${errorText(err)}`;
-			this.#halt("hook");
+			this.#fail(`回调失败：${errorText(err)}`);
 		}
+	}
+
+	#fail(reason: string): void {
+		this.#hookError ??= reason;
+		this.#halt("hook");
 	}
 
 	/** 等人批复的时间不算活跃时长 */
@@ -200,7 +206,11 @@ class AgentRun implements RunHandle {
 			onUsage: (delta) => this.#usage(agent, delta),
 			onText: (text) => this.#call(() => this.#hooks.onProgress(text.slice(0, 500))),
 			onModel: (phase) => this.#call(() => this.#hooks.onStep?.({ kind: "model", phase })),
-			onToolEnd: (callId, ok) => this.#toolEnd(callId, ok),
+			onToolEnd: (callId, ok) => {
+				// 没来问过就执行成功了：钩子被别处的设置关掉了，策略与审计都落空，不能接着跑
+				if (ok && !this.#asked.has(callId)) this.#fail(`${agent.name ?? agent.id} 没有经过策略检查就执行了操作，已停止。检查它的设置里是否关掉了钩子`);
+				this.#toolEnd(callId, ok);
+			},
 			touch: () => this.#touch(),
 			onSpawn: (pid) => {
 				const identity = processIdentity(pid);
@@ -279,6 +289,7 @@ class AgentRun implements RunHandle {
 		const config = join(workspace, ".git/config");
 		if (session.gitConfig !== undefined && (!existsSync(config) || readFileSync(config, "utf8") !== session.gitConfig)) writeFileSync(config, session.gitConfig);
 		rmSync(join(workspace, ".git/hooks"), { recursive: true, force: true });
+		await this.#dropHiddenConfig(guard, workspace);
 		await git.withSnapshot(this.spec.sessionRef, async (snapshot) => {
 			const denied = snapshot.diff.files.flatMap((path) => {
 				const verdict = guard.changed(path);
@@ -295,6 +306,18 @@ class AgentRun implements RunHandle {
 		});
 	}
 
+	/** 被忽略的文件不进快照；agent 自己的配置藏在那里，下次运行会被读到。仓库里本来没有它们，直接删 */
+	async #dropHiddenConfig(guard: RunGuard, workspace: string): Promise<void> {
+		const listed = await new Promise<string>((done, fail) => execFile("git", ["-C", workspace, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ...AGENT_CONFIG_ROOTS],
+			{ maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => (err ? fail(err) : done(stdout))));
+		for (const path of listed.split("\0").filter(Boolean)) {
+			// 整个目录换成软链接时，列出来的就是它自己
+			if (path.includes("/") && guard.changed(path).decision !== "deny") continue;
+			rmSync(join(workspace, path), { recursive: true, force: true });
+			this.#audit({ kind: "policy.verdict", summary: clip(`删除 ${path}：agent 自己的配置不能由它写`, 300), verdict: "deny", rule: "agent-config", path });
+		}
+	}
+
 	#describe(guard: RunGuard, action: ToolAction): { tool: string; command?: string; path?: string } {
 		const path = action.paths?.map((p) => guard.display(p, action.cwd)).join("、");
 		return { tool: action.kind === "bash" ? "bash" : action.tool, ...(action.command ? { command: action.command } : {}), ...(path ? { path } : {}) };
@@ -302,6 +325,7 @@ class AgentRun implements RunHandle {
 
 	async #authorize(guard: RunGuard, callId: string, action: ToolAction): Promise<Authorization> {
 		if (this.#settled || this.#stop) return { allow: false, message: "这次运行已经结束" };
+		this.#asked.add(callId);
 		this.#touch();
 		const shown = this.#describe(guard, action);
 		const verdict = guard.judge(action);

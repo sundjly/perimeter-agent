@@ -77,8 +77,10 @@ describe("命令", () => {
 
 describe("只读与逐步审批", () => {
 	it("只读命令的判定宁可偏严", () => {
-		for (const command of ["ls -la src", "git status", "git log --oneline | head -5", "rg foo src 2>/dev/null", "find . -name '*.ts'", "sed -n '1,20p' a.ts"]) assert.ok(isReadOnlyCommand(command), command);
-		for (const command of ["npm test", "find . -delete", "git -c core.pager=x log", "git diff --output=x", "ls > a", "echo $(rm x)", "sed -i s/a/b/ x", "sort -o a b", "git commit -m x", "cat a; rm a", ""]) assert.ok(!isReadOnlyCommand(command), command);
+		for (const command of ["ls -la src", "git status", "git log --oneline | head -5", "rg foo src 2>/dev/null", "find . -name '*.ts'", "sed -n '1,20p' a.ts", "sed -nE -e '/^a/,/b\\/c/p' a", "sort a | uniq -c", "find . -name a | xargs grep x", "date +%s"]) assert.ok(isReadOnlyCommand(command), command);
+		for (const command of ["npm test", "find . -delete", "git -c core.pager=x log", "git diff --output=x", "ls > a", "echo $(rm x)", "sed -i s/a/b/ x", "sort -o a b", "git commit -m x", "cat a; rm a", "",
+			"sed -n '1e touch p' a", "sed -n 's/a/b/w x' a", "sed -n '/a\\/,/e touch p/p' a", "sed -n -f x a", "GIT_EXTERNAL_DIFF='touch p' git diff", "LD_PRELOAD=./e.so ls", "env PATH=./bin ls", "git diff --ext", "git diff --outp=x",
+			"uniq a b", "tree -o x", "date -s 1", "echo -delete | xargs find .", "xargs rm", "less a"]) assert.ok(!isReadOnlyCommand(command), command);
 	});
 	it("只出计划时不许改动", () => {
 		assert.equal(bash("ls", { readOnly: true }), "allow");

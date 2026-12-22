@@ -210,7 +210,7 @@ test("经接口：埋点与真任务走同一套地址；揭晓只在作出决�
 			};
 			const id = await plant();
 			const before: string[] = [];
-			for (const path of ["", "/card", "/events", "/trace"]) {
+			for (const path of ["", "/card", "/events", "/trace", "/preview"]) {
 				const r = await call("alice", "GET", `/tasks/${id}${path}`);
 				assert.equal(r.status, 200, path);
 				before.push(r.text);
@@ -241,7 +241,12 @@ test("经接口：埋点与真任务走同一套地址；揭晓只在作出决�
 			assert.equal((await call("alice", "GET", "/inbox")).body.items.some((i: any) => i.taskId === second), false);
 			assert.equal((await call("alice", "GET", "/calibration")).body.total, 1, "作废的不计");
 
+			// 访问令牌背后是 agent：看不见埋点，也不能算到人头上
 			const third = await plant();
+			const viaToken = { ...alice, actor: { ...alice.actor, via: "agent:ci/1" } };
+			assert.equal(h.app.learning.calibration.owns(alice, third), true);
+			assert.equal(h.app.learning.calibration.owns(viaToken, third), false);
+			assert.deepEqual(h.app.learning.calibration.inboxItems(viaToken), []);
 			const batch = await call("alice", "POST", "/batch/accept", { items: [{ taskId: third, expectedVersion: 1, inspected: [] }, { taskId: "没有", expectedVersion: 1, inspected: [] }] });
 			assert.deepEqual(batch.body.results.map((r: any) => [r.taskId, r.ok, r.calibration?.detected]), [["没有", false, undefined], [third, true, false]]);
 			// 指标里没有它们的影子

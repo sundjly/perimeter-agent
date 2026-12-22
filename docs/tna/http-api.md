@@ -148,6 +148,8 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
   origin?, urls?: string[], since?, idleStopMs?, reason? }
 ```
 
+预览地址的主机名总与你打开 TNA 用的不同（`localhost` ↔ `127.0.0.1`）：TNA 的会话 cookie 是 `SameSite=Strict`，被审的页面跨站发请求时带不上它。
+
 - 预览只绑回环；`sameMachine: false` 时浏览器打不开它，要先转发端口。任务离开待审阅就自动停。
 - 工作区路径只在 demo 模式、从本机访问、且本人正是接管人时给出。
 - `/tna-sandbox/*` 不需要登录态，凭限时的随机票据取；响应自带 `sandbox; default-src 'none'`，脚本、表单、网络都不可用，只能嵌在本站页面里。

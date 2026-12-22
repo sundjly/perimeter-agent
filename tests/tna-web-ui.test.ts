@@ -333,7 +333,8 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		};
 		await acceptButton(page).click();
 		await page.locator(".flash.bad").waitFor();
-		if ((await acceptButton(page).count()) > 0 && !(await acceptButton(page).isDisabled())) await acceptButton(page).click();
+		// 点之前事件可能已经到了，按钮随之换掉：那就不用重试
+		if ((await acceptButton(page).count()) > 0 && !(await acceptButton(page).isDisabled())) await acceptButton(page).click({ timeout: 1500 }).catch(() => {});
 		await page.locator(".second-step").waitFor();
 		assert.equal(fx.db.tasks.get("t-purge").reviewConfirmations.length, 1);
 		assert.equal(state(fx, "t-purge"), "in_review");

@@ -68,7 +68,7 @@ export function reproView(ctx, card) {
 const lives = new Map();
 const POLL = { starting: 800, running: 20_000 };
 /** 只有回环地址能做成链接：别的都不是这里起的 */
-const LOCAL = /^http:\/\/127\.0\.0\.1:\d{1,5}\//;
+const LOCAL = /^http:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}\//;
 
 export function liveView(ctx, card) {
 	const id = card.taskId;

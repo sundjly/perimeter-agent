@@ -8,6 +8,7 @@ import type { InboxItem, Task } from "../types.ts";
 import { traceIdOf } from "../trace/store.ts";
 import { notFound, Reply } from "./http.ts";
 import type { ApiRequest, Route } from "./router.ts";
+import { sameMachine } from "./routes-review.ts";
 
 type Decision = { expectedVersion: number; inspected?: string[] };
 
@@ -42,8 +43,11 @@ export function withCalibration(routes: Route[], calibration: Calibration, now: 
 			case "POST /tasks/:id/reject": return decide(r, id, "reject");
 			case "POST /tasks/:id/comments": return calibration.comment(r.ctx, id, r.body as Parameters<Calibration["comment"]>[2]);
 			case "POST /attention": return {};
+			// 与没配活预览的真任务答得一样，否则一看就露馅
+			case "GET /tasks/:id/preview": return { available: false, sameMachine: sameMachine(r.req), state: "off" };
 		}
-		if (r.req.method === "GET") throw notFound();
+		// 经 MCP 来的请求，外层总是 POST：看被调用的是哪个接口
+		if (path.startsWith("GET ")) throw notFound();
 		calibration.abandon(r.ctx, id);
 		throw new TnaError("invalid_transition", "这是校准用的埋点任务，已经作废，不用处理");
 	};

@@ -1,5 +1,5 @@
 import { createApi } from "./api.js";
-import { h, icon } from "./dom.js";
+import { h, icon, visit } from "./dom.js";
 import { bindStatic, currentLang, labels, LANGS, onLang, tr } from "./i18n.js";
 import { createAttention, createInspection, createLatest, isStale } from "./model.js";
 import { createAppearance, MODES, THEMES } from "./appearance.js";
@@ -247,7 +247,8 @@ function paint() {
 	for (const link of document.querySelectorAll("#nav a")) {
 		const here = link.dataset.view === route.view;
 		// 刚进「更多」里的页面时展开；之后收不收由人
-		if (here && link.ariaCurrent !== "page") link.closest("details")?.setAttribute("open", "");
+		const fold = here && link.ariaCurrent !== "page" && link.closest("details");
+		if (fold) fold.open = true;
 		link.ariaCurrent = here ? "page" : "false";
 	}
 	const docked = DOCKED.includes(route.view);
@@ -454,7 +455,7 @@ async function offerOidc() {
 	$("login-form").hidden = oidc;
 }
 // 点的时候再取地址：打开页面后可能换过要去的任务
-$("oidc-login").addEventListener("click", () => location.assign(`/auth/oidc/login?return=${encodeURIComponent(location.hash)}`));
+$("oidc-login").addEventListener("click", () => visit(`/auth/oidc/login?return=${encodeURIComponent(location.hash)}`));
 
 /** 登录前没有个人设置可读，也得能换语言。按钮上写的是要换成的那种语言 */
 function syncLoginLang() {
@@ -542,8 +543,7 @@ function signOut(reason = leaving ? "user" : "expired", away) {
 	// 路由也清掉：下一个人不该落在上一个人看的任务上
 	history.replaceState({ signout: reason, lang: currentLang() }, "", location.pathname);
 	// 公司账号那边的会话也要退，不然下一个人点一下就又是你
-	if (away) location.assign(away);
-	else location.reload();
+	if (!away || !visit(away)) location.reload();
 }
 
 $("logout").addEventListener("click", async () => {

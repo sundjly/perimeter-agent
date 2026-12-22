@@ -268,9 +268,9 @@ export class Calibration {
 
 	// ───────────── 人 ─────────────
 
-	/** 只有被校准的本人能通过这个编号看到它；对其他人就是不存在 */
+	/** 只有被校准的本人能通过这个编号看到它；对其他人就是不存在。用访问令牌来的是 agent：校准的是人，也不能算到人头上 */
 	#mine(ctx: Ctx, id: string): Row | undefined {
-		const row = ctx.actor.kind === "human" ? this.#row(ctx.tenantId, id) : undefined;
+		const row = ctx.actor.kind === "human" && ctx.actor.via === undefined ? this.#row(ctx.tenantId, id) : undefined;
 		return row && row.subject === ctx.actor.id && row.subject !== VERIFIER && this.#core.isMember(ctx.tenantId, row.project, ctx.actor.id) ? row : undefined;
 	}
 
