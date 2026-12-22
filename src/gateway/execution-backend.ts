@@ -1377,11 +1377,17 @@ export class KubectlBackend implements ExecutionBackend {
 					await exec("kubectl", ["get", "pvc", name, "-o", "json", ...ns], { timeout: Math.min(15_000, remaining) });
 				} catch (err) {
 					if (/notfound/i.test(String((err as { stderr?: string }).stderr ?? err))) return; // 已不在：释放目标达成
+					// get 被「截到剩余预算」的 timeout 杀掉 = 确认窗口到点，不是 kubectl 失败。
+					// 判据用 killed 而不是「当前时刻已过 deadline」：后者会吞掉恰在到点时返回的真实错误
+					if ((err as { killed?: boolean }).killed && remaining <= 15_000) break;
 					throw err;
 				}
 				const leftAfterGet = confirmDeadline - Date.now();
 				if (leftAfterGet <= 0) break;
 				await new Promise((resolve) => setTimeout(resolve, Math.min(500, leftAfterGet)));
+				// 这次 sleep 已用完剩余预算 = 到点。不回循环开头重算：定时器可能早醒约 1ms，
+				// 会多发一次注定被杀的 get
+				if (leftAfterGet <= 500) break;
 			}
 			throw new Error(`workspace PVC ${name} 删除已受理但确认窗口（${confirmMs}ms 墙钟）内未消失（Terminating），交由 attach 重试释放路径收口`);
 		} catch (err) {

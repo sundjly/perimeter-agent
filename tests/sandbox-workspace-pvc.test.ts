@@ -302,6 +302,29 @@ test("显式释放（r3）：delete 后 get 出错（非 NotFound）→ 立即�
 	assert.equal(lines.filter((l, i) => i > deleteIdx && l.startsWith("get pvc")).length, 1, "非 NotFound 的 get 错误立即抛，不继续轮询");
 }));
 
+test("显式释放：确认 get 被剩余预算的 timeout 杀掉 → 报确认窗口到点，不报 Command failed", { timeout: 30_000 }, withFakeKubectl({ pvcJson: ownedPvcJson("s1"), pvcStuckAfterDelete: true, pvcGetSleepsSec: "1.5" }, async () => {
+	// 窗口 500ms < get 1.5s：首次确认 get 必然跨过 deadline 被杀（不依赖定时器早晚）
+	await assert.rejects(backend({ releaseConfirmTimeoutMs: 500 }).releaseWorkspace("s1"), (err: Error) => {
+		assert.match(err.message, /确认窗口（500ms 墙钟）内未消失（Terminating）/);
+		assert.doesNotMatch(err.message, /Command failed/);
+		return true;
+	});
+}));
+
+test("显式释放：确认窗口内的真实 kubectl 错误原样抛出，不被归成窗口到点", { timeout: 30_000 }, withFakeKubectl({ pvcJson: ownedPvcJson("s1"), pvcGetFailsAfterDelete: true }, async (log) => {
+	// 窗口 5s < 15s：get 的 timeout 同样来自剩余预算，但失败是 kubectl 自己退出，不是被杀
+	await assert.rejects(backend({ releaseConfirmTimeoutMs: 5_000 }).releaseWorkspace("s1"), (err: Error) => {
+		assert.match(err.message, /Command failed: kubectl get pvc/);
+		assert.match(err.message, /Error from server \(InternalError\): fake failure/, "kubectl 的 stderr 必须保留");
+		assert.doesNotMatch(err.message, /确认窗口/);
+		return true;
+	});
+	const lines = log();
+	const deleteIdx = lines.findIndex((l) => l.startsWith("delete pvc"));
+	assert.ok(deleteIdx >= 0, "错误必须发生在 delete 之后的确认阶段");
+	assert.equal(lines.filter((l, i) => i > deleteIdx && l.startsWith("get pvc")).length, 1, "真实错误立即抛，不继续轮询");
+}));
+
 test("回滚：新建 PVC 后 Pod 创建失败 → 回滚刚建的 PVC；复用场景失败 → 卷保留", { timeout: 30_000 }, withFakeKubectl({ podCreateFails: true }, async (log) => {
 	await assert.rejects(backend().prepare(ctx()), /创建 Pod 失败/);
 	assert.ok(log().some((l) => l.startsWith(`delete pvc ${PVC_NAME} --ignore-not-found`)), "新建的空 PVC 被回滚（里面最多只有本次残渣）");
