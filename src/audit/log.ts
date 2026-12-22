@@ -56,6 +56,8 @@ export interface AuditInput {
 	argsHash?: string;
 	/** 改动内容的 sha256 */
 	diffHash?: string;
+	/** edit/write 的 CAS 基线：Agent 最近一次 read 的整文件 sha256（"absent"=新建文件） */
+	baseHash?: string;
 	ok?: boolean;
 	exitCode?: number;
 	durationMs?: number;
@@ -209,6 +211,7 @@ const INPUT_KEYS = [
 	"rule",
 	"argsHash",
 	"diffHash",
+	"baseHash",
 	"ok",
 	"exitCode",
 	"durationMs",

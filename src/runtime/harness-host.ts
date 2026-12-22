@@ -6,6 +6,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { localEnvironment } from "./execution-env.ts";
 import { createPathGuardResolver } from "./path-guard.ts";
+import { EditCas, casEnv } from "./edit-cas.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { AuditLog } from "../audit/log.ts";
 import { contentHash } from "../audit/log.ts";
@@ -37,6 +38,8 @@ export interface HostOptions {
 	guardTimeoutMs?: number;
 	/** 远端会话的守卫专用 pinned env（同一 Connection/sessionPin；openEnvironment 提供，缺省=本地走 localEnvironment） */
 	guardEnv?: ExecutionEnv;
+	/** 编辑 CAS（乐观并发，见 edit-cas.ts）：默认开启；仅测试/演示在无 read 流程时显式 false */
+	editCas?: boolean;
 }
 
 export const RUNTIME_SETTINGS: HarnessSettings = { toolExecution: "sequential", compaction: { backgroundTokens: 32768 } };
@@ -115,10 +118,13 @@ export class HarnessHost {
 		let approvals: Approvals;
 		let harness: Harness | undefined;
 		const actor = { value: opts.actor };
-		const envFactory = () => opts.env ?? localEnvironment(opts.workspace);
+		const baseEnvFactory = () => opts.env ?? localEnvironment(opts.workspace);
+		// 编辑 CAS：基线读/哈希走 pinned guardEnv（远端）或本地 env；工具用的 env 另包一层原子比较写
+		const cas = opts.editCas === false ? undefined : new EditCas(opts.guardEnv ? () => opts.guardEnv! : baseEnvFactory);
+		const envFactory = cas ? () => casEnv(baseEnvFactory(), cas) : baseEnvFactory;
 		// 守卫专用 pinned env（远端）；捕获为局部常量以便类型收窄。绝不回退到 unpinned 远端 env。
 		const guardEnv = opts.guardEnv;
-		const guardEnvFactory = guardEnv ? () => guardEnv : envFactory;
+		const guardEnvFactory = guardEnv ? () => guardEnv : baseEnvFactory;
 		registry.install(perimeterExtension({
 			repo: opts.repo, team: opts.team, actor: async (api) => {
 				const live = await api.snapshot(LiveDoc, api.conversationId, BACKGROUND_CONTEXT);
@@ -142,6 +148,7 @@ export class HarnessHost {
 			// 守卫解析器绑定 pinned guardEnv（远端）；本地沿用 envFactory。绝不回退到 unpinned 远端 env。
 			resolveGuardPath: createPathGuardResolver(guardEnvFactory, opts.guardTimeoutMs ?? DEFAULT_GUARD_TIMEOUT_MS),
 			guardTimeoutMs: opts.guardTimeoutMs,
+			cas,
 			policy: PolicyEngine.fromYaml(readFileSync(opts.policyFile, "utf8")),
 			approvals: () => approvals, approvalTimeoutMs: opts.approvalTimeoutMs ?? 120_000, emit: opts.emit,
 			audit: (input) => {

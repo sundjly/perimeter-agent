@@ -58,6 +58,8 @@ export type Approval = {
 	aclVersion: number;
 	reliable?: boolean;
 	isProduction?: boolean;
+	/** edit/write 的 CAS 基线哈希（Agent 最近一次 read 的整文件 sha256）：与 dirtyHash 并列的审批绑定，缺省=非 CAS 工具 */
+	baseHash?: string;
 };
 
 export const ApprovalsDoc = defineDoc<{ items: Approval[] }>({
@@ -124,6 +126,7 @@ export class Approvals {
 		context?: Partial<ApprovalContext>,
 		requesterPrincipal?: string,
 		isProduction = false,
+		baseHash?: string,
 	): Promise<boolean> {
 		const isProd = isProduction || !!context?.isProduction;
 		if (isProd && !isContextReliable(context, true)) {
@@ -164,6 +167,7 @@ export class Approvals {
 			aclVersion: ctx.aclVersion,
 			reliable: ctx.reliable,
 			isProduction: ctx.isProduction,
+			...(baseHash !== undefined ? { baseHash } : {}),
 		};
 		await this.#root.commit(async (tx) => {
 			(await tx.doc(ApprovalsDoc, this.#root.id)).items.push(item);
@@ -394,6 +398,7 @@ export class Approvals {
 		action: ActionDescriptor,
 		currentContext?: ApprovalContext,
 		isProduction = false,
+		baseHash?: string,
 	): Promise<{ ok: boolean; reason?: string }> {
 		const item = await this.#root.commit(async (tx) => {
 			const found = (await tx.doc(ApprovalsDoc, this.#root.id)).items.find((it) => it.callId === callId);
@@ -420,6 +425,11 @@ export class Approvals {
 		const currentArgsHash = contentHash(rawArgs);
 		if (item.argsHash !== currentArgsHash) {
 			return { ok: false, reason: "工具参数与审批意图不符（参数篡改）" };
+		}
+
+		// CAS 基线绑定：批准的是「基于该版本的改动」；当前基线与审批时不一致（文件已被改动）即失效
+		if (item.baseHash !== undefined && item.baseHash !== baseHash) {
+			return { ok: false, reason: "目标文件基线已变化（baseHash 不一致）" };
 		}
 
 		// 检查当前上下文可靠性与一致性
