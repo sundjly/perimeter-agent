@@ -1,14 +1,18 @@
 /** 界面纯模块：门槛、确认请求、diff 解析、幂等重试、事件流续传。 */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { THEMES as SERVER_THEMES } from "../src/tna/api/routes-trace.ts";
 import { createApi } from "../web/tna/api.js";
+import { normalizeAppearance, THEMES } from "../web/tna/appearance.js";
 import { groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
 import {
 	acceptState, batchEligibility, confirmRequest, contractForm, contractEdited, contractProblem, rebaseContract, createAttention, createInspection, createLatest,
-	decisionTiming, describeChanges, describeEvent, formatMetric, formatSample, formatUsd, isStale, progressText, riskInfo, verdictView,
+	decisionTiming, describeChanges, describeEvent, foldEvents, formatMetric, formatSample, formatUsd, formatWhen, inboxRoute, isStale, progressText, riskInfo, searchEntries,
+	sidebarGroups, verdictView,
 } from "../web/tna/model.js";
 import { formatHash, parseHash } from "../web/tna/router.js";
 import { backoffDelay, connectStream, createSseParser } from "../web/tna/sse.js";
+import { breakdown, buildTree, chainSummary, createScale, describeSpan, detailRows, filterSpans, formatSpan, type Span, usageOf } from "../web/tna/trace-model.js";
 
 const card = (over: Record<string, unknown> = {}) => ({
 	taskId: "t1", risk: "R2", riskReasons: ["鉴权"], sensitiveSurfaces: [], irreversible: [] as string[], unverified: ["并发"], mustInspect: ["risk", "unverified"],
@@ -282,4 +286,124 @@ test("保留我的修改：只套人改过的部分；复用的判据 id 不会�
 	const request = confirmRequest(next, rebaseContract(base, budgetOnly, next), 1);
 	assert.deepEqual(Object.keys(request).sort(), ["budget", "expectedVersion", "tookMs"]);
 	assert.equal(batchEligibility({ risk: "R0", sampled: true, actions: ["accept"], mustInspect: [] }), "抽中复核，要单独审阅");
+});
+
+test("时间线：过程步骤折成一行，出问题的那条不折", () => {
+	const at = 1;
+	const ev = (seq: number, kind: string, body: Record<string, unknown>) => ({ seq, at, taskId: "t1", actor: { kind, id: "x" }, body }) as any;
+	const items = foldEvents([
+		ev(1, "human", { type: "contract.confirmed", contract: { criteria: [{}] } }),
+		ev(2, "system", { type: "run.started" }),
+		ev(3, "agent", { type: "evidence.attached", evidence: { ok: true } }),
+		ev(4, "agent", { type: "evidence.attached", evidence: { ok: true } }),
+		ev(5, "agent", { type: "evidence.attached", evidence: { ok: false, title: "回归", kind: "test" } }),
+		ev(6, "system", { type: "usage.recorded" }),
+		ev(7, "system", { type: "effect.settled", outcome: "done" }),
+	]);
+	assert.deepEqual(items.map((i: any) => [i.kind, i.seq]), [["event", 1], ["steps", 2], ["event", 5], ["steps", 7]], "用量流水不进过程");
+	assert.equal((items[1] as any).label, "运行 1 次，收集证据 2 条");
+	assert.equal((items[3] as any).label, "外部操作已完成", "没有可数的名目时直接写内容");
+	const verifier = (conclusion: string) => foldEvents([ev(1, "verifier", { type: "verifier.reported", report: { conclusion, findings: [] } })])[0]!.kind;
+	assert.deepEqual([verifier("pass"), verifier("reject")], ["steps", "event"], "独立验证没过必须单列");
+});
+
+test("侧栏：需要你跟收件箱走，子任务并在父任务里，项目筛选不藏起等人的提示", () => {
+	const task = (id: string, over: Record<string, unknown> = {}) => ({ id, title: id, project: "p", state: "running", ball: "agent", updatedAt: 1, version: 1, ...over }) as any;
+	const item = (id: string, taskId: string, category: string, over: Record<string, unknown> = {}) => ({ id, taskId, category, title: taskId, project: "p", ask: "", since: 0, ...over }) as any;
+	const tasks = [
+		task("a", { updatedAt: 1 }), task("b", { updatedAt: 2 }), task("child", { parent: "a" }), task("asked-child", { parent: "a", state: "waiting" }),
+		task("done", { state: "accepted" }), task("r", { state: "in_review", project: "q" }), task("n"),
+	];
+	const items = [item("review:r", "r", "review", { project: "q" }), item("decision:asked-child:d", "asked-child", "decision"), item("notice:n", "n", "notice")];
+	const all = sidebarGroups(tasks, items);
+	assert.deepEqual(all.needs.map((t) => t.id), ["r", "asked-child"], "顺序照收件箱");
+	assert.deepEqual(all.working.map((t) => t.id), ["b", "a", "n"], "最近更新的在前；通知不算等你");
+	assert.deepEqual(all.settled.map((t) => t.id), ["done"]);
+	const only = sidebarGroups(tasks, items, "p");
+	assert.deepEqual(only.needs.map((t) => t.id), ["asked-child"]);
+	assert.deepEqual([...only.waiting].sort(), ["p", "q"]);
+	assert.deepEqual(items.map((i) => inboxRoute(i).view), ["review", "task", "task"]);
+	assert.deepEqual(inboxRoute(item("contract:c", "c", "decision")), { view: "contract", id: "c" });
+});
+
+test("搜索：每个词都要命中，标题开头的在前；列表时间按天写", () => {
+	const entries = [{ title: "修复登录表单", hint: "账户体系" }, { title: "登录加设备指纹", hint: "账户体系" }, { title: "对账单导出", hint: "支付中台", keywords: "Orders" }];
+	assert.deepEqual(searchEntries("登录", entries).map((e) => e.title), ["登录加设备指纹", "修复登录表单"]);
+	assert.deepEqual(searchEntries("账户 指纹", entries).map((e) => e.title), ["登录加设备指纹"]);
+	assert.deepEqual(searchEntries(" orders ", entries).map((e) => e.title), ["对账单导出"]);
+	assert.equal(searchEntries("", entries).length, 3);
+	const now = new Date(2026, 2, 1, 0, 30).getTime();
+	assert.deepEqual([formatWhen(new Date(2026, 2, 1, 0, 5).getTime(), now), formatWhen(new Date(2026, 1, 28, 23, 59).getTime(), now), formatWhen(new Date(2026, 1, 27, 9).getTime(), now)], ["00:05", "昨天", "2月27日"]);
+});
+
+// ── 链路与外观 ──
+
+const span = (over: Partial<Span>): Span => ({ id: "x", taskId: "t", kind: "tool", name: "x", status: "ok", startedAt: 0, attrs: {}, ...over });
+
+test("时间占用：每一刻只算给一处，有人干活就不算等，各段相加等于总时长", () => {
+	const spans = [
+		span({ id: "r", kind: "run", startedAt: 0, endedAt: 100 }),
+		span({ id: "m", kind: "model", parentId: "r", startedAt: 10, endedAt: 60 }),
+		span({ id: "a", parentId: "r", startedAt: 50, endedAt: 80 }),
+		span({ id: "h", kind: "human", startedAt: 90, endedAt: 200 }),
+		span({ id: "q", kind: "queue", startedAt: 250, status: "running" }),
+	];
+	const { total, lanes } = breakdown(spans, 300);
+	assert.equal(total, 300);
+	assert.deepEqual(lanes, { human: 100, model: 40, tool: 30, system: 30, queue: 50, idle: 50 });
+	assert.equal(Object.values(lanes).reduce((a, b) => a + b), total);
+	assert.equal(breakdown([], 5).total, 0);
+});
+
+test("坐标：长等待压窄并报出断口，顺序不乱；可以按真实比例画", () => {
+	const hour = 3_600_000;
+	const spans = [
+		span({ id: "a", startedAt: 0, endedAt: 60_000 }), span({ id: "h", kind: "human", startedAt: 60_000, endedAt: 5 * hour }),
+		span({ id: "b", startedAt: 5 * hour, endedAt: 5 * hour + 60_000 }),
+	];
+	const scale = createScale(spans, 6 * hour);
+	assert.equal(scale.breaks.length, 1);
+	assert.deepEqual([scale.breaks[0]!.from, scale.breaks[0]!.to], [60_000, 5 * hour]);
+	const xs = [0, 30_000, 60_000, 2 * hour, 5 * hour, 5 * hour + 60_000].map(scale.at);
+	assert.deepEqual(xs, [...xs].sort((a, b) => a - b));
+	assert.ok(scale.at(60_000) > 0.4, "干活的部分占大头");
+	assert.ok(Math.abs(scale.at(scale.to) - 1) < 1e-9);
+	assert.ok(createScale(spans, 6 * hour, { compress: false }).at(60_000) < 0.01);
+	assert.equal(createScale([span({ kind: "human", startedAt: 0, endedAt: hour })], hour).breaks.length, 0, "只有等待时没有什么可突出的");
+});
+
+test("步骤树：找不到父级的提到最上层；用量不重复计", () => {
+	const spans = [
+		span({ id: "r", kind: "run", attrs: { inputTokens: 100, costUsd: 1 } }), span({ id: "m", kind: "model", parentId: "r", startedAt: 1, attrs: { inputTokens: 100, costUsd: 1 } }),
+		span({ id: "v", kind: "model", parentId: "gone", startedAt: 2, attrs: { inputTokens: 7, costUsd: 0.5 } }), span({ id: "self", parentId: "self", startedAt: 3 }),
+	];
+	const tree = buildTree(spans);
+	assert.deepEqual(tree.map((n) => n.span.id), ["r", "v", "self"]);
+	assert.deepEqual(tree[0]!.children.map((n) => n.span.id), ["m"]);
+	const usage = usageOf(spans);
+	assert.deepEqual([usage.inputTokens, usage.costUsd, usage.modelCalls, usage.toolCalls], [107, 1.5, 2, 1]);
+	assert.deepEqual(filterSpans([span({ status: "denied" }), span({ status: "ok" })], "bad").length, 1);
+});
+
+test("链路文案：时长保留两级单位；没登记的字段用原名；日志断开要点名", () => {
+	assert.deepEqual([0, 999, 3200, 59_960, 252_000, 3_600_000, 9_600_000, 90_000_000].map(formatSpan), ["0 毫秒", "999 毫秒", "3.2 秒", "1 分", "4 分 12 秒", "1 小时", "2 小时 40 分", "1 天 1 小时"]);
+	assert.deepEqual(detailRows(span({ attrs: { zzz: 1, command: "ls", firstTokenMs: 1200, path: "" } })), [["命令", "ls"], ["首字用时", "1.2 秒"], ["zzz", "1"]]);
+	assert.match(describeSpan(span({ kind: "constructor", status: "toString", name: "甲", endedAt: 5 }), 9), /constructor · 甲 · toString · 5 毫秒/);
+	assert.match(chainSummary([{ title: "甲", events: 3, chain: { ok: false, brokenAt: 2 } }]).text, /「甲」.*第 2 条/);
+	assert.equal(chainSummary([{ title: "甲", events: 3, chain: { ok: true } }]).ok, true);
+});
+
+test("外观：不认识的配色和坏数据退回默认；列表与服务端一致", () => {
+	const base = { theme: "graphite", mode: "auto", glass: true, lang: "auto", notify: true };
+	assert.deepEqual(normalizeAppearance({ theme: "constructor", mode: 3, glass: "no", lang: "fr", notify: 1 }), base);
+	assert.deepEqual(normalizeAppearance(null), base);
+	assert.deepEqual(normalizeAppearance({ theme: "rose", mode: "dark", glass: false, lang: "en", notify: false }), { theme: "rose", mode: "dark", glass: false, lang: "en", notify: false });
+	assert.deepEqual(Object.keys(THEMES), [...SERVER_THEMES]);
+});
+
+test("5xx 的报错带请求编号，4xx 不带", async () => {
+	const reply = (status: number) => async () => new Response(JSON.stringify({ error: { code: "x", message: "服务出错" } }), { status, headers: { "x-request-id": "req-7" } });
+	const make = (status: number) => createApi({ fetch: reply(status) as any, auth: () => ({}), uuid: () => "u" });
+	await assert.rejects(make(500).get("/x"), { message: "服务出错（请求编号 req-7）" });
+	await assert.rejects(make(404).get("/x"), { message: "服务出错" });
 });

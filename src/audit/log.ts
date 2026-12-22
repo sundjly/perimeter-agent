@@ -43,6 +43,8 @@ export interface AuditInput {
 	summary: string;
 	/** 工具调用 id，用于把 tool.call 与 tool.result 配对，回放时不必靠 seq 邻近性猜 */
 	callId?: string;
+	/** 调用方带来的 W3C trace id：凭它把这次模型调用和发起它的任务链路对上 */
+	traceId?: string;
 	tool?: string;
 	path?: string;
 	/**
@@ -204,6 +206,7 @@ const INPUT_KEYS = [
 	"team",
 	"summary",
 	"callId",
+	"traceId",
 	"tool",
 	"path",
 	"command",

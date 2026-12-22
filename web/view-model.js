@@ -1,7 +1,8 @@
+import { fill, labels } from "./labels.js";
 /** 自有协议的纯 reducer，两端共用。 */
 export function initialState() {
 	return { sessionId: "", model: null, streaming: false, messages: [], tools: [], inbox: [], approvals: [], participants: [],
-		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0, cacheHitRate: null }, audit: [], role: "viewer", errors: [], phase: "", history: null, toolsHistory: null };
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0, cacheHitRate: null }, audit: [], role: "viewer", errors: [], phase: "", phaseKind: "", history: null, toolsHistory: null };
 }
 /** S5b：增量工具事件携带的截断标记同步到工具卡上。事件不带标记时清除残留 ——
  * 大输出的 progress（已截断）之后跟小输出的 end，不得留下过期标记。删除键而非置
@@ -21,8 +22,8 @@ export function reduce(state, event) {
 		case "session.state": next.streaming = event.streaming; next.model = event.model; break;
 		case "agent.start": next.streaming = true; break;
 		case "agent.end": next.streaming = event.willRetry; break;
-		case "agent.settled": next.streaming = false; next.phase = ""; break;
-		case "agent.status": next.phase = event.detail; break;
+		case "agent.settled": next.streaming = false; next.phase = ""; next.phaseKind = ""; break;
+		case "agent.status": next.phase = event.detail; next.phaseKind = event.phase; break;
 		case "message.start": {
 			// S5a：服务端权威历史在增长时，客户端持有的 total 同步 +1（替换同 id 不算新增），
 			// 否则尾页元信息在下一次快照/分页前是陈旧的
@@ -78,7 +79,7 @@ export function reduce(state, event) {
 			break;
 		}
 		case "approval.resolved": next.approvals = state.approvals.filter((item) => item.approvalId !== event.approvalId); break;
-		case "policy.denied": { const tool = next.tools.find((item) => item.callId === event.callId); if (tool) { tool.ok = false; tool.output = `策略拒绝（${event.rule}）：${event.reason}`; } break; }
+		case "policy.denied": { const tool = next.tools.find((item) => item.callId === event.callId); if (tool) { tool.ok = false; tool.output = fill(labels.policyDenied, { rule: event.rule, reason: event.reason }); } break; }
 		case "audit.entry": next.audit = [...state.audit, event.entry].slice(-100); break;
 		case "usage": next.usage = event.usage; break;
 		case "history.page": {

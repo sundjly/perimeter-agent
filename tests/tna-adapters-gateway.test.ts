@@ -18,7 +18,7 @@ import { dirname, join, resolve } from "node:path";
 import { LocalBackend } from "../src/gateway/execution-backend.ts";
 import { Gateway } from "../src/gateway/server.ts";
 import { GatewayExecutor, type GatewayExecutorConfig, WorkspaceGit } from "../src/tna/orchestrator/gateway-executor.ts";
-import type { RunHooks, RunSpec, Usage } from "../src/tna/orchestrator/ports.ts";
+import type { RunHooks, RunSpec, RunStep, Usage } from "../src/tna/orchestrator/ports.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const TOKEN = "tna-test-token";
@@ -191,7 +191,8 @@ describe("GatewayExecutor 对真实网关", { concurrency: false }, () => {
 
 	test("正常一轮：改动、diff、命令、用量与终稿", async () => {
 		const executor = rig.executor();
-		const { seen, hooks, total } = collect();
+		const steps: RunStep[] = [];
+		const { seen, hooks, total } = collect({ onStep: (s) => steps.push(s) });
 		const outcome = await executor.start(spec("happy", "CASE-HAPPY 改文件"), hooks).result;
 		assert.equal(outcome.kind, "completed", JSON.stringify(outcome));
 		const parsed = parseReport((outcome as { finalText: string }).finalText);
@@ -202,6 +203,11 @@ describe("GatewayExecutor 对真实网关", { concurrency: false }, () => {
 		assert.equal(total("outputTokens"), 25);
 		assert.ok(Math.abs(total("costUsd") - 350e-6) < 1e-12);
 		assert.ok(seen.progress.length > 0);
+		// 结束后会从快照补报一遍，只看实时的那遍
+		const live = steps.filter((s) => !("replayed" in s));
+		assert.deepEqual(live.map((s) => (s.kind === "tool" ? `${s.phase} ${s.tool} ${s.ok ?? ""}`.trim() : `${s.kind} ${(s as { phase: string }).phase}`)), [
+			"model first", "model end", "start write", "end write true", "model first", "model end", "start bash", "end bash true", "model first", "model end",
+		]);
 
 		const diff = await executor.diff("s-happy");
 		assert.deepEqual(diff.files.sort(), ["README.md", "src/a.txt"]);

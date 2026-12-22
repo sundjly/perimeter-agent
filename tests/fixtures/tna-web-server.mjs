@@ -11,11 +11,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { buildCard, groupHomogeneous } from "../../src/tna/review/card.ts";
 import { buildInbox } from "../../src/tna/review/inbox.ts";
+import { traceData } from "./tna-web-trace.mjs";
 
 const WEB = fileURLToPath(new URL("../../web/tna", import.meta.url));
 export const HOSTILE = `"'><img src=x onerror=window.__xss=1><script>window.__xss=1</script>`;
 /** 这些字段决定界面走哪个分支；hostile="text" 时保持原值，"all" 时一并污染 */
-const ENUMS = new Set(["kind", "state", "level", "risk", "check", "status", "category", "action", "actions", "mustInspect", "layer", "ball", "autonomy", "conclusion", "severity", "cause", "collectedBy", "phase", "unit", "trust", "confidence", "form", "access", "effects", "suggestedSize", "size"]);
+const ENUMS = new Set(["kind", "state", "level", "risk", "check", "status", "category", "action", "actions", "mustInspect", "layer", "ball", "autonomy", "conclusion", "severity", "cause", "collectedBy", "phase", "unit", "trust", "confidence", "form", "access", "effects", "suggestedSize", "size", "theme"]);
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -207,7 +208,7 @@ function seed(now) {
 	}));
 	for (const [k, name] of sites) {
 		tasks.push(task(`t-site-${k}`, {
-			title: `${name}接入新验证码组件`, state: "in_review", ball: "human", taskType: "migration",
+			title: `${name}接入新验证码组件`, state: "in_review", ball: "human", taskType: "migration", enteredAt: { in_review: now - 31 * MIN },
 			relations: { parent: "t-login", children: [], dependsOn: [], related: [] },
 			contract: contract([criterion("c1", "所有站点登录页使用新组件"), criterion("c2", "端到端登录测试通过")]),
 			changeGroups: [
@@ -609,7 +610,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 			const t = get(d.taskId);
 			return {
 				id: `delivery:${d.taskId}:${d.repo}`, category: "exception", taskId: d.taskId, title: t.title, project: t.project, blocking: 0, score: 4,
-				ask: `分支 tna/${d.taskId} 还没推上去：${d.detail}`, since: d.at, digestible: false, delivery: { repo: d.repo, status: d.status },
+				ask: `分支 tna/${d.taskId} 还没推上去（已尝试 1 次，稍后自动重试；任务仍是已验收）：${d.detail}`, since: d.at, digestible: false, delivery: { repo: d.repo, status: d.status },
 			};
 		}));
 		return { items, digest, groups: groupHomogeneous(tasks), interruptsToday: 3, interruptLimit: 8 };
@@ -814,6 +815,17 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 		],
 	}));
 
+	const trace = traceData({ tasks: db.tasks, taskEvents, childrenOf, startedAt: Date.now() });
+	route("GET", "/tasks/:id/trace", ({ params: [id], query }) => trace.forTask(get(id), query.get("format")));
+	route("GET", "/observability", ({ query }) => trace.overview(Number(query.get("hours") ?? 24), governor));
+	route("GET", "/observability/integrity", () => trace.integrity());
+	const preferences = new Map();
+	route("GET", "/me/preferences", ({ actor }) => ({ preferences: preferences.get(actor) ?? null }));
+	route("POST", "/me/preferences", ({ actor, body }) => {
+		preferences.set(actor, body);
+		return { preferences: body };
+	});
+
 	// ── HTTP ──
 
 	const pollute = (value, key) => {
@@ -916,7 +928,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 
 	return {
 		url: `http://127.0.0.1:${actualPort}`,
-		db, log, hooks, streams, token, session,
+		db, log, hooks, streams, token, session, trace, preferences,
 		/** 模拟别处的改动 */
 		touch(id, change) {
 			change?.(get(id));

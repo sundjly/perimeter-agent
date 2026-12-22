@@ -151,6 +151,7 @@ export function toEcs(entry: AuditEntry, opts: ExportOptions = {}): Record<strin
 	if (entry.cost !== undefined) out["perimeter.cost"] = entry.cost;
 	if (entry.exitCode !== undefined) out["process.exit_code"] = entry.exitCode;
 	if (entry.callId) out["process.entity_id"] = entry.callId; // SOC 靠它把 call 与 result 配对
+	if (entry.traceId) out["trace.id"] = entry.traceId;
 	out["perimeter.schema_version"] = entry.schemaVersion;
 	// 默认不带：命令原文同样承载源码与凭据
 	const cmd = exportCommand(entry, opts.command ?? "off");

@@ -1,7 +1,8 @@
 export class ApiError extends Error {
 	status: number;
 	code: string;
-	constructor(status: number, code: string, message: string);
+	source: string;
+	constructor(status: number, code: string, message: string, source?: string);
 }
 export interface Api {
 	get(path: string): Promise<any>;

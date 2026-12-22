@@ -192,6 +192,38 @@ data: { "gseq", "taskId", "type", "state", "version", "at" }
 
 只通知变化，不带内容，收到后按需拉取。每 20 秒一条注释行保活。断线后用最后的 `gseq` 续传；`event: reset` 表示缺口过大，应整体刷新。
 
-## 10. 静态页面
+## 10. 链路、观测与外观
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /tasks/:id/trace` | 这个任务（含看得见的子任务）从提问到交付的每一步 |
+| `GET /tasks/:id/trace?format=otlp` | 同样的内容，OTLP/JSON 格式；进行中的步骤不导出 |
+| `GET /observability?project&hours` | 一段时间内的汇总，`hours` 1–168，缺省 24。只统计本人看得见的任务 |
+| `GET /observability/integrity?project` | 重算事件日志的哈希链。一次最多查 500 个任务，`total` 大于 `checked` 说明没查全 |
+| `GET /me/preferences` | `{ preferences }`；没设过为 `null` |
+| `POST /me/preferences` | `{ theme, mode, glass, lang?, notify? }`，整份覆盖。`lang` 为 `auto` / `zh` / `en`，`notify` 为是否弹系统提醒；不传的按 `auto` 和开处理 |
+
+```ts
+Span = {
+  id, traceId, taskId, parentId?, runId?, name,
+  kind: "route"|"draft"|"context"|"run"|"model"|"tool"|"verify"|"check"|"diff"|"deliver"|"human"|"queue",
+  status: "running"|"ok"|"error"|"denied"|"cancelled"|"lost",   // denied = 策略拦下；lost = 服务重启时断掉
+  startedAt, endedAt?, attrs: Record<string, string|number|boolean>,
+}
+Trace = { now, traceId, spans: Span[], tasks: { id, title, state, events, dropped, chain: { ok, brokenAt? } }[] }
+Observability = {
+  now, from, truncated, slots: { used, total }, queue: { waiting, oldestSince: number|null }, denied,
+  kinds: { kind, count, failed, p50, p95, max }[], series: { at, count, failed }[],   // 固定 24 段
+  running: Brief[], failures: Brief[],                                               // 各最多 20 条
+  api?: { since, routes: { route, count, failed, p50, p95 }[] },                      // 只给管理员（demo 令牌也给）
+}
+Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: "auto"|"light"|"dark", glass: boolean }
+```
+
+`human` 和 `queue` 由事件推出，不单独存。`dropped` 是超过单任务上限（5000 步）没记下来的步数，大于 0 时合计偏小。
+
+每个响应都带 `x-request-id`；5xx 时服务端日志里是同一个编号，界面的报错里也会显示它。
+
+## 11. 静态页面
 
 `GET /` 与 `/tna/*` 提供 `web/tna/`，带同源 CSP（`default-src 'self'`，无内联脚本与样式）、`nosniff`、`Referrer-Policy: no-referrer`、`frame-ancestors 'none'`。

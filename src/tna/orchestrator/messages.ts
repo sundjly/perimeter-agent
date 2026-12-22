@@ -1,5 +1,6 @@
 /** 委派入口：归属判断、归属更正与合并、外部触发、契约起草。 */
 import { hashOf, TnaError } from "../db.ts";
+import type { Span } from "../trace/store.ts";
 import type { AutonomyLevel, ContractDraft, Ctx, Task, Usage } from "../types.ts";
 import { INPUT_LIMITS } from "./commands.ts";
 import type { MessageInput, MessageResult, ProjectConfig, TriggerInput } from "./commands.ts";
@@ -97,8 +98,10 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 				memoryDefaults: project.repos.flatMap((r) => core.autonomy.defaultCriteria(ctx, task.taskType, r.id).map((c) => ({ ...c, repo: c.repo ?? r.id }))),
 			};
 			let draft: ContractDraft;
+			const span = core.trace.begin(task, { kind: "draft", name: "起草契约" });
 			try {
-				draft = await core.withTimeout(core.settings.draft(request, core.meter(tenantId, taskId)));
+				draft = await span.run(() => core.withTimeout(core.settings.draft(request, core.meter(tenantId, taskId))),
+					(d) => ({ attrs: { origin: d.origin.kind, criteria: d.contract.criteria.length, subtasks: d.subtasks.length } }));
 			} catch (err) {
 				console.error("[tna] 契约起草失败", errorText(err));
 				draft = fallbackDraft(project, goal);
@@ -235,10 +238,14 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 
 	let routed: RouteResult | undefined;
 	const spent: Usage[] = [];
+	let routing: Span | undefined;
 	if (input.taskId !== undefined) core.actable(plain, input.taskId);
 	else {
 		if (input.project !== undefined && !projects.some((p) => p.id === input.project)) throw new TnaError("not_found", "项目不存在");
-		routed = await routeMessage(core, plain, text, actableTasks(core, plain, projects), projects, (usage) => spent.push(usage));
+		const candidates = actableTasks(core, plain, projects);
+		routing = core.trace.beginUnbound(ctx.tenantId, { kind: "route", name: "判断归属", attrs: { candidates: candidates.length } });
+		routed = await routing.run(() => routeMessage(core, plain, text, candidates, projects, (usage) => spent.push(usage)),
+			(r) => ({ attrs: { action: r.action, reason: r.reason } }));
 		// 人点明了类别，就是在交代工作
 		if (routed.action === "chat" && input.kind) routed = { action: "new", reason: "按指定的类别新建", ...(routed.project ? { project: routed.project } : {}) };
 	}
@@ -279,7 +286,8 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 		core.remember(ctx, hash, result);
 		return { result, created };
 	});
-	// 归属判断的花费记到消息最终去的任务上
+	// 归属判断的花费与链路记到消息最终去的任务上
+	routing?.bind(result.taskId ?? "");
 	if (result.taskId) spent.forEach(core.meter(ctx.tenantId, result.taskId));
 	if (created) await draftTask(core, ctx.tenantId, created.id);
 	return result;

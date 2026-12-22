@@ -5,6 +5,7 @@ import type { AutonomyService } from "../review/autonomy.ts";
 import type { PaceMonitor } from "../review/pace.ts";
 import type { TaskService } from "../task/service.ts";
 import type { TaskStore } from "../task/store.ts";
+import type { TraceStore } from "../trace/store.ts";
 import type { Ctx, MemoryEntry } from "../types.ts";
 
 /** API 层依赖的编排器形状；TnaApp 实现它。只声明类型，避免依赖具体实现 */
@@ -14,6 +15,7 @@ export interface TnaAppPort extends TnaCommands {
 	readonly memory: MemoryService;
 	readonly autonomy: AutonomyService;
 	readonly pace: PaceMonitor;
+	readonly trace: TraceStore;
 	confirmMemory(ctx: Ctx, memoryId: string): { memory: MemoryEntry; superseded?: string; rerun: boolean };
 	writeMemory(ctx: Ctx, input: MemoryInput): { memory: MemoryEntry; superseded?: string; rerun: boolean };
 }

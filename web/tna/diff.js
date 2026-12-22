@@ -1,4 +1,5 @@
 /** 客户端统一 diff 解析，只用于展示：看不懂的行原样保留，绝不抛错、绝不丢内容。 */
+import { tr } from "./i18n.js";
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 
@@ -49,7 +50,7 @@ export function parseUnifiedDiff(text) {
 			const at = rest.lastIndexOf(" b/");
 			open(stripPrefix(at >= 0 ? rest.slice(at + 1) : rest));
 		} else if ((m = HUNK.exec(line))) {
-			if (!file) open("（未知文件）");
+			if (!file) open(tr`（未知文件）`);
 			hunk = { header: line, lines: [] };
 			file.hunks.push(hunk);
 			oldLine = Number(m[1]);
@@ -72,7 +73,7 @@ export function parseUnifiedDiff(text) {
 		else if ((line.startsWith("Binary files ") || line === "GIT binary patch") && file) file.binary = true;
 		else if (line.startsWith("\\") || /^(index |similarity |dissimilarity )/.test(line)) continue;
 		else if (line !== "") {
-			if (!file) open("（未识别的内容）");
+			if (!file) open(tr`（未识别的内容）`);
 			file.notes.push(line);
 		}
 	}
@@ -129,8 +130,8 @@ export function groupByIntent(changeGroups, files) {
 				for (const f of hit) if (rest.delete(f)) mine.push(f);
 			}
 		}
-		return { intent: g.intent, summary: [...g.summaries].join("；"), files: mine, missing: [...missing] };
+		return { intent: g.intent, summary: [...g.summaries].join(tr`；`), files: mine, missing: [...missing] };
 	});
-	if (rest.size > 0) groups.push({ intent: "未归类的改动", summary: "这些文件没有出现在任何改动说明里。", files: [...rest], missing: [] });
+	if (rest.size > 0) groups.push({ intent: tr`未归类的改动`, summary: tr`这些文件没有出现在任何改动说明里。`, files: [...rest], missing: [] });
 	return groups;
 }

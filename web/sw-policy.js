@@ -51,7 +51,7 @@ export function isCacheableResponse(res) {
 
 /** fetch 路由三分类（sw.js 只按结果分发；判定先于一切 respondWith）：
  * - "shell-nav"：外壳导航 —— 同源、GET、无 Upgrade、pathname 为 "/" 或 "/index.html"、
- *   查询串为空或仅含单个 session 参数且值与 server.ts SESSION_ID 同形（会话 id 不是凭据，
+ *   查询串为空或只含 session（与 server.ts SESSION_ID 同形）和 lang（zh / en）（都不是凭据，
  *   回落永远返回固定外壳文件且不写缓存）；
  * - "shell-asset"：白名单静态资源 —— 同源、GET、无 Upgrade、无查询串、SHELL_FILES 内；
  * - "passthrough"：其余一切（任何其他查询参数、/api/*、/auth/*、探针、POST 导航、跨源）——
@@ -73,12 +73,13 @@ export function routeFetch(req, origin) {
 	return "passthrough";
 }
 
-/** 外壳导航的查询串判定：空，或恰好一个参数且名为 session、值匹配 SESSION_ID 同形
- * （server.ts 同款 ^[A-Za-z0-9_-]{1,64}$）。重复的 session（?session=a&session=b）与其他
- * 参数一律 false —— 出 fetch 路由走默认浏览器路径 */
+/** 外壳导航的查询串判定：空，或只含 session（值匹配 SESSION_ID 同形，server.ts 同款
+ * ^[A-Za-z0-9_-]{1,64}$）与 lang（zh / en，界面语言），各至多一次。重复的参数与其他参数
+ * 一律 false —— 出 fetch 路由走默认浏览器路径 */
+const NAV_PARAMS = { session: /^[A-Za-z0-9_-]{1,64}$/, lang: /^(?:zh|en)$/ };
 function shellNavSearch(search) {
 	if (!search) return true;
-	const params = new URLSearchParams(search);
-	const keys = [...params.keys()];
-	return keys.length === 1 && keys[0] === "session" && /^[A-Za-z0-9_-]{1,64}$/.test(params.get("session") ?? "");
+	const entries = [...new URLSearchParams(search)];
+	return new Set(entries.map(([key]) => key)).size === entries.length
+		&& entries.every(([key, value]) => Object.hasOwn(NAV_PARAMS, key) && NAV_PARAMS[key].test(value));
 }

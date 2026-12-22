@@ -206,7 +206,8 @@ test("配额用尽后拒绝，且留下审计（S4b：按预留占额度，超�
 		maxOutputTokens: 50,
 	});
 	const token = mint(key, "small");
-	const first = await call(url, { messages: [] }, { authorization: `Bearer ${token}` });
+	const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+	const first = await call(url, { messages: [] }, { authorization: `Bearer ${token}`, traceparent: `00-${traceId}-00f067aa0ba902b7-01` });
 	await first.text();
 	const second = await call(url, { messages: [] }, { authorization: `Bearer ${token}` });
 	assert.equal(second.status, 429);
@@ -215,6 +216,7 @@ test("配额用尽后拒绝，且留下审计（S4b：按预留占额度，超�
 	const entries = [];
 	for await (const e of AuditLog.replay(auditFile)) entries.push(e);
 	assert.ok(entries.some((e) => e.summary.includes("配额耗尽")));
+	assert.equal(entries.find((e) => e.kind === "usage")?.traceId, traceId, "审计能和任务链路对上");
 });
 
 test("上游不可达时返回 502 而不是崩溃", async () => {

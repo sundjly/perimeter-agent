@@ -1,5 +1,6 @@
 /** 视图共用的小部件。 */
 import { h } from "./dom.js";
+import { tr } from "./i18n.js";
 import { riskInfo } from "./model.js";
 
 /** 在途时禁用的按钮。busyKey 相同的按钮一起禁用 */
@@ -31,7 +32,7 @@ export function field(labelText, control, hint) {
 }
 
 /** 输入框绑定到草稿：重绘、刷新、409 之后文字都还在 */
-export function input(ctx, key, { tagName = "input", initial = "", onInput, ...props } = {}) {
+export function input(ctx, key, { tagName = "input", initial = "", onInput, onKeydown, ...props } = {}) {
 	return h(tagName, {
 		...(tagName === "input" ? { type: "text", autocomplete: "off" } : {}),
 		maxLength: 4000,
@@ -43,6 +44,7 @@ export function input(ctx, key, { tagName = "input", initial = "", onInput, ...p
 				ctx.setDraft(key, e.target.value);
 				onInput?.(e.target.value);
 			},
+			...(onKeydown ? { keydown: onKeydown } : {}),
 		},
 	});
 }
@@ -75,25 +77,28 @@ export function checkbox(ctx, key, text, initial = false) {
 	return h("label", { className: "check" }, box, h("span", null, text));
 }
 
+/** 标题前带上所在项目，像路径一样读 */
+export const heading = (ctx, project, title) => [h("span", { className: "crumb" }, ctx.project(project)?.name ?? project), h("h1", null, title)];
+
 export const section = (title, ...children) => h("section", { className: "section" }, h("h2", null, title), children);
 export const empty = (text) => h("p", { className: "empty" }, text);
 
 /** 长文本（日志、简报、导出）：只读、可复制 */
 export function copyable(ctx, text, key) {
 	return h("div", { className: "copyable" },
-		h("textarea", { readOnly: true, value: text, rows: 10, ariaLabel: "可复制的内容", data: { key } }),
-		button(ctx, "复制", async () => {
+		h("textarea", { readOnly: true, value: text, rows: 10, ariaLabel: tr`可复制的内容`, data: { key } }),
+		button(ctx, tr`复制`, async () => {
 			try {
 				await navigator.clipboard.writeText(text);
-				ctx.say("已复制");
+				ctx.say(tr`已复制`);
 			} catch {
-				ctx.say("无法自动复制，请选中文字后手动复制。", "bad");
+				ctx.say(tr`无法自动复制，请选中文字后手动复制。`, "bad");
 			}
 		}));
 }
 
 export function lazyBlock(res, render) {
-	if (res.state === "loading") return h("p", { className: "hint" }, "读取中…");
-	if (res.state === "error") return h("p", { className: "error-text" }, res.error, " ", h("button", { type: "button", className: "link", on: { click: res.retry } }, "重试"));
+	if (res.state === "loading") return h("p", { className: "hint" }, tr`读取中…`);
+	if (res.state === "error") return h("p", { className: "error-text" }, res.error, " ", h("button", { type: "button", className: "link", on: { click: res.retry } }, tr`重试`));
 	return render(res.value);
 }

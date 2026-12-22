@@ -1,7 +1,9 @@
 /** hash 路由。服务端给的 id 只经 encodeURIComponent 进出地址栏。 */
 
-const VIEWS = ["inbox", "task", "contract", "review", "context", "memory", "cockpit"];
-const NEEDS_ID = new Set(["task", "contract", "review", "context"]);
+const VIEWS = ["inbox", "task", "contract", "review", "context", "memory", "cockpit", "trace", "observe"];
+/** 不是页面，是一个动作：桌面壳的菜单和外部链接用它直接打开某个入口 */
+export const COMMANDS = ["new", "search", "settings"];
+const NEEDS_ID = new Set(["task", "contract", "review", "context", "trace"]);
 
 function decode(s) {
 	try {
@@ -9,6 +11,11 @@ function decode(s) {
 	} catch {
 		return "";
 	}
+}
+
+export function parseCommand(hash) {
+	const name = String(hash).replace(/^#\/?/, "");
+	return COMMANDS.includes(name) ? name : undefined;
 }
 
 export function parseHash(hash) {

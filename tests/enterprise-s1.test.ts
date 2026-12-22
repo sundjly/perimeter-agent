@@ -2239,6 +2239,12 @@ test("s1-pkce: OIDC Authorization Code + PKCE S256 协议正常流与完备负�
 	await gw.listen();
 	cleanups.push(() => gw.close());
 
+	// 没登录时页面凭这个头显示登录入口
+	const anonymous = await fetch(`http://127.0.0.1:${gwPort}/auth/csrf`, { headers: { Host: `127.0.0.1:${gwPort}` } });
+	assert.equal(anonymous.status, 401);
+	assert.equal(anonymous.headers.get("x-login"), "oidc");
+	await anonymous.body?.cancel();
+
 	// ---------------- Case 1: 正常 OIDC PKCE S256 流程 ----------------
 	// 1. 发起 /auth/oidc/login 获取 302 重定向及 __Host-perimeter_pkce Cookie
 	const loginRes = await fetch(`http://127.0.0.1:${gwPort}/auth/oidc/login`, {

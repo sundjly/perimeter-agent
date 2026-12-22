@@ -268,14 +268,14 @@ export class ModelGateway {
 	}
 
 	/** S4a：中止/断流的固定类别审计 —— 含段别与 usage_unknown；不写 0 token 假成功（持久预算归 S4b） */
-	#auditAbort(abort: AbortState, sessionId: string, actor: string, team: string): void {
+	#auditAbort(abort: AbortState, sessionId: string, actor: string, team: string, trace: { traceId?: string }): void {
 		const cause = abort.cause;
 		if (!cause) return;
 		const summary =
 			cause.kind === "timeout"
 				? `上游 deadline 超时中止（segment=${cause.segment}），usage_unknown`
 				: "客户端断开，上游请求已取消，usage_unknown";
-		this.#cfg.audit?.append({ kind: "error", sessionId, actor, team, summary });
+		this.#cfg.audit?.append({ kind: "error", sessionId, actor, team, ...trace, summary });
 	}
 
 	async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -321,6 +321,8 @@ export class ModelGateway {
 		const team = identity.team;
 		const sessionId = identity.sessionId;
 		const actor = identity.via === "scoped" ? `token:${identity.jti}` : "static";
+		// 只记进审计，不参与归属，也不转发给上游
+		const trace = traceOf(req);
 		// B3/R41：完整 body 有界读取（超限 413 fail-closed）+ 严格 UTF-8 解码 + raw/语义双层扫描。
 		// 任何body形态异常（非法UTF-8/非法JSON/无界嵌套）或扫描器故障/非法返回都在任何上游副作用前 fail-closed。
 		let body: string;
@@ -338,6 +340,7 @@ export class ModelGateway {
 					sessionId,
 					actor,
 					team,
+					...trace,
 					summary: "请求体读取超时（segment=body_read），请求未达上游",
 				});
 				// 先把固定错误发出去再断读：客户端看到 408，而不是裸断连
@@ -351,6 +354,7 @@ export class ModelGateway {
 					sessionId,
 					actor,
 					team,
+					...trace,
 					summary: `请求体超过上限 ${MAX_BODY_BYTES} 字节，fail-closed 拒绝（未达上游）`,
 				});
 				res.writeHead(413, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "请求体超过上限" } }));
@@ -365,6 +369,7 @@ export class ModelGateway {
 				sessionId,
 				actor,
 				team,
+				...trace,
 				summary: `出站扫描 fail-closed（${category}），请求未达上游`,
 			});
 			res.writeHead(status, { "content-type": "application/json" }).end(
@@ -382,6 +387,7 @@ export class ModelGateway {
 				sessionId,
 				actor,
 				team,
+				...trace,
 				summary: `出站内容命中凭据特征 ${findings.length} 处：${findings.map((f) => `${f.kind}(${f.hint})`).join(", ")}`,
 			});
 			if (this.dlpMode === "block") {
@@ -415,6 +421,7 @@ export class ModelGateway {
 				sessionId,
 				actor,
 				team,
+				...trace,
 				summary: `配额耗尽：${team} 已用 ${reserved.used}/${reserved.quota}（含在途预留），本次预估 ${estimate}，拒绝转发`,
 			});
 			res.writeHead(429, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "团队 token 配额已用尽" } }));
@@ -463,7 +470,7 @@ export class ModelGateway {
 					signed = await authorizeUpstream(upstreamAuth, { method: "POST", url: target, body }, this.#fetch, ac.signal);
 				} catch (err) {
 					if (abort.cause !== null) {
-						this.#auditAbort(abort, sessionId, actor, team);
+						this.#auditAbort(abort, sessionId, actor, team, trace);
 						// 尚未写响应头，回固定类别错误，不透传内部错误
 						if (abort.cause.kind === "timeout" && !res.destroyed) {
 							res.writeHead(504, { "content-type": "application/json" }).end(
@@ -503,7 +510,7 @@ export class ModelGateway {
 				if (abort.cause !== null) {
 					// 我方中止：上游是否已受理未知 → usage_unknown 保守保留预留
 					this.#ledger.markUsageUnknown(operationId);
-					this.#auditAbort(abort, sessionId, actor, team);
+					this.#auditAbort(abort, sessionId, actor, team, trace);
 					if (abort.cause.kind === "timeout" && !res.destroyed) {
 						res.writeHead(504, { "content-type": "application/json" }).end(
 							JSON.stringify({ error: { message: UPSTREAM_TIMEOUT_MESSAGE } }),
@@ -518,6 +525,7 @@ export class ModelGateway {
 					sessionId,
 					actor,
 					team,
+					...trace,
 					summary: `上游连接失败（未接受，预留已释放）：${String(err).slice(0, 200)}`,
 				});
 				throw err; // 真实上游错误 → 保留既有 502 透传语义（#handle）
@@ -529,7 +537,7 @@ export class ModelGateway {
 				// abort 与 fetch 完成之间的窄窗口：按已记录原因收尾，不把死响应写给客户端；
 				// 上游是否受理未知 → usage_unknown 保守保留预留
 				this.#ledger.markUsageUnknown(operationId, providerRequestId);
-				this.#auditAbort(abort, sessionId, actor, team);
+				this.#auditAbort(abort, sessionId, actor, team, trace);
 				return;
 			}
 
@@ -557,13 +565,13 @@ export class ModelGateway {
 				// S4c/note-3：4xx 到达前若已发生中止（超时/客户端断开）的竞态组合，额度口径
 				// 不变（仍按「上游明确未接受」release），但中止本身也要留一条固定类别审计 ——
 				// 此前本分支先于 abort 审计分支 return，该组合只 release 不留审计。
-				if (abort.cause !== null) this.#auditAbort(abort, sessionId, actor, team);
+				if (abort.cause !== null) this.#auditAbort(abort, sessionId, actor, team, trace);
 				return;
 			}
 			if (abort.cause !== null && !res.writableEnded) {
 				this.#ledger.markUsageUnknown(operationId, providerRequestId);
 				// 中止/断流：固定类别审计 + 段别 + usage_unknown；预留保留，等对账
-				this.#auditAbort(abort, sessionId, actor, team);
+				this.#auditAbort(abort, sessionId, actor, team, trace);
 				return;
 			}
 			if (upRes.status >= 500) {
@@ -573,6 +581,7 @@ export class ModelGateway {
 					sessionId,
 					actor,
 					team,
+					...trace,
 					summary: `上游 ${upRes.status}，计费结果未知（usage_unknown），预留保守保留`,
 				});
 				return;
@@ -588,6 +597,7 @@ export class ModelGateway {
 					sessionId,
 					actor,
 					team,
+					...trace,
 					summary: `模型网关计量 ${usage.total} token（${upstream.id}）`,
 					tokensInput: usage.input,
 					tokensOutput: usage.output,
@@ -603,6 +613,7 @@ export class ModelGateway {
 					sessionId,
 					actor,
 					team,
+					...trace,
 					summary: "上游流正常结束但未报告 usage，按 usage_unknown 保守保留预留（不写成 0，不自动重试）",
 				});
 			}
@@ -660,6 +671,12 @@ export class ModelGateway {
 		const prefix = model?.includes("/") ? model.split("/")[0] : undefined;
 		return this.#cfg.upstreams.find((u) => u.id === prefix) ?? this.#cfg.upstreams[0];
 	}
+}
+
+/** 客户端自报的 W3C traceparent；格式不对就当没有 */
+function traceOf(req: IncomingMessage): { traceId?: string } {
+	const m = typeof req.headers.traceparent === "string" ? /^00-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/.exec(req.headers.traceparent) : null;
+	return m && !/^0+$/.test(m[1]!) ? { traceId: m[1]! } : {};
 }
 
 /** 出口 allowlist 是真正的安全边界，配置期就要拒绝名单外的上游 */

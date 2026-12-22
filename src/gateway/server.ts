@@ -2028,12 +2028,13 @@ export class Gateway {
 	/** W4：签发与会话绑定的 CSRF 令牌（signed double-submit 的服务端半边）。无有效会话一律 401；
 	 * GET 只读无副作用，跨站读不到响应（无 CORS 头），无需 Origin 校验；HMAC 密钥 256-bit，猜测不可行 */
 	async #csrfRoute(req: IncomingMessage, res: ServerResponse): Promise<void> {
-		const deny = (status: number) => {
-			if (!res.headersSent) res.writeHead(status, { "cache-control": "no-store" }).end();
-		};
 		const sid = cookieOf(req.headers.cookie, SESSION_COOKIE);
 		const principal = sid ? this.#browser.get(sid) : undefined;
-		if (!principal || this.#revoked.has(principal.id)) return deny(401);
+		if (!principal || this.#revoked.has(principal.id)) {
+			// 页面凭 x-login 决定要不要显示登录入口；demo 或没配 OIDC 时不带
+			if (!res.headersSent) res.writeHead(401, { "cache-control": "no-store", ...(this.#cfg.mode === "production" && this.#cfg.oidc ? { "x-login": "oidc" } : {}) }).end();
+			return;
+		}
 		res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
 		res.end(JSON.stringify({ csrf: issueCsrfToken(this.#csrfSecret, sid!) }));
 	}

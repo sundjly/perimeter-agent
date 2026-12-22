@@ -1,19 +1,31 @@
 import { createApi } from "./api.js";
-import { h } from "./dom.js";
+import { h, icon } from "./dom.js";
+import { bindStatic, currentLang, labels, LANGS, onLang, tr } from "./i18n.js";
 import { createAttention, createInspection, createLatest, isStale } from "./model.js";
-import { formatHash, parseHash } from "./router.js";
+import { createAppearance, MODES, THEMES } from "./appearance.js";
+import { createReminders } from "./notify.js";
+import { createPalette } from "./palette.js";
+import { railItems } from "./rail.js";
+import { formatHash, parseCommand, parseHash } from "./router.js";
+import { createSide } from "./side.js";
 import { connectStream } from "./sse.js";
+import { createTip } from "./tip.js";
 import { delegateBar } from "./views/delegate.js";
 import { cockpitView } from "./views/cockpit.js";
 import { contextView } from "./views/context.js";
 import { contractView } from "./views/contract.js";
 import { inboxView } from "./views/inbox.js";
 import { memoryView } from "./views/memory.js";
+import { observeView } from "./views/observe.js";
 import { reviewView } from "./views/review.js";
 import { taskView } from "./views/task.js";
+import { traceView } from "./views/trace.js";
 
-const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView };
+const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView };
 const SURFACE = { review: "review", contract: "contract" };
+const TITLES = labels({ inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", observe: "运行观测" });
+/** 委派框常驻在这些页的底部；其余页的底部留给操作条，按需弹出 */
+const DOCKED = ["inbox", "task"];
 
 const $ = (id) => document.getElementById(id);
 const drafts = new Map();
@@ -28,9 +40,13 @@ const attention = createAttention(Date.now);
 let auth = {};
 // 上一页退出时只留下原因，记在本条历史记录上：不写浏览器存储，也不拼地址跳转
 const left = history.state?.signout;
-if (left) history.replaceState(null, "");
+/** 登录前在这一页选的语言；登录后存到服务端 */
+let pickedLang = history.state?.lang;
+if (left) history.replaceState(pickedLang ? { lang: pickedLang } : null, "");
 let me;
 let projects = [];
+/** 登录前就带着动作打开的（桌面壳菜单、外部链接），登录后再执行 */
+let pendingCommand = parseCommand(location.hash);
 let route = parseHash(location.hash);
 let data;
 let loadError = "";
@@ -41,6 +57,9 @@ let stream;
 let composing = false;
 let frame = 0;
 let reloadTimer;
+let refreshTimer;
+let sheetOpen = false;
+let waitingCount = 0;
 
 const api = createApi({
 	fetch: (url, init) => fetch(url, init),
@@ -59,6 +78,8 @@ const ctx = {
 	get data() { return data; },
 	get notice() { return notice; },
 	project: (id) => projects.find((p) => p.id === id),
+	/** 侧栏读到过的任务才知道标题；更早结束的退回编号 */
+	titleOf: (id) => side.titleOf(id) ?? id,
 	draft(key, initial) {
 		if (!drafts.has(key)) drafts.set(key, initial);
 		return drafts.get(key);
@@ -73,6 +94,14 @@ const ctx = {
 	isBusy: (key) => busy.has(key),
 	render,
 	reload,
+	get sheetOpen() { return sheetOpen; },
+	compose,
+	closeSheet() {
+		sheetOpen = false;
+		render();
+	},
+	/** 收件箱页读到的内容同时喂给侧栏 */
+	shareInbox: (items) => side.setInbox(items),
 	go(next) {
 		// 刚弹出的提示是说给跳转后的页面看的
 		if (flash && Date.now() - flash.at < 1000) flash.carry = true;
@@ -80,7 +109,7 @@ const ctx = {
 		if (location.hash === hash) void reload();
 		else location.hash = hash;
 	},
-	/** 渲染完成后执行（挂观察器、移动焦点） */
+	/** 下一次渲染完成后执行（挂观察器、移动焦点、滚到可见处）；渲染中和操作里都能登记 */
 	afterRender: (fn) => after.push(fn),
 	say(text, tone = "") {
 		flash = { text, tone, at: Date.now() };
@@ -129,14 +158,15 @@ const ctx = {
 			if (err.status === 409) {
 				await reload();
 				const changes = view.describe?.(before, view.snapshot?.(data)) ?? [];
-				notice = { tone: "warn", title: `${err.message}。没有执行你的操作。`.replace("。。", "。"), changes, foot: "你写的内容还在，核对后再试。" };
+				notice = { tone: "warn", title: tr`${err.message}。没有执行你的操作。`.replace(tr`。。`, tr`。`), changes, foot: tr`你写的内容还在，核对后再试。` };
 			} else {
-				ctx.say(err.message ?? "操作失败，请重试。", "bad");
+				ctx.say(err.message ?? tr`操作失败，请重试。`, "bad");
 				if (!err.status) console.warn(err);
 			}
 			return undefined;
 		} finally {
 			busy.delete(key);
+			side.refresh();
 			render();
 		}
 	},
@@ -167,13 +197,14 @@ async function reload() {
 		// 已经有内容时，刷新失败不清空屏幕
 		if (data === undefined || err.status === 404) {
 			data = undefined;
-			loadError = err.status === 404 ? "找不到这个对象，或你没有权限查看。" : err.message;
+			loadError = err.status === 404 ? tr`找不到这个对象，或你没有权限查看。` : err.message;
 			render();
 		} else ctx.say(err.message, "bad");
 	}
 }
 
 function scheduleReload() {
+	side.refresh();
 	clearTimeout(reloadTimer);
 	reloadTimer = setTimeout(() => (composing ? scheduleReload() : void reload()), 150);
 }
@@ -192,7 +223,6 @@ function paint() {
 	const focusKey = active?.dataset?.key;
 	const caret = focusKey && typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : undefined;
 	const scrolls = new Map([...document.querySelectorAll("[data-scroll]")].map((el) => [el.dataset.scroll, [el.scrollLeft, el.scrollTop]]));
-	after.length = 0;
 
 	$("shell").hidden = !me;
 	$("login").hidden = Boolean(me);
@@ -203,7 +233,13 @@ function paint() {
 	for (const link of document.querySelectorAll("#nav a")) {
 		link.ariaCurrent = link.dataset.view === route.view ? "page" : "false";
 	}
-	$("delegate").replaceChildren(delegateBar(ctx));
+	const docked = DOCKED.includes(route.view);
+	const composer = $("delegate");
+	composer.hidden = !docked && !sheetOpen;
+	composer.className = !docked ? "sheet" : route.view === "task" ? "docked on-task" : "docked";
+	composer.replaceChildren(...(composer.hidden ? [] : [delegateBar(ctx)]));
+	$("rail").replaceChildren(...railItems(ctx, data));
+	setTitle();
 
 	const view = VIEWS[route.view];
 	const children = [];
@@ -215,8 +251,8 @@ function paint() {
 	}
 	if (loadError) {
 		children.push(h("div", { className: "notice bad", role: "alert" }, h("strong", null, loadError),
-			h("button", { type: "button", className: "btn", on: { click: () => void reload() } }, "重试")));
-	} else if (data === undefined) children.push(h("p", { className: "empty" }, "读取中…"));
+			h("button", { type: "button", className: "btn", on: { click: () => void reload() } }, tr`重试`)));
+	} else if (data === undefined) children.push(h("p", { className: "empty" }, tr`读取中…`));
 	else children.push(view.render(ctx, data, route));
 	$("view").dataset.view = route.view;
 	$("view").replaceChildren(...children);
@@ -234,6 +270,12 @@ function paint() {
 		}
 	}
 	for (const fn of after.splice(0)) fn();
+	tip.refresh();
+
+	// 正在变化的页面自己定多久重读一次；页面不可见时不排，切回来的那次重绘会接上
+	clearTimeout(refreshTimer);
+	const every = data !== undefined && !loadError && document.visibilityState === "visible" ? view.refresh?.(data) : undefined;
+	if (every) refreshTimer = setTimeout(() => void reload().finally(render), every);
 }
 
 function renderFlash() {
@@ -256,6 +298,14 @@ function release() {
 }
 
 function onRoute() {
+	const command = parseCommand(location.hash);
+	if (command) {
+		// 动作不留在地址里：刷新不该再执行一次
+		history.replaceState(history.state, "", formatHash(route));
+		if (me) DO[COMMAND_DO[command]]();
+		else pendingCommand = command;
+		return;
+	}
 	const next = parseHash(location.hash);
 	if (formatHash(next) === formatHash(route)) return;
 	flushAttention(route);
@@ -268,29 +318,144 @@ function onRoute() {
 	notice = undefined;
 	release();
 	window.scrollTo(0, 0);
+	sheetOpen = false;
+	$("shell").dataset.side = narrow() ? "" : $("shell").dataset.side ?? "";
 	render();
+	side.render();
 	void reload();
 }
+
+const narrow = () => window.matchMedia("(max-width: 900px)").matches;
+const sideVisible = () => getComputedStyle($("side")).display !== "none";
+let wasLive = false;
+
+function toggleSide() {
+	$("shell").dataset.side = sideVisible() ? "closed" : "open";
+}
+
+function setTitle() {
+	const name = TITLES[route.view] ?? data?.task?.title ?? tr`任务`;
+	document.title = `${waitingCount ? `(${waitingCount}) ` : ""}${name} · TNA`;
+}
+
+/** 从任何一页开始交办：常驻的直接聚焦，其余页弹出来 */
+function compose() {
+	if (!me) return;
+	sheetOpen = !DOCKED.includes(route.view);
+	if (narrow()) $("shell").dataset.side = "";
+	ctx.afterRender(() => document.querySelector(".delegate-text")?.focus());
+	render();
+}
+
+const side = createSide(ctx, {
+	box: $("tasks"),
+	count: $("nav-count"),
+	onCount: (n) => {
+		waitingCount = n;
+		setTitle();
+		// 装成独立窗口时，数字显示在程序坞或任务栏图标上
+		navigator.setAppBadge?.(n).catch(() => {});
+	},
+	onItems: (items) => reminders.update(items),
+});
+
+function paletteEntries() {
+	const { needs, working, settled } = side.rows();
+	const project = (id) => ctx.project(id)?.name ?? id;
+	const tasks = (group, rows) => rows.map((t) => ({ group, title: t.title, hint: `${project(t.project)} · ${t.status}`, keywords: t.id, run: () => ctx.go(t.route) }));
+	const page = (view, keywords) => ({ group: tr`页面`, title: TITLES[view], keywords, run: () => ctx.go({ view }) });
+	return [
+		...tasks(tr`需要你`, needs),
+		{ group: tr`操作`, title: tr`交办新任务`, hint: "C", keywords: tr`new compose 委派`, run: compose },
+		{ group: tr`操作`, title: tr`记一条记忆`, keywords: tr`memory 规范`, run: () => {
+			openState.set("mem:add", true);
+			ctx.go({ view: "memory" });
+		} },
+		{ group: tr`操作`, title: sideVisible() ? tr`收起侧栏` : tr`展开侧栏`, hint: "⌘B", keywords: "sidebar", run: toggleSide },
+		{ group: tr`操作`, title: tr`设置`, hint: tr`语言、配色、提醒`, keywords: "settings theme appearance language notification 外观 主题 换肤 语言 提醒", run: () => appearance.open() },
+		...Object.entries(THEMES).map(([theme, name]) => ({ group: tr`操作`, quiet: true, title: tr`配色：${name}`, keywords: tr`theme 主题 ${theme}`, run: () => appearance.set({ theme }) })),
+		...Object.entries(MODES).map(([mode, name]) => ({ group: tr`操作`, quiet: true, title: tr`深浅：${name}`, keywords: `dark light mode ${mode}`, run: () => appearance.set({ mode }) })),
+		...Object.entries(LANGS).map(([lang, name]) => ({ group: tr`操作`, quiet: true, title: tr`语言：${name}`, keywords: `language 语言 english chinese ${lang}`, run: () => appearance.set({ lang }) })),
+		page("inbox", tr`inbox 待办`), page("memory", "memory"), page("cockpit", tr`cockpit 指标 花费 授权`), page("observe", tr`observability 观测 延迟 出错 排队 接口`),
+		...(data?.task ? [{ group: tr`页面`, title: tr`这个任务的链路`, keywords: tr`trace 耗时 步骤`, run: () => ctx.go({ view: "trace", id: data.task.id }) }] : []),
+		...tasks(tr`进行中`, working),
+		...tasks(tr`已结束`, settled),
+	];
+}
+const palette = createPalette($("palette"), paletteEntries);
+const tip = createTip($("tip"));
+const reminders = createReminders({ enabled: () => appearance.current.notify, go: ctx.go });
+let installPrompt;
+window.addEventListener("beforeinstallprompt", (e) => {
+	e.preventDefault();
+	installPrompt = e;
+});
+window.addEventListener("appinstalled", () => (installPrompt = undefined));
+const install = {
+	ready: () => Boolean(installPrompt),
+	async run() {
+		const prompt = installPrompt;
+		installPrompt = undefined;
+		await prompt?.prompt();
+	},
+};
+bindStatic(document.documentElement);
+const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement, preferred: navigator.language, reminders, install });
+if (pickedLang) appearance.preview(pickedLang);
+
+/** 登录前没有个人设置可读，也得能换语言。按钮上写的是要换成的那种语言 */
+function syncLoginLang() {
+	const next = currentLang() === "zh" ? "en" : "zh";
+	$("login-lang").textContent = LANGS[next];
+	$("login-lang").lang = next === "zh" ? "zh-CN" : "en";
+}
+$("login-lang").addEventListener("click", () => {
+	pickedLang = currentLang() === "zh" ? "en" : "zh";
+	history.replaceState({ ...history.state, lang: pickedLang }, "");
+	$("login-error").textContent = "";
+	appearance.preview(pickedLang);
+});
+syncLoginLang();
+onLang(() => {
+	syncLoginLang();
+	setStatus($("conn").dataset.status);
+	side.render();
+	render();
+});
+
+for (const el of document.querySelectorAll("[data-icon]")) el.prepend(icon(el.dataset.icon));
+const DO = { side: toggleSide, search: () => palette.toggle(), compose, settings: () => appearance.open(), back: () => history.back(), forward: () => history.forward() };
+const COMMAND_DO = { new: "compose", search: "search", settings: "settings" };
+for (const el of document.querySelectorAll("[data-do]")) el.addEventListener("click", DO[el.dataset.do]);
 
 function setStatus(status) {
 	const el = $("conn");
 	el.dataset.status = status;
-	el.title = status === "live" ? "实时更新中" : "连接断开，正在重连";
-	$("conn-text").textContent = status === "live" ? "实时" : "重连中";
+	el.title = status === "live" ? tr`实时更新中` : tr`连接断开，正在重连`;
+	$("conn-text").textContent = status === "live" ? tr`实时` : tr`重连中`;
+	$("offline").hidden = status === "live" || !wasLive;
+	if (status === "live") wasLive = true;
 }
 
 async function start() {
 	try {
 		me = await api.get("/me");
-		projects = (await api.get("/projects")).projects;
+		[{ projects }] = await Promise.all([api.get("/projects"), appearance.load(pickedLang)]);
 	} catch (err) {
 		me = undefined;
 		if (err.status !== 401) $("login-error").textContent = err.message;
-		else if (auth.token) $("login-error").textContent = "访问令牌无效，请重新输入。";
+		else if (auth.token) $("login-error").textContent = tr`访问令牌无效，请重新输入。`;
 		paint();
 		return;
 	}
+	pickedLang = undefined;
 	render();
+	side.refresh();
+	if (pendingCommand) {
+		history.replaceState(history.state, "", formatHash(route));
+		DO[COMMAND_DO[pendingCommand]]();
+		pendingCommand = undefined;
+	}
 	await reload();
 	stream?.stop();
 	stream = connectStream({
@@ -318,7 +483,7 @@ function signOut(reason = "expired") {
 	stream?.stop();
 	$("shell").hidden = true;
 	// 路由也清掉：下一个人不该落在上一个人看的任务上
-	history.replaceState({ signout: reason }, "", location.pathname);
+	history.replaceState({ signout: reason, lang: currentLang() }, "", location.pathname);
 	location.reload();
 }
 
@@ -341,7 +506,7 @@ $("credential-form").addEventListener("submit", async (e) => {
 	try {
 		await api.login(credential);
 	} catch (err) {
-		$("login-error").textContent = err.status === 401 ? "凭证无效或已过期。" : err.message;
+		$("login-error").textContent = err.status === 401 ? tr`凭证无效或已过期。` : err.message;
 		return;
 	}
 	await start();
@@ -377,10 +542,43 @@ for (const type of ["pointerdown", "keydown", "scroll", "pointermove"]) {
 	document.addEventListener(type, () => attention.touch(), { passive: true, capture: true });
 }
 
+const typing = (el) => el.matches?.("input, textarea, select");
+
+document.addEventListener("keydown", (e) => {
+	if (!me || e.isComposing) return;
+	const mod = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
+	const key = e.key.toLowerCase();
+	if (mod && key === "k") palette.toggle();
+	else if (mod && key === "b") toggleSide();
+	else if (e.key === "Escape" && sheetOpen && !$("palette").open) ctx.closeSheet();
+	else if (key === "c" && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target) && !$("palette").open) compose();
+	else return;
+	e.preventDefault();
+});
+
+/**
+ * 决策选项的键盘操作：数字只把焦点移过去，回车才生效 —— 决定不能撤销，按错一个键不该算数。
+ * 焦点在哪一条就认哪一条；页面上只有一条决策时不用先选中它。
+ */
+document.addEventListener("keydown", (e) => {
+	if (e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+	const lists = [...document.querySelectorAll("#view .options")];
+	const list = document.activeElement?.closest("#view li.item, #view .decision")?.querySelector(".options") ?? (lists.length === 1 ? lists[0] : undefined);
+	if (!list) return;
+	const options = [...list.querySelectorAll("button")];
+	const at = options.indexOf(document.activeElement);
+	let next;
+	if (/^[1-9]$/.test(e.key)) next = options[Number(e.key) - 1];
+	else if (at >= 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) next = options[at + (e.key === "ArrowDown" ? 1 : -1)];
+	if (!next) return;
+	next.focus();
+	e.preventDefault();
+});
+
 /** j / k 在列表行之间移动，Enter 由按钮原生处理 */
 document.addEventListener("keydown", (e) => {
 	if ((e.key !== "j" && e.key !== "k") || e.ctrlKey || e.metaKey || e.altKey) return;
-	if (e.target.matches("input, textarea, select")) return;
+	if (typing(e.target) || $("palette").open) return;
 	const rows = [...document.querySelectorAll("#view [data-row]")];
 	if (rows.length === 0) return;
 	const at = rows.findIndex((r) => r === document.activeElement || r.closest("li")?.contains(document.activeElement));
@@ -390,5 +588,10 @@ document.addEventListener("keydown", (e) => {
 	e.preventDefault();
 });
 
-if (left) $("login-error").textContent = left === "user" ? "已退出。" : "登录已失效，请重新登录。";
+// 底部委派框的高度会变，决策卡要停在它上面
+new ResizeObserver(([entry]) => {
+	document.documentElement.style.setProperty("--dock", `${$("delegate").classList.contains("docked") ? Math.ceil(entry.target.offsetHeight) : 0}px`);
+}).observe($("delegate"));
+
+if (left) $("login-error").textContent = left === "user" ? tr`已退出。` : tr`登录已失效，请重新登录。`;
 void start();

@@ -1,5 +1,6 @@
 /** 自检、独立验证与风险评估（技术方案 §6.3、§6.4）。没有副作用，重启后整段重做。 */
 import { assessRisk, RISK_ORDER, type RiskInput } from "../review/risk.ts";
+import type { Span } from "../trace/store.ts";
 import type { Criterion, EvidenceRef, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
 import { autoDecide } from "./acceptance.ts";
 import { clip, type Core, type Driver, errorText, humanExecuted, type Submission } from "./context.ts";
@@ -40,7 +41,12 @@ export function launchVerification(core: Core, tenantId: string, taskId: string)
 		core.fail(tenantId, taskId, "待验证的提交记录缺失");
 		return;
 	}
-	core.drive(tenantId, taskId, { runId: submission.runId, seq: submission.seq }, (driver) => verify(core, driver));
+	core.drive(tenantId, taskId, { runId: submission.runId, seq: submission.seq }, async (driver) => {
+		const span = core.trace.begin(core.store.get(core.sys(tenantId), taskId), {
+			kind: "verify", name: `验证第 ${submission.seq} 次提交`, runId: submission.runId, attrs: { submission: submission.seq, repo: submission.repo },
+		});
+		await span.run(() => verify(core, driver, span), () => (driver.dead ? { status: "cancelled" } : undefined));
+	});
 }
 
 function current(core: Core, driver: Driver): Task | undefined {
@@ -86,7 +92,7 @@ async function runCheck(core: Core, driver: Driver, submission: Submission, crit
 	}
 }
 
-async function verify(core: Core, driver: Driver): Promise<void> {
+async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	const { tenantId, taskId } = driver;
 	let task = current(core, driver);
 	if (!task) return;
@@ -96,19 +102,30 @@ async function verify(core: Core, driver: Driver): Promise<void> {
 
 	const checks: Check[] = [];
 	for (const criterion of machine) {
-		const check = await runCheck(core, driver, submission, criterion);
+		const check = await span.child({ kind: "check", name: criterion.text, attrs: { command: criterion.command!, criterion: criterion.id } })
+			.run(() => runCheck(core, driver, submission, criterion), (c) => ({
+				status: c.status === "pass" ? "ok" : c.status === "fail" ? "error" : "cancelled",
+				attrs: {
+					result: c.status, evidence: c.evidence.id,
+					...(c.exitCode === undefined ? {} : { exitCode: c.exitCode }), ...(c.timedOut ? { timedOut: true } : {}),
+					...(c.status === "needs_judgment" ? { reason: c.output } : {}),
+				},
+			}));
 		if (!current(core, driver)) return;
 		checks.push(check);
 	}
 	// 在检查跑完之后取：审阅的、交付的必须是同一份工作区内容
 	driver.busy = true;
-	const diff = await core.settings.executor.diff(core.sessionOf(tenantId, taskId, submission.repo)).catch(() => undefined);
+	const diff = await span.child({ kind: "diff", name: "采集改动" })
+		.run(() => core.settings.executor.diff(core.sessionOf(tenantId, taskId, submission.repo)), (d) => ({ attrs: { files: d.files.length, bytes: d.text.length, ...(d.truncated ? { truncated: true } : {}) } }))
+		.catch(() => undefined);
 	driver.busy = false;
 	task = current(core, driver);
 	if (!task) return;
 
 	const failed = checks.filter((c) => c.status === "fail");
 	const state = core.state(tenantId, taskId);
+	if (checks.length > 0) span.set({ checks: checks.length, failed: failed.length });
 	if (failed.length > 0 && state.selfRetries < core.settings.maxSelfCheckRetries && !humanExecuted(task)) {
 		retry(core, tenantId, taskId, checks, failed);
 		return;
@@ -158,6 +175,7 @@ async function verify(core: Core, driver: Driver): Promise<void> {
 	if (!current(core, driver)) return;
 
 	const risk = harden(assessRisk({ ...input, verifier: report }), diff, unverified, state.commandsDropped ?? false);
+	span.set({ risk: risk.level, verifier: report.conclusion });
 	core.tx(() => {
 		const fresh = current(core, driver);
 		if (!fresh || bounce(core, fresh)) return;

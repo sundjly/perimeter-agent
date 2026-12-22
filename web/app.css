@@ -349,10 +349,18 @@ button {
 	cursor: pointer;
 	white-space: nowrap; /* W8-r1：不换行防逐字竖排/折行，挤压交给可收缩的兄弟项 */
 }
-button.ghost {
+button.ghost,
+a.ghost {
 	background: transparent;
 	color: var(--muted);
 	border: 1px solid var(--border);
+}
+a.ghost {
+	border-radius: 6px;
+	padding: 7px 16px;
+	font-weight: 600;
+	text-decoration: none;
+	white-space: nowrap;
 }
 button.danger {
 	background: var(--danger);
@@ -433,9 +441,24 @@ button.danger {
 		flex-shrink: 0; /* 连接状态与阶段完整可见，不截断 */
 	}
 	/* 紧凑 notify：高度由上方 44px 规则保证，宽度保持紧凑 */
-	#notify {
+	#notify,
+	#lang,
+	#login {
 		font-size: 12px;
 		padding: 6px 10px;
+	}
+	#login {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+	}
+	#login[hidden] {
+		display: none;
+	}
+	/* 英文比中文长：放不下就折到第二行，不把页面撑宽 */
+	.status-line {
+		flex-wrap: wrap;
+		justify-content: flex-end;
 	}
 	textarea,
 	input,

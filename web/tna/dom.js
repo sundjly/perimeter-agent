@@ -8,6 +8,8 @@ export function h(tag, props, ...children) {
 		if (value === undefined || value === null || value === false) continue;
 		if (name === "on") for (const [type, fn] of Object.entries(value)) el.addEventListener(type, fn);
 		else if (name === "data") Object.assign(el.dataset, value);
+		// 图形的位置和长度：走 CSSOM，不写内联样式（CSP 不放行）
+		else if (name === "vars") for (const [key, v] of Object.entries(value)) el.style.setProperty(key, v);
 		else el[name] = value;
 	}
 	append(el, children);
@@ -26,4 +28,13 @@ export function append(el, children) {
 			el.append(text);
 		}
 	}
+}
+
+/** 图标是页面里写死的 SVG，按名字克隆；对读屏隐藏，含义由旁边的文字或 aria-label 说明 */
+export function icon(name) {
+	const source = document.getElementById("icons").content.querySelector(`[data-name="${name}"]`);
+	const svg = document.importNode(source, true);
+	svg.classList.add("icon");
+	svg.ariaHidden = "true";
+	return svg;
 }
