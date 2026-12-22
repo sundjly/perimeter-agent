@@ -319,6 +319,10 @@ export interface Task {
 	/** 首次进入各状态的时间，用于周期与审阅时长指标 */
 	enteredAt: Partial<Record<TaskState, number>>;
 	acceptedBy?: { actor: Actor; policyId?: string; confirmations: string[] };
+	/** 本轮审阅里已记录的 review.confirmed；离开本轮即清空。与 acceptedBy 分开，避免被读成「已验收」 */
+	reviewConfirmations?: string[];
+	/** 本轮 changes.requested 点名的评论，下次提交时置为 addressed */
+	reworkCommentIds?: string[];
 	/** 最后一条事件的任务内 seq（乐观并发令牌） */
 	version: number;
 }

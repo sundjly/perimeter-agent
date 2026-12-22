@@ -60,8 +60,8 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 | `task.created` | — | draft | 子任务的 parent 必须同租户且未终结 |
 | `contract.drafted` | draft、clarifying | clarifying | 可反复起草 |
 | `contract.confirmed` | clarifying（继承契约时可从 draft） | ready | actor 必须是 human；`inheritedFrom` 时可为 system，且 scope ⊆ 父 scope。至少一条判据；machine 判据必须有 command |
-| `run.started` | ready、running、changes_requested | running | 依赖未全部 accepted 时拒绝；L0 拒绝 |
-| `decision.requested` | running、verifying | waiting(human) | 选项 ≥ 2、推荐下标合法；step_approval 的超时默认不得为放行 |
+| `run.started` | ready、running、changes_requested | running | 依赖未就绪时拒绝（accepted；同一父任务的兄弟依赖到 in_review 即可，否则聚合验收会死锁）；L0 拒绝 |
+| `decision.requested` | running、verifying、waiting | waiting(human) | 选项 ≥ 2、推荐下标合法；step_approval 的超时默认不得为放行 |
 | `waiting.entered` | ready、running | waiting | 原因必填 |
 | `decision.resolved` | waiting | 不变 | 仍有其他 open 请求则继续等 |
 | `waiting.left` | waiting | ready、running | 没有 open 的决策请求 |
@@ -70,7 +70,7 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 | `review.ready` | verifying | in_review | 必须已有 risk |
 | `changes.requested` | in_review | changes_requested | |
 | `task.accepted` | in_review | accepted | human；或 policy，且风险恰为 R0、autonomy 为 L4、带 policyId。R3 需要两次确认（`review.confirmed`），其中第二次来自人 |
-| `task.taken_over` | clarifying 至 in_review 的任一状态 | running | executor 变为 `human:<id>`，自动运行停止 |
+| `task.taken_over` | clarifying 至 changes_requested 的任一状态 | running | executor 变为 `human:<id>`，自动运行停止 |
 | `task.failed` | 任一未终结 | failed | |
 | `task.retried` | failed | ready | 仅 human（PRD 图未画；失败的球在人手里，需要一个出口） |
 | `task.cancelled` | 任一未终结、failed | cancelled | 审阅「拒绝」= 取消，原因记为 `rejected` |
