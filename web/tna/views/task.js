@@ -1,6 +1,6 @@
 import { h, icon } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
-import { AUTONOMY_LABELS, describeChanges, describeEvent, doneCount, foldEvents, formatDuration, formatTime, formatUsd, progressText, stateLabel, STATE_LABELS, toneOf } from "../model.js";
+import { agentOptions, AUTONOMY_LABELS, describeChanges, describeEvent, doneCount, foldEvents, formatDuration, formatTime, formatUsd, parseExecutor, progressText, stateLabel, STATE_LABELS, toneOf } from "../model.js";
 import { button, copyable, field, heading, input, lazyBlock, riskChip, section, select, tag } from "../ui.js";
 import { decisionPanel } from "./decision.js";
 
@@ -60,6 +60,10 @@ function actions(ctx, task) {
 			["level", tr`自主程度`, (k) => select(ctx, k, Object.entries(AUTONOMY_LABELS), { initial: task.contract.autonomy }), task.contract.autonomy],
 			["reason", tr`原因`],
 		], (v) => post("autonomy", v)),
+		(open || task.state === "failed") && task.contract && !mine && (ctx.me.agents ?? []).length > 0 && formAction(ctx, task, "executor", tr`换 agent`, [
+			["executor", tr`由谁接着做`, (k) => select(ctx, k, agentOptions(ctx.me.agents), { initial: task.ownership.executor.replace(/^agent:/, "") }), task.ownership.executor.replace(/^agent:/, "")],
+			["reason", tr`原因`],
+		], (v) => post("executor", { executor: parseExecutor(v.executor), reason: v.reason })),
 	].filter(Boolean);
 	return h("div", null,
 		h("div", { className: "row" },

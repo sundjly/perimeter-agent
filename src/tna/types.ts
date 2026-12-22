@@ -63,6 +63,14 @@ export interface Contract {
 	constraints: string[];
 	budget: Budget;
 	autonomy: AutonomyLevel;
+	/** 由哪个 agent 执行；缺省 = 部署默认 */
+	executor?: ExecutorChoice;
+}
+
+export interface ExecutorChoice {
+	agent: string;
+	/** 缺省用该 agent 自己的默认模型 */
+	model?: string;
 }
 
 /** 声明的副作用类别。irreversible 类出现即 R3（见 review/risk） */
@@ -370,6 +378,8 @@ export type TaskEventBody =
 	| { type: "task.retried"; reason: string }
 	| { type: "task.cancelled"; reason: string }
 	| { type: "autonomy.changed"; level: AutonomyLevel; reason: string }
+	/** 下一次运行起换成这个 agent；工作区不变 */
+	| { type: "executor.changed"; executor: ExecutorChoice; reason: string }
 	| { type: "ownership.changed"; ownership: Ownership; reason: string }
 	| { type: "relation.added"; relation: "child" | "dependsOn" | "related" | "duplicateOf"; taskId: string }
 	| { type: "relation.removed"; relation: "child" | "dependsOn" | "related" | "duplicateOf"; taskId: string }

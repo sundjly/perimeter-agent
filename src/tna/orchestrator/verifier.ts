@@ -32,7 +32,7 @@ export interface VerifierInput {
 	executorModel: string;
 	/** 预风险 */
 	risk: RiskLevel;
-	clients: { same?: ModelClient; different?: ModelClient };
+	clients: { same?: ModelClient; different?: ModelClient | readonly ModelClient[] };
 	now: number;
 	timeoutMs?: number;
 	maxBatchChars?: number;
@@ -133,12 +133,21 @@ function parseVerdict(text: string, criteria: ReadonlySet<string>): { conclusion
 	return { conclusion, findings: findings.slice(0, 30) };
 }
 
+/** 本机 agent 的标识是「agent/模型」；没写明模型的一方可能就是同一个，不能算独立 */
+export function sameModel(a: string, b: string): boolean {
+	if (a === b) return true;
+	const [agentA, modelA] = [a.split("/")[0]!, a.slice(a.indexOf("/") + 1 || a.length)];
+	const [agentB, modelB] = [b.split("/")[0]!, b.slice(b.indexOf("/") + 1 || b.length)];
+	return agentA === agentB && (!modelA || !modelB);
+}
+
 export async function verify(input: VerifierInput): Promise<VerifierReport> {
 	const executor = input.executorModel.replace(/^agent:/, "");
+	const independent = (c: ModelClient): boolean => !sameModel(c.id, executor);
 	const strict = input.risk === "R2" || input.risk === "R3";
 	const { same, different } = input.clients;
-	const candidates = [different, same].filter((c) => c !== undefined);
-	const client = strict ? candidates.find((c) => c.id !== executor) : candidates[0];
+	const candidates = [different ?? [], same ?? []].flat();
+	const client = candidates.find(independent) ?? (strict ? undefined : candidates[0]);
 	const findings: Finding[] = [];
 
 	const results = new Map(input.checkResults.map((r) => [r.criterionId, r]));
@@ -158,7 +167,7 @@ export async function verify(input: VerifierInput): Promise<VerifierReport> {
 	const report = (conclusion: VerifierReport["conclusion"]): VerifierReport => ({
 		id: `vr_${sha256(`${input.now}\n${executor}\n${input.diffs.map((d) => d.text).join("\n")}`).slice(0, 20)}`,
 		model: client?.id ?? "",
-		independentModel: client !== undefined && client.id !== executor,
+		independentModel: client !== undefined && independent(client),
 		conclusion,
 		findings,
 		at: input.now,

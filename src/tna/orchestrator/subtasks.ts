@@ -94,6 +94,7 @@ export function createChildren(core: Core, parent: Task, plans: SubtaskPlan[]): 
 					interrupts: Math.max(1, Math.floor(share(contract.budget.interrupts))),
 				},
 				autonomy: contract.autonomy,
+				...(contract.executor ? { executor: contract.executor } : {}),
 			},
 			scope: {
 				...scope,
@@ -124,7 +125,7 @@ export function aggregate(core: Core, tenantId: string, parentId: string): void 
 		const runId = core.newId("aggregate");
 		const { manifest } = compileManifest(core, parent, runId, repoOf(core, parent));
 		core.append(tenantId, ctx.actor, parentId,
-			{ type: "run.started", runId, manifestId: manifest.id, model: core.settings.executorModel, reason: state.nextReason ?? (parent.state === "changes_requested" ? "changes" : "first") },
+			{ type: "run.started", runId, manifestId: manifest.id, model: core.executorOf(parent).label, reason: state.nextReason ?? (parent.state === "changes_requested" ? "changes" : "first") },
 			{ type: "work.submitted", runId, changeGroups: [], notes: { tradeoffs: [], rejectedOptions: [], uncertainties: [] } },
 		);
 

@@ -25,6 +25,9 @@ export function formatSample(item: { unit: string; numerator: number; denominato
 export function formatMetric(item: { value: number | null; unit: string }): string;
 export function doneCount(progress: { total: number; byState: Partial<Record<string, number>>; blocked: unknown[] }): number;
 export function progressText(progress: { total: number; byState: Partial<Record<string, number>>; blocked: unknown[] }): string;
+export function agentOptions(agents: { id: string; name: string; model?: string; models?: string[] }[]): [string, string][];
+export function parseExecutor(value: string): { agent: string; model?: string };
+export function executorName(agents: { id: string; name: string }[], executor: string): string;
 export function dropSubtask(form: any, subtask: any): void;
 export function restoreSubtask(form: any, entry: any): void;
 export function droppedRepos(draft: any, form: any): Set<string>;

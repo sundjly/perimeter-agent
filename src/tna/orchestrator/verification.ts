@@ -168,7 +168,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 			criterionId: c.criterion.id, status: c.status,
 			...(c.exitCode === undefined ? {} : { exitCode: c.exitCode }), ...(c.timedOut === undefined ? {} : { timedOut: c.timedOut }),
 		})),
-		executorModel: core.settings.executorModel,
+		executorModel: submission.executor ?? core.executorOf(assessed).label,
 		risk: preRisk.level,
 	}, diff !== undefined, core.meter(tenantId, taskId), driver.cancel.signal);
 	await new Promise<void>((r) => setImmediate(r));

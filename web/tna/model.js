@@ -175,6 +175,28 @@ export function describeChanges(before, after) {
 	return out;
 }
 
+// ── 执行 agent ────────────────────────────────────────
+
+/** 下拉框的选项；值是「agent」或「agent/模型」 */
+export function agentOptions(agents) {
+	return agents.flatMap((a) => [
+		[a.id, a.model ? tr`${a.name}（${a.model}）` : a.name],
+		...(a.models ?? []).filter((m) => m !== a.model).map((m) => [`${a.id}/${m}`, tr`${a.name}（${m}）`]),
+	]);
+}
+
+export function parseExecutor(value) {
+	const at = value.indexOf("/");
+	return at < 0 ? { agent: value } : { agent: value.slice(0, at), model: value.slice(at + 1) };
+}
+
+/** 归属里的执行者 → 给人看的名字 */
+export function executorName(agents, executor) {
+	const { agent, model } = parseExecutor(executor.replace(/^agent:/, ""));
+	const known = agents.find((a) => a.id === agent);
+	return known ? (model ? tr`${known.name}（${model}）` : known.name) : executor.replace(/^agent:/, "");
+}
+
 // ── 契约确认 ──────────────────────────────────────────
 
 /** 编辑器的初始值；每条判据带一个只在前端用的 key */
@@ -187,6 +209,7 @@ export function contractForm(task) {
 		constraints: c.constraints.map(ts).join("\n"),
 		budget: { timeMin: String(c.budget.timeMin), costUsd: String(c.budget.costUsd), interrupts: String(c.budget.interrupts) },
 		autonomy: c.autonomy,
+		executor: "",
 		size: "",
 		subtasks: draft.subtasks.map((s) => ({ ...s })),
 		dropped: [],
@@ -259,7 +282,7 @@ export function rebaseContract(base, mine, task) {
 		].join("\n");
 	}
 	for (const name of Object.keys(next.budget)) if (mine.budget[name] !== base.budget[name]) next.budget[name] = mine.budget[name];
-	for (const name of ["autonomy", "size"]) if (mine[name] !== base[name]) next[name] = mine[name];
+	for (const name of ["autonomy", "executor", "size"]) if (mine[name] !== base[name]) next[name] = mine[name];
 
 	const counterpart = (key) => {
 		const old = base.subtasks.find((s) => s.key === key);
@@ -286,6 +309,7 @@ export function confirmRequest(task, form, tookMs) {
 	const budget = { timeMin: Number(form.budget.timeMin), costUsd: Number(form.budget.costUsd), interrupts: Number(form.budget.interrupts) };
 	if (differs(budget, task.draft.contract.budget)) request.budget = budget;
 	if (form.autonomy !== base.autonomy) request.autonomy = form.autonomy;
+	if (form.executor) request.executor = parseExecutor(form.executor);
 	if (form.size) request.size = form.size;
 	const kept = new Set(form.criteria.map((c) => c.id).filter(Boolean));
 	const keys = new Set(form.subtasks.map((s) => s.key));
@@ -344,6 +368,7 @@ const EVENTS = {
 	"task.failed": (b) => tr`失败：${b.reason}`,
 	"task.retried": (b) => tr`重试：${b.reason}`,
 	"task.cancelled": (b) => tr`取消：${b.reason === "rejected" ? tr`审阅时拒绝` : b.reason}`,
+	"executor.changed": (b) => tr`改由 ${[b.executor.agent, b.executor.model].filter(Boolean).join("/")} 执行：${b.reason}`,
 	"autonomy.changed": (b) => tr`自主等级改为 ${b.level}：${b.reason}`,
 	"ownership.changed": (b) => tr`移交：${b.reason}`,
 	"relation.added": () => tr`添加了关联任务`,

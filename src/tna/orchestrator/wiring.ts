@@ -14,8 +14,8 @@ export interface TnaModels {
 	drafter?: ModelClient;
 	/** 只在归属候选分不开时做裁决 */
 	attribution?: ModelClient;
-	/** 独立验证；高风险任务要求与执行模型不同的那个 */
-	verifier?: { same?: ModelClient; different?: ModelClient };
+	/** 独立验证；高风险任务要求与执行模型不同。different 给多个时取第一个与执行者不同的 */
+	verifier?: { same?: ModelClient; different?: ModelClient | readonly ModelClient[] };
 }
 
 export interface CreateTnaOptions extends Omit<TnaAppOptions, "draft" | "route" | "verify"> {
@@ -82,8 +82,8 @@ export function createTna(options: CreateTnaOptions): TnaApp {
 
 	const check: VerifyFn = (request, meter) => {
 		const same = metered(models.verifier?.same, meter);
-		const different = metered(models.verifier?.different, meter);
-		return verify({ ...request, ...timeout, clients: { ...(same ? { same } : {}), ...(different ? { different } : {}) }, now: options.db.clock.now() });
+		const different = [models.verifier?.different ?? []].flat().map((c) => metered(c, meter)!);
+		return verify({ ...request, ...timeout, clients: { ...(same ? { same } : {}), different }, now: options.db.clock.now() });
 	};
 
 	return new TnaApp({ ...rest, draft, route, verify: check });

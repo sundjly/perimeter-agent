@@ -114,6 +114,8 @@ export function makeApp(db: TnaDb) {
 		takeOver: (ctx, id) => onTask("takeOver")(ctx, id),
 		submitManual: (ctx, id, summary) => onTask("submitManual")(ctx, id, summary),
 		handoff: (ctx, id, to, note) => onTask("handoff")(ctx, id, to, note),
+		setExecutor: (ctx, id, executor, reason) => onTask("setExecutor")(ctx, id, executor, reason),
+		agents: () => [],
 		setAutonomy: (ctx, id, level, reason) => onTask("setAutonomy")(ctx, id, level, reason),
 		reportDefect: (ctx, id, d) => onTask("reportDefect")(ctx, id, d),
 		inbox: (ctx) => {

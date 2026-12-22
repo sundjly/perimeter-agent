@@ -54,7 +54,7 @@ function createTask(core: Core, ctx: Ctx, delegator: string, project: ProjectCon
 	return core.store.create(ctx, {
 		kind: input.kind, project: project.id, taskType: defaultTaskType(project, input.goal, input.taskType), title: clip(input.goal.split("\n")[0]!, 80),
 		intent: { goal: input.goal, ...(input.background ? { background: input.background } : {}), utteranceRefs: input.utteranceRefs },
-		ownership: { delegator, reviewers: [delegator], executor: core.agent(ctx.tenantId).actor.id, watchers: [] },
+		ownership: { delegator, reviewers: [delegator], executor: core.agent({ tenantId: ctx.tenantId, project: project.id }).actor.id, watchers: [] },
 	});
 }
 

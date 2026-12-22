@@ -1,7 +1,7 @@
 /** 契约确认：先看待澄清的问题，再看验收标准，一个主按钮确认。 */
 import { h } from "../dom.js";
 import { tr, ts } from "../i18n.js";
-import { AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, rebaseContract, restoreSubtask, stateLabel } from "../model.js";
+import { agentOptions, AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, rebaseContract, restoreSubtask, stateLabel } from "../model.js";
 import { button, empty, field, heading, input, section, select, tag } from "../ui.js";
 
 const openedAt = new Map();
@@ -154,7 +154,11 @@ function renderForm(ctx, task) {
 				field(tr`自主程度`, h("select", {
 					value: form.autonomy, data: { key: "autonomy" },
 					on: { change: (e) => (form.autonomy = e.target.value) },
-				}, Object.entries(AUTONOMY_LABELS).map(([v, t]) => h("option", { value: v }, t))))),
+				}, Object.entries(AUTONOMY_LABELS).map(([v, t]) => h("option", { value: v }, t)))),
+				(ctx.me.agents ?? []).length > 1 && field(tr`由谁执行`, h("select", {
+					value: form.executor, data: { key: "executor" },
+					on: { change: (e) => (form.executor = e.target.value) },
+				}, [["", tr`默认`], ...agentOptions(ctx.me.agents)].map(([v, t]) => h("option", { value: v }, t))))),
 			field(tr`约束（每行一条）`, h("textarea", { rows: 3, value: form.constraints, data: { key: "constraints" }, on: { input: (e) => (form.constraints = e.target.value) } }))),
 		section(tr`它能碰什么`,
 			h("p", { className: "scope" },

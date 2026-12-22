@@ -47,7 +47,9 @@ describe("TNA 服务端配置", () => {
 	test("示例配置可用：密钥从环境变量取，相对路径按配置目录解析", () => {
 		const config = load();
 		assert.deepEqual(config.auth, { mode: "demo", token: "t", tenantId: "acme" });
-		assert.equal(config.models.verifier.different.token, "m");
+		const [verifier] = config.models.verifier.different;
+		assert.ok(verifier && "token" in verifier);
+		assert.equal(verifier.token, "m");
 		assert.equal(config.repos["web-shop"]!.source, join(dir, "repo"));
 		assert.equal(config.tenants[0]!.projects[0]!.defaults.autonomy, "L2");
 	});
@@ -55,11 +57,34 @@ describe("TNA 服务端配置", () => {
 	test("production：JWT、组到租户的映射与审批人凭证", () => {
 		const config = load(production);
 		assert.equal(config.auth.mode, "production");
-		assert.deepEqual(config.gateway.credentials, { mode: "production", bearer: "b", approvers: { "https://idp.test|alice": "a" } });
+		assert.deepEqual(config.gateway!.credentials, { mode: "production", bearer: "b", approvers: { "https://idp.test|alice": "a" } });
 		rejects("server.allowedOrigins", /https/, (c) => { production(c); c.server.allowedOrigins = []; });
 		rejects("server.allowedOrigins[0]", /精确/, (c) => { production(c); c.server.allowedOrigins = ["http://tna.test"]; });
 		rejects("auth.jwksUrl", /https/, (c) => { production(c); c.auth.jwksUrl = "http://idp.test/jwks"; });
 		rejects("auth.groupTenants.eng", /没有这个租户/, (c) => { production(c); c.auth.groupTenants.eng = "nobody"; });
+	});
+
+	const local = (c: any) => {
+		delete c.gateway;
+		delete c.models;
+		c.agents = { workspaceRoot: "ws", list: [{ id: "claude", kind: "claude", model: "sonnet", fastModel: "haiku" }, { id: "oc", name: "OpenCode", kind: "acp", command: "opencode", args: ["acp"] }] };
+	};
+
+	test("本机 agent：不用网关也不用 API key，独立验证默认交给另一个 agent", () => {
+		const config = load(local, { TNA_TOKEN: "t" });
+		assert.equal(config.gateway, undefined);
+		assert.equal(config.executorModel, "claude/sonnet");
+		assert.deepEqual(config.agents!.list[0], { id: "claude", kind: "claude", command: "claude", args: [], passEnv: [], env: {}, model: "sonnet", fastModel: "haiku" });
+		assert.equal(config.agents!.default, "claude");
+		assert.equal(config.agents!.workspaceRoot, join(dir, "ws"));
+		assert.deepEqual(config.models, { verifier: { different: [{ agent: "oc" }], same: { agent: "claude" } }, drafter: { agent: "claude", model: "haiku" }, attribution: { agent: "claude", model: "haiku" } });
+		assert.deepEqual(load((c) => { local(c); c.tenants[0].projects[0].executor = { agent: "oc" }; }).tenants[0]!.projects[0]!.executor, { agent: "oc" });
+		rejects("agents", /只能配置一个/, (c) => { const { gateway } = c; local(c); c.gateway = gateway; });
+		rejects("agents.list[0].kind", /claude/, (c) => { local(c); c.agents.list[0].kind = "x"; });
+		rejects("agents.list[1].command", /缺失/, (c) => { local(c); delete c.agents.list[1].command; });
+		rejects("agents.default", /没有这个 agent/, (c) => { local(c); c.agents.default = "x"; });
+		rejects("tenants[0].projects[0].executor.agent", /没有配置这个 agent/, (c) => { local(c); c.tenants[0].projects[0].executor = { agent: "x" }; });
+		rejects("tenants[0].projects[0].repos[0].source", /本地目录/, (c) => { local(c); delete c.tenants[0].projects[0].repos[0].source; });
 	});
 
 	test("demo 鉴权不能监听非回环地址", () => {

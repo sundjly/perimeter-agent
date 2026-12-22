@@ -6,7 +6,7 @@
  * 失败一律抛 TnaError。命令在事件提交后即返回，执行在后台进行。
  */
 import type {
-	AutonomyLevel, Budget, Ctx, DecisionRequest, InboxItem, MemoryEntry, PolicyProposal, RequirementSize, ReviewCard, ReviewComment, SubtaskPlan, Task,
+	AutonomyLevel, Budget, Ctx, DecisionRequest, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, RequirementSize, ReviewCard, ReviewComment, SubtaskPlan, Task,
 } from "../types.ts";
 
 /** 自由文本入口的上限：接口层与编排器共用，避免接口放行、编排器又拒绝 */
@@ -28,6 +28,8 @@ export interface ProjectConfig {
 	}[];
 	taskTypes: string[];
 	defaults: { budget: Budget; autonomy: AutonomyLevel };
+	/** 本项目默认用哪个 agent */
+	executor?: ExecutorChoice;
 	/** 契约与授权都不得超过它 */
 	maxAutonomy: AutonomyLevel;
 }
@@ -63,6 +65,7 @@ export interface ConfirmInput {
 	constraints?: string[];
 	budget?: Budget;
 	autonomy?: AutonomyLevel;
+	executor?: ExecutorChoice;
 	subtasks?: SubtaskPlan[];
 }
 
@@ -122,6 +125,10 @@ export interface TnaCommands {
 	submitManual(ctx: Ctx, taskId: string, summary: string): Task;
 	handoff(ctx: Ctx, taskId: string, to: string, note: string): Task;
 	setAutonomy(ctx: Ctx, taskId: string, level: AutonomyLevel, reason: string): Task;
+	/** 换一个 agent 接着做：正在跑的先停下，工作区与历史决定带过去 */
+	setExecutor(ctx: Ctx, taskId: string, executor: ExecutorChoice, reason: string): Task;
+	/** 可选的执行 agent；空 = 部署只有一个固定的执行端 */
+	agents(): { id: string; name: string; model?: string; models?: string[]; default: boolean }[];
 	reportDefect(ctx: Ctx, taskId: string, description: string): Task;
 
 	inbox(ctx: Ctx): InboxResult;

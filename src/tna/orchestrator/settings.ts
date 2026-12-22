@@ -51,11 +51,20 @@ export interface CommandPolicy {
 	evaluate(action: ActionDescriptor, ctx: PolicyContext): Verdict;
 }
 
+export interface AgentCatalog {
+	/** 任务和项目都没指定时用它 */
+	default: string;
+	/** planModel：出计划用的模型，通常比执行用的强 */
+	list: { id: string; name: string; model?: string; planModel?: string; models?: string[] }[];
+}
+
 export interface TnaAppOptions {
 	db: TnaDb;
 	tenants: TenantConfig[];
 	executor: Executor;
+	/** 只有一个固定执行端时的模型名；配了 agents 时由任务选的 agent 决定 */
 	executorModel: string;
+	agents?: AgentCatalog;
 	deliverer: Deliverer;
 	draft: DraftFn;
 	route: RouteFn;
@@ -72,7 +81,7 @@ export interface TnaAppOptions {
 	sweepMs?: number;
 }
 
-export type Settings = Required<TnaAppOptions>;
+export type Settings = Required<Omit<TnaAppOptions, "agents">> & Pick<TnaAppOptions, "agents">;
 
 export function withDefaults(options: TnaAppOptions): Settings {
 	return {

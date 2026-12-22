@@ -23,6 +23,8 @@ export interface ActiveRun {
 	manifestId: string;
 	purpose: "plan" | "work";
 	approvers: string[];
+	/** 开跑时定下的执行者：崩溃后接回必须还是它；旧记录里没有 */
+	executor?: { agent?: string; model?: string; label: string };
 	/** 提示词里带了哪些补充消息 */
 	messageIds: string[];
 	/** 提示词里带了哪些决策答复 */
@@ -40,6 +42,8 @@ export interface Held {
 
 export interface Submission {
 	seq: number;
+	/** 产出这份结果的执行者，独立验证要避开它 */
+	executor?: string;
 	runId: string;
 	repo: string;
 	manual: boolean;
@@ -291,8 +295,19 @@ export class Core {
 	sys(tenantId: string): Ctx {
 		return { tenantId, actor: { kind: "system", id: "orchestrator" } };
 	}
-	agent(tenantId: string): Ctx {
-		return { tenantId, actor: { kind: "agent", id: `agent:${this.settings.executorModel}` } };
+	/** 这个任务交给谁做；label 同时用于展示、留痕与「是否同一个模型」的判断 */
+	executorOf(task: Pick<Task, "tenantId" | "project" | "contract">, purpose: ActiveRun["purpose"] = "work"): { agent?: string; model?: string; label: string } {
+		const { agents, executorModel } = this.settings;
+		if (!agents) return { label: executorModel };
+		const chosen = task.contract?.executor ?? this.project(task.tenantId, task.project)?.executor;
+		// 配置里已经删掉的 agent 退回默认，不让任务卡死
+		const known = agents.list.find((a) => a.id === chosen?.agent);
+		const agent = known ?? agents.list.find((a) => a.id === agents.default)!;
+		const model = (known && chosen?.model) ?? (purpose === "plan" ? agent.planModel : undefined) ?? agent.model;
+		return { agent: agent.id, ...(model ? { model } : {}), label: model ? `${agent.id}/${model}` : agent.id };
+	}
+	agent(task: Pick<Task, "tenantId" | "project" | "contract">): Ctx {
+		return { tenantId: task.tenantId, actor: { kind: "agent", id: `agent:${this.executorOf(task).label}` } };
 	}
 
 	append(tenantId: string, actor: Actor, taskId: string, ...bodies: TaskEventBody[]): Task {

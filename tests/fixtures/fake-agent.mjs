@@ -12,7 +12,8 @@ const mode = process.argv[2];
 const args = process.argv.slice(3);
 if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ mode, args, env: Object.keys(process.env), pid: process.pid })}\n`);
 const emit = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
-const stepsOf = (prompt) => JSON.parse(/<script>([\s\S]*?)<\/script>/.exec(prompt)?.[1] ?? '[{"say":"done"}]');
+/** FAKE_STEPS：不看提示词，每次都照做（经 TNA 编排时提示词由系统组装） */
+const stepsOf = (prompt) => JSON.parse(process.env.FAKE_STEPS ?? /<script>([\s\S]*?)<\/script>/.exec(prompt)?.[1] ?? '[{"say":"done"}]');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** 真正执行：返回 {ok, out} */

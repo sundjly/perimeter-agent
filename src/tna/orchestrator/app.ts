@@ -10,7 +10,7 @@ import type { TaskService } from "../task/service.ts";
 import type { TaskStore } from "../task/store.ts";
 import type { TraceStore } from "../trace/store.ts";
 import type {
-	AutonomyLevel, Budget, Ctx, Criterion, InboxItem, MemoryEntry, PolicyProposal, ReviewCard, ReviewComment, Task, TaskEvent, TaskEventBody,
+	AutonomyLevel, Budget, Ctx, Criterion, ExecutorChoice, InboxItem, MemoryEntry, PolicyProposal, ReviewCard, ReviewComment, Task, TaskEvent, TaskEventBody,
 } from "../types.ts";
 import { cardFor, childrenOf, DELIVERY_COLUMNS, type DeliveryRow, deliveryJob, finishAccepted, isSampledNow, liveChildren, recordOutcome, release, startDeliveries, startDelivery, unitsOf } from "./acceptance.ts";
 import type {
@@ -268,6 +268,7 @@ export class TnaApp implements TnaCommands {
 				criteria, budget,
 				constraints: input.constraints?.map((c) => text(c, "约束", 500)) ?? draft.contract.constraints,
 				autonomy: this.#cappedAutonomy(plain, task, repos.length ? repos : [repoOf(core, { ...task, scope })], input.autonomy ?? draft.contract.autonomy),
+				...(input.executor ? { executor: this.#executor(input.executor) } : {}),
 			};
 			// 草案分解引用的判据可能被人删掉了，planSubtasks 之后按现存判据取
 			const plans = planSubtasks(task.intent.goal, scope, contract, input.subtasks ?? draft.subtasks);
@@ -373,6 +374,36 @@ export class TnaApp implements TnaCommands {
 		});
 	}
 
+	agents(): ReturnType<TnaCommands["agents"]> {
+		const { agents } = this.#core.settings;
+		return (agents?.list ?? []).map(({ id, name, model, models }) => ({ id, name, ...(model ? { model } : {}), ...(models?.length ? { models } : {}), default: id === agents!.default }));
+	}
+
+	#executor(choice: ExecutorChoice): ExecutorChoice {
+		if (!this.agents().some((a) => a.id === choice.agent)) throw new TnaError("invalid_input", `没有配置这个 agent：${choice.agent}`);
+		if (choice.model !== undefined && !/^\w[\w./:@[\]-]{0,99}$/.test(choice.model)) throw new TnaError("invalid_input", "模型名不合法");
+		return { agent: choice.agent, ...(choice.model ? { model: choice.model } : {}) };
+	}
+
+	setExecutor(ctx: Ctx, taskId: string, executor: ExecutorChoice, reason: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "setExecutor", { taskId, executor, reason }, (plain) => {
+			const task = core.actable(plain, taskId);
+			if (!task.contract) throw new TnaError("invalid_transition", "契约确认后才能更换 agent");
+			const chosen = this.#executor(executor);
+			for (const t of [task, ...liveChildren(core, task).filter((c) => !settled(c))]) {
+				core.store.append(plain, t.id, [{ type: "executor.changed", executor: chosen, reason: reason ?? "" }]);
+				core.update(plain.tenantId, t.id, (s) => {
+					// 新 agent 没见过之前的对话：历次决定要写进提示词，也没法只补一个报告块
+					s.replayHistory = true;
+					delete s.repair;
+				});
+				if (core.state(plain.tenantId, t.id).activeRun && !humanExecuted(t)) restartRun(core, plain.tenantId, t.id, "resumed");
+			}
+			return core.store.get(plain, taskId);
+		});
+	}
+
 	setAutonomy(ctx: Ctx, taskId: string, level: AutonomyLevel, reason: string): Task {
 		const core = this.#core;
 		return core.once(ctx, "setAutonomy", { taskId, level, reason }, (plain) => {
@@ -385,7 +416,7 @@ export class TnaApp implements TnaCommands {
 					// 停掉在跑的运行；没有运行可停的等待由调度器在答复后接手
 					if (core.state(plain.tenantId, t.id).activeRun) restartRun(core, plain.tenantId, t.id, "resumed");
 					if (core.store.get(plain, t.id).state === "running") core.store.append(plain, t.id, [{ type: "waiting.entered", on: { kind: "human", reason: L0_WAIT } }]);
-				} else if (needsPlan(next) && core.state(plain.tenantId, t.id).activeRun?.purpose === "work") {
+				} else if (needsPlan(core, next) && core.state(plain.tenantId, t.id).activeRun?.purpose === "work") {
 					// 计划没批过却在改代码：停掉，先出计划
 					restartRun(core, plain.tenantId, t.id, "resumed");
 					core.update(plain.tenantId, t.id, (s) => { delete s.repair; });

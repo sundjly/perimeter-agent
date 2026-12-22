@@ -8,13 +8,19 @@ export type AgentKind = "claude" | "codex" | "acp";
 
 export interface AgentConfig {
 	id: string;
+	/** 给人看的名字，缺省同 id */
+	name?: string;
 	kind: AgentKind;
 	/** 可执行文件，缺省按 kind 取 claude / codex */
 	command: string;
 	args: string[];
 	model?: string;
-	/** 起草、归属、验证这类短调用用的模型，缺省同 model */
+	/** 起草、归属这类短调用用的模型，缺省同 model */
 	fastModel?: string;
+	/** 只出计划时用的模型，缺省同 model */
+	planModel?: string;
+	/** 界面上还可以选的模型 */
+	models?: string[];
 	/** 额外允许透传给 agent 的环境变量名（默认会滤掉看起来像密钥的） */
 	passEnv: string[];
 	/** 直接设置的环境变量，不放密钥 */

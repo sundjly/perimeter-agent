@@ -6,11 +6,13 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { PolicyEngine } from "../policy/engine.ts";
+import type { AgentConfig, AgentKind } from "./agents/types.ts";
 import type { HookSource, ScheduleTrigger } from "./api/hooks.ts";
+import { agentModelId } from "./agents/model-client.ts";
 import { INPUT_LIMITS, type ProjectConfig, type TenantConfig } from "./orchestrator/commands.ts";
 import type { ModelClientConfig } from "./orchestrator/model-client.ts";
 import type { PriceTable } from "./orchestrator/ports.ts";
-import type { AutonomyLevel } from "./types.ts";
+import type { AutonomyLevel, ExecutorChoice } from "./types.ts";
 
 export class ConfigError extends Error {
 	constructor(path: string, why: string) {
@@ -32,12 +34,16 @@ export type ServerAuth =
 		groupTenants: Record<string, string>;
 	};
 
+/** 一个模型端点，或借用本机某个 agent 的登录 */
+export type ModelSource = ModelClientConfig | { agent: string; model?: string };
+
 export interface ServerConfig {
 	listen: { host: string; port: number; allowedOrigins: string[]; allowedHosts?: string[] };
 	db: string;
 	policy: PolicyEngine;
 	auth: ServerAuth;
-	gateway: {
+	/** 与 agents 二选一：在独立网关里跑，还是直接用本机的编码 agent */
+	gateway?: {
 		url: string;
 		workspaceRoot: string;
 		stateDir?: string;
@@ -48,8 +54,18 @@ export interface ServerConfig {
 		stallTimeoutMs: number;
 		prices?: PriceTable;
 	};
+	agents?: {
+		list: AgentConfig[];
+		default: string;
+		workspaceRoot: string;
+		stateDir?: string;
+		auditFile: string;
+		approvalTimeoutMs: number;
+		stallTimeoutMs: number;
+		web: boolean;
+	};
 	executorModel: string;
-	models: { drafter?: ModelClientConfig; attribution?: ModelClientConfig; verifier: { same?: ModelClientConfig; different: ModelClientConfig } };
+	models: { drafter?: ModelSource; attribution?: ModelSource; verifier: { same?: ModelSource; different: ModelSource[] } };
 	scheduler: {
 		slots?: number; interruptLimit?: number; requireTwoPeople?: boolean;
 		checkTimeoutMs?: number; modelTimeoutMs?: number; sweepMs?: number;
@@ -63,6 +79,7 @@ export interface ServerConfig {
 
 type Obj = Record<string, unknown>;
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
+const AGENT_KINDS: readonly AgentKind[] = ["claude", "codex", "acp"];
 const LEVELS: readonly AutonomyLevel[] = ["L0", "L1", "L2", "L3", "L4"];
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** 常见的把密钥直接写进配置的字段名 */
@@ -168,6 +185,10 @@ function url(n: Node, key: string, protocols: string[]): string {
 	return v;
 }
 
+function optionals<K extends string>(n: Node, keys: readonly K[]): Partial<Record<K, string>> {
+	return Object.fromEntries(keys.flatMap((k) => { const v = n.optStr(k); return v === undefined ? [] : [[k, v]]; })) as Partial<Record<K, string>>;
+}
+
 function prices(n: Node | undefined): PriceTable | undefined {
 	if (!n) return undefined;
 	const out = { inputPerMTok: n.num("inputPerMTok", undefined, 0), outputPerMTok: n.num("outputPerMTok", undefined, 0), cacheReadPerMTok: n.num("cacheReadPerMTok", 0, 0) };
@@ -210,6 +231,8 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	// ───── 租户与项目 ─────
 	const repos: ServerConfig["repos"] = {};
 	const unsourced: string[] = [];
+	/** agent 清单在后面才读到，先记下来 */
+	const projectExecutors: { node: Node; set(executor: ExecutorChoice): void }[] = [];
 	const tenantIds = new Set<string>();
 	const tenants: TenantConfig[] = root.list("tenants", (item, at) => {
 		const t = new Node(item, at);
@@ -270,6 +293,8 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 				aliases: p.strings("aliases"), repos: projectRepos, taskTypes: p.strings("taskTypes", { required: true }),
 				defaults: { budget, autonomy }, maxAutonomy,
 			};
+			const chosen = p.optNode("executor");
+			if (chosen) projectExecutors.push({ node: chosen, set: (executor) => { project.executor = executor; } });
 			p.done();
 			return project;
 		}, { required: true });
@@ -316,39 +341,96 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	} else return fail("auth.mode", "只能是 demo 或 production");
 	a.done();
 
-	// ───── 网关 ─────
-	const g = root.node("gateway");
-	const backend = g.str("backend");
-	if (backend !== "local") fail("gateway.backend", "目前只支持 local（判据命令在 TNA 所在机器上、与网关共享的工作区里执行，没有隔离）");
-	const c = g.node("credentials");
-	let credentials: ServerConfig["gateway"]["credentials"];
-	if (c.raw("tokenEnv") !== undefined) {
-		credentials = { mode: "demo", token: secret(c, "tokenEnv") };
-	} else {
-		const bearer = secret(c, "bearerEnv");
-		const approvers: Record<string, string> = {};
-		const list = c.optNode("approverBearerEnvs");
-		for (const actor of list?.keys() ?? []) approvers[actor] = secret(list!, actor);
-		credentials = { mode: "production", bearer, approvers };
-	}
-	c.done();
-	const gatewayPrices = prices(g.optNode("prices"));
-	const stateDir = g.optStr("stateDir");
-	const gateway: ServerConfig["gateway"] = {
-		url: url(g, "url", ["http:", "https:", "ws:", "wss:"]),
-		workspaceRoot: path(g.str("workspaceRoot")),
-		serviceActor: g.str("serviceActor", "tna-service"),
-		credentials,
-		connectTimeoutMs: g.num("connectTimeoutMs", 15_000, 100, 600_000),
-		stallTimeoutMs: g.num("stallTimeoutMs", 15 * 60_000, 1000, 24 * 3600_000),
-		...(stateDir ? { stateDir: path(stateDir) } : {}),
-		...(gatewayPrices ? { prices: gatewayPrices } : {}),
+	// ───── 执行端 ─────
+	type Gateway = NonNullable<ServerConfig["gateway"]>;
+	const parseGateway = (g: Node): Gateway => {
+		const backend = g.str("backend");
+		if (backend !== "local") fail("gateway.backend", "目前只支持 local（判据命令在 TNA 所在机器上、与网关共享的工作区里执行，没有隔离）");
+		const c = g.node("credentials");
+		let credentials: Gateway["credentials"];
+		if (c.raw("tokenEnv") !== undefined) {
+			credentials = { mode: "demo", token: secret(c, "tokenEnv") };
+		} else {
+			const bearer = secret(c, "bearerEnv");
+			const approvers: Record<string, string> = {};
+			const list = c.optNode("approverBearerEnvs");
+			for (const actor of list?.keys() ?? []) approvers[actor] = secret(list!, actor);
+			credentials = { mode: "production", bearer, approvers };
+		}
+		c.done();
+		const gatewayPrices = prices(g.optNode("prices"));
+		const stateDir = g.optStr("stateDir");
+		const gateway: Gateway = {
+			url: url(g, "url", ["http:", "https:", "ws:", "wss:"]),
+			workspaceRoot: path(g.str("workspaceRoot")),
+			serviceActor: g.str("serviceActor", "tna-service"),
+			credentials,
+			connectTimeoutMs: g.num("connectTimeoutMs", 15_000, 100, 600_000),
+			stallTimeoutMs: g.num("stallTimeoutMs", 15 * 60_000, 1000, 24 * 3600_000),
+			...(stateDir ? { stateDir: path(stateDir) } : {}),
+			...(gatewayPrices ? { prices: gatewayPrices } : {}),
+		};
+		g.done();
+		return gateway;
 	};
-	g.done();
+	const parseAgents = (a: Node): NonNullable<ServerConfig["agents"]> => {
+		const list = a.list("list", (item, at): AgentConfig => {
+			const n = new Node(item, at);
+			const kind = AGENT_KINDS.find((k) => k === n.str("kind")) ?? fail(n.at("kind"), `只能是 ${AGENT_KINDS.join(" / ")}`);
+			const id = n.id("id");
+			const env: Record<string, string> = {};
+			const envNode = n.optNode("env");
+			for (const key of envNode?.keys() ?? []) env[key] = envNode!.str(key);
+			const p = prices(n.optNode("prices"));
+			const agent: AgentConfig = {
+				id, kind, command: n.str("command", kind === "acp" ? undefined : kind), args: n.strings("args"), passEnv: n.strings("passEnv"), env,
+				...optionals(n, ["name", "model", "fastModel", "planModel"]),
+				...(n.raw("models") === undefined ? {} : { models: n.strings("models") }),
+				...(p ? { prices: p } : {}),
+			};
+			n.done();
+			return agent;
+		}, { required: true });
+		if (new Set(list.map((x) => x.id)).size !== list.length) fail(a.at("list"), "agent id 重复");
+		const fallback = a.str("default", list[0]!.id);
+		if (!list.some((x) => x.id === fallback)) fail(a.at("default"), `没有这个 agent：${fallback}`);
+		const stateDir = a.optStr("stateDir");
+		const out = {
+			list, default: fallback,
+			workspaceRoot: path(a.str("workspaceRoot")),
+			auditFile: path(a.str("auditFile", join(dirname(db), "agent-audit.jsonl"))),
+			approvalTimeoutMs: a.num("approvalTimeoutMs", 24 * 3600_000, 1000, 7 * 24 * 3600_000),
+			stallTimeoutMs: a.num("stallTimeoutMs", 15 * 60_000, 1000, 24 * 3600_000),
+			web: a.bool("web") ?? false,
+			...(stateDir ? { stateDir: path(stateDir) } : {}),
+		};
+		a.done();
+		return out;
+	};
+	const agentsNode = root.optNode("agents");
+	if (agentsNode && root.raw("gateway") !== undefined) fail("agents", "与 gateway 只能配置一个");
+	const agents = agentsNode && parseAgents(agentsNode);
+	if (agents && unsourced.length) fail(unsourced[0]!, "缺失：用本机 agent 执行时，每个仓库都要给出本地目录");
+	const gateway = agents ? undefined : parseGateway(root.node("gateway"));
+	const agentNamed = (n: Node, key: string): AgentConfig => {
+		const id = n.str(key);
+		return agents?.list.find((x) => x.id === id) ?? fail(n.at(key), `没有配置这个 agent：${id}`);
+	};
+	for (const { node, set } of projectExecutors) {
+		const model = node.optStr("model");
+		set({ agent: agentNamed(node, "agent").id, ...(model ? { model } : {}) });
+		node.done();
+	}
 
 	// ───── 模型 ─────
-	const m = root.node("models");
-	const endpoint = (n: Node): ModelClientConfig => {
+	const m = agents ? root.optNode("models") : root.node("models");
+	const endpoint = (n: Node): ModelSource => {
+		if (n.raw("agent") !== undefined) {
+			const model = n.optStr("model");
+			const out = { agent: agentNamed(n, "agent").id, ...(model ? { model } : {}) };
+			n.done();
+			return out;
+		}
 		const p = prices(n.optNode("prices"));
 		const stream = n.bool("stream");
 		const timeoutMs = n.optInt("timeoutMs", 100);
@@ -359,22 +441,39 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		n.done();
 		return out;
 	};
-	const executor = m.node("executor");
-	const executorModel = executor.str("model");
-	executor.done();
-	const v = m.node("verifier");
-	const different = endpoint(v.node("different"));
-	if (different.model === executorModel) fail("models.verifier.different.model", "必须与执行模型 models.executor.model 不同，否则高风险任务得不到独立验证");
-	const same = v.optNode("same");
-	const drafter = m.optNode("drafter");
-	const attribution = m.optNode("attribution");
-	const models: ServerConfig["models"] = {
-		verifier: { different, ...(same ? { same: endpoint(same) } : {}) },
-		...(drafter ? { drafter: endpoint(drafter) } : {}),
-		...(attribution ? { attribution: endpoint(attribution) } : {}),
+	/** 没写就用默认 agent；短调用优先用它便宜的模型 */
+	const main = agents?.list.find((x) => x.id === agents.default);
+	const borrowed = main && { agent: main.id, ...(main.fastModel ? { model: main.fastModel } : {}) };
+	const v = agents ? m?.optNode("verifier") : m!.node("verifier");
+	let executorModel: string;
+	let different: ModelSource[];
+	if (main) {
+		executorModel = agentModelId(main);
+		const listed = v?.raw("different");
+		different = listed === undefined ? agents!.list.filter((x) => x !== main).map((x) => ({ agent: x.id }))
+			: Array.isArray(listed) ? v!.list("different", (item, at) => endpoint(new Node(item, at))) : [endpoint(v!.node("different"))];
+	} else {
+		const executor = m!.node("executor");
+		executorModel = executor.str("model");
+		executor.done();
+		const only = endpoint(v!.node("different"));
+		if (only.model === executorModel) fail("models.verifier.different.model", "必须与执行模型 models.executor.model 不同，否则高风险任务得不到独立验证");
+		different = [only];
+	}
+	const same = v?.optNode("same");
+	const optional = (key: string): ModelSource | undefined => {
+		const n = m?.optNode(key);
+		return n ? endpoint(n) : borrowed;
 	};
-	v.done();
-	m.done();
+	const drafter = optional("drafter");
+	const attribution = optional("attribution");
+	const models: ServerConfig["models"] = {
+		verifier: { different, ...(same ? { same: endpoint(same) } : main ? { same: { agent: main.id } } : {}) },
+		...(drafter ? { drafter } : {}),
+		...(attribution ? { attribution } : {}),
+	};
+	v?.done();
+	m?.done();
 
 	const s = root.optNode("scheduler");
 	const scheduler: ServerConfig["scheduler"] = {};
@@ -433,7 +532,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	});
 	root.done();
 
-	return { listen, db, policy, auth, gateway, executorModel, models, scheduler, tenants, repos, webhooks, schedules };
+	return { listen, db, policy, auth, ...(gateway ? { gateway } : {}), ...(agents ? { agents } : {}), executorModel, models, scheduler, tenants, repos, webhooks, schedules };
 }
 
 export function loadServerConfig(file: string, env: NodeJS.ProcessEnv = process.env): ServerConfig {

@@ -25,6 +25,7 @@ const VERSION = int(0, Number.MAX_SAFE_INTEGER);
 const INSPECTED = arr(str(64), 16);
 const REASON = obj({ reason: TEXT });
 
+const EXECUTOR = obj({ agent: ID, model: opt(str(100)) });
 const CONFIRM = obj({
 	expectedVersion: VERSION,
 	draftHash: opt(str(64)),
@@ -34,6 +35,7 @@ const CONFIRM = obj({
 	constraints: opt(arr(TEXT, 100)),
 	budget: opt(obj({ timeMin: num(0, 1e6), costUsd: num(0, 1e6), interrupts: int(0, 1000) })),
 	autonomy: opt(oneOf(AUTONOMY)),
+	executor: opt(EXECUTOR),
 	subtasks: opt(arr(obj({ key: ID, goal: TEXT, repo: ID, criteriaIds: arr(ID, 100), dependsOn: arr(ID, 100) }), 50)),
 });
 
@@ -138,6 +140,8 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 		route("GET", "/me", {}, (r) => ({
 			actor: r.ctx.actor.id, tenantId: r.ctx.tenantId, mode: r.caller.via === "token" ? "demo" : "production",
 			...(r.caller.csrfToken === undefined ? {} : { csrfToken: r.caller.csrfToken }), admin: app.isAdmin(r.ctx),
+			// 只有一个固定执行端时没得选
+			...(app.agents().length ? { agents: app.agents() } : {}),
 		})),
 		route("GET", "/projects", {}, (r) => ({
 			projects: app.projects(r.ctx).map((p) => ({
@@ -220,6 +224,7 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 		command("submit", obj({ summary: TEXT }), (r, id) => app.submitManual(r.ctx, id, r.body.summary)),
 		command("handoff", obj({ to: ID, note: str(4000, 0) }), (r, id) => app.handoff(r.ctx, id, r.body.to, r.body.note)),
 		command("autonomy", obj({ level: oneOf(AUTONOMY), reason: TEXT }), (r, id) => app.setAutonomy(r.ctx, id, r.body.level, r.body.reason)),
+		command("executor", obj({ executor: EXECUTOR, reason: TEXT }), (r, id) => app.setExecutor(r.ctx, id, r.body.executor, r.body.reason)),
 		command("defects", obj({ description: TEXT }), (r, id) => app.reportDefect(r.ctx, id, r.body.description)),
 
 		route("GET", "/inbox", {}, (r) => {

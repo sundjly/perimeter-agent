@@ -20,13 +20,14 @@ export function repoOf(core: Core, task: Task): string {
 const planApproved = (task: Task): boolean =>
 	task.decisionRequests.some((r) => r.kind === "plan_approval" && r.status === "resolved" && r.resolution?.option === 0);
 
-/** 网关侧没有逐步审批能力，L1 至少和 L2 一样先批计划 */
-export const needsPlan = (task: Task): boolean => (task.contract?.autonomy === "L1" || task.contract?.autonomy === "L2") && !planApproved(task);
+/** L1 是每一步都批：本机 agent 做得到；网关执行端没有逐步审批，至少和 L2 一样先批计划 */
+export const needsPlan = (core: Core, task: Task): boolean =>
+	(task.contract?.autonomy === "L2" || (task.contract?.autonomy === "L1" && !core.settings.agents)) && !planApproved(task);
 
 /** 时长与费用超限即停；打断次数只在要再打断人时才算数 */
 export const spendExceeded = (core: Core, task: Task): BudgetDimension[] => core.tasks.checkBudget(task).exceeded.filter((d) => d !== "interrupts");
 
-export function compileManifest(core: Core, task: Task, runId: string, repo: string) {
+export function compileManifest(core: Core, task: Task, runId: string, repo: string, model = core.executorOf(task).label) {
 	const { intent } = task;
 	return core.memory.compileFor(core.sys(task.tenantId), {
 		id: task.id, taskType: task.taskType, project: task.project, goal: intent.goal,
@@ -35,7 +36,7 @@ export function compileManifest(core: Core, task: Task, runId: string, repo: str
 		constraints: task.contract?.constraints ?? [],
 		namespaces: ["org", `user:${task.ownership.delegator}`, `project:${task.project}`, `procedural:${task.project}`],
 		delegator: task.ownership.delegator, repos: [repo],
-	}, { runId, model: core.settings.executorModel });
+	}, { runId, model });
 }
 
 /** 归到本任务、但建任务之后才说的话：撤销归属后自然从提示词里消失 */
@@ -117,23 +118,24 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		const repo = repoOf(core, task);
 		const runId = core.newId("run");
 		// 降了自主等级后，执行运行的格式修复也作废：先出计划
-		const repair = state.repair && (state.repair.purpose === "plan" || !needsPlan(task)) ? state.repair : undefined;
-		const purpose = repair?.purpose ?? (needsPlan(task) ? "plan" : "work");
+		const repair = state.repair && (state.repair.purpose === "plan" || !needsPlan(core, task)) ? state.repair : undefined;
+		const purpose = repair?.purpose ?? (needsPlan(core, task) ? "plan" : "work");
 		const reason: RunReason = state.nextReason ?? (task.state === "changes_requested" ? "changes" : task.runs === 0 ? "first" : "resumed");
+		const executor = core.executorOf(task, purpose);
 		const compiling = core.trace.begin(task, { kind: "context", name: "编译上下文", runId });
-		const { manifest, sections } = compileManifest(core, task, runId, repo);
+		const { manifest, sections } = compileManifest(core, task, runId, repo, executor.label);
 		compiling.end("ok", { manifest: manifest.id, items: manifest.items.length, tokens: manifest.tokensUsed, tokenBudget: manifest.tokenBudget });
 		const answers = repair ? [] : unconsumedAnswers(task, state);
 		const prompt = repair ? buildFormatRepairPrompt(repair.reason) : buildPrompt(core, task, state, reason, purpose, sections, answers);
-		const agent = core.agent(tenantId).actor;
-		const started = core.append(tenantId, agent, id, { type: "run.started", runId, manifestId: manifest.id, model: core.settings.executorModel, reason });
+		const agent = core.agent(task).actor;
+		const started = core.append(tenantId, agent, id, { type: "run.started", runId, manifestId: manifest.id, model: executor.label, reason });
 		const exceeded = spendExceeded(core, started);
 		if (exceeded.length > 0) {
 			core.tasks.enterBudgetWait(core.sys(tenantId), id, exceeded);
 			return undefined;
 		}
 		const run: ActiveRun = {
-			runId, repo, sessionRef: core.sessionOf(tenantId, id, repo), manifestId: manifest.id, purpose, approvers: approversOf(task),
+			runId, repo, executor, sessionRef: core.sessionOf(tenantId, id, repo), manifestId: manifest.id, purpose, approvers: approversOf(task),
 			promptBlob: core.memory.store.linkPrompt(tenantId, manifest.id, core.settings.db.putBlob(tenantId, prompt)),
 			// 只重写报告块的运行沿用原运行带过的内容
 			messageIds: repair?.messageIds ?? attachedMessages(core, task).map((m) => m.id),
@@ -151,11 +153,15 @@ export function launchRun(core: Core, tenantId: string, taskId: string): void {
 	if (!run) return;
 	core.drive(tenantId, taskId, { runId: run.runId, parked: task.state === "waiting" }, async (driver) => {
 		const prompt = core.settings.db.getBlob(tenantId, run.promptBlob);
+		const executor = run.executor ?? core.executorOf(task, run.purpose);
 		const spec: RunSpec = {
-			runId: run.runId, tenantId, taskId, repo: run.repo, sessionRef: run.sessionRef, model: core.settings.executorModel,
+			runId: run.runId, tenantId, taskId, repo: run.repo, sessionRef: run.sessionRef, model: executor.label,
 			prompt: Buffer.from(prompt!.bytes).toString("utf8"), approvers: run.approvers,
+			...(executor.agent ? { agent: executor.agent } : {}), ...(executor.model ? { agentModel: executor.model } : {}),
+			readOnly: run.purpose === "plan", stepApproval: task.contract?.autonomy === "L1",
+			...(task.contract ? { maxCostUsd: Math.max(0, task.contract.budget.costUsd - task.usage.costUsd) } : {}),
 		};
-		const trace = new RunTrace(core.trace, task, run, core.settings.executorModel);
+		const trace = new RunTrace(core.trace, task, run, executor.label);
 		let handle;
 		try {
 			handle = core.settings.executor.start(spec, hooksFor(core, driver, trace));
@@ -265,7 +271,7 @@ function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest):
 			return true;
 		}
 		const requestId = core.newId("approval");
-		core.append(tenantId, core.agent(tenantId).actor, taskId, {
+		core.append(tenantId, core.agent(core.store.get(core.sys(tenantId), taskId)).actor, taskId, {
 			type: "decision.requested",
 			request: {
 				id: requestId, taskId, runId, kind: "step_approval", executorApprovalId: approval.approvalId,
@@ -392,7 +398,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 	core.tx(() => {
 		const fresh = current(core, driver)!;
 		writeBack(core, fresh, run, report);
-		const agent = core.agent(tenantId).actor;
+		const agent = core.agent(fresh).actor;
 		const bodies: TaskEventBody[] = [{
 			type: "checkpoint.saved",
 			checkpoint: { id: core.newId("ckpt"), runId: run.runId, at: core.now(), executorRef: run.sessionRef, summary: report.summary },
@@ -428,10 +434,10 @@ function writeBack(core: Core, task: Task, run: ActiveRun, report: AgentReport):
 	for (const [i, item] of (report.learned ?? []).entries()) {
 		try {
 			const before = memory.store.head(tenantId);
-			const { entry } = memory.propose({ ...core.agent(tenantId), idempotencyKey: `learn:${run.runId}:${i}` }, {
+			const { entry } = memory.propose({ ...core.agent(task), idempotencyKey: `learn:${run.runId}:${i}` }, {
 				namespace: `project:${task.project}`, layer: "project", content: item.content,
 				...(item.subject ? { subject: item.subject } : {}),
-				source: { kind: "agent_inferred", ref: `task:${id}#${run.runId}`, author: core.agent(tenantId).actor.id },
+				source: { kind: "agent_inferred", ref: `task:${id}#${run.runId}`, author: core.agent(task).actor.id },
 				onBehalfOf: task.ownership.delegator,
 			});
 			if (memory.store.head(tenantId) === before) continue;
@@ -445,7 +451,7 @@ function writeBack(core: Core, task: Task, run: ActiveRun, report: AgentReport):
 }
 
 function ask(core: Core, task: Task, run: ActiveRun, request: Pick<DecisionRequest, "kind" | "question" | "options" | "recommended" | "timeout">, prefix: string): void {
-	core.append(task.tenantId, core.agent(task.tenantId).actor, task.id, {
+	core.append(task.tenantId, core.agent(task).actor, task.id, {
 		type: "decision.requested",
 		request: { ...request, id: core.newId(prefix), taskId: task.id, runId: run.runId, createdAt: core.now(), status: "open" },
 	});
@@ -578,7 +584,7 @@ function submit(core: Core, task: Task, run: ActiveRun, report: AgentReport, dif
 		: { groups: (report.changeGroups ?? []).map((g) => ({ ...g, artifactRefs: refs })), unverified: [] };
 	unverified.push(...skipped);
 	if (reportMissing) unverified.push("agent 报告缺失或格式错误：没有变更说明与自陈");
-	const agent = core.agent(tenantId).actor;
+	const agent = core.agent(task).actor;
 	core.append(tenantId, agent, id, ...(artifact ? [artifact] : []), {
 		type: "work.submitted", runId: run.runId, changeGroups: groups,
 		notes: { tradeoffs: report.tradeoffs ?? [], rejectedOptions: report.rejectedOptions ?? [], uncertainties: report.uncertainties ?? [] },
@@ -586,7 +592,7 @@ function submit(core: Core, task: Task, run: ActiveRun, report: AgentReport, dif
 	core.update(tenantId, id, (s) => {
 		s.seen = run.messageIds;
 		s.submission = {
-			seq: ++s.seq, runId: run.runId, repo: run.repo, manual: false, unverified,
+			seq: ++s.seq, runId: run.runId, repo: run.repo, manual: false, unverified, executor: run.executor?.label ?? core.executorOf(task).label,
 			...(diff ? { artifactId: refs[0]!, tree: diff.tree, files: diff.files } : {}),
 		};
 	});

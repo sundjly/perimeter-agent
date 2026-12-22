@@ -2,17 +2,20 @@
  * TNA 服务端入口：`npm run tna -- <配置文件>`（或环境变量 TNA_CONFIG）。
  * 进程本身不启动网关与模型网关，它们按 docs/tna/README.md 单独部署。
  */
-import { join } from "node:path";
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { AuditLog } from "../audit/log.ts";
 import { JwtAuthenticator, RemoteJwks } from "../gateway/auth.ts";
-import { LocalBackend } from "../gateway/execution-backend.ts";
+import { AgentExecutor } from "./agents/executor.ts";
+import { AgentModelClient } from "./agents/model-client.ts";
 import { type AuthConfig, createTnaServer } from "./api/server.ts";
 import { TnaDb } from "./db.ts";
 import { GitBranchDeliverer } from "./orchestrator/deliverer.ts";
-import { GatewayExecutor } from "./orchestrator/gateway-executor.ts";
 import { OpenAiModelClient } from "./orchestrator/model-client.ts";
 import type { Executor } from "./orchestrator/ports.ts";
 import { createTna } from "./orchestrator/wiring.ts";
-import { ConfigError, loadServerConfig, type ServerConfig } from "./server-config.ts";
+import type { WorkspaceGit } from "./orchestrator/workspace-git.ts";
+import { ConfigError, loadServerConfig, type ModelSource, type ServerConfig } from "./server-config.ts";
 
 export interface TnaRuntime {
 	url: string;
@@ -34,6 +37,54 @@ function serverAuth(config: ServerConfig): AuthConfig {
 	};
 }
 
+interface ExecutorPort { port: Executor; git: WorkspaceGit }
+
+function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agents"]>, closers: (() => unknown)[]): ExecutorPort {
+	mkdirSync(dirname(agents.auditFile), { recursive: true });
+	const audit = AuditLog.open(agents.auditFile);
+	closers.push(() => audit.close());
+	const executor = new AgentExecutor({
+		agents: agents.list, defaultAgent: agents.default, policy: config.policy, repos: config.repos, audit,
+		workspaceRoot: agents.workspaceRoot, approvalTimeoutMs: agents.approvalTimeoutMs, stallTimeoutMs: agents.stallTimeoutMs, web: agents.web,
+		...(agents.stateDir ? { stateDir: agents.stateDir } : {}),
+	});
+	closers.push(() => executor.close());
+	return { port: executor, git: executor.git };
+}
+
+/** 网关的依赖只在用到时加载：本机 agent 模式不需要装它们 */
+async function gatewayPort(config: ServerConfig, gateway: NonNullable<ServerConfig["gateway"]>, closers: (() => unknown)[]): Promise<ExecutorPort> {
+	const [{ GatewayExecutor }, { LocalBackend }] = await Promise.all([import("./orchestrator/gateway-executor.ts"), import("../gateway/execution-backend.ts")]);
+	const { credentials } = gateway;
+	const executor = new GatewayExecutor({
+		url: gateway.url,
+		serviceActor: gateway.serviceActor,
+		credentials: (actor) => {
+			if (credentials.mode === "demo") return { token: credentials.token, actor: actor ?? gateway.serviceActor };
+			if (actor === undefined) return { bearer: credentials.bearer };
+			const env = Object.hasOwn(credentials.approvers, actor) ? credentials.approvers[actor] : undefined;
+			return env ? { bearer: env } : {};
+		},
+		backend: new LocalBackend(),
+		workspaceRoot: gateway.workspaceRoot,
+		repos: config.repos,
+		connectTimeoutMs: gateway.connectTimeoutMs,
+		stallTimeoutMs: gateway.stallTimeoutMs,
+		...(gateway.stateDir ? { stateDir: gateway.stateDir } : {}),
+		...(gateway.prices ? { prices: gateway.prices } : {}),
+	});
+	closers.push(() => executor.close());
+
+	// production 下没有某人的网关凭证就没法代他批复；把他列进审批人只会让开跑失败
+	const port: Executor = credentials.mode === "demo" ? executor : {
+		start: (run, hooks) => executor.start({ ...run, approvers: (run.approvers ?? []).filter((a) => Object.hasOwn(credentials.approvers, a)) }, hooks),
+		exec: (ref, command, timeoutMs) => executor.exec(ref, command, timeoutMs),
+		diff: (ref) => executor.diff(ref),
+		release: (ref) => executor.release(ref),
+	};
+	return { port, git: executor.git };
+}
+
 export async function startTna(config: ServerConfig, log: (line: string) => void = (line) => console.error(line)): Promise<TnaRuntime> {
 	const db = new TnaDb(config.db);
 	const closers: (() => unknown)[] = [() => db.close()];
@@ -42,49 +93,27 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 		for (let step = closers.pop(); step; step = closers.pop()) await step();
 	};
 	try {
-		const { gateway } = config;
-		const { credentials } = gateway;
-		const executor = new GatewayExecutor({
-			url: gateway.url,
-			serviceActor: gateway.serviceActor,
-			credentials: (actor) => {
-				if (credentials.mode === "demo") return { token: credentials.token, actor: actor ?? gateway.serviceActor };
-				if (actor === undefined) return { bearer: credentials.bearer };
-				const env = Object.hasOwn(credentials.approvers, actor) ? credentials.approvers[actor] : undefined;
-				return env ? { bearer: env } : {};
-			},
-			backend: new LocalBackend(),
-			workspaceRoot: gateway.workspaceRoot,
-			repos: config.repos,
-			connectTimeoutMs: gateway.connectTimeoutMs,
-			stallTimeoutMs: gateway.stallTimeoutMs,
-			...(gateway.stateDir ? { stateDir: gateway.stateDir } : {}),
-			...(gateway.prices ? { prices: gateway.prices } : {}),
-		});
-		closers.push(() => executor.close());
-
-		// production 下没有某人的网关凭证就没法代他批复；把他列进审批人只会让开跑失败
-		const port: Executor = credentials.mode === "demo" ? executor : {
-			start: (run, hooks) => executor.start({ ...run, approvers: (run.approvers ?? []).filter((a) => Object.hasOwn(credentials.approvers, a)) }, hooks),
-			exec: (ref, command, timeoutMs) => executor.exec(ref, command, timeoutMs),
-			diff: (ref) => executor.diff(ref),
-			release: (ref) => executor.release(ref),
+		const { agents } = config;
+		const { port, git } = agents ? agentPort(config, agents, closers) : await gatewayPort(config, config.gateway!, closers);
+		const client = (source: ModelSource) => {
+			if (!("agent" in source)) return new OpenAiModelClient(source);
+			return new AgentModelClient(agents!.list.find((a) => a.id === source.agent)!, source.model);
 		};
-
 		const { drafter, attribution, verifier } = config.models;
 		const app = createTna({
 			db,
 			tenants: config.tenants,
 			executor: port,
 			executorModel: config.executorModel,
-			deliverer: new GitBranchDeliverer(executor.git),
+			...(agents ? { agents: { default: agents.default, list: agents.list.map(({ id, name = id, model, planModel, models }) => ({ id, name, ...(model ? { model } : {}), ...(planModel ? { planModel } : {}), ...(models ? { models } : {}) })) } } : {}),
+			deliverer: new GitBranchDeliverer(git),
 			policy: config.policy,
 			models: {
-				...(drafter ? { drafter: new OpenAiModelClient(drafter) } : {}),
-				...(attribution ? { attribution: new OpenAiModelClient(attribution) } : {}),
+				...(drafter ? { drafter: client(drafter) } : {}),
+				...(attribution ? { attribution: client(attribution) } : {}),
 				verifier: {
-					different: new OpenAiModelClient(verifier.different),
-					...(verifier.same ? { same: new OpenAiModelClient(verifier.same) } : {}),
+					different: verifier.different.map(client),
+					...(verifier.same ? { same: client(verifier.same) } : {}),
 				},
 			},
 			...config.scheduler,
@@ -113,10 +142,10 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 }
 
 /** 网关的设置 TNA 读不到，配错了要到运行中途才暴露，启动时直接说清要设什么 */
-function gatewayNotice(config: ServerConfig): string {
+function gatewayNotice(config: ServerConfig, gateway: NonNullable<ServerConfig["gateway"]>): string {
 	return [
 		"请确认网关按下面设置启动（TNA 读不到网关的设置，无法代为检查）：",
-		`  PERIMETER_WORKSPACES=${config.gateway.workspaceRoot}`,
+		`  PERIMETER_WORKSPACES=${gateway.workspaceRoot}`,
 		`  PERIMETER_MODEL=${config.executorModel}`,
 		"  PERIMETER_APPROVAL_TIMEOUT_MS=86400000   不设则 120 秒没人批就按拒绝处理，这一步不执行，跑完会来问你",
 		"  PERIMETER_MAX_SESSIONS=500               不设则只有 50 个会话，未结束的任务多了新的运行会失败",
@@ -133,7 +162,7 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 		const config = loadServerConfig(file);
 		const runtime = await startTna(config);
 		console.log(`TNA 已启动：${runtime.url}`);
-		console.error(gatewayNotice(config));
+		if (config.gateway) console.error(gatewayNotice(config, config.gateway));
 		let stopping = false;
 		const stop = () => {
 			if (stopping) return;

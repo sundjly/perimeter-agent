@@ -58,6 +58,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"verifier.reported": { from: OPEN_STATES, actors: ["system", "verifier"] },
 	"risk.assessed": { from: OPEN_STATES, actors: ["system"] },
 	"autonomy.changed": { from: LIVE_STATES, actors: HS },
+	"executor.changed": { from: OPEN_STATES, actors: HS },
 	"ownership.changed": { from: OPEN_STATES, actors: HS },
 	"comment.withdrawn": { from: OPEN_STATES, actors: HS },
 	"intent.revised": { from: ["draft", "clarifying"], actors: H },
@@ -273,6 +274,10 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(AUTONOMY.includes(b.level), "未知的自主等级");
 		need(actor.kind === "human" || b.level < t.contract.autonomy, "系统只能降低自主等级", "forbidden");
 	},
+	"executor.changed": (t, b) => {
+		need(t.contract, "没有契约，无法指定执行 agent", "invalid_transition");
+		need(text(b.executor?.agent), "没有说明换成哪个 agent");
+	},
 	"ownership.changed": (t, b, actor) => {
 		const o = b.ownership;
 		need(o && text(o.delegator) && /^(agent|human):./.test(o.executor) && Array.isArray(o.reviewers) && Array.isArray(o.watchers), "归属信息不完整");
@@ -361,6 +366,12 @@ function createTask(e: TaskEvent, b: Extract<TaskEventBody, { type: "task.create
 	};
 }
 
+/** 归属里的执行者跟着契约走；人接管着的不动 */
+function assignAgent(t: Task): void {
+	const chosen = t.contract?.executor;
+	if (chosen && !humanExecutor(t)) t.ownership.executor = `agent:${chosen.agent}${chosen.model ? `/${chosen.model}` : ""}`;
+}
+
 const addUnique = (list: string[], id: string): void => { if (!list.includes(id)) list.push(id); };
 
 function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
@@ -369,6 +380,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "contract.drafted": t.draft = b.draft; break;
 		case "contract.confirmed":
 			t.contract = b.contract;
+			assignAgent(t);
 			t.scope = b.scope;
 			t.contractConfirmed = true;
 			if (b.size !== undefined) t.size = b.size;
@@ -476,6 +488,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			withdrawOpen(t, e.at, e.actor);
 			break;
 		case "autonomy.changed": t.contract!.autonomy = b.level; break;
+		case "executor.changed": t.contract!.executor = b.executor; assignAgent(t); break;
 		case "ownership.changed": t.ownership = b.ownership; break;
 		case "relation.added":
 			if (b.relation === "duplicateOf") t.relations.duplicateOf = b.taskId;
