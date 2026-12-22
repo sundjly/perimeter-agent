@@ -49,6 +49,8 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - run: npm ci
+      # 与控制面镜像构建一致：运行时要求这份补丁已打上
+      - run: node scripts/pi-env-patch.ts apply
       # 真实容器测试在镜像缺失时会静默跳过，所以每个分片都先建好
       - name: Build test images
         run: |
