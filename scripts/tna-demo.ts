@@ -1,8 +1,10 @@
 /**
  * 一条命令起 TNA 演示环境：mock 模型 → 模型网关 → 网关 → TNA。不需要 Docker、网络与任何凭据。
  *
- * 接真实模型：PERIMETER_DEMO_REAL=1，并给 PERIMETER_MODEL_GATEWAY_URL、PERIMETER_MODEL_PROXY_TOKEN、
- * PERIMETER_MODEL，以及用于独立验证的另一个模型 PERIMETER_VERIFIER_MODEL。
+ * 接真实模型：PERIMETER_DEMO_REAL=1，给 PERIMETER_MODEL 与用于独立验证的另一个模型 PERIMETER_VERIFIER_MODEL，再二选一：
+ * - TNA_DEMO_UPSTREAM_URL、TNA_DEMO_UPSTREAM_KEY：任一 OpenAI 兼容端点（到 /v1 为止），模型网关在本进程里起；
+ * - PERIMETER_MODEL_GATEWAY_URL、PERIMETER_MODEL_PROXY_TOKEN：已有的模型网关。
+ * agent 会在本机直接执行命令，没有隔离：请在一次性的机器或容器里跑。
  * PORT 指定 TNA 端口（默认 8788），PERIMETER_TOKEN 指定访问令牌。
  */
 import { randomBytes } from "node:crypto";
@@ -11,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalBackend } from "../src/gateway/execution-backend.ts";
 import { Gateway } from "../src/gateway/server.ts";
+import { ModelGateway } from "../src/modelgw/server.ts";
 import { startTna, type TnaRuntime } from "../src/tna/main.ts";
 import { loadServerConfig } from "../src/tna/server-config.ts";
 import { apiClient, BUG, OWNER, REQUIREMENT, ROOT, seedMemories, seedRepos, type Stack, startStack, tnaConfig } from "./tna-scenario.ts";
@@ -46,8 +49,24 @@ async function startRealStack(): Promise<Stack> {
 	const repos = seedRepos(join(dir, "repos"));
 	const workspaceRoot = join(dir, "ws");
 	const gatewayToken = randomBytes(18).toString("base64url");
-	const modelUrl = need("PERIMETER_MODEL_GATEWAY_URL");
-	const modelToken = need("PERIMETER_MODEL_PROXY_TOKEN");
+	const upstream = process.env.TNA_DEMO_UPSTREAM_URL;
+	let modelUrl: string;
+	let modelToken: string;
+	if (upstream) {
+		modelToken = randomBytes(18).toString("base64url");
+		const modelGw = new ModelGateway({
+			port: 0, host: "127.0.0.1", token: modelToken,
+			upstreams: [{ id: "real", baseUrl: upstream.replace(/\/+$/, ""), apiKey: need("TNA_DEMO_UPSTREAM_KEY") }],
+			egressAllowlist: [new URL(upstream).hostname],
+			// 推理型模型首个 token 可能很慢
+			deadlines: { connectMs: 60_000, firstTokenMs: 180_000 },
+		});
+		closers.push(() => modelGw.close());
+		modelUrl = `http://127.0.0.1:${await modelGw.listen()}/v1`;
+	} else {
+		modelUrl = need("PERIMETER_MODEL_GATEWAY_URL");
+		modelToken = need("PERIMETER_MODEL_PROXY_TOKEN");
+	}
 	const gateway = new Gateway({
 		mode: "demo", port: 0, host: "127.0.0.1", token: gatewayToken,
 		policyFile: join(ROOT, "config/policy.yaml"), auditFile: join(dir, "audit.jsonl"),

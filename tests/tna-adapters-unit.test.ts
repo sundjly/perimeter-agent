@@ -180,6 +180,29 @@ describe("模型客户端", () => {
 		});
 	});
 
+	test("缺省流式；输出被长度上限截断不当作答案；上限参数名不被接受时换另一个并记住", async () => {
+		const bodies: any[] = [];
+		await withServer(async (req, res) => {
+			let raw = "";
+			for await (const c of req) raw += c;
+			const body = JSON.parse(raw);
+			bodies.push(body);
+			if ("max_tokens" in body) res.writeHead(400).end();
+			else res.end(completion("好"));
+		}, async (url) => {
+			const c = client(url);
+			for (let i = 0; i < 2; i++) assert.equal((await c.complete({ ...request, maxTokens: 50 })).text, "好");
+			assert.deepEqual(bodies.map((b) => [b.stream, b.max_tokens, b.max_completion_tokens]), [[true, 50, undefined], [true, undefined, 50], [true, undefined, 50]]);
+		});
+		await withServer((_q, res) => res.writeHead(400).end(), async (url, hits) => {
+			await assert.rejects(client(url).complete({ ...request, maxTokens: 50 }), code("http"));
+			assert.equal(hits(), 2);
+		});
+		await withServer((_q, res) => res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: "半" }, finish_reason: "length" }] })}\n\ndata: [DONE]\n\n`), async (url) => {
+			await assert.rejects(client(url).complete(request), code("bad_response"));
+		});
+	});
+
 	test("parseJsonObject 只容忍一层围栏", () => {
 		assert.deepEqual(parseJsonObject('```json\n{"a":1}\n```'), { a: 1 });
 		assert.deepEqual(parseJsonObject(' {"a":1} '), { a: 1 });

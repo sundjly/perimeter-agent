@@ -154,7 +154,7 @@ async function propose(input: DraftInput, repos: readonly ProjectRepo[]): Promis
 		limits: input.project.defaults,
 	});
 	try {
-		const { text } = await input.model.complete({ system: SYSTEM, user, maxTokens: 2000, ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}) });
+		const { text } = await input.model.complete({ system: SYSTEM, user, maxTokens: 8000, ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}) });
 		const json = parseJsonObject(text);
 		return json && parseProposal(json, repos);
 	} catch {

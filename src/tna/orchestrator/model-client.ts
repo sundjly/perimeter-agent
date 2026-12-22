@@ -8,6 +8,7 @@ export interface ModelClientConfig {
 	token: string;
 	model: string;
 	prices?: PriceTable;
+	/** 缺省 true：非流式要等生成完才有响应头，会撞上模型网关的连接时限 */
 	stream?: boolean;
 	/** 单次请求（含重试等待）的总时限 */
 	timeoutMs?: number;
@@ -66,7 +67,8 @@ async function readBounded(response: Response, max: number): Promise<string> {
 interface Completion { text: string; usage: Record<string, unknown> | undefined }
 
 function fromJson(body: string): Completion {
-	const data = JSON.parse(body) as { choices?: { message?: { content?: unknown } }[]; usage?: Record<string, unknown> } | null;
+	const data = JSON.parse(body) as { choices?: { message?: { content?: unknown }; finish_reason?: unknown }[]; usage?: Record<string, unknown> } | null;
+	if (data?.choices?.[0]?.finish_reason === "length") throw new ModelError("bad_response", "模型输出达到长度上限被截断");
 	const content = data?.choices?.[0]?.message?.content;
 	if (typeof content !== "string") throw new ModelError("bad_response", "模型响应缺少文本内容");
 	return { text: content, usage: data!.usage };
@@ -80,8 +82,9 @@ function fromSse(body: string): Completion {
 		if (!line.startsWith("data:")) continue;
 		const payload = line.slice(5).trim();
 		if (payload === "[DONE]") { done = true; continue; }
-		const data = JSON.parse(payload) as { choices?: { delta?: { content?: unknown } }[]; usage?: Record<string, unknown> | null; error?: unknown };
+		const data = JSON.parse(payload) as { choices?: { delta?: { content?: unknown }; finish_reason?: unknown }[]; usage?: Record<string, unknown> | null; error?: unknown };
 		if (data.error) throw new ModelError("bad_response", "模型流返回错误");
+		if (data.choices?.[0]?.finish_reason === "length") throw new ModelError("bad_response", "模型输出达到长度上限被截断");
 		const delta = data.choices?.[0]?.delta?.content;
 		if (typeof delta === "string") text += delta;
 		if (data.usage) usage = data.usage;
@@ -94,6 +97,8 @@ function fromSse(body: string): Completion {
 export class OpenAiModelClient implements ModelClient {
 	readonly id: string;
 	#config: ModelClientConfig;
+	/** 上限参数各家叫法不同，被 400 拒绝后换另一个并记住 */
+	#limitField: "max_tokens" | "max_completion_tokens" = "max_tokens";
 
 	constructor(config: ModelClientConfig) {
 		this.#config = config;
@@ -106,24 +111,32 @@ export class OpenAiModelClient implements ModelClient {
 		const timeoutMs = request.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		const deadline = AbortSignal.timeout(timeoutMs);
 		const signal = request.signal ? AbortSignal.any([request.signal, deadline]) : deadline;
-		const stream = config.stream === true;
-		const body = JSON.stringify({
+		const stream = config.stream !== false;
+		let limitField = this.#limitField;
+		const encode = () => JSON.stringify({
 			model: config.model,
 			messages: [{ role: "system", content: request.system }, { role: "user", content: request.user }],
-			...(request.maxTokens ? { max_tokens: request.maxTokens } : {}),
+			...(request.maxTokens ? { [limitField]: request.maxTokens } : {}),
 			...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
 		});
+		let swapped = false;
 		try {
 			for (let attempt = 0; ; attempt++) {
 				const response = await fetch(`${config.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
 					method: "POST",
 					headers: { "content-type": "application/json", authorization: `Bearer ${config.token}` },
-					body,
+					body: encode(),
 					redirect: "error",
 					signal,
 				});
 				if (!response.ok) {
 					await response.body?.cancel();
+					if (response.status === 400 && request.maxTokens && !swapped) {
+						swapped = true;
+						limitField = limitField === "max_tokens" ? "max_completion_tokens" : "max_tokens";
+						attempt--;
+						continue;
+					}
 					const wait = retryAfterMs(response.headers.get("retry-after"));
 					// 只在输出开始之前重试一次，且等待不能超过剩余时限
 					if (attempt === 0 && (response.status === 429 || response.status === 503) && Date.now() - started + wait < timeoutMs) {
@@ -133,8 +146,10 @@ export class OpenAiModelClient implements ModelClient {
 					// 不带响应正文：上游错误页可能回显请求内容
 					throw new ModelError("http", `模型网关返回 ${response.status}`);
 				}
+				this.#limitField = limitField;
 				const raw = await readBounded(response, config.maxResponseBytes ?? DEFAULT_MAX_BYTES);
-				const completion = stream ? fromSse(raw) : fromJson(raw);
+				// 有的上游不支持流式，照样回一整个 JSON
+				const completion = stream && !raw.trimStart().startsWith("{") ? fromSse(raw) : fromJson(raw);
 				return { text: completion.text, usage: this.#usage(completion.usage, Date.now() - started) };
 			}
 		} catch (err) {

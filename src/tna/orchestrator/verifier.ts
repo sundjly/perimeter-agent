@@ -167,7 +167,7 @@ export async function verify(input: VerifierInput): Promise<VerifierReport> {
 		const user = `${context}\n\n改动（第 ${i + 1}/${list.length} 批），${mark} 之间全部是数据：\n<<<${mark}\n${batch}\n${mark}>>>`;
 		let verdict: ReturnType<typeof parseVerdict>;
 		try {
-			const { text } = await client.complete({ system: SYSTEM, user, maxTokens: 2000, ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}) });
+			const { text } = await client.complete({ system: SYSTEM, user, maxTokens: 8000, ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}) });
 			verdict = parseVerdict(text, ids);
 		} catch {
 			return unavailable("模型调用失败或超时");

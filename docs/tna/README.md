@@ -21,7 +21,14 @@ mock 模型只认识演示场景。自己输入的其它任务只会在 `CHANGES
 | `TNA_DEMO_DELAY_MS` | mock 模型每步的延迟 | 3000 |
 | `PERIMETER_DEMO_REAL=1` | 接真实模型网关 | 关 |
 
-真实模型另需 `PERIMETER_MODEL_GATEWAY_URL`、`PERIMETER_MODEL_PROXY_TOKEN`、`PERIMETER_MODEL`（执行），以及与它不同的 `PERIMETER_VERIFIER_MODEL`（验证）。真实模型这条路径没有跑过。
+真实模型用任一 OpenAI 兼容端点，执行与验证要用两个不同的模型：
+
+```bash
+PERIMETER_DEMO_REAL=1 TNA_DEMO_UPSTREAM_URL=https://<端点>/v1 TNA_DEMO_UPSTREAM_KEY=<密钥> \
+PERIMETER_MODEL=<执行模型> PERIMETER_VERIFIER_MODEL=<验证模型> npm run tna:demo
+```
+
+已有模型网关时，改用 `PERIMETER_MODEL_GATEWAY_URL` 与 `PERIMETER_MODEL_PROXY_TOKEN`。**演示网关不隔离 agent 执行的命令**，请在一次性的机器或容器里跑。真实模型这条路径没有跑过。
 
 ## 部署服务端
 
