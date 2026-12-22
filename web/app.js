@@ -2,9 +2,22 @@ import { initialState, reduce } from "./view-model.js";
 import { approvalRemaining, canManage, connectionStatus, enterSends, nextThinkingOpen, notifySummary, notifyUi, sessionHref, shortId, titleWithBadge } from "./ui-model.js";
 import { parseRich } from "./rich.js";
 import { cancelPending, createFlusher, enqueue, PENDING_FLUSH_BATCH, PENDING_FLUSH_INTERVAL, shouldQueue } from "./pending-queue.js";
-import { labels } from "./labels.js";
+import { fill, labels, pickLang, setLang } from "./labels.js";
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
+let lang = pickLang(params.get("lang"), navigator.language);
+setLang(lang);
+// index.html 里写死的文案：元素 id → labels 的键
+const SHELL_TEXT = { notify: "notify", install: "install", login: "login", lang: "otherLang", "conversation-title": "conversation", steer: "steer", abort: "abort", "audit-title": "audit", "collab-title": "collab", "share-submit": "share", "share-unshare": "unshare", "session-end": "sessionEnd", "tab-conversation": "conversation", "tab-audit": "auditTab", "tab-collab": "collab", jump: "jumpNew" };
+function applyLang() {
+	document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+	for (const [id, key] of Object.entries(SHELL_TEXT)) $(id).textContent = labels[key];
+	$("lang").lang = lang === "zh" ? "en" : "zh-CN";
+	$("input").placeholder = labels.inputHint;
+	$("share-actor").placeholder = labels.shareActor;
+	$("session-chip").title = labels.copyLink;
+}
+applyLang();
 params.delete("bearer");
 params.delete("token");
 params.delete("actor");
@@ -126,12 +139,13 @@ function appendRich(container, blocks) {
 		}
 	}
 }
+const clipText = (bytes) => (bytes ? fill(labels.clippedOf, { n: bytes }) : labels.clipped);
 function send(command) { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(command)); }
 function render(state) {
 	// W8：状态栏——连接状态文字、agent 阶段/streaming、inbox 队列；streaming 复用 busy 点
 	$("conn-dot").className = `dot ${!connected ? "off" : state.streaming ? "busy" : "on"}`;
 	$("conn-label").textContent = connectionStatus(connected, reconnectAttempts, labels, online);
-	const phaseText = state.phase || (state.streaming ? labels.streaming : "");
+	const phaseText = (state.phaseKind && labels[state.phaseKind]) || state.phase || (state.streaming ? labels.streaming : "");
 	$("phase-label").hidden = !phaseText;
 	$("phase-label").textContent = phaseText;
 	$("inbox-count").hidden = !state.inbox.length;
@@ -143,7 +157,7 @@ function render(state) {
 	$("session-chip").hidden = !state.sessionId;
 	$("session-chip").textContent = shortId(state.sessionId);
 	$("model").textContent = `${state.model ?? "—"} · ${state.participants.map((person) => `${person.actor} (${person.role}, ${person.clients})`).join(" · ")} · ${state.sessionId}`;
-	$("usage").textContent = `token ${state.usage.total} · 缓存 ${state.usage.cacheHitRate == null ? "—" : (100 * state.usage.cacheHitRate).toFixed(1) + "%"}`;
+	$("usage").textContent = fill(labels.usage, { total: state.usage.total, rate: state.usage.cacheHitRate == null ? "—" : `${(100 * state.usage.cacheHitRate).toFixed(1)}%` });
 	const stream = $("stream");
 	const children = [];
 	// S5a：还有更早的历史时置顶「加载更早」（textContent + onclick，CSP 同源约束不变）
@@ -174,7 +188,7 @@ function render(state) {
 	for (const message of state.messages) {
 		if (!message.text && !message.thinking) continue;
 		const card = node("div", "", `msg ${message.role}`);
-		card.append(node("span", message.actor ?? (message.role === "user" ? "用户" : "助手"), "who"));
+		card.append(node("span", message.actor ?? (message.role === "user" ? labels.user : labels.assistant), "who"));
 		// W9：thinking 非空 → 「思考过程」折叠；codex round-1 P2：手动展开态按消息 id
 		// 记住（thinkingOpen），重渲染不清除，默认折叠只用于首次
 		if (message.thinking) {
@@ -192,7 +206,7 @@ function render(state) {
 		card.open = expanded.has(tool.callId);
 		card.ontoggle = () => { if (card.open) expanded.add(tool.callId); else expanded.delete(tool.callId); };
 		// S5b：截断标记走 textContent 拼接（CSP 约束不变）；originalBytes 缺省时只报截断
-		const clipNote = tool.truncated ? `\n（已截断${tool.originalBytes ? `，原始 ${tool.originalBytes} 字节` : ""}）` : "";
+		const clipNote = tool.truncated ? `\n${clipText(tool.originalBytes)}` : "";
 		// W9：展开态输出区带「复制输出」（失败静默）；长输出 pre 横向滚动不撑破窄屏
 		const copy = node("button", labels.copyOutput, "ghost small");
 		copy.type = "button";
@@ -207,7 +221,7 @@ function render(state) {
 	// 刷新或重连后仍在）。textContent 渲染，CSP 约束不变
 	for (const item of state.inbox) {
 		if (!item.text) continue;
-		const clipNote = item.truncated ? `${labels.queuedTruncated}${item.originalBytes ? `，原始 ${item.originalBytes} 字节` : ""}）` : "";
+		const clipNote = item.truncated ? clipText(item.originalBytes) : "";
 		const card = node("div", `${labels.queuedMessage}${item.actor ? " · " + item.actor : ""} · ${item.mode === "steer" ? labels.steer : labels.pendingPrompt}\n${item.text}${clipNote}`, "msg queued");
 		children.push({ order: Number.MAX_SAFE_INTEGER, element: card });
 	}
@@ -234,15 +248,15 @@ function render(state) {
 		}
 	}
 	stream.replaceChildren(...children.sort((a, b) => a.order - b.order).map((item) => item.element));
-	$("audit").replaceChildren(...state.audit.map((entry) => node("div", `${entry.at} ${entry.kind} ${entry.actor ?? ""} ${entry.approver ? "审批人 " + entry.approver : ""} ${entry.summary}`, "audit-row")));
-	$("audit-count").textContent = `${state.audit.length} 条`;
+	$("audit").replaceChildren(...state.audit.map((entry) => node("div", `${entry.at} ${entry.kind} ${entry.actor ?? ""} ${entry.approver ? `${labels.approver} ${entry.approver}` : ""} ${entry.summary}`, "audit-row")));
+	$("audit-count").textContent = fill(labels.entries, { n: state.audit.length });
 	// W8：审批移出消息流，进常驻置顶托盘（窄屏在所有 Tab 上方可见）；倒计时由每秒
 	// setInterval 重渲染驱动，过期整卡置灰。按钮显隐只是 UX，服务端仍是唯一裁决
 	const tray = $("approval-tray");
 	tray.hidden = !state.approvals.length;
 	tray.replaceChildren(...state.approvals.map((approval) => {
 		const { seconds, expired } = approvalRemaining(approval, Date.now());
-		const card = node("div", `${labels.pending} · ${approval.actor ?? "用户"}\n${approval.action.tool}: ${approval.action.command ?? approval.action.path ?? ""}\n${approval.reason}\n${expired ? labels.expired : `${seconds} ${labels.secondsSuffix} · ${labels.noResponseDeny}`}`, `approval pending${expired ? " expired" : ""}`);
+		const card = node("div", `${labels.pending} · ${approval.actor ?? labels.user}\n${approval.action.tool}: ${approval.action.command ?? approval.action.path ?? ""}\n${approval.reason}\n${expired ? labels.expired : `${seconds} ${labels.secondsSuffix} · ${labels.noResponseDeny}`}`, `approval pending${expired ? " expired" : ""}`);
 		if (state.role === "approver") {
 			// W8-r1：按钮独立成行不与倒计时挤在一行；拒绝用 danger 色系与批准区分
 			const actions = node("div", "", "approval-actions");
@@ -343,6 +357,8 @@ async function connect() {
 	try {
 		const res = await fetch("/auth/csrf");
 		if (res.ok) csrfToken = (await res.json()).csrf ?? "";
+		// 没登录且网关配了企业登录时给出入口（桌面壳菜单里的「登录」是同一个地址）
+		$("login").hidden = !(res.status === 401 && res.headers?.get("x-login") === "oidc");
 	} catch {}
 	const query = new URLSearchParams();
 	const sid = state.sessionId || params.get("session");
@@ -528,6 +544,16 @@ for (const name of TABS) $(`tab-${name}`).onclick = () => selectTab(name);
 selectTab("conversation");
 // W9：滚动跟随与「↓ 新消息」
 $("jump").textContent = labels.jumpNew;
+// 选择写在网址里（web/ 不写浏览器存储）：刷新、收藏后还在，也不影响离线打开
+$("lang").onclick = () => {
+	lang = lang === "zh" ? "en" : "zh";
+	setLang(lang);
+	const url = new URL(location.href);
+	url.searchParams.set("lang", lang);
+	history.replaceState(null, "", url.pathname + url.search);
+	applyLang();
+	render(state);
+};
 $("jump").onclick = () => {
 	stickToBottom = true;
 	$("jump").hidden = true;

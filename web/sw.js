@@ -19,7 +19,7 @@ import { SHELL_FILES, isCacheableResponse, routeFetch } from "./sw-policy.js";
 // 计算摘要比对，改外壳文件忘记 bump 即红）。放本文件本体而非 sw-policy.js：bump 必改 SW 主脚本
 // 字节，浏览器更新检查（主脚本比对）必发现新版本，不依赖对 import 模块的更新检查行为。
 // 导出仅为供 node --test 计算摘要比对（web/sw.d.ts）；浏览器不消费 SW 的导出
-export const SHELL_CACHE = "perimeter-shell-04f89e5fc1c0";
+export const SHELL_CACHE = "perimeter-shell-447fb3f3ec9d";
 
 // 安装：预缓存外壳白名单。不用 addAll —— 逐个 fetch（cache:"no-store" 绕 HTTP 缓存取最新；
 // credentials:"omit" + redirect:"error"：无凭据拿不到会话 Cookie 与登录跳转页），每个响应过

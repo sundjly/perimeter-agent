@@ -131,6 +131,7 @@ async function bootPage(caseName: string): Promise<Env> {
 		},
 		createTextNode: (text: string) => ({ textContent: text, children: [] }),
 		title: "",
+		documentElement: {},
 		hidden: false,
 		body: { style: {} as Record<string, string> },
 		addEventListener: () => {},

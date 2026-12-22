@@ -29,10 +29,12 @@
 				<span class="small" id="phase-label" hidden></span>
 				<span class="small" id="inbox-count" hidden></span>
 				<span class="muted" id="usage">token 0</span>
+				<a id="login" class="ghost small" href="/auth/oidc/login" hidden>登录</a>
 				<button type="button" id="notify" class="ghost small" hidden>开启提醒</button>
 				<!-- W10：安装按钮。beforeinstallprompt 到达且非 standalone 才显示，文案同 #notify 风格 -->
 				<button type="button" id="install" class="ghost small" hidden>安装</button>
 				<button type="button" id="session-chip" class="ghost small mono" hidden title="点按复制会话链接（只含 session 参数，不含凭据）"></button>
+				<button type="button" id="lang" class="ghost small" lang="en">English</button>
 			</div>
 		</header>
 
@@ -40,7 +42,7 @@
 
 		<main>
 			<section class="pane" id="conversation-pane">
-				<h2>对话</h2>
+				<h2 id="conversation-title">对话</h2>
 				<div id="stream-wrap">
 					<div id="stream" class="scroll"></div>
 					<!-- W9：上翻后新内容到达时的悬浮回底按钮；文案由 labels 提供 -->
@@ -57,12 +59,12 @@
 			</section>
 
 			<details class="pane" id="audit-pane" open>
-				<summary>审计日志 <span class="muted" id="audit-count">0 条</span></summary>
+				<summary><span id="audit-title">审计日志</span> <span class="muted" id="audit-count">0 条</span></summary>
 				<div id="audit" class="scroll mono"></div>
 			</details>
 
 			<section class="pane" id="collab-pane">
-				<h2>协作</h2>
+				<h2 id="collab-title">协作</h2>
 				<div id="participants" class="scroll"></div>
 				<form id="share-form" hidden>
 					<div class="row">
@@ -72,7 +74,7 @@
 							<option value="approver">approver</option>
 							<option value="viewer">viewer</option>
 						</select>
-						<button type="submit">共享</button>
+						<button type="submit" id="share-submit">共享</button>
 						<!-- W8-r2：直接按输入 actor 撤销（离线成员不在参与者列表）；type=button 防止触发表单提交的 share --><button type="button" id="share-unshare" class="ghost">取消共享</button>
 					</div>
 				</form>

@@ -44,6 +44,10 @@ test("外壳导航 → shell-nav：仅 / 与 /index.html，查询串为空或仅
 	// session 值与 server.ts SESSION_ID 同形：^[A-Za-z0-9_-]{1,64}$
 	assert.equal(routeFetch(req("/?session=sess-abc", { mode: "navigate" }), ORIGIN), "shell-nav", "单个合法 session 参数的导航回落外壳（回落固定文件、不写缓存）");
 	assert.equal(routeFetch(req(`/?session=${"a".repeat(64)}`, { mode: "navigate" }), ORIGIN), "shell-nav", "64 字符（上限）合法");
+	assert.equal(routeFetch(req("/?lang=en", { mode: "navigate" }), ORIGIN), "shell-nav", "界面语言不影响离线打开");
+	assert.equal(routeFetch(req("/?session=x&lang=zh", { mode: "navigate" }), ORIGIN), "shell-nav");
+	assert.equal(routeFetch(req("/?lang=fr", { mode: "navigate" }), ORIGIN), "passthrough");
+	assert.equal(routeFetch(req("/?lang=en&lang=zh", { mode: "navigate" }), ORIGIN), "passthrough");
 	// 其余一切查询串一律 passthrough
 	assert.equal(routeFetch(req(`/?session=${"a".repeat(65)}`, { mode: "navigate" }), ORIGIN), "passthrough", "超长 session 不放行");
 	assert.equal(routeFetch(req("/?session=", { mode: "navigate" }), ORIGIN), "passthrough", "空值不放行");
