@@ -3,6 +3,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { TnaError, type TnaDb } from "../db.ts";
 import { INPUT_LIMITS, type TnaCommands } from "../orchestrator/commands.ts";
+import { latestDaily } from "../zoned.ts";
 import { HttpError, parseJson, readBody, requireJsonType } from "./http.ts";
 import { invalid, obj, opt, str } from "./schema.ts";
 
@@ -68,35 +69,13 @@ export interface ScheduleTrigger {
 	timeZone?: string;
 }
 
-function wallClock(at: number, timeZone: string): { y: number; m: number; d: number; asUtc: number } {
-	const parts = new Intl.DateTimeFormat("en-US", {
-		timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
-	}).formatToParts(at);
-	const n = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === type)!.value);
-	return { y: n("year"), m: n("month"), d: n("day"), asUtc: Date.UTC(n("year"), n("month") - 1, n("day"), n("hour"), n("minute"), n("second")) };
-}
-
-/** 当地某日某时刻对应的时间戳；夏令时跳过的时刻顺延一小时 */
-function zonedInstant(y: number, m: number, d: number, hour: number, minute: number, timeZone: string): number {
-	const wanted = Date.UTC(y, m - 1, d, hour, minute);
-	const offset = (at: number) => wallClock(at, timeZone).asUtc - at;
-	const first = wanted - offset(wanted);
-	return wanted - offset(first);
-}
-
 /** 不晚于 now 的最近一个触发时刻 */
 export function latestSlot(s: ScheduleTrigger, now: number): number {
 	if (s.everyMinutes !== undefined) {
 		const step = s.everyMinutes * 60_000;
 		return Math.floor(now / step) * step;
 	}
-	const [hour, minute] = s.daily!.split(":").map(Number) as [number, number];
-	const today = wallClock(now, s.timeZone!);
-	for (let back = 0; ; back++) {
-		const day = new Date(Date.UTC(today.y, today.m - 1, today.d - back));
-		const slot = zonedInstant(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), hour, minute, s.timeZone!);
-		if (slot <= now) return slot;
-	}
+	return latestDaily(s.daily!, s.timeZone!, now);
 }
 
 export class Scheduler {

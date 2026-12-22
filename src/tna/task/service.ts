@@ -2,6 +2,7 @@ import { hashOf, TnaDb, TnaError } from "../db.ts";
 import type {
 	ArtifactRef, BallHolder, Budget, Criterion, Ctx, Decision, Task, TaskEventBody, TaskState,
 } from "../types.ts";
+import { recordedActor } from "../types.ts";
 import { EffectLedger } from "./effects.ts";
 import type { TaskStore } from "./store.ts";
 
@@ -125,7 +126,7 @@ export class TaskService {
 			if (request.status !== "open") throw new TnaError("conflict", "决策请求已经结束");
 			const bodies: TaskEventBody[] = [];
 			if (request.kind === "budget" && option === 0) bodies.push({ type: "budget.extended", budget: this.#extend(task) });
-			bodies.push({ type: "decision.resolved", requestId, option, by: ctx.actor, status: "resolved", ...(note === undefined ? {} : { note }) });
+			bodies.push({ type: "decision.resolved", requestId, option, by: recordedActor(ctx.actor), status: "resolved", ...(note === undefined ? {} : { note }) });
 			if (request.kind === "budget" && option === 1) bodies.push({ type: "task.cancelled", reason: "预算超限后选择停止" });
 			else if (!task.decisionRequests.some((r) => r.status === "open" && r.id !== requestId)) bodies.push(leaveWaiting(task, "决策已批复"));
 			return this.store.append(ctx, taskId, bodies, { requestHash });

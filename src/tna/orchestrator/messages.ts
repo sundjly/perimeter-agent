@@ -9,7 +9,6 @@ import { childrenOf, liveChildren } from "./acceptance.ts";
 import { attachedMessages, sameMessages } from "./run-loop.ts";
 import { restartRun } from "./rerun.ts";
 import type { DraftRequest, Meter, RouteResult } from "./settings.ts";
-import { MAX_ASKS_PER_DAY } from "./settings.ts";
 import { reopenParent } from "./subtasks.ts";
 
 const MAX_TEXT = INPUT_LIMITS.text;
@@ -29,6 +28,9 @@ interface MessageRecord {
 	project?: string;
 	kind?: Task["kind"];
 	background?: string;
+	/** 归属是系统判断的（不是人指定的），corrected = 人事后改过或撤销过：归属准确率的线上口径 */
+	routed?: true;
+	corrected?: true;
 }
 
 function save(core: Core, ctx: Ctx, id: string, record: MessageRecord): void {
@@ -132,7 +134,7 @@ function actableTasks(core: Core, ctx: Ctx, projects: ProjectConfig[]): Task[] {
 async function routeMessage(core: Core, ctx: Ctx, text: string, tasks: Task[], projects: ProjectConfig[], meter: Meter): Promise<RouteResult> {
 	const asked = core.settings.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tna_orch_messages WHERE tenant_id=? AND actor=? AND action='ask' AND at>=?",
 		ctx.tenantId, ctx.actor.id, Math.floor(core.now() / DAY) * DAY)!.n;
-	const left = Math.max(0, MAX_ASKS_PER_DAY - asked);
+	const left = Math.max(0, core.settings.askLimit - asked);
 	let result: RouteResult;
 	try {
 		result = await core.withTimeout(core.settings.route(text, ctx.actor.id, tasks, projects, left, meter));
@@ -176,7 +178,7 @@ function place(core: Core, speaker: Ctx, task: Task, messageId: string, text: st
 	}
 	if (task.state === "in_review") {
 		const commentId = core.newId("cmt");
-		core.store.append(speaker, task.id, [{ type: "comment.added", comment: { id: commentId, at: core.now(), by: speaker.actor.id, text, status: "open" } }]);
+		core.store.append(speaker, task.id, [{ type: "comment.added", comment: { id: commentId, at: core.now(), by: speaker.actor.via ?? speaker.actor.id, text, status: "open" } }]);
 		return { placed: [{ taskId: task.id, commentId }], effect: "任务正在审阅，已记为评论，等审阅决定" };
 	}
 	attach();
@@ -256,6 +258,7 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 	const record: MessageRecord = {
 		text, action: "chat",
 		...(guessed ? { project: guessed } : {}), ...(input.kind ? { kind: input.kind } : {}), ...(input.background ? { background: input.background } : {}),
+		...(routed?.action === "attach" || routed?.action === "new" ? { routed: true as const } : {}),
 	};
 	const { result, created } = core.tx(() => {
 		// 等模型的这段时间目标任务可能已经结束
@@ -347,7 +350,7 @@ export function undoMessage(core: Core, ctx: Ctx, messageId: string): MessageRes
 		const record = load(core, plain, messageId);
 		if (record.action === "undone") throw new TnaError("conflict", "已经撤销过了");
 		detach(core, plain, messageId, record);
-		save(core, plain, messageId, { ...record, action: "undone" });
+		save(core, plain, messageId, { ...record, action: "undone", corrected: true });
 		return { messageId, action: "undone", ...(record.taskId ? { taskId: record.taskId } : {}), reason: "已撤销" } satisfies MessageResult;
 	});
 }
@@ -364,7 +367,7 @@ export async function reassignMessage(core: Core, ctx: Ctx, messageId: string, t
 			if (terminal(target)) throw new TnaError("invalid_transition", "任务已经结束，不能再补充");
 			detach(core, plain, messageId, record);
 			const { placed, effect } = place(core, plain, target, messageId, record.text);
-			save(core, plain, messageId, { ...record, action: "attached", taskId: target.id, placed });
+			save(core, plain, messageId, { ...record, action: "attached", taskId: target.id, placed, corrected: true });
 			return { result: { messageId, action: "attached", taskId: target.id, reason: `已改归属；${effect}` } satisfies MessageResult, created };
 		}
 		if (record.createdTaskId !== undefined && record.createdTaskId === record.taskId) throw new TnaError("conflict", "这条消息已经是独立任务");
@@ -375,7 +378,7 @@ export async function reassignMessage(core: Core, ctx: Ctx, messageId: string, t
 				.sort((a, b) => b.createdAt - a.createdAt)[0]?.project;
 		const task = newTaskFromMessage(core, plain, messageId, { ...record, ...(project ? { project } : {}) }, projects);
 		created = task.id;
-		save(core, plain, messageId, { ...record, action: "created", taskId: task.id, createdTaskId: task.id, placed: [{ taskId: task.id }] });
+		save(core, plain, messageId, { ...record, action: "created", taskId: task.id, createdTaskId: task.id, placed: [{ taskId: task.id }], corrected: true });
 		return { result: { messageId, action: "created", taskId: task.id, reason: "已改为新任务" } satisfies MessageResult, created };
 	});
 	if (created) await draftTask(core, ctx.tenantId, created);

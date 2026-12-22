@@ -62,7 +62,7 @@ function unconsumedAnswers(task: Task, state: OrchState): DecisionRequest[] {
 /** 换了全新会话后，历史只能靠提示词带过去 */
 function humanHistory(core: Core, task: Task): string {
 	const skip = new Set(task.decisionRequests.filter((r) => r.kind === "step_approval" || r.kind === "budget").map((r) => r.id));
-	const decisions = task.decisions.filter((d) => d.by.kind === "human" && !skip.has(d.requestId ?? ""))
+	const decisions = task.decisions.filter((d) => (d.by.kind === "human" || d.by.onBehalfOf !== undefined) && !skip.has(d.requestId ?? ""))
 		.map((d) => `决定：${d.question} → ${d.choice}${d.rationale ? `（${d.rationale}）` : ""}`);
 	const changes = core.store.events(core.sys(task.tenantId), task.id).flatMap((e) => (e.body.type !== "changes.requested" ? [] : [
 		[`修改意见：${e.body.summary}`, ...e.body.commentIds.flatMap((id) => task.comments.find((c) => c.id === id && c.status !== "withdrawn")?.text ?? [])].join("\n"),

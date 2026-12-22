@@ -63,6 +63,8 @@ export interface TnaAppOptions {
 	policy: CommandPolicy;
 	slots?: number;
 	interruptLimit?: number;
+	/** 归属拿不准时每人每天最多问几次，超出后默认新建任务 */
+	askLimit?: number;
 	requireTwoPeople?: boolean;
 	checkTimeoutMs?: number;
 	/** 起草、归属、验证这类模型调用的总时限 */
@@ -76,7 +78,7 @@ export type Settings = Required<TnaAppOptions>;
 
 export function withDefaults(options: TnaAppOptions): Settings {
 	return {
-		slots: 8, interruptLimit: 10, requireTwoPeople: false, checkTimeoutMs: 10 * 60_000, modelTimeoutMs: 120_000,
+		slots: 8, interruptLimit: 10, askLimit: 5, requireTwoPeople: false, checkTimeoutMs: 10 * 60_000, modelTimeoutMs: 120_000,
 		maxSelfCheckRetries: 2, maxFormatRepairs: 2, sweepMs: 15_000,
 		...options,
 	};
@@ -92,5 +94,4 @@ export const PLAN_TIMEOUT_MIN = 24 * 60;
 export const MAX_LOST_RUNS = 3;
 /** 交付重试的退避（分钟），超出后按最后一档 */
 export const DELIVERY_BACKOFF_MIN = [1, 5, 15, 60, 240];
-export const MAX_ASKS_PER_DAY = 5;
 export const MAX_COMMANDS_PER_TASK = 5000;
