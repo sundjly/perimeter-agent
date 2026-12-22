@@ -12,6 +12,10 @@
 | [browser-code-agent-strategy.md](browser-code-agent-strategy.md) | 产品策略与路线图（2026-08） |
 | [s0/](s0/) | 威胁模型、依赖与范围、S0 基准基线 |
 
+## 任务原生系统（TNA）
+
+[tna/README.md](tna/README.md)：运行方式、配置参考、所需网关设置与限制。
+
 ## 阶段实现与最终评审
 
 | 阶段 | 实现记录 | 最终评审 |

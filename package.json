@@ -17,6 +17,8 @@
     "modelgw": "node src/modelgw/server.ts",
     "gitproxy": "node src/gitproxy/server.ts",
     "demo": "node scripts/demo.ts",
+    "tna": "node src/tna/main.ts",
+    "tna:demo": "node scripts/tna-demo.ts",
     "gen:netpol": "node scripts/gen-netpol.ts",
     "gen:policy-cm": "node scripts/gen-policy-cm.ts",
     "gen:deploy": "npm run gen:netpol && npm run gen:policy-cm",

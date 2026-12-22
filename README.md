@@ -31,6 +31,10 @@ CLI 支持消息、`/steer 文本`、`/approve id allow|deny`、`/abort`。网�
 
 真实模型：配置 PERIMETER_MODEL_GATEWAY_URL、PERIMETER_MODEL_PROXY_TOKEN、PERIMETER_MODEL，再运行 PERIMETER_DEMO_REAL=1 npm run demo。URL 必须指向模型网关；上游认证在模型网关配置，不进沙箱。eval CLI 同样读取这三个变量，审批默认拒绝，可用 --approve 比较审批成本；报告包含缓存命中率，未跑真实模型基线。
 
+## TNA：按任务委派
+
+网关之上的任务控制面。`npm run tna:demo` 一条命令起完整演示（无需 Docker、网络和凭据）；部署与限制见 [docs/tna/README.md](docs/tna/README.md)。
+
 ## 四条铁律
 
 | 铁律 | 落地 | 边界 |
