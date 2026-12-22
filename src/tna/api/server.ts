@@ -8,11 +8,15 @@ import type { AddressInfo } from "node:net";
 import { hashOf, sha256, TnaError, type TnaDb } from "../db.ts";
 import type { TenantConfig } from "../orchestrator/commands.ts";
 import type { TnaAppPort } from "./app-port.ts";
-import { type AuthConfig, Gate } from "./auth.ts";
+import { type AuthConfig, type Caller, Gate, sessionCookie } from "./auth.ts";
 import { type HookSource, Scheduler, type ScheduleTrigger, Webhooks } from "./hooks.ts";
+import { Enterprise, type EnterpriseOptions } from "../enterprise/index.ts";
+import { looksLikeToken, TOKEN_ROUTES } from "../enterprise/tokens.ts";
+import { handleRpc, SUPPORTED_PROTOCOLS, ToolError } from "../mcp/server.ts";
 import { errorBody, HttpError, notFound, parseJson, readBody, Reply, requireJsonType, sendJson } from "./http.ts";
 import { type ApiRequest, type Idempotent, matchPath, type Route } from "./router.ts";
 import { governanceRoutes } from "./routes-governance.ts";
+import { enterpriseRoutes } from "./routes-enterprise.ts";
 import { memoryRoutes } from "./routes-memory.ts";
 import { sessionRoutes, taskRoutes } from "./routes-tasks.ts";
 import { traceRoutes } from "./routes-trace.ts";
@@ -43,6 +47,8 @@ export interface TnaServerOptions {
 	allowedOrigins?: readonly string[];
 	timeouts?: { headersMs?: number; requestMs?: number; handlerMs?: number; scheduleTickMs?: number };
 	stream?: Partial<StreamLimits>;
+	/** 计费、出站 webhook 等企业能力 */
+	enterprise?: EnterpriseOptions;
 	log?: (line: string) => void;
 }
 
@@ -52,6 +58,7 @@ export interface TnaServer {
 	readonly port: number;
 	/** 路由表（路径不含 /api/v1） */
 	readonly routes: readonly Route[];
+	readonly enterprise: Enterprise;
 	/** 立即检查一次定时触发 */
 	runSchedules(): Promise<void>;
 }
@@ -60,18 +67,24 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	const { app, db } = options;
 	const log = options.log ?? ((line: string) => console.error(line));
 	const now = () => db.clock.now();
-	const gate = new Gate(options.auth, options.allowedOrigins);
+	const enterprise = new Enterprise(db, app.store, options.tenants, options.enterprise, log);
+	const gate = new Gate(options.auth, options.allowedOrigins, enterprise.tokens);
 	const webhooks = new Webhooks(app, options.hooks ?? {}, now);
 	const scheduler = new Scheduler(db, app, options.schedules ?? [], log);
 	const stream = new StreamHub(app, { ...STREAM_LIMITS, ...options.stream }, log);
 	const stats = new RequestStats(now());
 	const handlerMs = options.timeouts?.handlerMs ?? 60_000;
 	const routes: Route[] = [
-		...taskRoutes(app, db, Math.min(10_000, handlerMs / 2)),
+		...taskRoutes(app, db, Math.min(10_000, handlerMs / 2), (r) => (app.isAdmin(r.ctx) ? enterprise.alert(r.ctx.tenantId) : undefined)),
 		...memoryRoutes(app),
-		...governanceRoutes(app, options.tenants, stream, now),
+		...governanceRoutes(app, options.tenants, stream, now, {
+			db, baselines: enterprise.baselines, sizes: enterprise.sizes,
+			...(options.enterprise?.hourlyRateUsd === undefined ? {} : { hourlyRateUsd: options.enterprise.hourlyRateUsd }),
+			...(options.enterprise?.memoryQuality ? { memoryQuality: options.enterprise.memoryQuality } : {}),
+		}),
+		...enterpriseRoutes(app, db, enterprise, options.tenants, now, log, () => routes, API_PREFIX),
 		...traceRoutes(app, db, stats, now),
-		...(options.auth.mode === "production" ? sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller)) : []),
+		...(options.auth.mode === "production" ? sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller), (r) => (r.caller.sid === undefined ? undefined : gate.oidc?.logoutUrl(r.caller.sid))) : []),
 	];
 
 	db.migrate([{
@@ -110,37 +123,45 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		}
 	};
 
-	async function api(req: IncomingMessage, res: ServerResponse, url: URL, label: { route: string }): Promise<void> {
-		const write = req.method !== "GET" && req.method !== "HEAD";
-		const caller = await gate.authenticate(req, write);
-		const match = matchPath(routes, url.pathname.slice(API_PREFIX.length));
+	/** 只列出来的接口能用令牌调；没列的（确认、验收、授权……）说清楚要本人来做 */
+	function requireScope(route: Route, caller: Caller): void {
+		if (!caller.access) return;
+		const scope = TOKEN_ROUTES[`${route.method} ${route.path}`];
+		if (scope === undefined) throw new HttpError(403, "forbidden", "访问令牌不能做这件事，需要本人在界面上操作");
+		if (!caller.access.scopes.includes(scope)) throw new HttpError(403, "forbidden", `访问令牌缺少 ${scope} 作用域`);
+	}
+
+	interface Call { method: string; path: string; search: URLSearchParams; key: string | string[] | undefined; body: (route: Route) => Promise<unknown> }
+
+	/** 路由匹配、校验、幂等、执行：HTTP 与 MCP 共用同一条路，权限规则只有一份 */
+	async function invoke(req: IncomingMessage, caller: Caller, call: Call, label: { route: string }): Promise<unknown> {
+		const match = matchPath(routes, call.path);
 		if (!match) throw notFound();
-		const route = match.routes.find((r) => r.method === req.method);
+		const route = match.routes.find((r) => r.method === call.method);
 		if (!route) throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: match.routes.map((r) => r.method).join(", ") });
 		label.route = route.path;
+		requireScope(route, caller);
 
 		const query: Record<string, unknown> = {};
-		for (const key of new Set(url.searchParams.keys())) {
-			const values = url.searchParams.getAll(key);
+		for (const key of new Set(call.search.keys())) {
+			const values = call.search.getAll(key);
 			if (!route.query || !Object.hasOwn(route.query, key) || values.length > 1) invalid("查询参数", "不认识或重复");
 			query[key] = values[0];
 		}
 		const parsedQuery = obj(route.query ?? {})(query, "");
 
 		let body: unknown;
-		if (req.method === "POST") {
-			const raw = await readBody(req);
-			if (raw.length > 0) requireJsonType(req);
-			const value = raw.length > 0 ? parseJson(raw) : undefined;
+		if (call.method === "POST") {
+			const value = await call.body(route);
 			body = route.body ? route.body(value, "") : void (value === undefined || EMPTY(value, ""));
 		}
 
 		const ctx = { ...caller.ctx };
-		const key = req.headers["idempotency-key"];
-		if (write && key !== undefined) {
+		const { key } = call;
+		if (call.method !== "GET" && call.method !== "HEAD" && key !== undefined) {
 			if (typeof key !== "string" || !/^[\x21-\x7e]{1,128}$/.test(key)) invalid("Idempotency-Key", "必须是 1 到 128 个可见字符");
-			// 幂等记录按操作者与端点隔开，别人用同一个键碰不到
-			ctx.idempotencyKey = `api:${sha256(`${ctx.actor.id}\0${req.method}\0${url.pathname}\0${key}`)}`;
+			// 幂等记录按操作者（含经手的令牌）与端点隔开，别人用同一个键碰不到
+			ctx.idempotencyKey = `api:${sha256(`${ctx.actor.via ?? ctx.actor.id}\0${call.method}\0${call.path}\0${key}`)}`;
 		}
 
 		const { idem } = route;
@@ -148,11 +169,70 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		// 路由层记账的请求不再把键传下去，下层就不会另存一份完整结果
 		if (idem) delete ctx.idempotencyKey;
 		const request = { req, caller, ctx, view: new View(app, ctx), params: match.params, query: parsedQuery, body };
-		const out = await withDeadline(idem && ledgerKey !== undefined
-			? once(idem, { ...request, handler: () => route.handler(request) }, ledgerKey)
-			: route.handler(request));
+		const { audit } = route;
+		const run = audit ? () => db.tx(() => {
+			const out = route.handler(request);
+			const { action, target, detail } = audit(request, out);
+			enterprise.audit.record(ctx, action, target, detail);
+			return out;
+		}) : () => route.handler(request);
+		return withDeadline(idem && ledgerKey !== undefined ? once(idem, { ...request, handler: run }, ledgerKey) : run());
+	}
+
+	async function api(req: IncomingMessage, res: ServerResponse, url: URL, label: { route: string }): Promise<void> {
+		const caller = await gate.authenticate(req, req.method !== "GET" && req.method !== "HEAD");
+		const out = await invoke(req, caller, {
+			method: req.method!, path: url.pathname.slice(API_PREFIX.length), search: url.searchParams, key: req.headers["idempotency-key"],
+			body: async (route) => {
+				const raw = await readBody(req, route.maxBytes);
+				if (raw.length === 0) return undefined;
+				requireJsonType(req);
+				return parseJson(raw);
+			},
+		}, label);
 		if (out instanceof Reply) out.send(res);
 		else sendJson(res, 200, out);
+	}
+
+	/** MCP 的 streamable HTTP：无状态，一问一答，不开服务端推送流 */
+	async function mcp(req: IncomingMessage, res: ServerResponse, label: { route: string }): Promise<void> {
+		if (req.method !== "POST") throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: "POST" });
+		label.route = "/mcp";
+		// 只认访问令牌：人的登录凭证交给 agent，等于让它能替人验收
+		if (!looksLikeToken((req.headers.authorization ?? "").replace(/^Bearer /, ""))) throw new HttpError(401, "unauthenticated", "请用访问令牌连接", { "www-authenticate": "Bearer" });
+		// 规范要求校验 Origin，防浏览器里的恶意网页借 DNS 重绑定来调
+		if (!gate.originAllowed(req)) throw new HttpError(403, "forbidden", "来源不被允许");
+		const version = req.headers["mcp-protocol-version"];
+		if (version !== undefined && !SUPPORTED_PROTOCOLS.has(String(version))) throw new HttpError(400, "invalid_input", "不支持的 MCP 协议版本");
+		const caller = await gate.authenticate(req, true);
+		requireJsonType(req);
+		const message = parseJson(await readBody(req));
+		const out = await handleRpc(message, {
+			call: async (method, target, body) => {
+				const url = new URL(`http://tna${target}`);
+				try {
+					// 走一遍 JSON，和 HTTP 客户端拿到的完全一样
+					return JSON.parse(JSON.stringify(await invoke(req, caller, { method, path: url.pathname, search: url.searchParams, key: undefined, body: () => Promise.resolve(body) }, { route: "" }))) as unknown;
+				} catch (err) {
+					const known = errorBody(err);
+					if (known) throw new ToolError(known.message);
+					log(`[tna-mcp] ${err instanceof Error ? err.name : typeof err}`);
+					throw err;
+				}
+			},
+		});
+		if (out) sendJson(res, 200, out);
+		else res.writeHead(202).end();
+	}
+
+	/** 登录前就要能访问的三个地址；没配 OIDC 时后两个不存在 */
+	async function login(req: IncomingMessage, res: ServerResponse, url: URL, label: { route: string }): Promise<void> {
+		if (req.method !== "GET") throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: "GET" });
+		label.route = url.pathname;
+		if (url.pathname === "/auth/config") return sendJson(res, 200, { oidc: gate.oidc !== undefined });
+		if (!gate.oidc) throw notFound();
+		const { location, cookies } = url.pathname === "/auth/oidc/login" ? await gate.oidc.begin(url.searchParams.get("return")) : await gate.oidc.finish(req, url.searchParams, sessionCookie);
+		res.writeHead(303, { location, "set-cookie": cookies }).end();
 	}
 
 	async function dispatch(req: IncomingMessage, res: ServerResponse, label: { route: string }): Promise<void> {
@@ -174,6 +254,8 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 			label.route = "/hooks/:source";
 			return sendJson(res, 202, await withDeadline(webhooks.handle(hook[1]!, req)));
 		}
+		if (path === "/mcp") return mcp(req, res, label);
+		if (path === "/auth/config" || path === "/auth/oidc/login" || path === "/auth/oidc/callback") return login(req, res, url, label);
 		if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: "GET, HEAD" });
 		if (path === "/healthz") {
 			res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end("ok");
@@ -222,6 +304,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 
 	return {
 		routes,
+		enterprise,
 		get port() {
 			return (server.address() as AddressInfo | null)?.port ?? 0;
 		},
@@ -235,10 +318,12 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 				});
 			});
 			scheduler.start(options.timeouts?.scheduleTickMs ?? 30_000);
+			enterprise.start();
 		},
 		runSchedules: () => scheduler.tick(),
 		async close() {
 			await scheduler.stop();
+			await enterprise.stop();
 			stream.close();
 			if (!server.listening) return;
 			const closed = new Promise<void>((resolve) => server.close(() => resolve()));

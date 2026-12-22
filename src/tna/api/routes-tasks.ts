@@ -132,13 +132,14 @@ async function stillRunning(work: Promise<unknown>, ms: number): Promise<boolean
 	}
 }
 
-export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] {
+export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAlert: (r: ApiRequest) => object | undefined = () => undefined): Route[] {
 	const command = <B>(path: string, body: Schema<B> | undefined, run: (r: ApiRequest<B>, id: string) => Task) =>
 		route("POST", `/tasks/:id/${path}`, body ? { body } : {}, (r) => onTask(r, (id) => run(r as ApiRequest<B>, id)));
 
 	return [
 		route("GET", "/me", {}, (r) => ({
-			actor: r.ctx.actor.id, tenantId: r.ctx.tenantId, mode: r.caller.via === "token" ? "demo" : "production",
+			actor: r.ctx.actor.id, tenantId: r.ctx.tenantId, mode: r.caller.via === "token" ? "demo" : r.caller.via === "access" ? "token" : "production",
+			...(r.caller.access ? { agent: r.ctx.actor.via, scopes: r.caller.access.scopes } : {}),
 			...(r.caller.csrfToken === undefined ? {} : { csrfToken: r.caller.csrfToken }), admin: app.isAdmin(r.ctx),
 			// 只有一个固定执行端时没得选
 			...(app.agents().length ? { agents: app.agents() } : {}),
@@ -231,7 +232,9 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 			const inbox = app.inbox(r.ctx);
 			const shape = (items: typeof inbox.items) => items.filter((i) => r.view.canRead(i.taskId)).map((i) =>
 				r.view.scrubFor(r.view.task(i.taskId), { ...i, blocking: r.view.blocking(i.taskId) }));
+			const budget = budgetAlert(r as ApiRequest);
 			return {
+				...(budget ? { budget } : {}),
 				...inbox, items: shape(inbox.items), digest: shape(inbox.digest),
 				groups: inbox.groups.map((g) => ({ ...g, taskIds: g.taskIds.filter((id) => r.view.canRead(id)) })).filter((g) => g.taskIds.length > 1),
 			};
@@ -306,11 +309,15 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 	];
 }
 
-export function sessionRoutes(login: (r: ApiRequest) => string, logout: (r: ApiRequest) => string): Route[] {
-	const withCookie = (cookie: string) => new Reply((res) => sendJson(res, 200, {}, { "set-cookie": cookie }));
+export function sessionRoutes(login: (r: ApiRequest) => string, logout: (r: ApiRequest) => string, logoutUrl: (r: ApiRequest) => string | undefined = () => undefined): Route[] {
+	const withCookie = (cookie: string, body: object = {}) => new Reply((res) => sendJson(res, 200, body, { "set-cookie": cookie }));
 	return [
 		route("POST", "/session", {}, (r) => withCookie(login(r as ApiRequest))),
-		route("DELETE", "/session", {}, (r) => withCookie(logout(r as ApiRequest))),
+		route("DELETE", "/session", {}, (r) => {
+			// 先取地址：登出之后就不知道是不是从 IdP 登进来的了
+			const url = logoutUrl(r as ApiRequest);
+			return withCookie(logout(r as ApiRequest), url === undefined ? {} : { logoutUrl: url });
+		}),
 	];
 }
 

@@ -55,8 +55,10 @@ describe("指标（手算对照）", () => {
 		{ compiledAt: 99_000_000, items: [{}] },
 	] as unknown as ContextManifest[];
 
+	// 观察期满之后再算：VOAH 只计满 14 天无逃逸缺陷的需求
+	const NOW = 30 * 86_400_000;
 	const run = (extra: Partial<Parameters<typeof computeMetrics>[0]> = {}) => {
-		const out = computeMetrics({ tasks, events, manifests, now: 42, to: 50_000_000, ...extra });
+		const out = computeMetrics({ tasks, events, manifests, now: NOW, to: 50_000_000, ...extra });
 		return { generatedAt: out.generatedAt, by: Object.fromEntries(out.items.map((i) => [i.id, i])) as Record<string, MetricItem>, items: out.items };
 	};
 	const triple = (i: MetricItem) => [i.numerator, i.denominator, i.value];
@@ -71,7 +73,7 @@ describe("指标（手算对照）", () => {
 
 	test("逐项", () => {
 		const { by, generatedAt } = run({ verifierPlants: { total: 10, detected: 9 } });
-		assert.equal(generatedAt, 42);
+		assert.equal(generatedAt, NOW);
 		const hours = 1 + 20_000 / HOUR;
 		assert.deepEqual(triple(by.voah!), [3, hours, 3 / hours]);
 		// R1、R2 一次通过；C1 提交两次

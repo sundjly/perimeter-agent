@@ -315,7 +315,7 @@ export function harness(options: HarnessOptions = {}) {
 		},
 		confirm(id: string, extra: Record<string, unknown> = {}): Task {
 			const t = h.task(id);
-			return h.app.confirmContract(as(t.ownership.delegator), id, { expectedVersion: t.version, ...extra });
+			return h.app.confirmContract(as(t.ownership.delegator), id, { expectedVersion: t.version, ...(t.kind === "requirement" ? { size: "M" as const } : {}), ...extra });
 		},
 		async run(text?: string, extra: Delegation = {}, confirm: Record<string, unknown> = {}): Promise<string> {
 			const id = await h.delegate(text, extra);

@@ -12,7 +12,17 @@
 export interface Actor {
 	kind: "human" | "agent" | "verifier" | "system" | "policy";
 	id: string;
+	/** 事件里：这个 agent 凭访问令牌代谁操作 */
+	onBehalfOf?: string;
+	/** 只在请求上下文里：权限按 id 这个人算，但动作由 via 指名的 agent 发出（见 recordedActor） */
+	via?: string;
+	/** 只在请求上下文里：令牌限定的项目，其余的当作看不见 */
+	only?: readonly string[];
 }
+
+/** 落进事件日志的身份：凭令牌来的一律记成代某人的 agent，绝不冒充本人 */
+export const recordedActor = (a: Actor): Actor => (a.via !== undefined ? { kind: "agent", id: a.via, onBehalfOf: a.id }
+	: { kind: a.kind, id: a.id, ...(a.onBehalfOf === undefined ? {} : { onBehalfOf: a.onBehalfOf }) });
 
 /** 每次调用都携带租户。存储层的每条语句都必须带 tenantId 条件，不存在「默认租户」 */
 export interface Ctx {

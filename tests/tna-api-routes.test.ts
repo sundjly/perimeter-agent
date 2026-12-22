@@ -19,6 +19,7 @@ interface World {
 	secretProposal: string;
 	secretMessage: string;
 	secretArtifact: string;
+	secretToken: string;
 }
 
 async function world(): Promise<World> {
@@ -49,8 +50,9 @@ async function world(): Promise<World> {
 	}).id;
 	app.autonomy.grant(HUMAN("carol"), { taskType: "bug-fix", repo: "vault", level: "L2", sampleRate: 0 });
 	toReview(app, secret.id);
+	const secretToken = h.server.enterprise.tokens.create(HUMAN("carol"), { kind: "personal", name: "SECRET", scopes: ["read"], days: 30 }).token.id;
 	const secretMessage = (await app.postMessage(HUMAN("carol"), { text: "x", taskId: secret.id })).messageId;
-	return { h, task: parent.id, child: child.id, secret: secret.id, mem, secretMem, secretTaskMem, manifest, secretManifest, secretProposal, secretMessage, secretArtifact: "art_secret" };
+	return { h, task: parent.id, child: child.id, secret: secret.id, mem, secretMem, secretTaskMem, manifest, secretManifest, secretProposal, secretMessage, secretArtifact: "art_secret", secretToken };
 }
 
 /** 每条路由一个合法请求，全部指向另一个项目的对象。新增路由不在这里登记就会测试失败 */
@@ -121,6 +123,29 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"GET /observability/integrity": {},
 		"GET /me/preferences": {},
 		"POST /me/preferences": { body: { theme: "ocean", mode: "auto", glass: true } },
+		"GET /metrics/trend": {},
+		"POST /memories/propose": { body: { namespace: "project:vaultproj", content: "注入" } },
+		"GET /admin/members": {},
+		"GET /tokens": {},
+		"POST /tokens": { body: { kind: "personal", name: "x", scopes: ["read"], projects: ["vaultproj"], days: 1 } },
+		"POST /tokens/:id/revoke": { path: `/tokens/${w.secretToken}/revoke` },
+		"GET /baselines": { path: "/baselines?project=vaultproj" },
+		"POST /baselines": { body: { project: "vaultproj", format: "json", content: "[]" } },
+		"POST /baselines/:project/:version/lock": { path: "/baselines/vaultproj/1/lock" },
+		"GET /size-reviews": {},
+		"POST /size-reviews/:taskId": { path: `/size-reviews/${w.secret}`, body: { size: "S" } },
+		"GET /billing": {},
+		"GET /admin/audit": {},
+		"GET /admin/audit/verify": {},
+		"POST /admin/export": { body: {} },
+		"GET /admin/webhooks": {},
+		"POST /admin/webhooks": { body: { url: "https://hooks.example.com/x", events: ["task.created"] } },
+		"POST /admin/webhooks/:id/disable": { path: "/admin/webhooks/sub_x/disable" },
+		"GET /admin/deliveries": {},
+		"POST /admin/deliveries/:id/redeliver": { path: "/admin/deliveries/dlv_x/redeliver" },
+		"GET /me/focus": {},
+		"POST /me/focus": { body: { digestAt: [], timeZone: "UTC" } },
+		"GET /openapi.json": {},
 		"POST /session": {},
 		"DELETE /session": {},
 	};
@@ -161,7 +186,8 @@ describe("路由表逐条鉴权", () => {
 				if (key === "GET /stream") continue;
 				const [method, path] = key.split(" ") as [string, string];
 				const res = await w.h.call(actor, method, probe.path ?? path, probe.body, { tenant });
-				assert.ok([200, 403, 404].includes(res.status), `${key} → ${res.status} ${res.text}`);
+				// 自己名下的令牌点名别人的项目时，与点名不存在的项目得到同一句 400
+				assert.ok([200, 403, 404].includes(res.status) || (key === "POST /tokens" && res.status === 400), `${key} → ${res.status} ${res.text}`);
 				// 批量结果会原样带回调用者自己提交的 id
 				assert.deepEqual(leaks(res.text).filter((s) => !(key === "POST /batch/accept" && s === w.secret)), [], `${key} → ${res.text}`);
 				// 指向具体对象的请求不能得到 200（批量接口逐条报错）
@@ -232,6 +258,12 @@ describe("各接口的正常路径", () => {
 			["GET", "/cockpit?project=alpha"], ["GET", "/metrics?project=alpha&from=0&to=9999999999999"],
 			["GET", `${t}/trace`], ["GET", `${t}/trace?format=otlp`],
 			["GET", "/observability?project=alpha&hours=6"], ["GET", "/observability/integrity?project=alpha"],
+			["GET", "/metrics/trend?project=alpha&weeks=2"], ["GET", "/admin/members"], ["GET", "/tokens"],
+			["POST", "/tokens", { kind: "personal", name: "ci", scopes: ["read"], projects: ["alpha"], days: 30 }],
+			["POST", "/memories/propose", { namespace: "project:alpha", content: "提交前跑 lint", reason: "上次漏了" }],
+			["GET", "/baselines?project=alpha"], ["POST", "/baselines", { project: "alpha", format: "json", content: JSON.stringify([{ id: "h1", proposedAt: "2025-01-01", releasedAt: "2025-01-10", size: "S", hours: { dev: 8 }, escapedDefects: 0 }]) }],
+			["POST", "/baselines/alpha/1/lock"], ["GET", "/size-reviews"], ["GET", "/me/focus"],
+			["POST", "/me/focus", { dailyLimit: 5, quiet: { from: "22:00", to: "08:00" }, digestAt: ["09:30"], timeZone: "Asia/Shanghai" }], ["GET", "/openapi.json"],
 			["POST", "/me/preferences", { theme: "forest", mode: "dark", glass: false }], ["GET", "/me/preferences"],
 		];
 		for (const [method, path, body] of ok) {

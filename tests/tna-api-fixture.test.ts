@@ -10,6 +10,7 @@ import { MemoryService } from "../src/tna/memory/service.ts";
 import type { ProjectConfig, TenantConfig } from "../src/tna/orchestrator/commands.ts";
 import { AutonomyService } from "../src/tna/review/autonomy.ts";
 import { buildCard } from "../src/tna/review/card.ts";
+import { FocusStore } from "../src/tna/review/focus.ts";
 import { PaceMonitor } from "../src/tna/review/pace.ts";
 import { TaskService } from "../src/tna/task/service.ts";
 import { TaskStore } from "../src/tna/task/store.ts";
@@ -67,7 +68,7 @@ export function makeApp(db: TnaDb) {
 	};
 
 	const app: TnaAppPort = {
-		tasks, store, memory, autonomy, pace, trace: new TraceStore(db),
+		tasks, store, memory, autonomy, pace, trace: new TraceStore(db), focus: new FocusStore(db), interruptLimit: 10,
 		confirmMemory: (ctx, id) => ({ memory: memory.confirm(ctx, id).entry, rerun: false }),
 		writeMemory: (ctx, input) => ({ memory: memory.write(ctx, input).entry, rerun: false }),
 		async start() {}, async stop() {}, async idle() {},

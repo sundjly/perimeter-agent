@@ -33,6 +33,10 @@ function serverAuth(config: ServerConfig): AuthConfig {
 			...(auth.algorithms ? { algorithms: auth.algorithms } : {}), ...(auth.groupsClaim ? { groupsClaim: auth.groupsClaim } : {}),
 		}),
 		tenantOf: (principal) => [...principal.groups].sort().map((g) => (Object.hasOwn(auth.groupTenants, g) ? auth.groupTenants[g] : undefined)).find((t) => t !== undefined),
+		...(auth.oidc ? {
+			sessionMaxMs: auth.oidc.sessionMaxMs!,
+			oidc: { ...auth.oidc, issuer: auth.issuer, ...(auth.algorithms ? { algorithms: auth.algorithms } : {}), ...(auth.groupsClaim ? { groupsClaim: auth.groupsClaim } : {}) },
+		} : {}),
 		...(listen.allowedHosts ? { allowedHosts: listen.allowedHosts } : {}),
 	};
 }
@@ -128,6 +132,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			hooks: config.webhooks,
 			schedules: config.schedules,
 			allowedOrigins: config.listen.allowedOrigins,
+			enterprise: config.enterprise,
 			log,
 		});
 		await app.start();

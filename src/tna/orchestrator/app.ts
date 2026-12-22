@@ -4,6 +4,7 @@ import type { MemoryInput } from "../memory/gate.ts";
 import type { MemoryService, WriteResult } from "../memory/service.ts";
 import type { AutonomyService } from "../review/autonomy.ts";
 import { checkInspection, groupHomogeneous } from "../review/card.ts";
+import { type FocusStore, focusState, localDay } from "../review/focus.ts";
 import { buildInbox, type InboxInput } from "../review/inbox.ts";
 import type { PaceMonitor } from "../review/pace.ts";
 import type { TaskService } from "../task/service.ts";
@@ -24,7 +25,6 @@ import { pump } from "./scheduler.ts";
 import { type TnaAppOptions, withDefaults } from "./settings.ts";
 import { createChildren, narrow, planSubtasks, reopenParent } from "./subtasks.ts";
 
-const DAY = 86_400_000;
 const SURFACES = ["contract", "decision", "review", "other"] as const;
 
 const settled = (task: Task): boolean => task.state === "accepted" || task.state === "cancelled";
@@ -54,6 +54,8 @@ export class TnaApp implements TnaCommands {
 	get memory(): MemoryService { return this.#core.memory; }
 	get autonomy(): AutonomyService { return this.#core.autonomy; }
 	get pace(): PaceMonitor { return this.#core.pace; }
+	get focus(): FocusStore { return this.#core.focus; }
+	get interruptLimit(): number { return this.#core.settings.interruptLimit; }
 	get trace(): TraceStore { return this.#core.trace; }
 
 	// ───────────────────────────── 生命周期 ─────────────────────────────
@@ -163,7 +165,7 @@ export class TnaApp implements TnaCommands {
 		// 子任务的验收并在父任务上，不单独打扰
 		if (!task || (item.startsWith("review:") && task.relations.parent)) return;
 		for (const person of new Set([task.ownership.delegator, ...task.ownership.reviewers])) {
-			core.settings.db.run("INSERT OR IGNORE INTO tna_orch_interrupts (tenant_id, actor, day, item) VALUES (?,?,?,?)", tenantId, person, Math.floor(core.now() / DAY), item);
+			core.settings.db.run("INSERT OR IGNORE INTO tna_orch_interrupts (tenant_id, actor, day, item) VALUES (?,?,?,?)", tenantId, person, localDay(core.focus.get(tenantId, person).timeZone, core.now()), item);
 		}
 	}
 
@@ -173,7 +175,8 @@ export class TnaApp implements TnaCommands {
 		return this.#core.visibleProjects(ctx);
 	}
 	isAdmin(ctx: Ctx): boolean {
-		return ctx.actor.kind === "human" && (this.#core.tenant(ctx.tenantId)?.admins.includes(ctx.actor.id) ?? false);
+		// 令牌没有管理员身份：管理动作必须本人在界面上做
+		return ctx.actor.kind === "human" && ctx.actor.via === undefined && (this.#core.tenant(ctx.tenantId)?.admins.includes(ctx.actor.id) ?? false);
 	}
 	isProjectOwner(ctx: Ctx, projectId: string): boolean {
 		return ctx.actor.kind === "human" && (this.#core.project(ctx.tenantId, projectId)?.owners.includes(ctx.actor.id) ?? false);
@@ -258,6 +261,8 @@ export class TnaApp implements TnaCommands {
 			if (task.relations.parent) throw new TnaError("invalid_transition", "子任务契约从父任务继承");
 			expect(task, input.expectedVersion);
 			if (task.state !== "clarifying" || !task.draft) throw new TnaError("invalid_transition", "当前没有待确认的契约草案");
+			// 规模只能由人选：agent 自估有高估动机，会虚增北极星指标（PRD §13.2）
+			if (task.kind === "requirement" && !input.size) throw new TnaError("invalid_input", "请先选定需求规模（S、M 或 L）");
 			const { draft } = task;
 			const edited = input.criteria ? this.#criteria(task, input.criteria) : draft.contract.criteria;
 			// 保留哪些仓库由子任务说了算；不分解时看保留下来的判据
@@ -455,7 +460,10 @@ export class TnaApp implements TnaCommands {
 
 	inbox(ctx: Ctx): InboxResult {
 		const core = this.#core;
-		const { db, interruptLimit } = core.settings;
+		const { db } = core.settings;
+		const prefs = core.focus.get(ctx.tenantId, ctx.actor.id);
+		const focus = focusState(prefs, core.now());
+		const interruptLimit = core.focus.limitOf(ctx.tenantId, ctx.actor.id, core.settings.interruptLimit);
 		const projects = new Set(core.visibleProjects(ctx).map((p) => p.id));
 		if (projects.size === 0) return { items: [], digest: [], groups: [], interruptsToday: 0, interruptLimit };
 		const actor = ctx.actor.id;
@@ -490,20 +498,22 @@ export class TnaApp implements TnaCommands {
 			if (t && project && project.owners.includes(actor)) extra(t, "notice", `proposal:${p.id}`, p.summary, p.createdAt);
 		}
 
-		const day = Math.floor(now / DAY);
+		const day = localDay(prefs.timeZone, now);
 		const today = db.all<{ item: string }>("SELECT item FROM tna_orch_interrupts WHERE tenant_id=? AND actor=? AND day=?", ctx.tenantId, actor, day).map((r) => r.item);
-		const input: InboxInput = { tasks, blocking: (id) => core.tasks.blockingCount(ctx, id), actor, now, interruptLimit, interruptsToday: 0, notices };
+		const input: InboxInput = { tasks, blocking: (id) => core.tasks.blockingCount(ctx, id), actor, now, interruptLimit, interruptsToday: 0, notices, hold: focus.hold };
 		const all = buildInbox(input);
 		const open = new Set([...all.items, ...all.digest].map((i) => i.id));
 		// 已处理掉的那些打断也占今天的额度
 		const { items, digest } = buildInbox({ ...input, interruptsToday: today.filter((id) => !open.has(id)).length });
 		return {
-			items: [...items, ...extras].sort((a, b) => b.score - a.score || a.since - b.since),
-			digest,
+			items: [...items, ...extras.filter((i) => !focus.hold(i))].sort((a, b) => b.score - a.score || a.since - b.since),
+			digest: [...digest, ...extras.filter((i) => focus.hold(i))],
 			// 抽检是自动验收的刹车，抽中的必须逐个看
 			groups: groupHomogeneous(tasks.filter((t) => mine(t) && !isSampledNow(core, t))),
 			interruptsToday: today.length,
 			interruptLimit,
+			...(focus.quietUntil === undefined ? {} : { quietUntil: focus.quietUntil }),
+			...(focus.nextDigestAt === undefined ? {} : { nextDigestAt: focus.nextDigestAt }),
 		};
 	}
 
@@ -549,6 +559,8 @@ export class TnaApp implements TnaCommands {
 	}
 
 	#seen(ctx: Ctx, task: Task, card: ReviewCard, action: "accept" | "request_changes" | "reject", ms: number): void {
+		// 令牌背后的 agent 不花人的注意力，也不算这个人的审阅节奏
+		if (ctx.actor.via !== undefined) return;
 		if (ms) this.#core.store.append(ctx, task.id, [{ type: "attention.recorded", actor: ctx.actor.id, surface: "review", ms }]);
 		this.#core.pace.record(ctx, { taskId: task.id, risk: card.risk, action, attentionMs: ms });
 	}
@@ -617,7 +629,7 @@ export class TnaApp implements TnaCommands {
 					s.reworked = true;
 					s.selfRetries = s.formatRepairs = 0;
 				});
-				for (const unit of unitsOf(core, target)) core.autonomy.recordChangeTheme(plain, { ...unit, text: summary, ...(input.theme ? { theme: input.theme } : {}) });
+				if (plain.actor.via === undefined) for (const unit of unitsOf(core, target)) core.autonomy.recordChangeTheme(plain, { ...unit, text: summary, ...(input.theme ? { theme: input.theme } : {}) });
 			}
 			core.update(plain.tenantId, taskId, (s) => { s.reworked = true; });
 			if (!parent) reopenParent(core, plain.actor, task);
@@ -648,7 +660,7 @@ export class TnaApp implements TnaCommands {
 		const commentId = core.newId("cmt");
 		const task = core.store.append(ctx, taskId, [{
 			type: "comment.added",
-			comment: { id: commentId, at: core.now(), by: ctx.actor.id, text: text(body, "评论"), status: "open", ...(anchor ? { anchor } : {}), ...(cause ? { cause } : {}) },
+			comment: { id: commentId, at: core.now(), by: ctx.actor.via ?? ctx.actor.id, text: text(body, "评论"), status: "open", ...(anchor ? { anchor } : {}), ...(cause ? { cause } : {}) },
 		}]);
 		return { task, commentId };
 	}

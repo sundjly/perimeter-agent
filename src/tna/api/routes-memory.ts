@@ -1,7 +1,7 @@
 /** 记忆与上下文清单（docs/tna/http-api.md §6）。读写一律经 MemoryService，外加按任务 / 项目可读性过滤 */
 import { TnaError } from "../db.ts";
 import { HIDDEN } from "../memory/service.ts";
-import { MEMORY_LAYERS, type ContextManifest, type MemoryEntry } from "../types.ts";
+import { MEMORY_LAYERS, recordedActor, type ContextManifest, type MemoryEntry } from "../types.ts";
 import type { TnaAppPort } from "./app-port.ts";
 import { notFound } from "./http.ts";
 import { route, type ApiRequest, type Idempotent, type Route } from "./router.ts";
@@ -58,7 +58,7 @@ function requireNamespace(r: ApiRequest<unknown, unknown>, namespace: string): v
 	const owner = namespace.slice(colon + 1);
 	if ((kind === "project" || kind === "procedural") && !r.view.projectIds.has(owner)) throw notFound();
 	if (kind === "task") r.view.task(owner);
-	if (kind === "user" && owner !== r.ctx.actor.id) throw new TnaError("forbidden", "不能写入他人的个人记忆");
+	if (kind === "user" && (owner !== r.ctx.actor.id || r.ctx.actor.only !== undefined)) throw new TnaError("forbidden", "不能写入他人的个人记忆");
 	if (kind === "working") invalid("namespace", "运行期记忆只由执行端写入");
 }
 
@@ -95,6 +95,18 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 			// 去重可能命中一条本人看不见的既有条目
 			const entry = r.view.memory(out.memory.id);
 			return { memory: r.view.memoryView(entry), ...(out.superseded === undefined ? {} : { superseded: out.superseded }) };
+		}),
+		// 给令牌背后的 agent 用：无论是谁的令牌都只能提议，确认前不当指令
+		route("POST", "/memories/propose", { body: obj({ namespace: str(256), content: CONTENT, subject: opt(str(256)), reason: opt(str(1000, 0)) }) }, (r) => {
+			const { namespace, reason, ...rest } = r.body;
+			requireNamespace(r, namespace);
+			const layer = MEMORY_LAYERS.find((l) => l === namespace.split(":")[0]) ?? invalid("namespace", "不合法");
+			const actor = recordedActor(r.ctx.actor);
+			const { entry } = app.memory.propose({ ...r.ctx, actor }, {
+				...rest, namespace, layer, source: { kind: actor.onBehalfOf === undefined ? "human_stated" : "agent_inferred", ref: `api:${actor.id}`, author: r.ctx.actor.id, ...(reason ? { quote: reason } : {}) },
+				...(actor.onBehalfOf === undefined ? {} : { onBehalfOf: actor.onBehalfOf }),
+			});
+			return { memory: r.view.memoryView(r.view.memory(entry.id)) };
 		}),
 		route("GET", "/memories/export", {}, (r) => {
 			const out = app.memory.exportAll(r.ctx, { owner: r.ctx.actor.id });

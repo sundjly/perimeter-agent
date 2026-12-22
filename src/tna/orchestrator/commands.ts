@@ -81,6 +81,10 @@ export interface InboxResult {
 	groups: { taskType: string; project: string; taskIds: string[] }[];
 	interruptsToday: number;
 	interruptLimit: number;
+	/** 本人设的免打扰正在生效，到这时为止 */
+	quietUntil?: number;
+	/** 摘要里的事下一次集中出现的时刻 */
+	nextDigestAt?: number;
 }
 
 export interface TriggerInput {

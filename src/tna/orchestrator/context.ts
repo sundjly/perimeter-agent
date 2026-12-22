@@ -3,6 +3,7 @@ import { hashOf, sha256, TnaError } from "../db.ts";
 import type { MemoryAuthority } from "../memory/gate.ts";
 import { MemoryService } from "../memory/service.ts";
 import { AutonomyService } from "../review/autonomy.ts";
+import { FocusStore } from "../review/focus.ts";
 import { PaceMonitor } from "../review/pace.ts";
 import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
@@ -196,6 +197,7 @@ export class Core {
 	readonly memory: MemoryService;
 	readonly autonomy: AutonomyService;
 	readonly pace: PaceMonitor;
+	readonly focus: FocusStore;
 	readonly trace: TraceStore;
 	readonly drivers = new Map<string, Driver>();
 	readonly jobs = new Map<string, Promise<void>>();
@@ -215,6 +217,7 @@ export class Core {
 		this.memory = new MemoryService(db, { authority: this.#authority(), promptInUse: (tenantId, blob) => this.#promptInUse(tenantId, blob) });
 		this.autonomy = new AutonomyService(db);
 		this.pace = new PaceMonitor(db);
+		this.focus = new FocusStore(db);
 		this.trace = new TraceStore(db);
 		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }]);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
@@ -270,15 +273,19 @@ export class Core {
 		const p = this.project(tenantId, projectId);
 		return !!p && (p.members.includes("*") || p.members.includes(actorId) || p.owners.includes(actorId));
 	}
+	#within(ctx: Ctx, project: string): boolean {
+		return this.isMember(ctx.tenantId, project, ctx.actor.id) && (ctx.actor.only === undefined || ctx.actor.only.includes(project));
+	}
+
 	visibleProjects(ctx: Ctx): ProjectConfig[] {
 		if (ctx.actor.kind !== "human") return [];
-		return (this.#tenants.get(ctx.tenantId)?.projects ?? []).filter((p) => this.isMember(ctx.tenantId, p.id, ctx.actor.id));
+		return (this.#tenants.get(ctx.tenantId)?.projects ?? []).filter((p) => this.#within(ctx, p.id));
 	}
 
 	/** 看不见与不存在同样是 not_found */
 	readable(ctx: Ctx, taskId: string): Task {
 		const task = this.#tenants.has(ctx.tenantId) ? this.store.find(ctx, taskId) : undefined;
-		if (!task || ctx.actor.kind !== "human" || !this.isMember(ctx.tenantId, task.project, ctx.actor.id)) throw new TnaError("not_found", "任务不存在");
+		if (!task || ctx.actor.kind !== "human" || !this.#within(ctx, task.project)) throw new TnaError("not_found", "任务不存在");
 		return task;
 	}
 	mayAct(ctx: Ctx, task: Task): boolean {

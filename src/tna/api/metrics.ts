@@ -1,22 +1,20 @@
 /**
  * 度量（PRD §3、§11）。纯函数：任务投影 + 事件 + 上下文清单 → 指标。
- * 分母为零时 value 为 null。系统量不出来的指标（归属准确率、重复解释、R3 漏判、留存等）不列。
+ * 分母为零时 value 为 null，界面显示「暂无数据」；每项都带分子、分母与口径说明。
  */
-import { type ContextManifest, SIZE_POINTS, type Task, type TaskEvent, type RiskLevel } from "../types.ts";
+import type { Baseline } from "../enterprise/baseline.ts";
+import type { ContextManifest, RiskLevel, Task, TaskEvent } from "../types.ts";
+import { median, type MetricItem, ratio, treeOf } from "./metrics/common.ts";
+import { GOALS } from "./metrics/goals.ts";
+import { signalItems, type Signals } from "./metrics/signals.ts";
+import { cycleItem, type Groups, groupRows, observe, type Observed, valueItems } from "./metrics/value.ts";
 
-export interface MetricItem {
-	id: string;
-	label: string;
-	value: number | null;
-	unit: "ratio" | "count" | "ms" | "usd" | "points_per_hour";
-	target?: string;
-	numerator: number;
-	denominator: number;
-	note?: string;
-}
+export type { GroupRow, MetricItem } from "./metrics/common.ts";
 
 export interface Metrics {
 	items: MetricItem[];
+	/** 按团队与规模档的明细与倍数 */
+	groups: Groups;
 	generatedAt: number;
 }
 
@@ -31,52 +29,29 @@ export interface MetricsInput {
 	now: number;
 	/** 验证器埋点检出（全租户累计，不分项目与时间段） */
 	verifierPlants?: { total: number; detected: number };
-}
-
-type Unit = MetricItem["unit"];
-type Extra = { target?: string; note?: string };
-
-function ratio(id: string, label: string, numerator: number, denominator: number, unit: Unit, extra: Extra = {}): MetricItem {
-	return { id, label, value: denominator === 0 ? null : numerator / denominator, unit, numerator, denominator, ...extra };
-}
-
-/** 中位数类：分子是中位数本身，分母是样本数 */
-function median(id: string, label: string, samples: number[], extra: Extra = {}): MetricItem {
-	const s = [...samples].sort((a, b) => a - b);
-	const mid = s.length === 0 ? 0 : (s[(s.length - 1) >> 1]! + s[s.length >> 1]!) / 2;
-	const note = ["中位数；分母是样本数", extra.note].filter(Boolean).join("。");
-	return { id, label, value: s.length === 0 ? null : mid, unit: "ms", numerator: mid, denominator: s.length, ...extra, note };
+	/** 项目 → 现行（已锁定）基线 */
+	baselines?: ReadonlyMap<string, Baseline>;
+	signals?: Signals;
 }
 
 export function computeMetrics(input: MetricsInput): Metrics {
 	const { tasks, events, manifests, from = 0, to = Number.MAX_SAFE_INTEGER } = input;
 	const inRange = (at: number | undefined): boolean => at !== undefined && at >= from && at <= to;
 	const byId = new Map(tasks.map((t) => [t.id, t]));
-	const tree = (root: Task): Task[] => {
-		const out = [root];
-		for (const t of out) for (const id of t.relations.children) {
-			const child = byId.get(id);
-			if (child) out.push(child);
-		}
-		return out;
-	};
 	const byTask = new Map<string, TaskEvent[]>();
 	for (const e of events) {
 		const own = byTask.get(e.taskId);
 		if (own) own.push(e);
 		else byTask.set(e.taskId, [e]);
 	}
+	const eventsOf = (id: string): readonly TaskEvent[] => byTask.get(id) ?? [];
 	const ranged = events.filter((e) => inRange(e.at));
 	const accepted = tasks.filter((t) => t.state === "accepted" && inRange(t.enteredAt.accepted));
-	const requirements = accepted.filter((t) => t.kind === "requirement");
-	const items: MetricItem[] = [];
-
-	const scored = requirements.filter((t) => t.size && tree(t).every((x) => x.escapedDefects === 0));
-	const attentionMs = ranged.reduce((sum, e) => (e.body.type === "attention.recorded" ? sum + e.body.ms : sum), 0);
-	items.push(ratio("voah", "每注意力小时已验收需求点（VOAH）", scored.reduce((s, t) => s + SIZE_POINTS[t.size!], 0), attentionMs / 3_600_000, "points_per_hour", {
-		target: "相对基线 100 倍",
-		note: "代理值：以系统内验收代替上线，未等 14 天观察期（已剔除报过逃逸缺陷的需求）；注意力只含本系统记录到的时间（含花在未验收任务上的），不含会议等",
-	}));
+	const requirements = tasks.filter((t) => t.kind === "requirement").map((t) => observe(t, byId, eventsOf, input.now)).filter((r): r is Observed => r !== undefined && inRange(r.at));
+	const attention = new Map<string, number>();
+	for (const e of ranged) if (e.body.type === "attention.recorded") attention.set(e.taskId, (attention.get(e.taskId) ?? 0) + e.body.ms);
+	const value = { tasks, byId, requirements, attention, baselines: input.baselines ?? new Map<string, Baseline>() };
+	const items: MetricItem[] = valueItems(value);
 
 	const reviewed = accepted.filter((t) => t.submissions > 0);
 	const firstPass = reviewed.filter((t) => t.submissions === 1 && !byTask.get(t.id)?.some((e) => e.body.type === "changes.requested" || e.body.type === "rerun.requested"));
@@ -104,7 +79,7 @@ export function computeMetrics(input: MetricsInput): Metrics {
 	items.push(ratio("interrupts_per_task", "每任务打断次数", ranged.filter((e) => e.body.type === "decision.requested").length, ran.size, "count", { note: "决策请求数 / 有过运行的任务数" }));
 
 	const active = tasks.filter((t) => t.state === "running" || t.state === "waiting" || t.state === "verifying");
-	items.push(ratio("active_tasks", "人均并发活跃任务数", active.length, new Set(active.map((t) => t.ownership.delegator)).size, "count", { target: "100 以上", note: "此刻快照，不受时间段限制" }));
+	items.push(ratio("active_tasks", "单人并发活跃任务数", active.length, new Set(active.map((t) => t.ownership.delegator)).size, "count", { target: "100 以上", note: "此刻快照，不受时间段限制" }));
 
 	// 记忆纠正引起的重跑就是上下文返工；父任务的那条由子任务带出来，不重复计
 	const rework = ranged.flatMap((e) => {
@@ -134,15 +109,14 @@ export function computeMetrics(input: MetricsInput): Metrics {
 	}
 	items.push(ratio("unattended_rate", "无人值守完成率", unattended, finished, "ratio", { target: "≥ 80%" }));
 
-	items.push(median("cycle_ms", "需求交付周期", requirements.map((t) => t.enteredAt.accepted! - t.createdAt), {
-		target: "≤ 1 个工作日", note: "代理值：从进入本系统到验收，日历时间；不含此前排队与之后的上线",
-	}));
+	items.push(cycleItem(requirements));
 
 	const outcomes = accepted.filter((t) => t.relations.parent === undefined);
-	items.push(ratio("cost_per_outcome_usd", "单位成果成本", outcomes.flatMap(tree).reduce((s, t) => s + t.usage.costUsd, 0), outcomes.length, "usd", { note: "只含记录到的模型费用，含子任务" }));
+	items.push(ratio("cost_per_outcome_usd", "单位成果成本", outcomes.flatMap((t) => treeOf(byId, t)).reduce((s, t) => s + t.usage.costUsd, 0), outcomes.length, "usd", { note: "只含记录到的模型费用，含子任务；占人工成本的比例另列" }));
 
 	if (input.verifierPlants) {
 		items.push(ratio("verifier_detection_rate", "验证器埋点缺陷检出率", input.verifierPlants.detected, input.verifierPlants.total, "ratio", { target: "≥ 90%", note: "全租户累计，不分项目与时间段" }));
 	}
-	return { items, generatedAt: input.now };
+	items.push(...signalItems({ ...input.signals, tasks, ranged, eventsOf, requirements, baselines: value.baselines, inRange, now: input.now }));
+	return { items: items.map((m) => (GOALS[m.id] ? { ...m, goal: GOALS[m.id]! } : m)), groups: groupRows(value), generatedAt: input.now };
 }

@@ -1,11 +1,10 @@
 /** 授权、策略提议、抽检、驾驶舱、度量与订阅（docs/tna/http-api.md §7、§9） */
 import { TnaError } from "../db.ts";
 import type { TenantConfig } from "../orchestrator/commands.ts";
-import type { AutonomyLevel, ContextManifest, Ctx, PolicyProposal, Task, TaskEvent, TaskState } from "../types.ts";
-import { HIDDEN } from "../memory/service.ts";
+import type { AutonomyLevel, Ctx, PolicyProposal, Task, TaskState } from "../types.ts";
 import type { TnaAppPort } from "./app-port.ts";
 import { notFound, Reply } from "./http.ts";
-import { computeMetrics } from "./metrics.ts";
+import { collectBase, measure, type MetricsDeps, trend } from "./metrics/collect.ts";
 import { route, type ApiRequest, type Route } from "./router.ts";
 import { AUTONOMY, ID, intText } from "./routes-common.ts";
 import { progressOf, readableChildren } from "./routes-tasks.ts";
@@ -16,7 +15,7 @@ import type { View } from "./views.ts";
 const ACTIVE: ReadonlySet<TaskState> = new Set<TaskState>(["ready", "running", "waiting", "verifying", "changes_requested"]);
 const CLOSED: ReadonlySet<TaskState> = new Set<TaskState>(["accepted", "cancelled"]);
 
-export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig[], stream: StreamHub, now: () => number): Route[] {
+export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig[], stream: StreamHub, now: () => number, deps: MetricsDeps): Route[] {
 	const projectsOf = (ctx: Ctx) => tenants.find((t) => t.id === ctx.tenantId)?.projects ?? [];
 	const scopeOf = (ctx: Ctx, repo: string) => projectsOf(ctx).filter((p) => repo === "*" || p.repos.some((x) => x.id === repo));
 
@@ -49,7 +48,7 @@ export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig
 		return app.store.list(r.ctx, project === undefined ? {} : { project }).filter((t) => r.view.canRead(t.id));
 	};
 
-	const routes = [
+	const routes: Route[] = [
 		route("GET", "/grants", {}, (r) => {
 			requireGovernor(r.ctx);
 			return { grants: app.autonomy.listGrants(r.ctx).filter((g) => governs(r.ctx, g.repo)) };
@@ -112,26 +111,12 @@ export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig
 			};
 		}),
 		route("GET", "/metrics", { query: { project: opt(ID), from: opt(intText(0, Number.MAX_SAFE_INTEGER)), to: opt(intText(0, Number.MAX_SAFE_INTEGER)) } }, (r) => {
-			const { project, from, to } = r.query;
-			const tasks = visibleTasks(r, project);
-			const events: TaskEvent[] = [];
-			const manifests: ContextManifest[] = [];
-			for (const t of tasks) {
-				events.push(...app.store.events(r.ctx, t.id));
-				for (const id of t.manifests) {
-					try {
-						const m = app.memory.manifest(r.ctx, id);
-						manifests.push({ ...m, items: m.items.filter((i) => i.content !== HIDDEN) });
-					} catch (err) {
-						if (!(err instanceof TnaError && err.code === "not_found")) throw err;
-					}
-				}
-			}
-			return computeMetrics({
-				tasks, events, manifests, now: now(),
-				...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }),
-				...(project === undefined ? { verifierPlants: app.pace.detectionRate(r.ctx, "verifier") } : {}),
-			});
+			const { project, ...range } = r.query;
+			return measure(app, deps, r.ctx, collectBase(app, deps, r.ctx, visibleTasks(r, project), project), range, now());
+		}),
+		route("GET", "/metrics/trend", { query: { project: opt(ID), weeks: opt(intText(2, 26)) } }, (r) => {
+			const { project, weeks = 12 } = r.query;
+			return trend(app, deps, r.ctx, collectBase(app, deps, r.ctx, visibleTasks(r, project), project), weeks, now());
 		}),
 
 		route("GET", "/stream", { query: { since: opt(intText(0, Number.MAX_SAFE_INTEGER)) } }, (r) =>
@@ -139,5 +124,18 @@ export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig
 	];
 	// 授权服务不认幂等键；结果里没有记忆内容，整份记下
 	for (const r of routes) if (r.method === "POST" && r.path.startsWith("/grants")) r.idem = { keep: (out) => out, restore: (_, kept) => kept };
+	const audited: Record<string, NonNullable<Route["audit"]>> = {
+		"/grants": (r) => {
+			const { taskType, repo, level, sampleRate } = r.body as { taskType: string; repo: string; level: string; sampleRate: number };
+			return { action: "grant.set", target: `${taskType}@${repo}`, detail: { level, sampleRate } };
+		},
+		"/grants/rollback": (r, out) => {
+			const { by, reason, confirmer } = r.body as { by: string; reason: string; confirmer?: string };
+			return { action: "grant.rolled_back", target: by, detail: { reason, ...(confirmer === undefined ? {} : { confirmer }), affected: (out as { grants: unknown[] }).grants.length } };
+		},
+		"/proposals/:id/confirm": (r, out) => ({ action: "policy.confirmed", target: r.params.id!, detail: { kind: (out as { proposal: PolicyProposal }).proposal.kind } }),
+		"/proposals/:id/dismiss": (r) => ({ action: "policy.dismissed", target: r.params.id! }),
+	};
+	for (const r of routes) if (r.method === "POST" && Object.hasOwn(audited, r.path)) r.audit = audited[r.path]!;
 	return routes;
 }

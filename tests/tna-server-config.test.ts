@@ -120,6 +120,35 @@ describe("TNA 服务端配置", () => {
 		rejects("schedules[0].project", /没有这个项目/, (c) => { c.schedules = [{ id: "a", tenant: "acme", project: "x", title: "t", everyMinutes: 5 }]; });
 	});
 
+	test("OIDC 登录：回跳地址必须是本站的，密钥只写环境变量名", () => {
+		const oidc = (change: (o: any) => void = () => {}) => (c: any) => {
+			production(c);
+			c.auth.oidc = { clientId: "tna", clientSecretEnv: "ALICE", redirectUri: "https://tna.test/auth/oidc/callback" };
+			change(c.auth.oidc);
+		};
+		const { auth } = load(oidc());
+		assert.deepEqual(auth.mode === "production" && auth.oidc, { clientId: "tna", clientSecret: "a", redirectUri: "https://tna.test/auth/oidc/callback", sessionMaxMs: 12 * 3600_000 });
+		const plain = load(production).auth;
+		assert.equal(plain.mode === "production" && plain.oidc, undefined);
+		rejects("auth.oidc.redirectUri", /allowedOrigins/, oidc((o) => (o.redirectUri = "https://evil.test/auth/oidc/callback")));
+		rejects("auth.oidc.redirectUri", /callback/, oidc((o) => (o.redirectUri = "https://tna.test/")));
+		rejects("auth.oidc.clientSecretEnv", /环境变量没有设置/, oidc((o) => (o.clientSecretEnv = "NOPE")));
+		rejects("auth.oidc.clientSecret", /./, oidc((o) => (o.clientSecret = "明文")));
+	});
+	test("计费、出站与提问上限：缺省关闭；主机名不收通配符", () => {
+		const plain = load();
+		assert.deepEqual(plain.enterprise, {});
+		assert.equal(plain.scheduler.askLimit, 5);
+		const env = { ...ENV, OUT: "k".repeat(32) };
+		const on = load((c) => {
+			c.billing = { seatPrice: 30, pointPrice: 12, monthlyBudget: 500, alertAt: [0.8, 1], hourlyRateUsd: 60 };
+			c.outbound = { hosts: ["hooks.test"], signingKeyEnv: "OUT" };
+		}, env).enterprise;
+		assert.deepEqual(on, { billing: { currency: "USD", seatPrice: 30, pointPrice: 12, monthlyBudget: 500, alertAt: [0.8, 1] }, hourlyRateUsd: 60, outbound: { hosts: ["hooks.test"], signingKey: env.OUT } });
+		for (const host of ["*.test", "https://hooks.test", "HOOKS.test", "hooks.test/x"]) rejects("outbound.hosts[0]", /主机名/, (c) => (c.outbound = { hosts: [host], signingKeyEnv: "OUT" }), env);
+		rejects("outbound.signingKeyEnv", /32/, (c) => (c.outbound = { hosts: ["hooks.test"], signingKeyEnv: "SHORT" }), env);
+		rejects("billing.currency", /大写/, (c) => (c.billing = { currency: "usd" }));
+	});
 	test("文件缺失、解析失败时不回显原文；入口以非零码退出", () => {
 		assert.throws(() => loadServerConfig(join(dir, "none.yaml"), ENV), /文件不存在/);
 		const broken = join(dir, "broken.yaml");

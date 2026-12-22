@@ -26,6 +26,10 @@ export interface Route {
 	handler: (request: ApiRequest) => unknown;
 	/** 编排器命令自带幂等；不经它们（或它们会把记忆正文缓存下来）的写接口在路由层记账 */
 	idem?: Idempotent;
+	/** 配置性操作：执行成功后在同一个事务里记一条管理审计 */
+	audit?: (request: ApiRequest, out: unknown) => { action: string; target: string; detail?: Record<string, unknown> };
+	/** 缺省 256 KiB；只有导入类接口放宽 */
+	maxBytes?: number;
 }
 
 export interface Idempotent {
@@ -40,7 +44,7 @@ type Shape = Record<string, Schema<unknown>>;
 export function route<B = undefined, Q extends Shape = Record<never, never>>(
 	method: Method,
 	path: string,
-	spec: { body?: Schema<B>; query?: Q },
+	spec: { body?: Schema<B>; query?: Q; maxBytes?: number },
 	handler: (request: ApiRequest<B, Infer<Q>>) => unknown,
 ): Route {
 	return { method, path, ...spec, handler: handler as Route["handler"] };

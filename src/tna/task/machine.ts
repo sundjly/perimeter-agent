@@ -76,6 +76,11 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"dependency.resubmitted": { from: OPEN_STATES, actors: HS },
 };
 
+/** 凭访问令牌代人操作的 agent 只能做这些；确认契约、验收、授权、放行、加预算必须本人在界面上做 */
+const DELEGATED: ReadonlySet<TaskEventType> = new Set<TaskEventType>([
+	"task.created", "utterance.attached", "comment.added", "comment.withdrawn", "decision.resolved", "waiting.left", "changes.requested",
+]);
+
 const AUTONOMY = ["L0", "L1", "L2", "L3", "L4"];
 const EFFECTS = ["repo_write", "branch_push", "prod_deploy", "data_delete", "external_send", "payment"];
 
@@ -190,7 +195,10 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(r.status === "open", "决策请求已经结束", "conflict");
 		need(index(b.option, r.options.length), "选项下标越界");
 		need(b.by?.kind === actor.kind && b.by.id === actor.id, "批复人必须是操作者本人", "forbidden");
-		if (b.status === "resolved") need(actor.kind === "human", "只有人能批复决策", "forbidden");
+		if (b.status === "resolved") {
+			need(actor.kind === "human" || actor.onBehalfOf !== undefined, "只有人能批复决策", "forbidden");
+			need(actor.kind === "human" || (r.kind === "choice" && t.risk?.level !== "R3"), "这个决定必须本人在界面上做", "forbidden");
+		}
 		else if (b.status === "expired") {
 			need(actor.kind === "system", "超时结算只能由系统执行", "forbidden");
 			need(b.option === r.timeout.defaultOption, "超时只能按默认项结算");
@@ -327,7 +335,8 @@ export function assertAllowed(task: Task | undefined, body: TaskEventBody, actor
 	need(task || body.type === "task.created", "任务不存在", "not_found");
 	const from = task?.state ?? "none";
 	need(rule.from.includes(from), `${from} 状态不接受 ${body.type}`, "invalid_transition");
-	need(text(actor.id) && rule.actors.includes(actor.kind), `${actor.kind} 无权执行 ${body.type}`, "forbidden");
+	if (actor.onBehalfOf !== undefined) need(actor.kind === "agent" && text(actor.id) && DELEGATED.has(body.type), "这一步必须本人在界面上做", "forbidden");
+	else need(text(actor.id) && rule.actors.includes(actor.kind), `${actor.kind} 无权执行 ${body.type}`, "forbidden");
 	if (body.type === "task.created") assertCreated(body);
 	else (GUARDS[body.type] as Guard<typeof body.type> | undefined)?.(task!, body as never, actor, opts);
 }
