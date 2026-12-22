@@ -88,7 +88,9 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 			const { goal } = task.intent;
 			const supplements = attachedMessages(core, task);
 			const background = [task.intent.background, ...supplements.map((m) => `补充说明：${m.text}`)].filter(Boolean).join("\n");
+			const template = core.templates.forDraft(tenantId, project.id, task.taskType, goal);
 			const request: DraftRequest = {
+				...(template ? { template } : {}),
 				goal, ...(background ? { background } : {}),
 				project: {
 					id: project.id, name: project.name, owner: project.owners[0] ?? "", aliases: project.aliases, repos: project.repos,

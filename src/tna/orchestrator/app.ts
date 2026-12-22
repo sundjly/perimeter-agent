@@ -17,6 +17,8 @@ import type {
 	AcceptInput, ConfirmInput, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
 } from "./commands.ts";
 import { Core, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
+import type { AgentMemory } from "./agent-memory.ts";
+import { Learning } from "./learning.ts";
 import * as messages from "./messages.ts";
 import { rerunAffected, restartRun } from "./rerun.ts";
 import { askDecision, deliverApprovals, needsPlan, repoOf, resolveSkipped, sameMessages } from "./run-loop.ts";
@@ -42,9 +44,11 @@ function expect(task: Task, version: number): void {
 export class TnaApp implements TnaCommands {
 	#core: Core;
 	#timer: NodeJS.Timeout | undefined;
+	readonly learning: Learning;
 
 	constructor(options: TnaAppOptions) {
 		this.#core = new Core(withDefaults(options));
+		this.learning = new Learning(this.#core, this);
 		this.#core.pump = () => pump(this.#core);
 		this.#core.store.subscribe((e) => this.#onEvent(e));
 	}
@@ -55,6 +59,8 @@ export class TnaApp implements TnaCommands {
 	get autonomy(): AutonomyService { return this.#core.autonomy; }
 	get pace(): PaceMonitor { return this.#core.pace; }
 	get trace(): TraceStore { return this.#core.trace; }
+	/** 运行内的记忆工具：执行端按 runId 调用 */
+	get agentMemory(): AgentMemory { return this.learning.agentMemory; }
 
 	// ───────────────────────────── 生命周期 ─────────────────────────────
 
@@ -125,6 +131,7 @@ export class TnaApp implements TnaCommands {
 			console.error("[tna] 决策超时结算失败", err);
 		}
 		startDeliveries(core);
+		this.learning.sweep();
 		core.kick();
 	}
 
@@ -154,6 +161,7 @@ export class TnaApp implements TnaCommands {
 			case "review.ready": this.#interrupt(tenantId, taskId, `review:${taskId}`); break;
 		}
 		if (body.type === "task.failed") this.#interrupt(tenantId, taskId, `exception:${taskId}`);
+		this.learning.onEvent(e);
 		core.kick();
 	}
 
@@ -184,8 +192,11 @@ export class TnaApp implements TnaCommands {
 
 	// ───────────────────────────── 委派 ─────────────────────────────
 
-	postMessage(ctx: Ctx, input: MessageInput): Promise<MessageResult> {
-		return messages.postMessage(this.#core, ctx, input);
+	async postMessage(ctx: Ctx, input: MessageInput): Promise<MessageResult> {
+		const before = this.#core.now();
+		const result = await messages.postMessage(this.#core, ctx, input);
+		this.learning.observeMessage(ctx, input, result, before);
+		return result;
 	}
 	reassignMessage(ctx: Ctx, messageId: string, to: { taskId: string } | { newTask: true; project?: string }): Promise<MessageResult> {
 		return messages.reassignMessage(this.#core, ctx, messageId, to);
@@ -458,6 +469,9 @@ export class TnaApp implements TnaCommands {
 			const t = core.store.find(ctx, p.evidenceTaskIds.at(-1) ?? "");
 			if (t && project && project.owners.includes(actor)) extra(t, "notice", `proposal:${p.id}`, p.summary, p.createdAt);
 		}
+		for (const p of this.learning.inboxProposals(ctx)) extra(p.task, "notice", p.id, p.ask, p.since);
+		const byId = new Map(tasks.map((t) => [t.id, t]));
+		const quick = (items: InboxItem[]) => items.map((i) => this.learning.quickConfirm(i, byId.get(i.taskId)));
 
 		const day = Math.floor(now / DAY);
 		const today = db.all<{ item: string }>("SELECT item FROM tna_orch_interrupts WHERE tenant_id=? AND actor=? AND day=?", ctx.tenantId, actor, day).map((r) => r.item);
@@ -467,8 +481,8 @@ export class TnaApp implements TnaCommands {
 		// 已处理掉的那些打断也占今天的额度
 		const { items, digest } = buildInbox({ ...input, interruptsToday: today.filter((id) => !open.has(id)).length });
 		return {
-			items: [...items, ...extras].sort((a, b) => b.score - a.score || a.since - b.since),
-			digest,
+			items: quick([...items, ...extras].sort((a, b) => b.score - a.score || a.since - b.since)),
+			digest: quick(digest),
 			// 抽检是自动验收的刹车，抽中的必须逐个看
 			groups: groupHomogeneous(tasks.filter((t) => mine(t) && !isSampledNow(core, t))),
 			interruptsToday: today.length,
@@ -705,16 +719,21 @@ export class TnaApp implements TnaCommands {
 	correctMemory(ctx: Ctx, memoryId: string, content: string): { memory: MemoryEntry; superseded?: string; rerun: boolean } {
 		const core = this.#core;
 		return core.once(ctx, "correctMemory", { memoryId, content }, (plain) => {
+			this.learning.skills.requireManaged(plain.tenantId, memoryId);
 			const { entry, superseded } = core.memory.correct(plain, memoryId, content);
 			// 只成了提议时旧条目仍然生效，没有什么要重做
 			const rerun = superseded ? rerunAffected(core, plain.actor, plain.tenantId, [memoryId, superseded]) : false;
+			if (superseded) this.learning.skills.onCorrected(plain, memoryId, entry);
 			return { memory: entry, ...(superseded ? { superseded } : {}), rerun };
 		});
 	}
 
 	/** 确认一条提议或同主题新写同样可能取代旧条目，引用过它的结果要重做 */
 	confirmMemory(ctx: Ctx, memoryId: string): { memory: MemoryEntry; superseded?: string; rerun: boolean } {
-		return this.#core.once(ctx, "confirmMemory", { memoryId }, (plain) => this.#afterReplace(plain, this.#core.memory.confirm(plain, memoryId)));
+		return this.#core.once(ctx, "confirmMemory", { memoryId }, (plain) => {
+			this.learning.skills.requireManaged(plain.tenantId, memoryId);
+			return this.#afterReplace(plain, this.#core.memory.confirm(plain, memoryId));
+		});
 	}
 
 	writeMemory(ctx: Ctx, input: MemoryInput): { memory: MemoryEntry; superseded?: string; rerun: boolean } {
@@ -743,15 +762,19 @@ export class TnaApp implements TnaCommands {
 		});
 	}
 
-	resolveProposal(ctx: Ctx, proposalId: string, confirm: boolean): PolicyProposal {
+	/** content：确认记忆提议前改过措辞 */
+	resolveProposal(ctx: Ctx, proposalId: string, confirm: boolean, content?: string): PolicyProposal {
 		const core = this.#core;
-		return core.once(ctx, "resolveProposal", { proposalId, confirm }, (plain) => {
+		return core.once(ctx, "resolveProposal", { proposalId, confirm, ...(content === undefined ? {} : { content }) }, (plain) => {
 			const proposal = core.autonomy.listProposals(plain).find((p) => p.id === proposalId);
 			const project = proposal && core.projectOfRepo(plain.tenantId, proposal.repo);
 			const admin = this.isAdmin(plain);
 			if (!proposal || (!admin && !(project && core.isMember(plain.tenantId, project.id, plain.actor.id)))) throw new TnaError("not_found", "提议不存在");
 			if (!admin && !project!.owners.includes(plain.actor.id)) throw new TnaError("forbidden", "只有项目负责人或管理员可以处理提议");
-			return confirm ? core.autonomy.confirm(plain, proposalId) : core.autonomy.dismiss(plain, proposalId);
+			if (!confirm) return core.autonomy.dismiss(plain, proposalId);
+			const resolved = core.autonomy.confirm(plain, proposalId);
+			if (proposal.kind === "memory") this.learning.acceptMemoryProposal(plain, proposal, content);
+			return resolved;
 		});
 	}
 }

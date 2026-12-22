@@ -6,11 +6,12 @@ import { join } from "node:path";
 import { JwtAuthenticator, RemoteJwks } from "../gateway/auth.ts";
 import { LocalBackend } from "../gateway/execution-backend.ts";
 import { type AuthConfig, createTnaServer } from "./api/server.ts";
-import { TnaDb } from "./db.ts";
+import { TnaDb, TnaError } from "./db.ts";
 import { GitBranchDeliverer } from "./orchestrator/deliverer.ts";
 import { GatewayExecutor } from "./orchestrator/gateway-executor.ts";
 import { OpenAiModelClient } from "./orchestrator/model-client.ts";
 import type { Executor } from "./orchestrator/ports.ts";
+import { scanRepo } from "./orchestrator/repo-scan.ts";
 import { createTna } from "./orchestrator/wiring.ts";
 import { ConfigError, loadServerConfig, type ServerConfig } from "./server-config.ts";
 
@@ -88,6 +89,11 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 				},
 			},
 			...config.scheduler,
+			// 没配 source 的仓库由网关检出，这边没有可读的副本
+			readRepo: (repo) => {
+				const source = config.repos[repo]?.source;
+				return source ? scanRepo(source) : Promise.reject(new TnaError("unavailable", "这个仓库没有配置本机 source，无法扫描；可以改为上传文档"));
+			},
 		});
 		closers.push(() => app.stop());
 

@@ -25,6 +25,13 @@ export interface ContractTemplate {
 	id: string;
 	criteria: { text: string; check: "machine" | "human"; command?: string; repo?: string }[];
 	constraints?: string[];
+	name?: string;
+	/** 套用时发现的问题，要让确认契约的人知道 */
+	notes?: string[];
+	budget?: Budget;
+	autonomy?: AutonomyLevel;
+	/** criteriaIds 是 criteria 的下标 */
+	subtasks?: SubtaskPlan[];
 }
 
 export interface DraftInput {
@@ -203,7 +210,8 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 	const narrowed = base.filter((r) => proposed?.repos?.includes(r.id));
 	const repos = narrowed.length ? narrowed : base;
 	const multi = project.repos.length > 1;
-	const openQuestions = [...(proposed?.openQuestions ?? [])];
+	const { template } = input;
+	const openQuestions = [...(template?.notes ?? []), ...(proposed?.openQuestions ?? [])];
 	if (failure) {
 		console.error("[tna] 契约起草退回通用模板：", failure);
 		openQuestions.push(`自动起草没有成功（${failure}）。下面是通用模板，请核对并补充验收标准，或重新起草`);
@@ -219,12 +227,14 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 		// 几条要求由同一个检查证明：并成一条，不能丢掉后面的说法
 		if (same && same.text !== c.text && `${same.text}；${c.text}`.length <= 600) same.text += `；${c.text}`;
 		if (!same) criteria.push({ id, text: c.text, check: c.check, ...(c.command ? { command: c.command } : {}), ...(repo ? { repo } : {}), status: "pending", evidenceRefs: [] });
+		return id;
 	};
 	const inScope = (repo: string | undefined) => !repo || repos.some((r) => r.id === repo);
 
 	const trusted = new Set([...project.repos.flatMap((r) => r.checks.map((c) => c.command)), ...(input.template?.criteria.flatMap((c) => c.command ?? []) ?? [])]);
-	for (const c of input.template?.criteria ?? []) {
-		if (inScope(c.repo)) add(c.command ? { ...c, check: "machine" } : { ...c, check: "human" });
+	const templateIds = new Map<string, string>();
+	for (const [i, c] of (template?.criteria ?? []).entries()) {
+		if (inScope(c.repo)) templateIds.set(String(i), add(c.command ? { ...c, check: "machine" } : { ...c, check: "human" }));
 	}
 	for (const c of proposed?.criteria ?? []) if (inScope(c.repo)) add(c, c.id);
 	// 范围内每个仓库至少跑一遍检查：模型一条都没挑时全部带上
@@ -241,14 +251,14 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 	}
 	if (!proposed) add({ text: `结果符合目标：${cleanText(input.goal, 200) ?? input.taskType}`, check: "human" });
 
-	const limit = project.defaults.budget;
+	const limit = template?.budget ?? project.defaults.budget;
 	const budget: Budget = {
 		timeMin: clamp(proposed?.budget.timeMin, limit.timeMin),
 		costUsd: clamp(proposed?.budget.costUsd, limit.costUsd),
 		interrupts: Math.floor(clamp(proposed?.budget.interrupts, limit.interrupts)),
 	};
 	// 模型只能把自主级别往下调
-	let autonomy = minLevel(project.defaults.autonomy, project.defaults.maxAutonomy);
+	let autonomy = minLevel(template?.autonomy ?? project.defaults.autonomy, project.defaults.maxAutonomy);
 	if (proposed?.autonomy && proposed.autonomy !== "L0") autonomy = minLevel(autonomy, proposed.autonomy);
 	if (isHighRiskGoal(text)) {
 		autonomy = minLevel(autonomy, "L2");
@@ -267,7 +277,8 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 
 	let subtasks: SubtaskPlan[] = [];
 	if (input.kind === "requirement") {
-		const valid = validateSubtasks(proposed?.subtasks, new Set(repos.map((r) => r.id)), idMap) ?? [];
+		const known = new Set(repos.map((r) => r.id));
+		const valid = validateSubtasks(template?.subtasks, known, templateIds) ?? validateSubtasks(proposed?.subtasks, known, idMap) ?? [];
 		const merged = mergeSameRepo(valid);
 		if (!merged) openQuestions.push("建议的分解让同一仓库的子任务前后依赖（后者拿不到前者的代码），已改为按仓库切分");
 		// 只剩一个子任务、范围又只有一个仓库时，不必分解
@@ -290,9 +301,9 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 		...(input.kind === "requirement" ? { suggestedSize: proposed?.size ?? (repos.length > 1 ? "L" : "M") } : {}),
 		subtasks,
 		origin: {
-			kind: proposed ? "model" : "fallback",
+			kind: proposed ? "model" : template ? "template" : "fallback",
 			...(proposed ? { model: input.model!.id } : {}),
-			...(input.template ? { templateId: input.template.id } : {}),
+			...(template ? { templateId: template.id, ...(template.name ? { templateName: template.name } : {}) } : {}),
 		},
 		openQuestions,
 	};

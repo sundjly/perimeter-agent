@@ -10,6 +10,7 @@ import type { HookSource, ScheduleTrigger } from "./api/hooks.ts";
 import { INPUT_LIMITS, type ProjectConfig, type TenantConfig } from "./orchestrator/commands.ts";
 import type { ModelClientConfig } from "./orchestrator/model-client.ts";
 import type { PriceTable } from "./orchestrator/ports.ts";
+import type { TemplateConfig, TemplateSubtask } from "./orchestrator/templates.ts";
 import type { AutonomyLevel } from "./types.ts";
 
 export class ConfigError extends Error {
@@ -265,10 +266,57 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 			d.done();
 			const maxAutonomy = level(p, "maxAutonomy", autonomy);
 			if (LEVELS.indexOf(autonomy) > LEVELS.indexOf(maxAutonomy)) fail(d.at("autonomy"), "不能高于项目的 maxAutonomy");
+			const taskTypes = p.strings("taskTypes", { required: true });
+			const typed = new Set<string>();
+			const templates = p.list("templates", (raw, tat): TemplateConfig => {
+				const n = new Node(raw, tat);
+				const taskType = n.str("taskType");
+				if (!taskTypes.includes(taskType)) fail(n.at("taskType"), "不在项目的 taskTypes 里");
+				if (typed.has(taskType)) fail(n.at("taskType"), "每种任务类型只能有一个模板");
+				typed.add(taskType);
+				const repoRef = (x: Node): string => {
+					const v = x.str("repo");
+					return projectRepos.some((r) => r.id === v) ? v : fail(x.at("repo"), `项目里没有这个仓库：${v}`);
+				};
+				const criteria = n.list("criteria", (raw, cat) => {
+					const c = new Node(raw, cat);
+					const checkId = c.optStr("checkId");
+					const repo = c.raw("repo") === undefined ? undefined : repoRef(c);
+					// 命令只写在 checks 里，这里引用编号
+					if (checkId !== undefined && !projectRepos.some((r) => (repo === undefined || r.id === repo) && r.checks.some((k) => k.id === checkId))) fail(c.at("checkId"), "没有这个检查");
+					const out = { text: c.str("text"), check: checkId === undefined ? "human" as const : "machine" as const, ...(checkId === undefined ? {} : { checkId }), ...(repo === undefined ? {} : { repo }) };
+					c.done();
+					return out;
+				}, { required: true });
+				const subtasks = n.list("subtasks", (raw, sat): TemplateSubtask => {
+					const s = new Node(raw, sat);
+					const out = {
+						key: s.id("key"), goal: s.str("goal", "{goal}"), repo: repoRef(s), dependsOn: s.strings("dependsOn"),
+						// 配置里从 1 数起
+						criteria: s.list("criteria", (v, vat) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= criteria.length ? v - 1 : fail(vat, `必须是 1 到 ${criteria.length} 之间的判据序号`)), { required: true }),
+					};
+					s.done();
+					return out;
+				});
+				const keys = new Set(subtasks.map((s) => s.key));
+				if (subtasks.length === 1 || keys.size !== subtasks.length) fail(n.at("subtasks"), "至少两项，且 key 不能重复");
+				if (subtasks.some((s) => s.dependsOn.some((k) => !keys.has(k) || k === s.key))) fail(n.at("subtasks"), "dependsOn 引用了不存在的 key");
+				const tb = n.optNode("budget");
+				const templateBudget = tb && { timeMin: tb.num("timeMin", undefined, 1), costUsd: tb.num("costUsd", undefined, 0), interrupts: tb.num("interrupts", undefined, 0) };
+				tb?.done();
+				const wanted = n.raw("autonomy") === undefined ? undefined : level(n, "autonomy");
+				if (wanted && LEVELS.indexOf(wanted) > LEVELS.indexOf(maxAutonomy)) fail(n.at("autonomy"), "不能高于项目的 maxAutonomy");
+				const template: TemplateConfig = {
+					taskType, name: n.str("name", taskType), criteria, constraints: n.strings("constraints"), subtasks,
+					...(templateBudget ? { budget: templateBudget } : {}), ...(wanted ? { autonomy: wanted } : {}),
+				};
+				n.done();
+				return template;
+			});
 			const project: ProjectConfig = {
 				id, name: p.str("name", id), owners: p.strings("owners", { required: true }), members: p.strings("members"),
-				aliases: p.strings("aliases"), repos: projectRepos, taskTypes: p.strings("taskTypes", { required: true }),
-				defaults: { budget, autonomy }, maxAutonomy,
+				aliases: p.strings("aliases"), repos: projectRepos, taskTypes,
+				defaults: { budget, autonomy }, maxAutonomy, ...(templates.length ? { templates } : {}),
 			};
 			p.done();
 			return project;

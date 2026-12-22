@@ -8,6 +8,7 @@
 import type {
 	AutonomyLevel, Budget, Ctx, DecisionRequest, InboxItem, MemoryEntry, PolicyProposal, RequirementSize, ReviewCard, ReviewComment, SubtaskPlan, Task,
 } from "../types.ts";
+import type { TemplateConfig } from "./templates.ts";
 
 /** 自由文本入口的上限：接口层与编排器共用，避免接口放行、编排器又拒绝 */
 export const INPUT_LIMITS = { text: 16 * 1024, title: 500, url: 2000 } as const;
@@ -30,6 +31,8 @@ export interface ProjectConfig {
 	defaults: { budget: Budget; autonomy: AutonomyLevel };
 	/** 契约与授权都不得超过它 */
 	maxAutonomy: AutonomyLevel;
+	/** 写在部署配置里的契约模板，每种任务类型最多一份 */
+	templates?: TemplateConfig[];
 }
 
 export interface TenantConfig {
@@ -140,7 +143,7 @@ export interface TnaCommands {
 	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string): { memory: MemoryEntry; rerun: boolean };
 	removeFromManifest(ctx: Ctx, manifestId: string, memoryId: string): { rerun: boolean };
 
-	resolveProposal(ctx: Ctx, proposalId: string, confirm: boolean): PolicyProposal;
+	resolveProposal(ctx: Ctx, proposalId: string, confirm: boolean, content?: string): PolicyProposal;
 
 	/** 评论作者或能操作任务的人；只限未处理的评论 */
 	withdrawComment(ctx: Ctx, taskId: string, commentId: string): Task;

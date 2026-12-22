@@ -80,6 +80,20 @@ tenants:
             source: /srv/git/web-shop     # 本机 git 仓库：从它 clone，验收后向它推 tna/<任务号>
             checks:
               - { id: test, label: 单元测试, command: node --test }
+        # 契约模板：起草同类任务时自动套用，每种任务类型最多一份；也可以在界面里存、改、停用
+        # templates:
+        #   - taskType: 修 bug
+        #     name: 修 bug 常用契约
+        #     criteria:
+        #       - { text: 单元测试通过, checkId: test }       # 有 checkId 的由上面的检查判定，其余由人判断
+        #       - { text: 补上能重现这个问题的测试 }
+        #     constraints: [不改动对外接口]
+        #     budget: { timeMin: 60, costUsd: 3, interrupts: 2 }
+        #     autonomy: L3
+        #     # 跨仓库的固定分工：criteria 是上面判据的序号，从 1 数起；{goal} 换成任务目标
+        #     # subtasks:
+        #     #   - { key: api, repo: web-api, goal: "{goal}：接口部分", criteria: [1] }
+        #     #   - { key: page, repo: web-shop, goal: "{goal}：页面部分", criteria: [1, 2], dependsOn: [api] }
 
 # webhooks:
 #   alerts: { secretEnv: TNA_HOOK_ALERTS, tenant: acme, project: account }

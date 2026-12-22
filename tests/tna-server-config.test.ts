@@ -67,6 +67,24 @@ describe("TNA 服务端配置", () => {
 		assert.equal(load((c) => { production(c); c.server.host = "0.0.0.0"; }).listen.host, "0.0.0.0");
 	});
 
+	test("契约模板：命令只能引用 checks，写错的地方指得出来；示例里注释掉的那段本身可用", () => {
+		const project = (c: any) => c.tenants[0].projects[0];
+		const template = (over: object = {}) => ({ taskType: "修 bug", criteria: [{ text: "单元测试通过", checkId: "test" }, { text: "有回归测试" }], constraints: ["不改动对外接口"], autonomy: "L3", ...over });
+		const parsed = load((c) => { project(c).templates = [template()]; }).tenants[0]!.projects[0]!.templates!;
+		assert.deepEqual(parsed, [{ taskType: "修 bug", name: "修 bug", criteria: [{ text: "单元测试通过", check: "machine", checkId: "test" }, { text: "有回归测试", check: "human" }], constraints: ["不改动对外接口"], subtasks: [], autonomy: "L3" }]);
+		const at = "tenants[0].projects[0].templates[0]";
+		const bad = (over: object) => (c: any) => { project(c).templates = [template(over)]; };
+		rejects(`${at}.taskType`, /taskTypes/, bad({ taskType: "别的" }));
+		rejects(`${at}.criteria[0].checkId`, /没有这个检查/, bad({ criteria: [{ text: "x", checkId: "deploy" }] }));
+		rejects(`${at}.criteria[0].command`, /不认识/, bad({ criteria: [{ text: "x", command: "rm -rf /" }] }));
+		rejects(`${at}.autonomy`, /maxAutonomy/, bad({ autonomy: "L4" }));
+		rejects(`${at}.subtasks[0].criteria[0]`, /序号/, bad({ subtasks: [{ key: "a", repo: "web-shop", criteria: [9] }] }));
+
+		const text = readFileSync(join(ROOT, "config/tna.example.yaml"), "utf8");
+		const shown = parse(text.replaceAll(/^ {8}# (?!契约模板)/gm, " ".repeat(8))) as any;
+		assert.equal(load((c) => { project(c).templates = shown.tenants[0].projects[0].templates; }).tenants[0]!.projects[0]!.templates!.length, 1);
+	});
+
 	test("密钥写在配置里、环境变量缺失", () => {
 		rejects("auth.token", /tokenEnv/, (c) => { c.auth.token = "abc"; });
 		rejects("models.drafter.apiKey", /apiKeyEnv/, (c) => { c.models.drafter.apiKey = "abc"; });

@@ -1,17 +1,25 @@
 /**
  * 离线回放评测（`npm run tna:eval [-- <tna.sqlite>]`）：归属判断、风险引擎、记忆编译回放。
  * 前两项用合成标注样本，数字不代表真实流量；给了库文件时，把库里每份上下文清单重新编译并比对。
+ * 再给 `--policy <change.json> --project <id> [--tenant <id>]`，就拿新的路由参数把该项目的历史任务重编译一遍，和现行策略比。
  * 任一项低于阈值以 1 退出。库文件只读：先复制一份再打开，运行中的服务的库也可以直接给。
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { TnaDb } from "../src/tna/db.ts";
+import { EVAL_CASES as ROUTING_CASES } from "../src/tna/memory/eval-cases.ts";
+import { evaluateRouting } from "../src/tna/memory/evaluate.ts";
+import { makePolicy } from "../src/tna/memory/policies.ts";
 import { MemoryService } from "../src/tna/memory/service.ts";
 import { decide, scoreAttribution } from "../src/tna/orchestrator/attribution.ts";
+import type { OrchState } from "../src/tna/orchestrator/context.ts";
+import { comparePolicies, type PolicyChange } from "../src/tna/orchestrator/policy-lab.ts";
 import { EVAL_CASES } from "../src/tna/review/eval-cases.ts";
 import { evaluateRisk } from "../src/tna/review/evaluate.ts";
+import { TaskStore } from "../src/tna/task/store.ts";
 import type { Task } from "../src/tna/types.ts";
 
 const THRESHOLDS = { attributionAccuracy: 0.85, r3Recall: 1, r3Precision: 0.95, replayIdentical: 1 };
@@ -54,7 +62,34 @@ function risk(): void {
 	check("风险引擎 R3 精度", hit, predicted, THRESHOLDS.r3Precision, [], `n=${predicted}`);
 }
 
-function replay(file: string): void {
+interface Wanted { change: PolicyChange; tenant: string; project: string }
+const notes: string[] = [];
+
+/** 只比较、不切换：切换要在界面里由具名的人确认 */
+function routing(db: TnaDb, memory: MemoryService, { change, tenant, project }: Wanted): void {
+	const current = memory.policies.current(tenant, project).policy;
+	const proposed = makePolicy("cli", current, change);
+	const sys = (tenantId: string) => ({ tenantId, actor: { kind: "system" as const, id: "eval" } });
+	const store = new TaskStore(db);
+	const state = (tenantId: string, taskId: string): OrchState => {
+		const row = db.get<{ data: string }>("SELECT data FROM tna_orch_state WHERE tenant_id=? AND task_id=?", tenantId, taskId);
+		return row ? JSON.parse(row.data) as OrchState : { formatRepairs: 0, selfRetries: 0, lost: 0, seq: 0, answered: [] };
+	};
+	const r = comparePolicies({ memory, state, sys }, tenant, store.list(sys(tenant), { project }), current, proposed);
+	const golden = evaluateRouting(ROUTING_CASES, [current, proposed]).policies;
+	const kept = (n: number) => (r.cited.total ? `${percent(n / r.cited.total)}（${n}/${r.cited.total}）` : "无样本");
+	notes.push(
+		`路由策略对比：租户 ${tenant}，项目 ${project}，现行 ${current.version}`,
+		`  回放 ${r.tasks} 个任务，${r.changed} 个的装载有变化：多装 ${r.added} 条，少装 ${r.dropped} 条`,
+		`  当时被引用过的条目还在的比例：现行 ${kept(r.cited.keptCurrent)}，新策略 ${kept(r.cited.keptProposed)}`,
+		`  装载 token 合计：现行 ${r.tokens.current}，新策略 ${r.tokens.proposed}`,
+		`  一次通过率：历史 ${r.estimate.observed === null ? "无样本" : percent(r.estimate.observed)}（n=${r.estimate.sample}），估计变化 ${r.estimate.delta === null ? `不给（样本少于 ${r.estimate.needed} 或装载没有变化）` : `${r.estimate.delta >= 0 ? "+" : ""}${(r.estimate.delta * 100).toFixed(1)} 个百分点`}`,
+		`  估计方法：${r.estimate.method}`,
+		`  标注样本：召回 现行 ${percent(golden[0]!.recall)} / 新策略 ${percent(golden[1]!.recall)}，误装 现行 ${golden[0]!.violations.length} / 新策略 ${golden[1]!.violations.length}`,
+	);
+}
+
+function replay(file: string, wanted?: Wanted): void {
 	const dir = mkdtempSync(join(tmpdir(), "tna-eval-"));
 	try {
 		const copy = join(dir, "copy.sqlite");
@@ -86,6 +121,7 @@ function replay(file: string): void {
 					different.push(`${row.id}：${err instanceof Error ? err.message : String(err)}`);
 				}
 			}
+			if (wanted) routing(db, memory, wanted);
 			check("记忆编译回放一致（你给的库）", same, rows.length - erased, THRESHOLDS.replayIdentical, different, `n=${rows.length - erased}${erased ? `（另有 ${erased} 份含已删除记忆，跳过）` : ""}`);
 		} finally {
 			db.close();
@@ -95,14 +131,34 @@ function replay(file: string): void {
 	}
 }
 
-const file = process.argv[2] ? resolve(process.argv[2]) : undefined;
+const usage = (why: string): never => {
+	console.error(`${why}\n用法：npm run tna:eval -- [<tna.sqlite>] [--policy <change.json> --project <id> [--tenant <id>]]`);
+	process.exit(2);
+};
+const args = (() => {
+	try {
+		return parseArgs({ allowPositionals: true, options: { policy: { type: "string" }, project: { type: "string" }, tenant: { type: "string", default: "default" } } });
+	} catch (err) {
+		return usage(err instanceof Error ? err.message : String(err));
+	}
+})();
+const file = args.positionals[0] ? resolve(args.positionals[0]) : undefined;
 if (file && !existsSync(file)) {
 	console.error(`库文件不存在：${file}`);
 	process.exit(2);
 }
+let wanted: Wanted | undefined;
+if (args.values.policy !== undefined) {
+	if (!file || !args.values.project) usage("--policy 需要同时给库文件与 --project");
+	try {
+		wanted = { change: JSON.parse(readFileSync(args.values.policy, "utf8")) as PolicyChange, project: args.values.project!, tenant: args.values.tenant };
+	} catch (err) {
+		usage(`读不了策略文件：${err instanceof Error ? err.message : String(err)}`);
+	}
+}
 attribution();
 risk();
-if (file) replay(file);
+if (file) replay(file, wanted);
 
 console.log("\nTNA 离线回放评测");
 console.log("归属与风险两项是合成标注样本，只说明在这些样本上的表现，不代表真实流量。\n");
@@ -111,4 +167,5 @@ for (const r of results) {
 	for (const line of r.detail.slice(0, 20)) console.log(`          ${line}`);
 }
 if (!file) console.log("跳过    记忆编译回放：没有给库文件（npm run tna:eval -- <tna.sqlite>）");
+for (const line of notes) console.log(line);
 process.exit(results.some((r) => r.ok === false) ? 1 : 0);
