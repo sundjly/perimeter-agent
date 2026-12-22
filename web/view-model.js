@@ -2,7 +2,7 @@ import { fill, labels } from "./labels.js";
 /** 自有协议的纯 reducer，两端共用。 */
 export function initialState() {
 	return { sessionId: "", model: null, streaming: false, messages: [], tools: [], inbox: [], approvals: [], participants: [],
-		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0, cacheHitRate: null }, audit: [], role: "viewer", errors: [], phase: "", history: null, toolsHistory: null };
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0, cacheHitRate: null }, audit: [], role: "viewer", errors: [], phase: "", phaseKind: "", history: null, toolsHistory: null };
 }
 /** S5b：增量工具事件携带的截断标记同步到工具卡上。事件不带标记时清除残留 ——
  * 大输出的 progress（已截断）之后跟小输出的 end，不得留下过期标记。删除键而非置
