@@ -64,7 +64,12 @@ export function pump(core: Core): void {
 		|| (a.task.id < b.task.id ? -1 : 1));
 	for (const c of ranked) {
 		if (core.usedSlots() >= core.settings.slots) return;
-		c.start();
+		try {
+			c.start();
+		} catch (err) {
+			// 一个任务开不了跑只算它自己的：不能让排在后面的（别的项目、租户）陪着停
+			core.fail(c.task.tenantId, c.task.id, `调度失败：${err instanceof Error ? err.message : String(err)}`);
+		}
 	}
 }
 
@@ -89,7 +94,9 @@ function consider(core: Core, task: Task, out: Candidate[]): void {
 		}
 		return;
 	}
-	if (task.state !== "running") {
+	// running 也要查：上游可能已经离开 in_review。有可接回的运行时不查，它早就开跑了
+	const resumable = task.state === "running" && core.state(tenantId, id).activeRun?.runId === task.currentRunId && task.currentRunId !== undefined;
+	if (!resumable) {
 		const ctx = core.sys(tenantId);
 		const pending = core.store.pendingDependencies(ctx, task);
 		if (pending.length > 0) {

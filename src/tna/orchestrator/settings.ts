@@ -42,6 +42,7 @@ export interface VerifyRequest {
 	executorModel: string;
 	/** 预风险 */
 	risk: RiskLevel;
+	signal?: AbortSignal;
 }
 export type VerifyFn = (request: VerifyRequest, meter: Meter) => Promise<VerifierReport>;
 

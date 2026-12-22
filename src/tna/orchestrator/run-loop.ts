@@ -19,6 +19,9 @@ export function repoOf(core: Core, task: Task): string {
 const planApproved = (task: Task): boolean =>
 	task.decisionRequests.some((r) => r.kind === "plan_approval" && r.status === "resolved" && r.resolution?.option === 0);
 
+/** 网关侧没有逐步审批能力，L1 至少和 L2 一样先批计划 */
+export const needsPlan = (task: Task): boolean => (task.contract?.autonomy === "L1" || task.contract?.autonomy === "L2") && !planApproved(task);
+
 /** 时长与费用超限即停；打断次数只在要再打断人时才算数 */
 export const spendExceeded = (core: Core, task: Task): BudgetDimension[] => core.tasks.checkBudget(task).exceeded.filter((d) => d !== "interrupts");
 
@@ -50,16 +53,32 @@ export function sameMessages(core: Core, task: Task, ids: string[]): boolean {
 	return now.length === ids.length && now.every((m) => ids.includes(m.id));
 }
 
-function unconsumedAnswer(task: Task, state: OrchState): DecisionRequest | undefined {
-	return task.decisionRequests.findLast((r) => (r.kind === "choice" || r.kind === "plan_approval")
-		&& (r.status === "resolved" || r.status === "expired") && !state.answered.includes(r.id));
+function unconsumedAnswers(task: Task, state: OrchState): DecisionRequest[] {
+	return task.decisionRequests.filter((r) => (r.kind === "choice" || r.kind === "plan_approval")
+		&& (r.status === "resolved" || r.status === "expired") && r.resolution && !state.answered.includes(r.id));
 }
 
-function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason, purpose: ActiveRun["purpose"], sections: RunPromptInput["sections"]): string {
-	const answer = unconsumedAnswer(task, state);
+/** 换了全新会话后，历史只能靠提示词带过去 */
+function humanHistory(core: Core, task: Task): string {
+	const skip = new Set(task.decisionRequests.filter((r) => r.kind === "step_approval" || r.kind === "budget").map((r) => r.id));
+	const decisions = task.decisions.filter((d) => d.by.kind === "human" && !skip.has(d.requestId ?? ""))
+		.map((d) => `决定：${d.question} → ${d.choice}${d.rationale ? `（${d.rationale}）` : ""}`);
+	const changes = core.store.events(core.sys(task.tenantId), task.id).flatMap((e) => (e.body.type !== "changes.requested" ? [] : [
+		[`修改意见：${e.body.summary}`, ...e.body.commentIds.flatMap((id) => task.comments.find((c) => c.id === id && c.status !== "withdrawn")?.text ?? [])].join("\n"),
+	]));
+	return [...decisions, ...changes].join("\n");
+}
+
+/** 未处理评论里只有能操作任务的人写的、且没被要求修改的人略过的，才交给 agent */
+function actionableComments(core: Core, task: Task, state: OrchState) {
+	return task.comments.filter((c) => c.status === "open" && !state.ignoredComments?.includes(c.id)
+		&& core.mayAct({ tenantId: task.tenantId, actor: { kind: "human", id: c.by } }, task));
+}
+
+function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason, purpose: ActiveRun["purpose"], sections: RunPromptInput["sections"], answers: DecisionRequest[]): string {
 	const feedback = [
 		state.feedback,
-		...task.comments.filter((c) => c.status === "open").map((c) => `评论（${c.by}）：${c.text}${
+		...actionableComments(core, task, state).map((c) => `评论（${c.by}）：${c.text}${
 			c.anchor?.path ? ` @${c.anchor.path}:${c.anchor.line ?? ""}` : ""}${c.anchor?.quote ? `（所指原文：${c.anchor.quote}）` : ""}`),
 		...attachedMessages(core, task).map((m) => m.ofParent
 			? `所属需求的原话（仅供了解背景：你只做上面契约里的这一部分，其他仓库由别的任务负责，不必提及也不必为它们预留代码）：${m.text}`
@@ -74,21 +93,19 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 			...(task.contract ? { contract: task.contract } : {}),
 		},
 		sections,
+		...(answers.length ? {
+			decisionAnswer: answers.map((a) => ({
+				question: a.question, choice: a.options[a.resolution!.option]!.label,
+				...(a.resolution!.note ? { note: a.resolution!.note } : {}),
+			})),
+		} : {}),
+		...(state.replayHistory ? { history: humanHistory(core, task) } : {}),
 		...(feedback ? { feedback } : {}),
 		...(reason !== "first" && prior ? { priorSummary: prior } : {}),
 	};
 	if (purpose === "plan") return buildPlanPrompt(input);
-	const approved = task.plan.length > 0 && planApproved(task) ? `\n已批准的计划：\n${task.plan.map((p) => `- ${p.text}`).join("\n")}` : "";
-	return buildRunPrompt({
-		...input, reason,
-		...(approved ? { priorSummary: `${input.priorSummary ?? ""}${approved}`.trim() } : {}),
-		...(answer?.resolution ? {
-			decisionAnswer: {
-				question: answer.question, choice: answer.options[answer.resolution.option]!.label,
-				...(answer.resolution.note ? { note: answer.resolution.note } : {}),
-			},
-		} : {}),
-	});
+	const approved = task.plan.length > 0 && planApproved(task) ? task.plan.map((p) => `- ${p.text}`).join("\n") : "";
+	return buildRunPrompt({ ...input, reason, ...(approved ? { approvedPlan: approved } : {}) });
 }
 
 /** 记下 run.started 与本次运行的全部输入；返回 undefined = 预算已超，转入等待 */
@@ -98,10 +115,13 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		const state = core.state(tenantId, id);
 		const repo = repoOf(core, task);
 		const runId = core.newId("run");
-		const purpose = state.repair?.purpose ?? (task.contract!.autonomy === "L2" && !planApproved(task) ? "plan" : "work");
+		// 降了自主等级后，执行运行的格式修复也作废：先出计划
+		const repair = state.repair && (state.repair.purpose === "plan" || !needsPlan(task)) ? state.repair : undefined;
+		const purpose = repair?.purpose ?? (needsPlan(task) ? "plan" : "work");
 		const reason: RunReason = state.nextReason ?? (task.state === "changes_requested" ? "changes" : task.runs === 0 ? "first" : "resumed");
 		const { manifest, sections } = compileManifest(core, task, runId, repo);
-		const prompt = state.repair ? buildFormatRepairPrompt(state.repair.reason) : buildPrompt(core, task, state, reason, purpose, sections);
+		const answers = repair ? [] : unconsumedAnswers(task, state);
+		const prompt = repair ? buildFormatRepairPrompt(repair.reason) : buildPrompt(core, task, state, reason, purpose, sections, answers);
 		const agent = core.agent(tenantId).actor;
 		const started = core.append(tenantId, agent, id, { type: "run.started", runId, manifestId: manifest.id, model: core.settings.executorModel, reason });
 		const exceeded = spendExceeded(core, started);
@@ -113,7 +133,8 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 			runId, repo, sessionRef: core.sessionOf(tenantId, id, repo), manifestId: manifest.id, purpose, approvers: approversOf(task),
 			promptBlob: core.settings.db.putBlob(tenantId, prompt),
 			// 只重写报告块的运行沿用原运行带过的内容
-			messageIds: state.repair?.messageIds ?? attachedMessages(core, task).map((m) => m.id),
+			messageIds: repair?.messageIds ?? attachedMessages(core, task).map((m) => m.id),
+			answered: repair?.answered ?? answers.map((a) => a.id),
 		};
 		core.update(tenantId, id, (s) => { s.activeRun = run; });
 		return run;
@@ -271,6 +292,9 @@ export function deliverApprovals(core: Core, driver: Driver): void {
 		const sent = handle.resolveApproval(row.approval_id, allow, by.id).then(() => {
 			if (allow && current(core, driver)) settleApproval(core, driver, row.approval_id, 1);
 		}, (err) => {
+			// 只有执行端确认审批已不在才算定论；网络类失败退避重送，否则网关一直挂着、人又没法再批
+			const gone = err instanceof TnaError && (err.code === "conflict" || err.code === "not_found");
+			if (!gone && current(core, driver)) return redeliver(core, driver, row.approval_id, err);
 			if (allow && current(core, driver)) settleApproval(core, driver, row.approval_id, 0);
 			// 超时的拒绝执行端自己也会做；人的答复没生效必须让人知道
 			if (by.kind !== "human" || !current(core, driver)) return;
@@ -285,8 +309,22 @@ export function deliverApprovals(core: Core, driver: Driver): void {
 	core.kick();
 }
 
-/** 请求内容本身不被接受（含凭据特征、超长、格式不合法）；欠费、限流、断线不算 */
-const REJECTED = /^4(00|03|13|22)\b/;
+function redeliver(core: Core, driver: Driver, approvalId: string, err: unknown): void {
+	const tries = (driver.redeliveries ??= new Map());
+	const n = tries.get(approvalId) ?? 0;
+	tries.set(approvalId, n + 1);
+	if (n === 0) console.warn(`[tna] 审批答复暂时没有送达，稍后重送：${errorText(err)}`);
+	core.settings.db.run("UPDATE tna_orch_approvals SET delivered=0 WHERE tenant_id=? AND task_id=? AND run_id=? AND approval_id=?", driver.tenantId, driver.taskId, driver.runId, approvalId);
+	setTimeout(() => {
+		if (!core.stopped) deliverApprovals(core, driver);
+	}, Math.min(100 * 2 ** n, 30_000)).unref();
+}
+
+/**
+ * 只认明确标记内容本身有问题的错误（出口检查、超长）。笼统的 400/403 常是配置或权限问题，
+ * 修好后重试不该丢掉整个工作区
+ */
+const REJECTED = /dlp_block|^413\b|context_length_exceeded|context[ _]window|maximum context length|prompt is too long|request_too_large/i;
 
 async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promise<void> {
 	const { tenantId, taskId } = driver;
@@ -297,6 +335,11 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		core.withdrawApprovals(tenantId, taskId, outcome.kind !== "completed");
 		task = current(core, driver);
 		if (!task || task.state !== "running") return;
+	}
+	if ((outcome.kind === "failed" || outcome.kind === "lost") && outcome.sessionGone) {
+		core.update(tenantId, taskId, (s) => { s.sessionGone = true; });
+		core.fail(tenantId, taskId, `会话或工作区无法恢复（${outcome.reason}）。重试会换一个全新的工作区从头做，之前的改动已经丢失`);
+		return;
 	}
 	if (outcome.kind === "lost") {
 		const state = core.update(tenantId, taskId, (s) => {
@@ -323,7 +366,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 	if (!parsed.ok && state.formatRepairs < core.settings.maxFormatRepairs) {
 		core.update(tenantId, taskId, (s) => {
 			s.formatRepairs++;
-			s.repair = { reason: parsed.reason, purpose: run.purpose, messageIds: run.messageIds };
+			s.repair = { reason: parsed.reason, purpose: run.purpose, messageIds: run.messageIds, answered: run.answered ?? [] };
 			delete s.activeRun;
 		});
 		return;
@@ -353,8 +396,9 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			delete s.repair;
 			s.lost = 0;
 			s.formatRepairs = 0;
-			// 只重写报告块的那次运行没带决定
-			if (!state.repair) s.answered = fresh.decisionRequests.filter((r) => r.status === "resolved" || r.status === "expired").map((r) => r.id);
+			// 只记真正写进过提示词的答复
+			s.answered = [...new Set([...s.answered, ...(run.answered ?? [])])];
+			delete s.replayHistory;
 		});
 		// 运行期间又有人补充了话：这份结果没有考虑它，带上再跑一轮
 		if (report.status === "done" && !sameMessages(core, fresh, run.messageIds)) core.update(tenantId, taskId, (s) => { s.nextReason = "changes"; });
@@ -397,10 +441,12 @@ function ask(core: Core, task: Task, run: ActiveRun, request: Pick<DecisionReque
 	});
 }
 
-function askDecision(core: Core, task: Task, run: ActiveRun, decision: NonNullable<AgentReport["decision"]>): void {
+export function askDecision(core: Core, task: Task, run: ActiveRun, decision: NonNullable<AgentReport["decision"]>): void {
 	const { exceeded } = core.tasks.checkBudget(core.store.get(core.sys(task.tenantId), task.id));
 	// 打断额度用完：不再拿 agent 的问题打扰人，先问要不要追加
 	if (exceeded.length > 0) {
+		// 问题先扣着：追加预算后再问，不能当它没提过
+		core.update(task.tenantId, task.id, (s) => { s.heldQuestion = { run, decision }; });
 		core.tasks.enterBudgetWait(core.sys(task.tenantId), task.id, exceeded);
 		return;
 	}

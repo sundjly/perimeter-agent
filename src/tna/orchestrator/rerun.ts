@@ -8,7 +8,10 @@ export function restartRun(core: Core, tenantId: string, taskId: string, reason:
 	core.withdrawApprovals(tenantId, taskId);
 	core.update(tenantId, taskId, (s) => {
 		delete s.activeRun;
+		delete s.heldQuestion;
 		s.nextReason = reason;
+		// 重写报告块的提示词不带记忆，留着它等于没纠正
+		if (reason === "context_corrected") delete s.repair;
 	});
 	core.settings.db.afterCommit(() => core.abort(tenantId, taskId));
 }
@@ -21,7 +24,8 @@ function influenced(core: Core, task: Task, ids: ReadonlySet<string>): boolean {
 	const items = (manifestId: string) => core.memory.store.getManifest(task.tenantId, manifestId)?.manifest.items ?? [];
 	const latest = task.manifests.at(-1);
 	if (!latest || !items(latest).some((i) => ids.has(i.memoryId))) return false;
-	if (core.state(task.tenantId, task.id).activeRun) return true;
+	const { activeRun, repair } = core.state(task.tenantId, task.id);
+	if (activeRun || repair) return true;
 	return task.manifests.some((m) => items(m).some((i) => ids.has(i.memoryId) && i.usage?.cited));
 }
 

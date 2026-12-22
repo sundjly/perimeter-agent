@@ -89,6 +89,8 @@ export function finishAccepted(core: Core, ctx: Ctx, taskId: string, outcome: Ou
 
 /** 终态任务的工作区：有未完成交付的仓库先留着；成功释放后记账，启动时只补没记账的 */
 export function release(core: Core, task: Task): void {
+	// 没有范围 = 从没开过工作区；项目被删改后这里也查不出仓库
+	if (!task.scope) return;
 	const repos = writableRepos(task.scope);
 	for (const repo of repos.length ? repos : [repoOf(core, task)]) {
 		const { tenantId, id } = task;

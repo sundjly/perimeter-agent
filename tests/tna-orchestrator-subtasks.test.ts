@@ -150,3 +150,43 @@ it("子任务看到的父需求原话只是背景，验证者也知道它只负�
 	assert.equal(goals.length, 3);
 	assert.ok(goals.every((g) => /只负责仓库 [abc]；其他仓库由别的任务交付/.test(g)));
 });
+
+it("L0 的多仓需求：人逐个接管提交后父任务照常聚合", async (h) => {
+	const { parent, children } = await requirement(h, { autonomy: "L0" });
+	for (const child of children) {
+		h.app.takeOver(alice, child);
+		h.app.submitManual(alice, child, "做完了");
+	}
+	await h.idle();
+	assert.equal(h.task(parent).state, "in_review", h.task(parent).failure?.reason);
+});
+
+it("确认时传入同仓库子任务之间的依赖：拒绝并说明", async (h) => {
+	const id = await h.delegate("暗色模式", { project: "multi", kind: "requirement" });
+	const sub = (key: string, repo: string, dependsOn: string[]) => ({ key, goal: key, repo, criteriaIds: [], dependsOn });
+	assert.throws(() => h.confirm(id, { subtasks: [sub("x", "a", []), sub("y", "b", ["x"]), sub("z", "a", ["y"])] }),
+		(err: unknown) => err instanceof TnaError && err.code === "invalid_input" && /同一仓库.*合并/.test(err.message));
+});
+
+it("上游离开 in_review 后下游不再开跑并说明原因，别的项目照常调度", async (h) => {
+	const inner = h.draft;
+	h.draft = async (r) => ({
+		...await inner(r),
+		...(r.project.repos.length > 1 ? { subtasks: [
+			{ key: "api", goal: "接口", repo: "a", criteriaIds: ["c1"], dependsOn: [] },
+			{ key: "ui", goal: "界面", repo: "b", criteriaIds: ["c2"], dependsOn: ["api"] },
+		] } : {}),
+	});
+	h.executor.script = async (run) => run.complete(run.spec.repo === "b" && !run.spec.prompt.includes("人的决定")
+		? { status: "decision", decision: { question: "选哪个", options: [{ label: "甲", consequence: "后果" }, { label: "乙", consequence: "后果" }], recommended: 0 } }
+		: {});
+	const parent = await h.run("暗色模式", { project: "multi", kind: "requirement" });
+	const [api, ui] = h.task(parent).relations.children as [string, string];
+	assert.equal(h.task(ui).state, "waiting", h.task(ui).failure?.reason);
+	h.app.cancel(alice, api, "不要了");
+	h.app.resolveDecision(alice, ui, h.openRequest(ui).id, 0);
+	const other = await h.run("无关任务");
+	assert.equal(h.task(other).state, "in_review", h.task(other).failure?.reason);
+	assert.equal(h.task(ui).state, "failed");
+	assert.match(h.task(ui).failure!.reason, /依赖的任务 .* 已取消/);
+});

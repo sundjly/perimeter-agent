@@ -311,3 +311,50 @@ it("起草模型的回答被截断：退回模板并说明原因，花掉的钱�
 		h.db.close();
 	}
 });
+
+const twoWays = { question: "用哪个库", options: [{ label: "MYSQL-B", consequence: "后果" }, { label: "PG", consequence: "后果" }], recommended: 1 };
+
+for (const [name, failure, notice] of [
+	["内容被拒", { kind: "failed", reason: '403: {"message":"dlp_block"}' }, /内容被拒绝/],
+	["会话丢失", { kind: "failed", reason: "工作区丢失", sessionGone: true }, /无法恢复/],
+	["接回时会话已终止", { kind: "lost", reason: "会话已终止", sessionGone: true }, /无法恢复/],
+] as const) {
+	it(`${name}后重试：换全新会话，带上历次人工决定与修改意见`, async (h) => {
+		const seen: { session: string; prompt: string }[] = [];
+		h.executor.script = async (run) => {
+			seen.push({ session: run.spec.sessionRef, prompt: run.spec.prompt });
+			if (seen.length === 1) return run.complete({ status: "decision", decision: twoWays });
+			if (seen.length === 3) return failure;
+			run.write("src/a.ts", `const a = ${seen.length};`);
+			return run.complete({});
+		};
+		const id = await h.run();
+		h.app.resolveDecision(alice, id, h.openRequest(id).id, 0);
+		await h.idle();
+		h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "早先的修改意见" });
+		await h.idle();
+		h.app.retry(alice, id, "再来");
+		await h.idle();
+		assert.notEqual(seen[3]!.session, seen[2]!.session);
+		assert.match(seen[3]!.prompt, /MYSQL-B/);
+		assert.match(seen[3]!.prompt, /早先的修改意见/);
+		assert.match(seen[3]!.prompt, notice);
+		assert.match(seen[3]!.prompt, /之前的改动都丢失了/);
+	});
+}
+
+it("普通的 400/403 不换工作区", async (h) => {
+	const sessions: string[] = [];
+	h.executor.script = async (run) => {
+		sessions.push(run.spec.sessionRef);
+		if (sessions.length === 1) return { kind: "failed", reason: "403: 上游没有权限" };
+		if (sessions.length === 2) return { kind: "failed", reason: "400: bad request" };
+		return run.complete({});
+	};
+	const id = await h.run();
+	for (let i = 0; i < 2; i++) {
+		h.app.retry(alice, id, "配置修好了");
+		await h.idle();
+	}
+	assert.equal(new Set(sessions).size, 1);
+});

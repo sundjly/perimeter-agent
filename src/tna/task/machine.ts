@@ -178,7 +178,8 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(text(b.runId) && text(b.manifestId), "运行缺少 runId 或 manifestId");
 		need(!humanExecutor(t), "任务已由人接管，不再自动运行", "invalid_transition");
 		need(t.contractConfirmed && t.contract, "契约未确认，不能运行", "invalid_transition");
-		need(t.contract.autonomy !== "L0", "L0 任务不允许 agent 执行", "invalid_transition");
+		// 父任务自己不起 agent，它的 run.started 只是聚合
+		need(t.contract.autonomy !== "L0" || t.relations.children.length > 0, "L0 任务不允许 agent 执行", "invalid_transition");
 	},
 	"decision.requested": (t, b, actor) => assertRequest(t, b.request, actor),
 	"decision.resolved": (t, b, actor) => {

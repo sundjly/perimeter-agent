@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { TnaError, type TnaErrorCode } from "../src/tna/db.ts";
 import { createTna } from "../src/tna/orchestrator/wiring.ts";
-import { alice, as, harness, type HarnessOptions, type Harness } from "./fixtures/tna-fakes.ts";
+import { alice, as, hang, harness, latch, type HarnessOptions, type Harness } from "./fixtures/tna-fakes.ts";
 
 const code = (expected: TnaErrorCode) => (err: unknown) => err instanceof TnaError && err.code === expected;
 
@@ -523,4 +523,224 @@ test("createTna：不给模型也能走完闭环，验证记为不可用", async
 	} finally {
 		await h.close();
 	}
+});
+
+for (const level of ["L1", "L2"] as const) {
+	it(`${level}：先批计划再执行`, async (h) => {
+		const purposes: string[] = [];
+		h.executor.script = async (run) => {
+			purposes.push(run.spec.prompt.includes("本轮只做计划") ? "plan" : "work");
+			return run.complete({ plan: ["第一步"] });
+		};
+		const id = await h.run();
+		assert.equal(h.openRequest(id).kind, "plan_approval");
+		h.app.resolveDecision(alice, id, h.openRequest(id).id, 0);
+		await h.idle();
+		assert.deepEqual(purposes, ["plan", "work"]);
+		assert.equal(h.task(id).state, "in_review");
+	}, { autonomy: level });
+
+	it(`运行中降到 ${level}：停下执行，先出计划`, async (h) => {
+		const purposes: string[] = [];
+		h.executor.script = async (run) => {
+			purposes.push(run.spec.prompt.includes("本轮只做计划") ? "plan" : "work");
+			return purposes.length === 1 ? hang<never>() : run.complete({ plan: ["第一步"] });
+		};
+		const id = await h.delegate();
+		h.confirm(id);
+		await h.until(() => purposes.length === 1);
+		h.app.setAutonomy(alice, id, level, "先看计划");
+		await h.idle();
+		assert.deepEqual(purposes, ["work", "plan"]);
+		assert.equal(h.openRequest(id).kind, "plan_approval");
+	});
+}
+
+it("计划阶段的提问：人的选择与备注写进下一轮计划提示词", async (h) => {
+	const prompts: string[] = [];
+	h.executor.script = async (run) => {
+		prompts.push(run.spec.prompt);
+		return prompts.length === 1
+			? run.complete({ status: "decision", decision: { question: "用哪个库", options: [{ label: "MYSQL-Y", consequence: "后果" }, { label: "PG", consequence: "后果" }], recommended: 1 } })
+			: run.complete({ plan: ["第一步"] });
+	};
+	const id = await h.run();
+	h.app.resolveDecision(alice, id, h.openRequest(id).id, 0, "备注-只用现有实例");
+	await h.idle();
+	assert.match(prompts[1]!, /本轮只做计划/);
+	assert.match(prompts[1]!, /MYSQL-Y[\s\S]*备注-只用现有实例/);
+}, { autonomy: "L2" });
+
+it("打断额度用完时扣住原问题，追加预算后再问人", async (h) => {
+	const prompts: string[] = [];
+	const decision = (q: string) => ({ status: "decision", decision: { question: q, options: [{ label: "要", consequence: "后果" }, { label: "不要", consequence: "后果" }], recommended: 1 } });
+	h.executor.script = async (run) => {
+		prompts.push(run.spec.prompt);
+		return run.complete(prompts.length === 1 ? decision("第一个问题") : prompts.length === 2 ? decision("要删旧表吗") : {});
+	};
+	const id = await h.run(undefined, {}, { budget: { timeMin: 60, costUsd: 5, interrupts: 1 } });
+	h.app.resolveDecision(alice, id, h.openRequest(id).id, 0);
+	await h.idle();
+	assert.equal(h.openRequest(id).kind, "budget");
+	h.app.resolveDecision(alice, id, h.openRequest(id).id, 0);
+	await h.idle();
+	assert.equal(h.openRequest(id).question, "要删旧表吗");
+	assert.equal(prompts.length, 2, "没有答案之前不让 agent 继续");
+	h.app.resolveDecision(alice, id, h.openRequest(id).id, 1);
+	await h.idle();
+	assert.match(prompts[2]!, /要删旧表吗\n选择：不要/);
+});
+
+it("审批答复暂时送不到：退避重送", async (h) => {
+	h.executor.script = async (run) => {
+		await run.waitApproval("x");
+		run.write("src/a.ts", "x");
+		return run.complete({});
+	};
+	const start = h.executor.start.bind(h.executor);
+	let calls = 0;
+	h.executor.start = (spec, hooks) => {
+		const handle = start(spec, hooks);
+		return { ...handle, resolveApproval: async (...args) => {
+			if (++calls === 1) throw new TnaError("unavailable", "连接网关超时");
+			return handle.resolveApproval(...args);
+		} };
+	};
+	const id = await h.run();
+	h.app.resolveDecision(alice, id, h.openRequest(id).id, 0);
+	await h.until(() => h.task(id).state === "in_review", "进入审阅");
+	assert.equal(calls, 2);
+	assert.equal(h.executor.pending.size, 0);
+});
+
+it("格式修复轮里纠正记忆：重跑的提示词带新记忆", async (h) => {
+	const memory = h.app.memory.write(as("olivia"), { namespace: "project:web", layer: "project", content: "修复登录超时要改网关配置", source: { kind: "human_stated", ref: "doc:x@1" } }).entry.id;
+	const prompts: string[] = [];
+	const gate = latch();
+	h.executor.script = async (run) => {
+		prompts.push(run.spec.prompt);
+		if (prompts.length === 1) return { kind: "completed", finalText: "没有报告块" };
+		if (prompts.length === 2) await gate.opened;
+		return run.complete({});
+	};
+	const id = await h.delegate("修复登录超时");
+	h.confirm(id);
+	await h.until(() => prompts.length === 2);
+	assert.equal(h.app.correctMemory(as("olivia"), memory, "修复登录超时要改客户端重试").rerun, true);
+	await h.idle();
+	assert.match(prompts[2]!, /客户端重试/);
+	gate.open();
+});
+
+it("判据命令还在工作区里跑时纠正记忆：等它结束才开新一轮", async (h) => {
+	const memory = h.app.memory.write(as("olivia"), { namespace: "project:web", layer: "project", content: "修复登录超时要改网关配置", source: { kind: "human_stated", ref: "doc:x@1" } }).entry.id;
+	h.executor.script = async (run) => {
+		run.write("src/a.ts", run.spec.runId);
+		return run.complete({ cited: [{ cite: "M1" }] });
+	};
+	const gate = latch();
+	const exec = h.executor.exec.bind(h.executor);
+	let running = false;
+	h.executor.exec = async (session, command) => {
+		if (!running) {
+			running = true;
+			await gate.opened;
+		}
+		return exec(session, command);
+	};
+	const id = await h.delegate("修复登录超时");
+	h.confirm(id);
+	await h.until(() => running);
+	mock.timers.enable({ apis: ["setTimeout"] });
+	try {
+		assert.equal(h.app.correctMemory(as("olivia"), memory, "修复登录超时要改客户端重试").rerun, true);
+		mock.timers.tick(31_000);
+		for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+		assert.equal(h.executor.starts.length, 1);
+	} finally {
+		mock.timers.reset();
+	}
+	gate.open();
+	await h.idle();
+	assert.equal(h.executor.starts.length, 2);
+});
+
+it("要求修改时只带勾选的评论；旁观者的评论不交给 agent", async (h) => {
+	const id = await h.run();
+	const picked = h.app.comment(alice, id, { text: "勾选的意见" }).commentId;
+	h.app.comment(alice, id, { text: "没勾选的意见" });
+	h.app.comment(as("wendy"), id, { text: "旁观者顺手一提" });
+	h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "改", commentIds: [picked] });
+	await h.idle();
+	const prompt = h.executor.specs.at(-1)!.prompt;
+	assert.match(prompt, /勾选的意见/);
+	assert.doesNotMatch(prompt, /没勾选的意见|旁观者顺手一提/);
+});
+
+it("判据与意见放不下时明确失败，不静默截断", async (h) => {
+	const id = await h.run();
+	h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "改" });
+	await h.idle();
+	for (let i = 0; i < 8; i++) h.app.comment(alice, id, { text: "长".repeat(3900) });
+	const before = h.executor.starts.length;
+	h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "再改" });
+	await h.idle();
+	assert.equal(h.executor.starts.length, before);
+	assert.equal(h.task(id).state, "failed");
+	assert.match(h.task(id).failure!.reason, /提示词放不下/);
+});
+
+it("diff 正文与改动文件清单不一致：按分析失败处理", async (h) => {
+	const diff = h.executor.diff.bind(h.executor);
+	h.executor.diff = async (session) => {
+		const real = await diff(session);
+		return { ...real, files: [...real.files, "auth.js"] };
+	};
+	const id = await h.run();
+	const task = h.task(id);
+	assert.equal(task.risk!.level, "R3");
+	assert.match(task.risk!.reasons.join(), /清单不一致/);
+});
+
+it("记忆命令的幂等记录不留正文，重放时按 id 重新取", async (h) => {
+	const memory = h.app.memory.write(as("olivia"), { namespace: "project:web", layer: "project", content: "旧说法", source: { kind: "human_stated", ref: "doc:x@1" } }).entry.id;
+	const ctx = as("olivia", "t1", "k1");
+	const first = h.app.correctMemory(ctx, memory, "机密的新说法");
+	const stored = h.db.get<{ result: string }>("SELECT result FROM tna_orch_idem WHERE key='k1'")!.result;
+	assert.ok(!stored.includes("机密的新说法"), stored);
+	assert.deepEqual(h.app.correctMemory(ctx, memory, "机密的新说法"), first);
+});
+
+it("大 diff 分批验证不会被单次时限掐断；超时后中止，不再发请求", async (h) => {
+	h.db.close();
+	await h.app.stop();
+	const { draft, route, verify, ...options } = h.options();
+	let calls = 0;
+	let aborted = 0;
+	let slow = 120;
+	const usage = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, costUsd: 0.01, activeMs: 1 };
+	const client = { id: "v", complete: async (request: { signal?: AbortSignal }) => {
+		calls++;
+		await new Promise<void>((resolve) => {
+			const timer = setTimeout(resolve, slow);
+			request.signal?.addEventListener("abort", () => { aborted++; clearTimeout(timer); resolve(); });
+		});
+		return { text: '{"conclusion":"pass","findings":[]}', usage };
+	} };
+	const app = h.app = createTna({ ...options, modelTimeoutMs: 400, models: { verifier: { different: client } } });
+	await app.start();
+	h.executor.script = async (run) => {
+		for (let i = 0; i < 5; i++) run.write(`src/f${i}.ts`, "const a = 1;\n".repeat(2800));
+		return run.complete({});
+	};
+	const id = await h.run();
+	assert.equal(h.task(id).verifier!.conclusion, "pass", JSON.stringify(h.task(id).verifier!.findings));
+	assert.equal(calls, 5);
+
+	slow = 60_000;
+	calls = aborted = 0;
+	const stuck = await h.run("另一个任务");
+	assert.equal(h.task(stuck).verifier!.conclusion, "unavailable");
+	await new Promise((r) => setTimeout(r, 50));
+	assert.deepEqual([calls, aborted], [1, 1]);
 });

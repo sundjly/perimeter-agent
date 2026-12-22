@@ -60,7 +60,7 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 | `task.created` | — | draft | 子任务的 parent 必须同租户且未终结 |
 | `contract.drafted` | draft、clarifying | clarifying | 可反复起草 |
 | `contract.confirmed` | clarifying（继承契约时可从 draft） | ready | actor 必须是 human；`inheritedFrom` 时可为 system，且 scope ⊆ 父 scope。至少一条判据；machine 判据必须有 command |
-| `run.started` | ready、running、changes_requested | running | 依赖未就绪时拒绝（accepted；同一父任务的兄弟依赖到 in_review 即可，否则聚合验收会死锁）；L0 拒绝 |
+| `run.started` | ready、running、changes_requested | running | 依赖未就绪时拒绝（accepted；同一父任务的兄弟依赖到 in_review 即可，否则聚合验收会死锁）；L0 拒绝（父任务的聚合除外） |
 | `decision.requested` | running、verifying、waiting | waiting(human) | 选项 ≥ 2、推荐下标合法；step_approval 的超时默认不得为放行 |
 | `waiting.entered` | ready、running | waiting | 原因必填 |
 | `decision.resolved` | waiting | 不变 | 仍有其他 open 请求则继续等 |
@@ -97,7 +97,7 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 
 ### 4.4 预算与决策超时
 
-时间取累计活跃运行时长，费用取 usage 事件，打断取向人发出的决策请求数。任一超限：停止运行 → 生成 budget 决策请求（追加、停止）→ waiting。决策超时由 `sweep(now)` 处理，按默认项结算，记为 `system` 所为；`keep_waiting` 不结算。
+时间取累计活跃运行时长，费用取 usage 事件，打断取向人发出的决策请求数。任一超限：停止运行（打断额度用完时，agent 正要问的问题先扣下，追加预算后再问）→ 生成 budget 决策请求（追加、停止）→ waiting。决策超时由 `sweep(now)` 处理，按默认项结算，记为 `system` 所为；`keep_waiting` 不结算。
 
 ## 5. 记忆路由
 
@@ -132,7 +132,9 @@ verifying ─▶ 采集 diff ─▶ 跑机器判据 ─▶（失败且重试未�
 accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 ```
 
-调度：依赖就绪、并发闸（默认 8 个执行槽；waiting 不占槽，因此活跃任务可远多于 100）、按风险与阻塞排序。L1 逐步批准映射为网关审批；L2 在首次运行前先产出计划并请求 `plan_approval`；L3、L4 直接执行。
+提示词超长时只压背景、此前进度和参考资料；判据、约束、本轮反馈与人的决定不截断，放不下则任务失败并说明。
+
+调度：单个任务开跑出错只让它自己失败；running 的任务需要新运行时同样要求依赖就绪。依赖就绪、并发闸（默认 8 个执行槽；waiting 不占槽，因此活跃任务可远多于 100）、按风险与阻塞排序。L1、L2 在首次运行前先产出计划并请求 `plan_approval`（网关侧没有逐步审批能力，L1 目前与 L2 行为相同）；运行中降到 L1、L2 而计划未批过时，停下当前运行先出计划；L3、L4 直接执行。
 
 ### 6.2 Agent 报告块
 
@@ -153,19 +155,19 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 
 ### 6.3 判据命令的安全边界
 
-`ExecutionBackend.exec` 不经过策略引擎。因此命令只能来自**人确认过的契约**；执行前仍过一次 `PolicyEngine`，非 allow 一律不执行，判据标 `needs_judgment`。若本次 diff 改动了判据命令涉及的测试文件，写入未验证项（防止改卷子）。
+`ExecutionBackend.exec` 不经过策略引擎，也不能取消：运行被作废时要等它结束（命令自带时限）才开下一轮，避免两者同时改工作区。命令只能来自**人确认过的契约**；执行前仍过一次 `PolicyEngine`，非 allow 一律不执行，判据标 `needs_judgment`。若本次 diff 改动了判据命令涉及的测试文件，写入未验证项（防止改卷子）。
 
 ### 6.4 独立验证
 
-验证器只收到契约、diff、机器判据结果，不含执行过程与自陈。预风险为 R2、R3 时必须配置不同于执行器的模型；没有配置则结论为 `unavailable`，进入未验证项，且不得自动验收。
+验证器只收到契约、diff、机器判据结果，不含执行过程与自陈。预风险为 R2、R3 时必须配置不同于执行器的模型；没有配置则结论为 `unavailable`，进入未验证项，且不得自动验收。diff 正文的文件集合与改动文件清单不一致按分析失败处理（R3）；没有本地 `source` 的仓库，起点对象经一次 fetch 按内容重算 id 后才使用。总时限按最大批次数放大，超时即中止在途请求。
 
 ### 6.5 恢复
 
-启动时扫描 running 与 verifying：有检查点则重连同一网关会话取最终消息（以 runId 为 requestId，重复提交不会重复执行）；会话丢失则以任务记忆和检查点摘要开新运行。verifying 从头重做，因为它没有副作用。
+启动时扫描 running 与 verifying：有检查点则重连同一网关会话取最终消息（以 runId 为 requestId，重复提交不会重复执行）；会话丢失则以任务记忆和检查点摘要开新运行；工作区或会话本身无法恢复时任务失败，重试换全新会话与工作区（改动丢失），并带上历次人工决定与修改意见，模型端因内容拒绝（dlp、超长）后的重试同样如此。审批答复因网络原因没送到时退避重送。verifying 从头重做，因为它没有副作用。
 
 ### 6.6 分解与聚合
 
-契约草案可带 `subtasks`。父契约确认后创建子任务，子契约由系统从父契约派生，scope 必须是父的子集。子任务到达 in_review 时不单独进收件箱；全部就绪后父任务进入 in_review，风险取子任务最大值，审阅卡列共性与逐个差异。接受父任务会接受其全部子任务。
+契约草案可带 `subtasks`。父契约确认后创建子任务，子契约由系统从父契约派生，scope 必须是父的子集。同一仓库的子任务之间不允许依赖（各自从默认分支起步，拿不到对方的代码）：起草时合并，人确认时拒绝。父任务即使是 L0 也会聚合，因为聚合不起 agent。子任务到达 in_review 时不单独进收件箱；全部就绪后父任务进入 in_review，风险取子任务最大值，审阅卡列共性与逐个差异。接受父任务会接受其全部子任务。
 
 ## 7. 审阅引擎
 

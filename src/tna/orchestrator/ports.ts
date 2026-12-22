@@ -60,9 +60,9 @@ export interface RunHooks {
 export type RunOutcome =
 	| { kind: "completed"; finalText: string }
 	| { kind: "aborted" }
-	/** 接不回原来的运行：可用新 runId 重开 */
-	| { kind: "lost"; reason: string }
-	| { kind: "failed"; reason: string };
+	/** 接不回原来的运行：可用新 runId 重开。sessionGone = 会话或工作区本身没了，要换 sessionRef */
+	| { kind: "lost"; reason: string; sessionGone?: boolean }
+	| { kind: "failed"; reason: string; sessionGone?: boolean };
 
 export interface RunHandle {
 	/** 永不 reject */

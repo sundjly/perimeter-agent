@@ -4,6 +4,7 @@
  *
  * 用户与记忆提供的文字一律中和围栏记号，不能伪造段落边界或报告块。
  */
+import { TnaError } from "../db.ts";
 import type { Task } from "../types.ts";
 
 export type RunReason = "first" | "changes" | "self_check_failed" | "context_corrected" | "recovered" | "resumed";
@@ -15,9 +16,15 @@ export interface RunPromptInput {
 	reason: RunReason;
 	/** 审阅意见、失败的判据等 */
 	feedback?: string;
-	decisionAnswer?: { question: string; choice: string; note?: string };
+	decisionAnswer?: Answer | Answer[];
+	/** 换了全新会话时带过去的历次人工决定与修改意见 */
+	history?: string;
+	/** 人批过的计划 */
+	approvedPlan?: string;
 	priorSummary?: string;
 }
+
+interface Answer { question: string; choice: string; note?: string }
 
 /** 网关单条提示词上限 64 KiB，执行端还要追加运行标记 */
 export const PROMPT_MAX_BYTES = 60 * 1024;
@@ -72,10 +79,10 @@ function clipBytes(text: string, max: number): string {
 	return buf.subarray(0, end).toString("utf8") + note;
 }
 
-function contractBlock(task: RunPromptInput["task"]): string {
+function contractBlock(task: RunPromptInput["task"], background: string): string {
 	const contract = task.contract;
 	const lines = [`任务类型：${user(task.taskType)}`, `标题：${user(task.title)}`, `目标：${user(task.intent.goal)}`];
-	if (task.intent.background) lines.push(`背景：${user(task.intent.background)}`);
+	if (background) lines.push(`背景：${background}`);
 	if (contract) {
 		lines.push("验收判据：");
 		for (const c of contract.criteria) {
@@ -86,30 +93,44 @@ function contractBlock(task: RunPromptInput["task"]): string {
 	return block("任务契约", lines.join("\n"));
 }
 
-export function buildRunPrompt(input: RunPromptInput): string {
-	const volatile = [`本轮原因：${REASONS[input.reason]}`];
-	if (input.decisionAnswer) {
-		const d = input.decisionAnswer;
-		volatile.push(block("人的决定", `问题：${user(d.question)}\n选择：${user(d.choice)}${d.note ? `\n备注：${user(d.note)}` : ""}`));
+/**
+ * 判据、约束、本轮反馈与人的决定一个字不截：agent 看不到它们，结果却照样会被当作看过。
+ * 只压背景、此前进度和参考资料；仍放不下就明确失败。
+ */
+export function buildRunPrompt(input: RunPromptInput, max = PROMPT_MAX_BYTES): string {
+	const answers = input.decisionAnswer ? [input.decisionAnswer].flat() : [];
+	const kept = [`本轮原因：${REASONS[input.reason]}`];
+	if (answers.length) {
+		kept.push(block("人的决定", answers.map((d) => `问题：${user(d.question)}\n选择：${user(d.choice)}${d.note ? `\n备注：${user(d.note)}` : ""}`).join("\n\n")));
 	}
-	if (input.feedback) volatile.push(block("反馈", clipBytes(user(input.feedback), 12 * 1024)));
-	if (input.priorSummary) volatile.push(block("此前进度", clipBytes(user(input.priorSummary), 6 * 1024)));
+	if (input.approvedPlan) kept.push(block("已批准的计划", user(input.approvedPlan)));
+	if (input.history) kept.push(block("历次人工决定与修改意见", user(input.history)));
+	if (input.feedback) kept.push(block("反馈", user(input.feedback)));
 
 	const head = [RULES];
 	if (input.sections.instructions) head.push(fenceSafe(input.sections.instructions));
-	head.push(contractBlock(input.task));
-	const tail = volatile.join("\n\n");
-	// 超长时先压资料段：规则、契约和本轮反馈不能丢
-	const room = PROMPT_MAX_BYTES - Buffer.byteLength(head.join("\n\n")) - Buffer.byteLength(tail) - 8;
-	const data = clipBytes(fenceSafe(input.sections.data), room);
-	return clipBytes([...head, ...(data ? [data] : []), tail].join("\n\n"), PROMPT_MAX_BYTES);
+
+	// 余量给段落标记与分隔
+	let room = max - Buffer.byteLength([...head, contractBlock(input.task, ""), ...kept].join("\n\n")) - 128;
+	if (room < 0) {
+		throw new TnaError("invalid_input", `提示词放不下：判据、约束、反馈与人的决定超出上限约 ${Math.ceil(-room / 1024)} KB。请精简目标、判据或补充说明后另建任务`);
+	}
+	const take = (text: string, limit = room): string => {
+		const out = limit < 64 ? "" : clipBytes(text, Math.min(limit, room));
+		room = Math.max(0, room - Buffer.byteLength(out) - (out ? 32 : 0));
+		return out;
+	};
+	const background = take(user(input.task.intent.background ?? ""));
+	const prior = take(user(input.priorSummary ?? ""), Math.min(room, 6 * 1024));
+	const data = take(fenceSafe(input.sections.data));
+	const tail = [...kept, ...(prior ? [block("此前进度", prior)] : [])];
+	return [...head, contractBlock(input.task, background), ...(data ? [data] : []), ...tail].join("\n\n");
 }
 
-/** L2：首次运行前只出计划，等人批 plan_approval */
-export function buildPlanPrompt(input: Omit<RunPromptInput, "reason" | "decisionAnswer">): string {
-	const body = buildRunPrompt({ ...input, reason: "first" });
+/** L1、L2：首次运行前只出计划，等人批 plan_approval */
+export function buildPlanPrompt(input: Omit<RunPromptInput, "reason">): string {
 	const ask = "\n\n本轮只做计划：可以阅读代码，但不要修改任何文件。把分步计划写在报告的 plan 里，status 用 done。计划经人批准后才会执行。";
-	return clipBytes(body, PROMPT_MAX_BYTES - Buffer.byteLength(ask)) + ask;
+	return buildRunPrompt({ ...input, reason: "first" }, PROMPT_MAX_BYTES - Buffer.byteLength(ask)) + ask;
 }
 
 export function buildFormatRepairPrompt(reason: string): string {

@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { breakTie, decide, scoreAttribution, tokenize } from "../src/tna/orchestrator/attribution.ts";
-import { draftContract, type ProjectInfo, validateSubtasks } from "../src/tna/orchestrator/drafter.ts";
+import { draftContract, mergeSameRepo, type ProjectInfo, validateSubtasks } from "../src/tna/orchestrator/drafter.ts";
 import { ModelError, OpenAiModelClient, parseJsonObject } from "../src/tna/orchestrator/model-client.ts";
 import type { ModelClient, ModelRequest } from "../src/tna/orchestrator/ports.ts";
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, PROMPT_MAX_BYTES } from "../src/tna/orchestrator/prompt.ts";
@@ -100,6 +100,20 @@ describe("提示词", () => {
 		assert.match(prompt, /\[M3\]/);
 		assert.match(prompt, /超长已截断/);
 		assert.ok(prompt.endsWith("反馈>>>"));
+	});
+
+	test("判据、约束、本轮反馈与人的决定不截断，只压背景", () => {
+		const contract = { criteria: [{ id: "c1", text: "判据-末尾", check: "human" as const, status: "pending" as const, evidenceRefs: [] }], constraints: ["约束-末尾"], budget: { timeMin: 1, costUsd: 1, interrupts: 1 }, autonomy: "L3" as const };
+		const long = {
+			task: task({ intent: { goal: "目标".repeat(4000), background: "背景".repeat(7000), utteranceRefs: [] }, contract }),
+			sections: { instructions: "", data: "" }, reason: "changes" as const,
+			feedback: `${"意见".repeat(2500)}反馈-末尾`, decisionAnswer: { question: "q", choice: "决定-末尾" },
+		};
+		for (const prompt of [buildRunPrompt(long), buildPlanPrompt(long)]) {
+			assert.ok(Buffer.byteLength(prompt) <= PROMPT_MAX_BYTES);
+			for (const kept of ["判据-末尾", "约束-末尾", "反馈-末尾", "决定-末尾", "超长已截断"]) assert.ok(prompt.includes(kept), kept);
+		}
+		assert.throws(() => buildRunPrompt({ ...long, feedback: "长".repeat(30_000) }), /提示词放不下/);
 	});
 
 	test("稳定前缀在前；计划与格式修复", () => {
@@ -277,6 +291,15 @@ describe("契约起草", () => {
 		assert.equal(bad.origin.kind, "fallback");
 		assert.match(bad.openQuestions.join(), /自动起草没有成功（模型的回答不符合格式）/, "退回模板要告诉确认契约的人");
 		assert.equal((await draft("x", { model: fake("d", new Error("超时")) })).origin.kind, "fallback");
+	});
+
+	test("同仓库子任务之间的依赖合并成一个；合并会成环则放弃", () => {
+		const sub = (key: string, repo: string, dependsOn: string[] = []) => ({ key, goal: key, repo, criteriaIds: [key], dependsOn });
+		assert.deepEqual(mergeSameRepo([sub("a", "web"), sub("b", "web", ["a"]), sub("c", "api", ["b"])]), [
+			{ key: "a", goal: "a；b", repo: "web", criteriaIds: ["a", "b"], dependsOn: [] },
+			sub("c", "api", ["a"]),
+		]);
+		assert.equal(mergeSameRepo([sub("a", "web"), sub("b", "api", ["a"]), sub("c", "web", ["b"])]), undefined);
 	});
 
 	test("需求分解：多仓库回退；有环或未知引用整组作废", async () => {

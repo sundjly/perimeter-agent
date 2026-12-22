@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { alice, hang, harness, latch, type Harness } from "./fixtures/tna-fakes.ts";
+import { TnaApp } from "../src/tna/orchestrator/app.ts";
+import { alice, hang, harness, latch, tenants, type Harness } from "./fixtures/tna-fakes.ts";
 
 /** 驱动闭环直到验收并交付完；每一步都可能被故障点截住 */
 async function drive(h: Harness): Promise<void> {
@@ -144,6 +145,23 @@ test("stop() 放手不中止，start() 接回同一运行", async () => {
 		await h.until(() => h.task(id).state === "in_review", "接回");
 		assert.equal(h.executor.runs.size, 1);
 		assert.equal(h.executor.starts.length, 2);
+	} finally {
+		await h.close();
+	}
+});
+
+test("配置里删掉项目后，带着它的旧任务仍能启动", async () => {
+	const h = harness();
+	await h.app.start();
+	try {
+		const id = await h.delegate("误建");
+		h.app.cancel(alice, id, "误建");
+		await h.idle();
+		await h.crash();
+		const options = h.options();
+		options.tenants = tenants.map((t) => (t.id === "t1" ? { ...t, projects: t.projects.filter((p) => p.id !== "web") } : t));
+		h.app = new TnaApp(options);
+		await h.app.start();
 	} finally {
 		await h.close();
 	}

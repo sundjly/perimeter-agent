@@ -24,6 +24,8 @@ export interface ActiveRun {
 	approvers: string[];
 	/** 提示词里带了哪些补充消息 */
 	messageIds: string[];
+	/** 提示词里带了哪些决策答复 */
+	answered?: string[];
 }
 
 /** 运行做完了但有步骤没人批复：结果先扣着等人决定 */
@@ -52,7 +54,7 @@ export interface OrchState {
 	nextReason?: RunReason;
 	feedback?: string;
 	/** 非空：下一次运行只要求重写报告块 */
-	repair?: { reason: string; purpose: ActiveRun["purpose"]; messageIds: string[] };
+	repair?: { reason: string; purpose: ActiveRun["purpose"]; messageIds: string[]; answered?: string[] };
 	formatRepairs: number;
 	selfRetries: number;
 	lost: number;
@@ -65,6 +67,14 @@ export interface OrchState {
 	reworked?: boolean;
 	/** 请求内容本身被模型端拒绝：会话历史里带着它，接着跑只会再被拒 */
 	poisoned?: boolean;
+	/** 会话或工作区已经无法恢复 */
+	sessionGone?: boolean;
+	/** 换了全新会话，下一轮要带上历次人工决定与修改意见 */
+	replayHistory?: boolean;
+	/** 打断额度用完时扣下的 agent 提问 */
+	heldQuestion?: { run: ActiveRun; decision: NonNullable<AgentReport["decision"]> };
+	/** 要求修改时没有勾选的评论 */
+	ignoredComments?: string[];
 	/** 换过几次全新的会话与工作区 */
 	sessionEpoch?: number;
 	/** 已经带进过提示词的决策请求 */
@@ -97,6 +107,11 @@ export interface Driver {
 	discardable?: boolean;
 	/** 正在送往执行端的审批答复 */
 	answering?: Promise<void>[];
+	redeliveries?: Map<string, number>;
+	/** 驱动作废时触发，让在途的模型调用停下 */
+	cancel: AbortController;
+	/** 工作区里正跑着停不下来的命令：等它结束才能让位 */
+	busy?: boolean;
 }
 
 const SCHEMA = `
@@ -139,6 +154,19 @@ export const L0_WAIT = "自主等级为 L0，agent 不执行；请接管或调�
 
 export const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
 export const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** 对值本身和它的直接属性做替换：命令结果里的记忆条目只出现在这两层 */
+function mapShallow(value: unknown, fn: (v: unknown) => unknown): unknown {
+	const top = fn(value);
+	if (top !== value || value === null || typeof value !== "object" || Array.isArray(value)) return top;
+	return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fn(v)]));
+}
+
+/** 幂等表不留记忆正文，否则彻底删除删不干净 */
+const stripMemory = (result: unknown): unknown => mapShallow(result, (v) => {
+	const e = v as { id?: unknown; layer?: unknown; namespace?: unknown; content?: unknown } | null;
+	return typeof e?.id === "string" && typeof e.layer === "string" && typeof e.namespace === "string" && typeof e.content === "string" ? { $memory: e.id } : v;
+});
 
 export const driverKey = (tenantId: string, taskId: string): string => `${tenantId}\0${taskId}`;
 /** 每任务每仓库稳定，且满足执行端 [A-Za-z0-9_-]{1,64} 的要求 */
@@ -264,7 +292,7 @@ export class Core {
 		return this.tx(() => {
 			const hash = hashOf({ command, args });
 			const seen = this.seen(ctx, hash);
-			if (seen !== undefined) return JSON.parse(seen) as T;
+			if (seen !== undefined) return this.#restore(ctx.tenantId, JSON.parse(seen)) as T;
 			const result = fn(plain);
 			this.remember(ctx, hash, result);
 			return result;
@@ -278,7 +306,18 @@ export class Core {
 	}
 	remember(ctx: Ctx, hash: string, result: unknown): void {
 		if (ctx.idempotencyKey === undefined) return;
-		this.settings.db.run("INSERT OR IGNORE INTO tna_orch_idem (tenant_id, actor, key, hash, result) VALUES (?,?,?,?,?)", ctx.tenantId, ctx.actor.id, ctx.idempotencyKey, hash, JSON.stringify(result ?? null));
+		this.settings.db.run("INSERT OR IGNORE INTO tna_orch_idem (tenant_id, actor, key, hash, result) VALUES (?,?,?,?,?)", ctx.tenantId, ctx.actor.id, ctx.idempotencyKey, hash, JSON.stringify(stripMemory(result ?? null)));
+	}
+
+	/** 按存下的 id 重新取记忆正文；已经彻底删除的取不回来 */
+	#restore(tenantId: string, value: unknown): unknown {
+		return mapShallow(value, (v) => {
+			const id = (v as { $memory?: unknown } | null)?.$memory;
+			if (typeof id !== "string") return v;
+			const entry = this.memory.store.get(this.sys(tenantId), id);
+			if (!entry) throw new TnaError("not_found", "记忆不存在");
+			return entry;
+		});
 	}
 
 	// ───────────── 编排状态 ─────────────
@@ -332,7 +371,7 @@ export class Core {
 		if (this.drivers.has(key)) return;
 		let resolve = () => {};
 		const promise = new Promise<void>((r) => { resolve = r; });
-		const driver: Driver = { key, tenantId, taskId, runId: init.runId, seq: init.seq ?? 0, parked: init.parked ?? false, released: promise, release: resolve, progressAt: 0 };
+		const driver: Driver = { key, tenantId, taskId, runId: init.runId, seq: init.seq ?? 0, parked: init.parked ?? false, released: promise, release: resolve, progressAt: 0, cancel: new AbortController() };
 		this.drivers.set(key, driver);
 		driver.done = Promise.race([work(driver), driver.released])
 			.catch((err) => {
@@ -349,7 +388,9 @@ export class Core {
 		const d = this.drivers.get(driverKey(tenantId, taskId));
 		if (!d || d.dead) return;
 		d.dead = "abort";
-		const timer = setTimeout(d.release, ABORT_GRACE_MS);
+		d.cancel.abort();
+		// 命令还在工作区里跑时提前让位，新一轮 agent 会和它抢同一批文件；命令自带时限
+		const timer = setTimeout(d.release, d.busy ? this.settings.checkTimeoutMs + ABORT_GRACE_MS : ABORT_GRACE_MS);
 		timer.unref();
 		this.stopHandle(d);
 		if (d.discardable) d.release();

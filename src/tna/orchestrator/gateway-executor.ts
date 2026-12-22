@@ -61,9 +61,19 @@ const errorText = (err: unknown): string => (err instanceof Error ? err.message 
 
 class LinkRejected extends Error {
 	readonly permanent: boolean;
-	constructor(message: string, permanent: boolean) {
+	/** 会话在网关侧已经终止，换连接也接不回 */
+	readonly gone: boolean;
+	constructor(message: string, permanent: boolean, gone = false) {
 		super(message);
 		this.permanent = permanent;
+		this.gone = gone;
+	}
+}
+
+/** 工作区或会话没了：同一个 sessionRef 怎么重试都不行 */
+class SessionGone extends TnaError {
+	constructor(message: string) {
+		super("unavailable", message);
 	}
 }
 
@@ -95,18 +105,20 @@ class Link {
 		return new Promise<Link>((done, fail) => {
 			let opened = false;
 			let refusal: string | undefined;
-			const reject = (message: string, permanent: boolean) => {
+			const reject = (message: string, permanent: boolean, gone = false) => {
 				if (opened) return;
 				clearTimeout(timer);
 				ws.terminate();
-				fail(new LinkRejected(message, permanent));
+				fail(new LinkRejected(message, permanent, gone));
 			};
 			const timer = setTimeout(() => reject("连接网关超时", false), config.connectTimeoutMs);
 			ws.on("unexpected-response", (_req, res) => reject(`网关拒绝握手（${res.statusCode}）`, res.statusCode === 401 || res.statusCode === 403));
 			ws.on("error", (err) => reject(`连接网关失败：${err.message}`, false));
 			ws.on("close", (code, reason) => {
 				link.closed = true;
-				reject(refusal ?? (String(reason) || `连接关闭（${code}）`), code === 4003);
+				const why = refusal ?? (String(reason) || `连接关闭（${code}）`);
+				// 4003 也用于撤权；只有终止类的才是会话没了
+				reject(why, code === 4003, code === 4003 && why.includes("终止"));
 				link.#wake();
 			});
 			ws.on("message", (raw) => {
@@ -201,6 +213,8 @@ interface RunRecord {
 	/** 已经上报过的工具调用，避免接回后重复上报 */
 	calls: string[];
 	modelError?: string;
+	/** 报错时最后一条回复的位置：之后又有回复说明网关自己重试成功了 */
+	modelErrorAt?: number;
 }
 
 const tokens = (u: GatewayUsage): Tokens => ({ input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, cost: u.cost });
@@ -436,15 +450,23 @@ export class WorkspaceGit {
 				if (r.code !== 0) throw new TnaError("unavailable", `git ${args[0]} 失败：${r.stderr.trim().slice(-300)}`);
 				return r.stdout.trim();
 			};
-			await git(["init", "--bare", "--quiet", "--template=", "-b", "main", gitDir], {});
+			const init = (dir: string) => git(["init", "--bare", "--quiet", "--template=", "-b", "main", dir], {});
+			await init(gitDir);
 			// 有 source 时起点对象取自 source 而不是工作区：工作区的对象库 agent 改得动
-			let objects = `${shell.worktree}/.git/objects`;
 			if (source) {
 				const found = await hostGit(["rev-parse", "--path-format=absolute", "--git-path", "objects"], source, shell.dir);
 				if (found.code !== 0) throw new TnaError("unavailable", "读不到 source 仓库的对象库");
-				objects = found.stdout.trim();
+				await shell.writeAlternates(`${gitDir}/objects/info/alternates`, found.stdout.trim());
+			} else if (base) {
+				// 没有 source 只能取自工作区：经一次 fetch 让接收方按内容重算每个对象的 id，
+				// 被掉包的对象会让起点缺对象而失败。之后只用这份拷贝，不再借用工作区对象库
+				const seed = `${shell.dir}/seed.git`;
+				await init(seed);
+				await shell.writeAlternates(`${seed}/objects/info/alternates`, `${shell.worktree}/.git/objects`);
+				await git(["update-ref", "refs/heads/base", base], { GIT_DIR: seed });
+				await git(["fetch", "--quiet", "--no-tags", "--depth=1", "--", seed, "refs/heads/base"], bare);
+				if (await git(["rev-parse", "FETCH_HEAD"], bare) !== base) throw new TnaError("unavailable", "起点提交校验失败");
 			}
-			await shell.writeAlternates(`${gitDir}/objects/info/alternates`, objects);
 			// 先装入起点：被 .gitignore 匹配的已跟踪文件才不会表现为删除
 			if (base) await git(["read-tree", base], work);
 			await git(["add", "-A"], work);
@@ -541,7 +563,7 @@ class Run implements RunHandle {
 		this.#hooks = hooks;
 		// 推迟到下一拍：调用方拿到句柄之前不触发任何回调
 		this.result = Promise.resolve().then(() => this.#main())
-			.catch((err): RunOutcome => ({ kind: "failed", reason: errorText(err) }))
+			.catch((err): RunOutcome => ({ kind: "failed", reason: errorText(err), ...(err instanceof SessionGone ? { sessionGone: true } : {}) }))
 			.finally(() => { this.#settled = true; this.#link?.close(); });
 	}
 
@@ -584,7 +606,7 @@ class Run implements RunHandle {
 				link = await Link.open(config, sessionRef, undefined, (event) => this.#onEvent(event));
 			} catch (err) {
 				const reason = errorText(err);
-				if (err instanceof LinkRejected && err.permanent) return { kind: this.#record.submitted ? "lost" : "failed", reason };
+				if (err instanceof LinkRejected && err.permanent) return { kind: this.#record.submitted ? "lost" : "failed", reason, ...(err.gone ? { sessionGone: true } : {}) };
 				outage ??= Date.now();
 				if (Date.now() - outage >= config.connectTimeoutMs) return { kind: "lost", reason };
 				await sleep(backoff);
@@ -812,7 +834,9 @@ class Run implements RunHandle {
 		if (this.#hookError) return { kind: "failed", reason: this.#hookError };
 		if (this.#abortRequested) return { kind: "aborted" };
 		const last = this.#replies(link).at(-1);
-		const error = this.#record.modelError;
+		// 断线期间网关重试成功时，本地收不到清除错误的 message.end
+		const retried = this.#record.modelErrorAt !== undefined && (last?.order ?? 0) > this.#record.modelErrorAt;
+		const error = retried ? undefined : this.#record.modelError;
 		if (error) return error === "aborted" ? { kind: "aborted" } : { kind: "failed", reason: error };
 		if (!last) return { kind: "failed", reason: "agent 没有产出回复" };
 		// 最后一条回复之后还有工具结果 = 循环没走完，那条文字不是最终答复
@@ -855,6 +879,7 @@ class Run implements RunHandle {
 			case "error":
 				if (event.code === "agent_error" || event.code === "aborted") {
 					this.#record.modelError = event.code === "aborted" ? "aborted" : event.message.slice(0, 500);
+					this.#record.modelErrorAt = Math.max(0, ...(this.#link?.view.messages ?? []).map((m: MessageView) => m.order ?? 0).filter((o: number) => o < Number.MAX_SAFE_INTEGER - 1));
 					this.#save();
 				}
 				break;
@@ -923,7 +948,9 @@ class Run implements RunHandle {
 		// 网关要求发起者在线才能放行，所以要等本次运行的连接接好
 		const deadline = Date.now() + config.connectTimeoutMs;
 		while (!this.#settled && (!this.#link || this.#userId === undefined) && Date.now() < deadline) await sleep(20);
-		if (this.#settled || !this.#link || !this.#pending.has(approvalId)) throw new TnaError("conflict", "审批不存在或已经处理");
+		// conflict = 确认审批已不在；unavailable = 暂时送不到，编排器会重送
+		if (!this.#settled && (!this.#link || this.#userId === undefined)) throw new TnaError("unavailable", "运行的连接还没接好");
+		if (this.#settled || !this.#pending.has(approvalId)) throw new TnaError("conflict", "审批不存在或已经处理");
 		let link: Link;
 		let decision: string | undefined;
 		let failure: string | undefined;
@@ -933,7 +960,8 @@ class Run implements RunHandle {
 				if (event.type === "error" && event.code === "command_failed") failure = event.message;
 			});
 		} catch (err) {
-			throw new TnaError("forbidden", `${actor} 接不进这个会话（须在 RunSpec.approvers 中预先列出）：${errorText(err)}`);
+			const refused = err instanceof LinkRejected && err.permanent;
+			throw new TnaError(refused ? "forbidden" : "unavailable", `${actor} 接不进这个会话（须在 RunSpec.approvers 中预先列出）：${errorText(err)}`);
 		}
 		try {
 			if (link.view.role !== "approver") throw new TnaError("forbidden", `${actor} 没有审批角色`);
@@ -941,7 +969,7 @@ class Run implements RunHandle {
 			const verdict = allow ? "allow" : "deny";
 			link.send({ type: "approve", approvalId, decision: verdict });
 			await link.until(() => decision !== undefined || failure !== undefined, config.connectTimeoutMs);
-			if (decision !== verdict) throw new TnaError("conflict", `审批未生效：${failure ?? (decision ? "上下文已变化或已超时" : "网关没有回应")}`);
+			if (decision !== verdict) throw new TnaError(decision ? "conflict" : "unavailable", `审批未生效：${failure ?? (decision ? "上下文已变化或已超时" : "网关没有回应")}`);
 		} finally {
 			link.close();
 		}
@@ -1006,7 +1034,7 @@ export class GatewayExecutor implements Executor {
 		if (!repo) throw new TnaError("invalid_input", `未配置的仓库：${spec.repo}`);
 		const existing = this.#store.read<SessionRecord>("sessions", spec.sessionRef);
 		if (existing) {
-			if (existing.released) throw new TnaError("conflict", "工作区已释放，sessionRef 不可再用");
+			if (existing.released) throw new SessionGone("工作区已释放，sessionRef 不可再用");
 			if (existing.tenantId !== spec.tenantId || existing.taskId !== spec.taskId || existing.repo !== spec.repo) {
 				throw new TnaError("forbidden", "sessionRef 属于另一个任务");
 			}
@@ -1018,7 +1046,7 @@ export class GatewayExecutor implements Executor {
 			return record;
 		}
 		if (existing && existsSync(join(workspace, ".git"))) return record;
-		if (existing?.opened) throw new TnaError("unavailable", "工作区丢失");
+		if (existing?.opened) throw new SessionGone("工作区丢失");
 		await this.#clone(spec, resolve(repo.source), workspace, record);
 		return record;
 	}

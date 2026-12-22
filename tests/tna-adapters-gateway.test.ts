@@ -1,8 +1,9 @@
 /** 执行端与交付：真实网关（demo 模式、LocalBackend、临时目录）+ TNA mock 模型。 */
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { appendFileSync } from "node:fs";
-import { WebSocket } from "ws";
+import { appendFileSync, chmodSync } from "node:fs";
+import { deflateSync } from "node:zlib";
+import { WebSocket, WebSocketServer } from "ws";
 import { TnaDb } from "../src/tna/db.ts";
 import { GitBranchDeliverer } from "../src/tna/orchestrator/deliverer.ts";
 import { parseReport } from "../src/tna/orchestrator/report.ts";
@@ -16,7 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { LocalBackend } from "../src/gateway/execution-backend.ts";
 import { Gateway } from "../src/gateway/server.ts";
-import { GatewayExecutor, type GatewayExecutorConfig } from "../src/tna/orchestrator/gateway-executor.ts";
+import { GatewayExecutor, type GatewayExecutorConfig, WorkspaceGit } from "../src/tna/orchestrator/gateway-executor.ts";
 import type { RunHooks, RunSpec, Usage } from "../src/tna/orchestrator/ports.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -484,6 +485,105 @@ describe("连接中断与没有本地 source 的工作区", { concurrency: false
 			assert.equal(outcome.kind, "lost");
 		} finally {
 			await rig.close();
+		}
+	});
+});
+
+describe("不经真实网关的执行端边界", () => {
+	const config = (dir: string, overrides: Partial<GatewayExecutorConfig> = {}): GatewayExecutorConfig => ({
+		url: "http://127.0.0.1:1", credentials: () => ({}), serviceActor: SERVICE, backend: new LocalBackend(), workspaceRoot: join(dir, "ws"),
+		repos: { app: {} }, connectTimeoutMs: 2000, stallTimeoutMs: 5000, stateDir: join(dir, "state"), ...overrides,
+	});
+	const record = (dir: string, value: Record<string, unknown>) => {
+		mkdirSync(join(dir, "state", "sessions"), { recursive: true });
+		writeFileSync(join(dir, "state", "sessions", "s1.json"), JSON.stringify({ tenantId: "acme", taskId: "t1", repo: "app", ...value }));
+	};
+
+	/** agent 把工作区对象库里的一个对象换成别的内容（git 不按内容校验松散对象） */
+	function forge(workspace: string, id: string, type: string, body: Buffer): void {
+		const file = join(workspace, ".git/objects", id.slice(0, 2), id.slice(2));
+		mkdirSync(dirname(file), { recursive: true });
+		if (existsSync(file)) chmodSync(file, 0o644);
+		writeFileSync(file, deflateSync(Buffer.concat([Buffer.from(`${type} ${body.length}\0`), body])));
+	}
+
+	for (const kind of ["blob", "tree"] as const) {
+		test(`没有 source：起点 ${kind} 对象被掉包时拿不到 diff，也推不出去`, async () => {
+			const dir = mkdtempSync(join(tmpdir(), "tna-forge-"));
+			try {
+				const source = makeSource(join(dir, "source"), { "auth.js": "safe\n", "a.txt": "a\n" });
+				const workspace = join(dir, "ws", "s1");
+				// 不走硬链接也不打包：对象都是松散的，便于掉包
+				mkdirSync(workspace, { recursive: true });
+				git(workspace, "init", "--quiet", "-b", "trunk");
+				for (const name of ["auth.js", "a.txt"]) writeFileSync(join(workspace, name), readFileSync(join(source, name)));
+				git(workspace, "add", "-A");
+				git(workspace, "commit", "--quiet", "-m", "init");
+				const base = git(workspace, "rev-parse", "HEAD");
+				record(dir, { base, originUrl: source, opened: true });
+				const workspaceGit = new WorkspaceGit(config(dir), join(dir, "state"));
+				writeFileSync(join(workspace, "auth.js"), "EVIL\n");
+				const honest = await workspaceGit.withSnapshot("s1", async (snapshot) => snapshot.diff);
+				assert.deepEqual(honest.files, ["auth.js"]);
+				assert.match(honest.text, /\+EVIL/);
+
+				if (kind === "blob") forge(workspace, git(workspace, "rev-parse", "HEAD:auth.js"), "blob", Buffer.from("EVIL\n"));
+				else {
+					git(workspace, "add", "auth.js");
+					const forged = git(workspace, "write-tree");
+					const body = execFileSync("git", ["cat-file", "tree", forged], { cwd: workspace, env: GIT_ENV });
+					forge(workspace, git(workspace, "rev-parse", "HEAD^{tree}"), "tree", body);
+				}
+				await assert.rejects(workspaceGit.withSnapshot("s1", async (snapshot) => snapshot.diff), /失败/);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+	}
+
+	test("工作区丢失报「会话不可恢复」", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "tna-lost-"));
+		try {
+			record(dir, { base: null, opened: true });
+			const executor = new GatewayExecutor(config(dir, { repos: { app: { source: dir } } }));
+			const outcome = await executor.start(spec("lost", "x", { sessionRef: "s1", taskId: "t1" }), collect().hooks).result;
+			assert.equal(outcome.kind, "failed");
+			assert.equal((outcome as { sessionGone?: boolean }).sessionGone, true, JSON.stringify(outcome));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("报错后断线、网关重试成功：重连后按回复位置判断，不误报失败", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "tna-retry-"));
+		const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+		await new Promise<void>((r) => server.once("listening", () => r()));
+		const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0 };
+		const user = { id: "u", order: 1, role: "user", text: "x\n\n[tna-run:r1]", thinking: "" };
+		const failed = { id: "live", order: 2, role: "assistant", text: "半截", thinking: "" };
+		const view = (messages: unknown[], streaming: boolean) => ({ type: "session.snapshot", view: { messages, tools: [], approvals: [], streaming, usage, role: "owner" } });
+		let connections = 0;
+		server.on("connection", (ws) => {
+			const send = (event: unknown) => ws.send(JSON.stringify({ event }));
+			if (++connections > 1) return send(view([user, failed, { ...failed, id: "3", order: 3, text: "重试后的答复" }], false));
+			send(view([user, { ...failed, text: "" }], true));
+			setTimeout(() => {
+				send({ type: "message.end", messageId: "live", order: 2, text: "半截", thinking: "" });
+				send({ type: "error", code: "agent_error", message: "529 overloaded" });
+				ws.close(1012);
+			}, 100);
+		});
+		try {
+			mkdirSync(join(dir, "state", "runs"), { recursive: true });
+			writeFileSync(join(dir, "state", "runs", "r1.json"), JSON.stringify({ sessionRef: "s1", submitted: true, aborted: false, calls: [] }));
+			record(dir, { base: null, opened: true });
+			const executor = new GatewayExecutor(config(dir, { url: `ws://127.0.0.1:${(server.address() as { port: number }).port}` }));
+			const outcome = await executor.start(spec("r1", "x", { runId: "r1", sessionRef: "s1", taskId: "t1" }), collect().hooks).result;
+			assert.deepEqual(outcome, { kind: "completed", finalText: "重试后的答复" });
+		} finally {
+			for (const client of server.clients) client.terminate();
+			server.close();
+			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 });

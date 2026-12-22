@@ -17,7 +17,7 @@ import type {
 import { Core, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
 import * as messages from "./messages.ts";
 import { rerunAffected, restartRun } from "./rerun.ts";
-import { deliverApprovals, repoOf, resolveSkipped, sameMessages } from "./run-loop.ts";
+import { askDecision, deliverApprovals, needsPlan, repoOf, resolveSkipped, sameMessages } from "./run-loop.ts";
 import { pump } from "./scheduler.ts";
 import { type TnaAppOptions, withDefaults } from "./settings.ts";
 import { createChildren, narrow, planSubtasks, reopenParent } from "./subtasks.ts";
@@ -66,7 +66,13 @@ export class TnaApp implements TnaCommands {
 		startDeliveries(core);
 		for (const tenantId of core.tenantIds()) {
 			// 崩溃可能发生在进入终态与释放工作区之间
-			for (const task of core.store.list(core.sys(tenantId), { states: ["accepted", "cancelled"] })) release(core, task);
+			for (const task of core.store.list(core.sys(tenantId), { states: ["accepted", "cancelled"] })) {
+				try {
+					release(core, task);
+				} catch (err) {
+					console.error(`[tna] 释放任务 ${task.id} 的工作区失败`, err);
+				}
+			}
 			for (const task of core.store.list(core.sys(tenantId), { states: ["draft", "clarifying"], parent: null })) {
 				if (task.state === "draft" || !sameMessages(core, task, core.state(tenantId, task.id).drafted ?? [])) void messages.draftTask(core, tenantId, task.id);
 			}
@@ -294,13 +300,16 @@ export class TnaApp implements TnaCommands {
 				delete s.activeRun;
 				delete s.repair;
 				delete s.submission;
-				const fresh = s.poisoned || task.runs === 0;
-				s.nextReason = fresh ? "first" : "resumed";
+				delete s.heldQuestion;
+				const renew = s.poisoned || s.sessionGone;
+				s.nextReason = renew || task.runs === 0 ? "first" : "resumed";
 				const notes = [s.feedback, `上一次运行失败后，人要求重试：${reason}`];
-				if (s.poisoned) {
+				if (renew) {
 					s.sessionEpoch = (s.sessionEpoch ?? 0) + 1;
+					s.replayHistory = true;
+					notes.push(`${s.poisoned ? "上一次运行发给模型的内容被拒绝" : "原来的会话或工作区无法恢复"}。工作区已重置，之前的改动都丢失了，请从头做。`);
 					delete s.poisoned;
-					notes.push("上一次运行发给模型的内容被拒绝。工作区已重置，之前的改动都不在了，请从头做。");
+					delete s.sessionGone;
 				}
 				s.feedback = notes.filter(Boolean).join("\n");
 			});
@@ -318,6 +327,7 @@ export class TnaApp implements TnaCommands {
 				delete s.activeRun;
 				delete s.repair;
 				delete s.held;
+				delete s.heldQuestion;
 				delete s.nextReason;
 				s.reworked = true;
 			});
@@ -372,6 +382,10 @@ export class TnaApp implements TnaCommands {
 					// 停掉在跑的运行；没有运行可停的等待由调度器在答复后接手
 					if (core.state(plain.tenantId, t.id).activeRun) restartRun(core, plain.tenantId, t.id, "resumed");
 					if (core.store.get(plain, t.id).state === "running") core.store.append(plain, t.id, [{ type: "waiting.entered", on: { kind: "human", reason: L0_WAIT } }]);
+				} else if (needsPlan(next) && core.state(plain.tenantId, t.id).activeRun?.purpose === "work") {
+					// 计划没批过却在改代码：停掉，先出计划
+					restartRun(core, plain.tenantId, t.id, "resumed");
+					core.update(plain.tenantId, t.id, (s) => { delete s.repair; });
 				} else if (capped !== "L0" && next.waitingOn?.reason === L0_WAIT) {
 					core.store.append(plain, t.id, [{ type: "waiting.left", to: "running", reason: "自主等级已调高" }]);
 				}
@@ -472,6 +486,13 @@ export class TnaApp implements TnaCommands {
 			core.tasks.resolveDecision(plain, taskId, requestId, option, note);
 			if (requestId.startsWith("blocked") && option === 1) core.store.append(plain, taskId, [{ type: "task.cancelled", reason: "agent 受阻后选择停止" }]);
 			if (requestId.startsWith("skipped")) resolveSkipped(core, plain.tenantId, taskId, option);
+			const { heldQuestion, nextReason } = core.state(plain.tenantId, taskId);
+			if (request.kind === "budget" && option === 0 && heldQuestion) {
+				core.update(plain.tenantId, taskId, (s) => { delete s.heldQuestion; });
+				const resumed = core.store.get(plain, taskId);
+				// 扣着的这段时间上下文变过就不问旧问题了，重跑会再提
+				if (nextReason === undefined && resumed.state === "running") askDecision(core, resumed, heldQuestion.run, heldQuestion.decision);
+			}
 			const after = core.store.get(plain, taskId);
 			if (after.state === "cancelled") {
 				core.update(plain.tenantId, taskId, (s) => { delete s.activeRun; });
@@ -558,6 +579,7 @@ export class TnaApp implements TnaCommands {
 				core.update(plain.tenantId, target.id, (s) => {
 					s.nextReason = "changes";
 					s.feedback = [summary, ...comments].join("\n");
+					if (input.commentIds) s.ignoredComments = target.comments.filter((c) => c.status === "open" && !commentIds.includes(c.id)).map((c) => c.id);
 					s.reworked = true;
 					s.selfRetries = s.formatRepairs = 0;
 				});

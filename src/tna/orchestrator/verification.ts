@@ -6,6 +6,7 @@ import { clip, type Core, type Driver, errorText, humanExecuted, type Submission
 import type { WorkspaceDiff } from "./ports.ts";
 import { diffArtifact, sameMessages } from "./run-loop.ts";
 import type { Meter, VerifyRequest } from "./settings.ts";
+import { DEFAULT_MAX_BATCHES, inconsistentDiff } from "./verifier.ts";
 
 const OUTPUT_LIMIT = 64 * 1024;
 const FEEDBACK_TAIL = 2000;
@@ -72,6 +73,7 @@ async function runCheck(core: Core, driver: Driver, submission: Submission, crit
 	if (verdict.decision !== "allow") {
 		return make("needs_judgment", `策略不放行此命令，未执行：${verdict.rule}（${verdict.reason}）`, { ok: false });
 	}
+	driver.busy = true;
 	try {
 		const result = await core.settings.executor.exec(core.sessionOf(tenantId, taskId, submission.repo), command, core.settings.checkTimeoutMs);
 		const passed = result.code === 0 && !result.timedOut;
@@ -79,6 +81,8 @@ async function runCheck(core: Core, driver: Driver, submission: Submission, crit
 		return { ...check, exitCode: result.code, timedOut: result.timedOut };
 	} catch (err) {
 		return make("needs_judgment", `命令无法执行：${errorText(err)}`, { ok: false });
+	} finally {
+		driver.busy = false;
 	}
 }
 
@@ -97,7 +101,9 @@ async function verify(core: Core, driver: Driver): Promise<void> {
 		checks.push(check);
 	}
 	// 在检查跑完之后取：审阅的、交付的必须是同一份工作区内容
+	driver.busy = true;
 	const diff = await core.settings.executor.diff(core.sessionOf(tenantId, taskId, submission.repo)).catch(() => undefined);
+	driver.busy = false;
 	task = current(core, driver);
 	if (!task) return;
 
@@ -147,7 +153,7 @@ async function verify(core: Core, driver: Driver): Promise<void> {
 		})),
 		executorModel: core.settings.executorModel,
 		risk: preRisk.level,
-	}, diff !== undefined, core.meter(tenantId, taskId));
+	}, diff !== undefined, core.meter(tenantId, taskId), driver.cancel.signal);
 	await new Promise<void>((r) => setImmediate(r));
 	if (!current(core, driver)) return;
 
@@ -226,17 +232,22 @@ function riskInput(core: Core, task: Task, repo: string, diff: WorkspaceDiff | u
 	};
 }
 
-async function verifierReport(core: Core, request: VerifyRequest, haveDiff: boolean, meter: Meter): Promise<VerifierReport> {
+async function verifierReport(core: Core, request: VerifyRequest, haveDiff: boolean, meter: Meter, cancel: AbortSignal): Promise<VerifierReport> {
 	const unavailable = (why: string): VerifierReport => ({
 		id: core.newId("vr"), model: "", independentModel: false, conclusion: "unavailable",
 		findings: [{ severity: "warn", text: `独立验证不可用：${why}` }], at: core.now(),
 	});
 	// 没有改动内容时让验证器判断，等于让它对空气下结论
 	if (!haveDiff) return unavailable("没有取到改动内容");
+	// 批次串行、各有单次时限：总时限要容得下全部批次；超时后中止，别继续计费
+	const expired = new AbortController();
+	const signal = AbortSignal.any([cancel, expired.signal]);
 	try {
-		return await core.withTimeout(core.settings.verify(request, meter));
+		return await core.withTimeout(core.settings.verify({ ...request, signal }, meter), core.settings.modelTimeoutMs * DEFAULT_MAX_BATCHES);
 	} catch (err) {
 		return unavailable(clip(errorText(err), 200));
+	} finally {
+		expired.abort();
 	}
 }
 
@@ -250,6 +261,12 @@ function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverifie
 		atLeast("R3");
 		reasons.push(`分析失败：${diff ? "diff 超过采集上限被截断" : "无法采集 diff"}`);
 		gaps.push(diff ? "diff 被截断，末尾的改动没有经过任何检查" : "没有取到改动内容，本次改动没有经过任何检查");
+	}
+	const mismatch = diff && !diff.truncated ? inconsistentDiff(diff) : undefined;
+	if (mismatch) {
+		atLeast("R3");
+		reasons.push(`分析失败：diff 正文与改动文件清单不一致（${mismatch}）`);
+		gaps.push("diff 正文与改动文件清单不一致，有改动没有经过任何检查");
 	}
 	if (diff && /^[+-]Subproject commit /m.test(diff.text)) {
 		atLeast("R2");

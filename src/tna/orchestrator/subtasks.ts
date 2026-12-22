@@ -36,6 +36,13 @@ export function planSubtasks(goal: string, scope: Scope, contract: Contract, pla
 			done.add(p.key);
 		}
 	}
+	// 每个子任务都从默认分支起步：经别的仓库间接依赖同样拿不到代码
+	const upstream = new Map<string, SubtaskPlan[]>();
+	for (const p of ordered) upstream.set(p.key, p.dependsOn.flatMap((d) => [list.find((x) => x.key === d)!, ...upstream.get(d)!]));
+	for (const p of ordered) {
+		const same = upstream.get(p.key)!.find((u) => u.repo === p.repo);
+		if (same) bad(`「${p.key}」依赖同一仓库 ${p.repo} 的「${same.key}」，但它拿不到对方的代码，请合并成一个子任务`);
+	}
 	return ordered;
 }
 
@@ -104,7 +111,7 @@ export function aggregate(core: Core, tenantId: string, parentId: string): void 
 		const ctx = core.sys(tenantId);
 		const parent = core.store.get(ctx, parentId);
 		if (parent.state !== "ready" && parent.state !== "running" && parent.state !== "changes_requested") return;
-		if (humanExecuted(parent) || !parent.contract || parent.contract.autonomy === "L0") return;
+		if (humanExecuted(parent) || !parent.contract) return;
 		const children = childrenOf(core, parent);
 		const live = children.filter((c) => c.state !== "cancelled");
 		if (live.length === 0) {
