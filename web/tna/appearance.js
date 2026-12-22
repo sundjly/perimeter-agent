@@ -18,7 +18,7 @@ export function normalizeAppearance(raw) {
  * host 提供宿主环境能做的事：reminders（系统提醒，见 notify.js）和 install（装成独立窗口）。
  * 浏览器不支持的那一行不出现。
  */
-export function createAppearance(dialog, { api, say, root, preferred = "", reminders, install }) {
+export function createAppearance(dialog, { api, say, root, preferred = "", reminders, install, focus }) {
 	let current = { ...DEFAULTS };
 	let timer;
 	let syncs = [];
@@ -84,6 +84,7 @@ export function createAppearance(dialog, { api, say, root, preferred = "", remin
 			}),
 			install?.ready() && h("div", { className: "switch-row" }, h("span", null, tr`装成独立窗口`, h("span", { className: "hint block-hint" }, tr`有自己的图标和窗口，不混在浏览器标签页里`)),
 				h("button", { type: "button", className: "btn", on: { click: () => void install.run().then(build) } }, tr`安装`)),
+			focus?.render(build),
 		].filter(Boolean));
 		if (blocked) dialog.querySelector('[name="notify"]').disabled = true;
 		sync();
@@ -115,6 +116,7 @@ export function createAppearance(dialog, { api, say, root, preferred = "", remin
 		},
 		open() {
 			build();
+			void focus?.load(build);
 			if (!dialog.open) dialog.showModal();
 		},
 	};

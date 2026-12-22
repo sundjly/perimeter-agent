@@ -8,6 +8,7 @@ export interface Api {
 	get(path: string): Promise<any>;
 	text(path: string): Promise<{ text: string; truncated: boolean }>;
 	blob(path: string): Promise<Blob>;
+	download(path: string, body?: unknown): Promise<any>;
 	stream(since: number, signal: AbortSignal): Promise<Response>;
 	login(credential: string): Promise<void>;
 	write(path: string, payload?: unknown, method?: string, init?: RequestInit): Promise<any>;

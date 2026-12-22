@@ -57,8 +57,24 @@ export function formatMetric(item) {
 	if (item.unit === "ratio") return `${(v * 100).toFixed(1)}%`;
 	if (item.unit === "ms") return v < 1000 ? tr`${Math.round(v)} 毫秒` : v < 60_000 ? tr`${(v / 1000).toFixed(1)} 秒` : formatDuration(v);
 	if (item.unit === "usd") return formatUsd(v);
-	if (item.unit === "points_per_hour") return tr`${v.toFixed(1)} 点/小时`;
-	return String(v);
+	if (item.unit === "points_per_hour") return tr`${v > 0 && v < 1 ? Number(v.toPrecision(2)) : v.toFixed(1)} 点/小时`;
+	return String(Math.round(v * 100) / 100);
+}
+
+/** 目标写不成一个数、或还没有数据时不判断 */
+export function goalState(item) {
+	if (!item.goal || item.value === null || item.value === undefined) return undefined;
+	return (item.goal.op === ">=" ? item.value >= item.goal.value : item.value <= item.goal.value) ? "met" : "missed";
+}
+
+const SPANS = [1, 5, 10, 30, 60, 300, 600, 1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 86_400, 2 * 86_400, 7 * 86_400, 14 * 86_400, 30 * 86_400, 90 * 86_400].map((s) => s * 1000);
+/** 纵轴的上限取整到好读的数 */
+export function niceMax(value, unit) {
+	if (!(value > 0)) return 1;
+	if (unit === "ms") return SPANS.find((s) => s >= value) ?? value;
+	const base = 10 ** Math.floor(Math.log10(value));
+	const nice = [1, 2, 5, 10].map((n) => n * base).find((n) => n >= value - 1e-9);
+	return unit === "ratio" ? Math.min(Math.max(1, value), nice) : nice;
 }
 
 /** 指标的样本量一栏。「每小时点数」的分母是小时，直接显示会是一长串小数 */

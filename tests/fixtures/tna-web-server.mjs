@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { buildCard, groupHomogeneous } from "../../src/tna/review/card.ts";
 import { buildInbox } from "../../src/tna/review/inbox.ts";
+import { enterpriseRoutes } from "./tna-web-enterprise.mjs";
 import { traceData } from "./tna-web-trace.mjs";
 
 const WEB = fileURLToPath(new URL("../../web/tna", import.meta.url));
@@ -332,7 +333,7 @@ const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; ch
 const TERMINAL = new Set(["accepted", "cancelled"]);
 
 /** governor=false：本人既不是任何项目的负责人也不是管理员 */
-export async function startFixture({ mode = "demo", token = "demo-token", port = 0, hostile, governor = true } = {}) {
+export async function startFixture({ mode = "demo", oidc = false, token = "demo-token", port = 0, hostile, governor = true } = {}) {
 	const db = seed(Date.now());
 	const streams = new Set();
 	const idempotency = new Map();
@@ -613,7 +614,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 				ask: `分支 tna/${d.taskId} 还没推上去（已尝试 1 次，稍后自动重试；任务仍是已验收）：${d.detail}`, since: d.at, digestible: false, delivery: { repo: d.repo, status: d.status },
 			};
 		}));
-		return { items, digest, groups: groupHomogeneous(tasks), interruptsToday: 3, interruptLimit: 8 };
+		return { items, digest, groups: groupHomogeneous(tasks), interruptsToday: 3, interruptLimit: 8, ...hooks.inbox };
 	});
 	route("POST", "/decisions/:taskId/:requestId/resolve", ({ params: [id, requestId], body, actor }) => {
 		const t = get(id);
@@ -805,15 +806,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 			spend: { todayUsd: 4.18, totalUsd: 63.5 },
 		};
 	});
-	route("GET", "/metrics", () => ({
-		generatedAt: Date.now(),
-		items: [
-			{ id: "first_pass", label: "一次通过率", value: 0.72, unit: "ratio", target: "≥ 70%", numerator: 18, denominator: 25 },
-			{ id: "review_time", label: "R1 审阅中位时长", value: 24_000, unit: "ms", target: "≤ 30 秒", numerator: 0, denominator: 11 },
-			{ id: "voah", label: "每小时注意力交付点数", value: null, unit: "points_per_hour", numerator: 0, denominator: 0, note: "还没有验收过带规模的需求" },
-			{ id: "escaped", label: "逃逸缺陷", value: 1, unit: "count", numerator: 1, denominator: 25 },
-		],
-	}));
+	const enterprise = enterpriseRoutes(route, { projects: PROJECTS, summary: (id) => summary(get(id)), isGovernor: () => governor, Fail, missing });
 
 	const trace = traceData({ tasks: db.tasks, taskEvents, childrenOf, startedAt: Date.now() });
 	route("GET", "/tasks/:id/trace", ({ params: [id], query }) => trace.forTask(get(id), query.get("format")));
@@ -844,6 +837,12 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 
 	const server = createServer(async (req, res) => {
 		const url = new URL(req.url, "http://fixture");
+		if (url.pathname === "/auth/config") return reply(res, 200, { oidc });
+		if (url.pathname === "/auth/oidc/login" && oidc) {
+			log.push({ method: "GET", path: url.pathname, query: url.searchParams });
+			res.writeHead(303, { location: hooks.login ?? `/${url.searchParams.get("return")}`, "set-cookie": `tna_session=${session}; Path=/; HttpOnly; SameSite=Strict` }).end();
+			return;
+		}
 		if (!url.pathname.startsWith("/api/v1/")) {
 			const rel = url.pathname === "/" || url.pathname === "/tna/" ? "index.html" : normalize(url.pathname.replace(/^\/tna\//, ""));
 			const type = TYPES[extname(rel)];
@@ -874,7 +873,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 					return reply(res, 200, {}, { "set-cookie": `tna_session=${session}; Path=/; HttpOnly; SameSite=Strict` });
 				}
 				if (!cookie || !sameOrigin || req.headers["x-csrf-token"] !== csrfToken) throw new Fail(403, "forbidden", "CSRF 校验失败");
-				return reply(res, 200, {}, { "set-cookie": "tna_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict" });
+				return reply(res, 200, oidc ? { logoutUrl: "/?bye=1" } : {}, { "set-cookie": "tna_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict" });
 			}
 			const actor = bearer ? decodeURIComponent(req.headers["x-actor"] ?? "lin") : "lin";
 			const write = req.method !== "GET";
@@ -928,7 +927,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 
 	return {
 		url: `http://127.0.0.1:${actualPort}`,
-		db, log, hooks, streams, token, session, trace, preferences,
+		db, log, hooks, streams, token, session, trace, preferences, enterprise,
 		/** 模拟别处的改动 */
 		touch(id, change) {
 			change?.(get(id));

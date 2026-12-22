@@ -151,7 +151,7 @@ export function parseBaseline(format: "csv" | "json", text: string): BaselineRec
 		if (proposedAt === undefined || releasedAt === undefined) why.push("时间要写成 2025-01-31 或带时区的 ISO 8601");
 		else if (releasedAt < proposedAt) why.push("上线早于提出");
 		const size = SIZES.find((s) => s === r.size);
-		if (!size) why.push("规模只能是 S、M、L");
+		if (!size) why.push("规模只能是 S / M / L");
 		const hours: Record<string, number> = {};
 		if (r.hours === null || typeof r.hours !== "object" || Array.isArray(r.hours)) why.push("缺少各角色工时");
 		else for (const [role, value] of Object.entries(r.hours)) {
