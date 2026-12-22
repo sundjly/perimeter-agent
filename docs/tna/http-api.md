@@ -19,6 +19,7 @@
 | `not_found` | 404 | 对象不存在或无权查看，两者不区分 |
 | `conflict`、`invalid_transition`、`idempotency_mismatch` | 409 | 刷新对象后重试 |
 | `unavailable` | 503 | 稍后重试 |
+| 传输层拒绝 | 405 / 413 / 415（`invalid_input`）、421（`forbidden`）、429 / 500（`unavailable`） | 按 code 处理 |
 
 ## 2. 会话与项目
 
@@ -26,6 +27,8 @@
 |---|---|---|
 | `GET /me` | — | `{ actor, tenantId, mode: "demo"\|"production", csrfToken?, admin: boolean }` |
 | `GET /projects` | — | `{ projects: ProjectView[] }` |
+| `POST /session` | 无请求体；须带 Bearer 凭证且 Origin 命中 | `{}` 并下发会话 cookie（仅 production） |
+| `DELETE /session` | — | `{}` 并清除 cookie（仅 production） |
 
 `ProjectView = { id, name, owner, repos: { id, name, checks: { id, label }[] }[], taskTypes: string[], defaults: { budget: Budget, autonomy: AutonomyLevel }, isOwner: boolean }`
 
@@ -63,7 +66,7 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 | `GET /tasks/:id` | — | `{ task: Task, summary: TaskSummary, progress?: AggregateProgress, children: TaskSummary[] }` |
 | `GET /tasks/:id/events?from=` | — | `{ events: TaskEvent[] }` |
 | `GET /tasks/:id/brief` | — | `{ brief: TaskBrief, markdown: string }` |
-| `GET /tasks/:id/artifacts/:artifactId` | — | `text/plain`，强制 `nosniff`、`Content-Disposition: attachment`；正文过大时截断并带 `X-Truncated: 1` |
+| `GET /tasks/:id/artifacts/:artifactId` | — | `text/plain`，强制 `nosniff`、`Content-Disposition: attachment`；正文超过 1 MiB（截图 8 MiB）时截断并带 `X-Truncated: 1`；父任务路径也能取到可见的直接子任务的产物，同号不同内容返回 409 |
 | `GET /tasks/:id/evidence/:evidenceId` | — | 同上；截图为 `image/png` |
 | `POST /tasks/:id/confirm` | `ConfirmRequest` | `{ task }` |
 | `POST /tasks/:id/redraft` | `{ goal?, background? }` | `{ task }` |
@@ -118,7 +121,7 @@ ConfirmRequest = {
 | `DELETE /memories/:id` | — | `{}` |
 | `GET /memories/export` | — | `{ owner, entries, history }` |
 | `GET /memories/notices` | — | `{ notices: MemoryNotice[] }` |
-| `GET /memories/review-queue?project=` | — | `{ items: { entry, reason }[] }` |
+| `GET /memories/review-queue?project=` | — | `{ items: { entry, reason }[] }`；不带 `project` = 本人负责的全部项目 |
 | `GET /manifests/:id` | — | `{ manifest: ContextManifest }` |
 | `POST /manifests/:id/remove` | `{ memoryId }` | `{ rerun: boolean }` |
 | `POST /manifests/:id/pin` | `{ memoryId, on: boolean }` | `{ memory }` |
@@ -175,4 +178,4 @@ data: { "gseq", "taskId", "type", "state", "version", "at" }
 
 ## 10. 静态页面
 
-`GET /` 与 `/tna/*` 提供 `web/tna/`，带同源 CSP（`default-src 'self'`，无内联脚本与样式）、`nosniff`、`Referrer-Policy: no-referrer`、`frame-ancestors 'none'`。
+`GET /` 与 `/tna/*` 提供 `web/tna/`，带同源 CSP（`default-src 'self'`，图片另放开 `blob:`，无内联脚本与样式）、`nosniff`、`Referrer-Policy: no-referrer`、`frame-ancestors 'none'`。
