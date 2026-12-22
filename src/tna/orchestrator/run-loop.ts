@@ -7,6 +7,7 @@ import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } fr
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
 import { type AgentReport, parseReport } from "./report.ts";
 import { RunTrace } from "./run-trace.ts";
+import { syncTaskMemory } from "./task-memory.ts";
 import { AGENT_DECISION_TIMEOUT_MIN, MAX_COMMANDS_PER_TASK, MAX_LOST_RUNS, PLAN_TIMEOUT_MIN } from "./settings.ts";
 
 export function repoOf(core: Core, task: Task): string {
@@ -60,6 +61,8 @@ function unconsumedAnswers(task: Task, state: OrchState): DecisionRequest[] {
 		&& (r.status === "resolved" || r.status === "expired") && r.resolution && !state.answered.includes(r.id));
 }
 
+const MAX_HISTORY_CHARS = 8000;
+
 /** 换了全新会话后，历史只能靠提示词带过去 */
 function humanHistory(core: Core, task: Task): string {
 	const skip = new Set(task.decisionRequests.filter((r) => r.kind === "step_approval" || r.kind === "budget").map((r) => r.id));
@@ -68,7 +71,11 @@ function humanHistory(core: Core, task: Task): string {
 	const changes = core.store.events(core.sys(task.tenantId), task.id).flatMap((e) => (e.body.type !== "changes.requested" ? [] : [
 		[`修改意见：${e.body.summary}`, ...e.body.commentIds.flatMap((id) => task.comments.find((c) => c.id === id && c.status !== "withdrawn")?.text ?? [])].join("\n"),
 	]));
-	return [...decisions, ...changes].join("\n");
+	const lines = [...decisions, ...changes];
+	// 全部带上会随任务变长而放不下；更早的已在任务记忆的汇总里
+	let room = MAX_HISTORY_CHARS;
+	const kept = lines.length - lines.findLastIndex((l) => (room -= l.length + 1) < 0) - 1;
+	return kept >= lines.length ? lines.join("\n") : ["（更早的决定见工作记忆）", ...lines.slice(lines.length - Math.max(1, kept))].join("\n");
 }
 
 /** 未处理评论里只有能操作任务的人写的、且没被要求修改的人略过的，才交给 agent */
@@ -104,6 +111,7 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 		...(state.replayHistory ? { history: humanHistory(core, task) } : {}),
 		...(feedback ? { feedback } : {}),
 		...(reason !== "first" && prior ? { priorSummary: prior } : {}),
+		...(core.settings.agentTools ? { memoryTools: true } : {}),
 	};
 	if (purpose === "plan") return buildPlanPrompt(input);
 	const approved = task.plan.length > 0 && planApproved(task) ? task.plan.map((p) => `- ${p.text}`).join("\n") : "";
@@ -123,6 +131,7 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		const reason: RunReason = state.nextReason ?? (task.state === "changes_requested" ? "changes" : task.runs === 0 ? "first" : "resumed");
 		const executor = core.executorOf(task, purpose);
 		const compiling = core.trace.begin(task, { kind: "context", name: "编译上下文", runId });
+		syncTaskMemory(core, task, runId);
 		const { manifest, sections } = compileManifest(core, task, runId, repo, executor.label);
 		compiling.end("ok", { manifest: manifest.id, items: manifest.items.length, tokens: manifest.tokensUsed, tokenBudget: manifest.tokenBudget });
 		const answers = repair ? [] : unconsumedAnswers(task, state);

@@ -1,10 +1,12 @@
 /** TnaApp 的构造选项与注入点类型。模型相关能力全部以函数注入，编排器不认识任何模型协议。 */
 import type { PolicyContext, Verdict } from "../../policy/engine.ts";
 import type { ActionDescriptor } from "../../protocol/types.ts";
-import type { TnaDb } from "../db.ts";
+import { TnaError, type TnaDb } from "../db.ts";
 import type { AutonomyLevel, Budget, Contract, ContractDraft, Criterion, RiskLevel, Task, VerifierReport, Usage } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
+import type { ContractTemplate } from "./drafter.ts";
 import type { Deliverer, Executor } from "./ports.ts";
+import type { ReadRepo } from "./repo-scan.ts";
 
 export interface DraftRequest {
 	goal: string;
@@ -21,6 +23,7 @@ export interface DraftRequest {
 	taskType: string;
 	kind: Task["kind"];
 	memoryDefaults: Criterion[];
+	template?: ContractTemplate;
 }
 export type DraftFn = (request: DraftRequest, meter: Meter) => Promise<ContractDraft>;
 
@@ -81,6 +84,10 @@ export interface TnaAppOptions {
 	maxSelfCheckRetries?: number;
 	maxFormatRepairs?: number;
 	sweepMs?: number;
+	/** 执行端已把 AgentMemory 接成 agent 工具；没接时长条目直接装全文，不叫 agent 去展开 */
+	agentTools?: boolean;
+	/** 冷启动导入：读一个仓库里的约定文档与工具配置 */
+	readRepo?: ReadRepo;
 }
 
 export type Settings = Required<Omit<TnaAppOptions, "agents">> & Pick<TnaAppOptions, "agents">;
@@ -88,7 +95,8 @@ export type Settings = Required<Omit<TnaAppOptions, "agents">> & Pick<TnaAppOpti
 export function withDefaults(options: TnaAppOptions): Settings {
 	return {
 		slots: 8, interruptLimit: 10, askLimit: 5, requireTwoPeople: false, checkTimeoutMs: 10 * 60_000, modelTimeoutMs: 120_000,
-		maxSelfCheckRetries: 2, maxFormatRepairs: 2, sweepMs: 15_000,
+		maxSelfCheckRetries: 2, maxFormatRepairs: 2, sweepMs: 15_000, agentTools: false,
+		readRepo: () => Promise.reject(new TnaError("unavailable", "没有配置仓库来源，无法扫描")),
 		...options,
 	};
 }

@@ -35,6 +35,16 @@ auth:
   #     jwks: https://idp.example.internal/jwks
   #     endSession: https://idp.example.internal/logout
 
+# 不部署网关，直接用这台机器上装好并登录过的编码 agent。与 gateway 二选一，此时 models 可以整段省略。
+# 在自己电脑上用不必手写：在仓库目录里运行 npx perimeter-agent 会生成一份。
+# agents:
+#   default: claude
+#   workspaceRoot: ./workspaces                  # 每个任务每个仓库一份独立的检出
+#   list:
+#     - { id: claude, kind: claude, model: opus, planModel: opus, models: [opus, sonnet] }
+#     - { id: codex, kind: codex }
+#     - { id: opencode, kind: acp, command: opencode, args: [acp] }   # 任何支持 ACP 的 agent
+
 gateway:
   url: http://127.0.0.1:8787
   workspaceRoot: /var/lib/perimeter/workspaces   # 必须等于网关的 PERIMETER_WORKSPACES
@@ -106,6 +116,20 @@ tenants:
         # requirements:
         #   - { id: issues, provider: github, repo: acme/web-shop, tokenEnv: TNA_GITHUB_TOKEN, label: tna, pollMinutes: 5 }
         #   - { id: eng, provider: linear, team: ENG, tokenEnv: TNA_LINEAR_KEY, label: tna, states: { review: In Review } }
+        # 契约模板：起草同类任务时自动套用，每种任务类型最多一份；也可以在界面里存、改、停用
+        # templates:
+        #   - taskType: 修 bug
+        #     name: 修 bug 常用契约
+        #     criteria:
+        #       - { text: 单元测试通过, checkId: test }       # 有 checkId 的由上面的检查判定，其余由人判断
+        #       - { text: 补上能重现这个问题的测试 }
+        #     constraints: [不改动对外接口]
+        #     budget: { timeMin: 60, costUsd: 3, interrupts: 2 }
+        #     autonomy: L3
+        #     # 跨仓库的固定分工：criteria 是上面判据的序号，从 1 数起；{goal} 换成任务目标
+        #     # subtasks:
+        #     #   - { key: api, repo: web-api, goal: "{goal}：接口部分", criteria: [1] }
+        #     #   - { key: page, repo: web-shop, goal: "{goal}：页面部分", criteria: [1, 2], dependsOn: [api] }
 
 # webhooks:
 #   alerts: { secretEnv: TNA_HOOK_ALERTS, tenant: acme, project: account }                     # 自定义签名

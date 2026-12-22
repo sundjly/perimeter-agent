@@ -14,6 +14,8 @@ import type { RunHandle, WorkspaceDiff } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
 import type { AgentReport } from "./report.ts";
 import { ABORT_GRACE_MS, type Settings } from "./settings.ts";
+import { TASK_MEMORY_MIGRATION } from "./task-memory.ts";
+import { Templates } from "./templates.ts";
 
 export interface ActiveRun {
 	runId: string;
@@ -202,6 +204,7 @@ export class Core {
 	readonly pace: PaceMonitor;
 	readonly focus: FocusStore;
 	readonly trace: TraceStore;
+	readonly templates: Templates;
 	readonly drivers = new Map<string, Driver>();
 	readonly jobs = new Map<string, Promise<void>>();
 	started = false;
@@ -221,12 +224,13 @@ export class Core {
 		this.#tenants = new Map(settings.tenants.map((t) => [t.id, t]));
 		this.store = new TaskStore(db, { requireTwoPeople: settings.requireTwoPeople });
 		this.tasks = new TaskService(this.store, db);
-		this.memory = new MemoryService(db, { authority: this.#authority(), promptInUse: (tenantId, blob) => this.#promptInUse(tenantId, blob) });
+		this.memory = new MemoryService(db, { authority: this.#authority(), promptInUse: (tenantId, blob) => this.#promptInUse(tenantId, blob), canExpand: settings.agentTools });
 		this.autonomy = new AutonomyService(db);
 		this.pace = new PaceMonitor(db);
 		this.focus = new FocusStore(db);
 		this.trace = new TraceStore(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, TASK_MEMORY_MIGRATION]);
+		this.templates = new Templates(this);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
 		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));
 	}
@@ -236,6 +240,10 @@ export class Core {
 			isAdmin: (tenantId, actorId) => this.#tenants.get(tenantId)?.admins.includes(actorId) ?? false,
 			isProjectOwner: (tenantId, projectId, actorId) => this.project(tenantId, projectId)?.owners.includes(actorId) ?? false,
 			isProjectMember: (tenantId, projectId, actorId) => this.isMember(tenantId, projectId, actorId),
+			canReadTask: (tenantId, taskId, actorId) => {
+				const task = this.store.find(this.sys(tenantId), taskId);
+				return !!task && this.isMember(tenantId, task.project, actorId);
+			},
 			canActOnTask: (tenantId, taskId, actorId) => {
 				const task = this.store.find(this.sys(tenantId), taskId);
 				return !!task && this.mayAct({ tenantId, actor: { kind: "human", id: actorId } }, task);

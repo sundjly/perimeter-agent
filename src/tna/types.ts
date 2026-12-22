@@ -121,7 +121,7 @@ export interface ContractDraft {
 	suggestedSize?: RequirementSize;
 	subtasks: SubtaskPlan[];
 	/** 起草时用了哪个模板 / 是否退回确定性模板 */
-	origin: { kind: "model" | "template" | "fallback"; templateId?: string; model?: string };
+	origin: { kind: "model" | "template" | "fallback"; templateId?: string; templateName?: string; model?: string };
 	/** 起草者认为有歧义、需要人看一眼的点 */
 	openQuestions: string[];
 }
@@ -530,6 +530,8 @@ export interface MemoryEntry {
 	confirmedAt?: number;
 	supersedes?: string;
 	supersededBy?: string;
+	/** 到这个时刻起不再装载（毫秒时间戳）；不填 = 长期有效 */
+	expiresAt?: number;
 	createdAt: number;
 	updatedAt: number;
 	stats: { loaded: number; cited: number; removed: number; lastUsedAt?: number };
@@ -654,6 +656,8 @@ export interface InboxItem {
 	/** 有这个字段 = 需要人处理的交付：可重试或放弃 */
 	delivery?: { repo: string; status: "conflict" | "failed" | "manual" };
 	release?: { repo: string; status: Release["status"] };
+	/** 有这个字段 = 契约套用了模板且没有疑问，可以就地一键确认 */
+	quickConfirm?: { expectedVersion: number; template: string; criteria: string[]; constraints: string[] };
 	/** 可并入定时摘要（R-12）；R3 与已阻塞下游的决策恒为 false */
 	digestible: boolean;
 }

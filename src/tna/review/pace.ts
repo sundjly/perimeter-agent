@@ -4,6 +4,10 @@ import type { Ctx, ReviewAction, RiskLevel } from "../types.ts";
 
 export const TARGET_MS: Readonly<Record<RiskLevel, number>> = { R0: 15_000, R1: 30_000, R2: 120_000, R3: 300_000 };
 const WINDOW = 20;
+/** 校准样本少，三次起就看；只看最近十次，进步了提示就消失 */
+const MIN_PLANTS = 3;
+const PLANT_WINDOW = 10;
+const MIN_DETECTION = 0.7;
 
 export class PaceMonitor {
 	readonly #db: TnaDb;
@@ -30,6 +34,8 @@ CREATE TABLE review_plants (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, revi
 		if (ctx.actor.kind !== "system" && !(ctx.actor.kind === "human" && ctx.actor.id === actor)) {
 			throw new TnaError("forbidden", "无权读取他人的审阅节奏");
 		}
+		const missed = this.#misses(ctx.tenantId, actor);
+		if (missed) return { warning: missed, depthBump: 1 };
 		const rows = this.#db.all<{ risk: RiskLevel; action: ReviewAction; attention_ms: number }>(
 			"SELECT risk, action, attention_ms FROM review_pace WHERE tenant_id=? AND actor=? ORDER BY seq DESC LIMIT ?", ctx.tenantId, actor, WINDOW);
 		if (rows.length < WINDOW) return { depthBump: 0 };
@@ -39,6 +45,14 @@ CREATE TABLE review_plants (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, revi
 		const median = (ratios[WINDOW / 2 - 1]! + ratios[WINDOW / 2]!) / 2;
 		if (acceptRate < 0.95 || median >= 1 / 3) return { depthBump: 0 };
 		return { warning: `最近 ${WINDOW} 次审阅几乎全部接受且用时很短，本次请展开查看改动与验收标准`, depthBump: 1 };
+	}
+
+	/** 校准里漏得多的人，接受前多看几块；只对本人说 */
+	#misses(tenantId: string, actor: string): string | undefined {
+		const recent = this.#db.all<{ detected: number }>("SELECT detected FROM review_plants WHERE tenant_id=? AND reviewer=? ORDER BY at DESC, rowid DESC LIMIT ?", tenantId, actor, PLANT_WINDOW);
+		const found = recent.filter((r) => r.detected === 1).length;
+		if (recent.length < MIN_PLANTS || found / recent.length >= MIN_DETECTION) return undefined;
+		return `最近 ${recent.length} 次校准你发现了 ${found} 处缺陷，本次请展开查看改动与验收标准`;
 	}
 
 	plantOutcome(ctx: Ctx, input: { taskId: string; reviewer: string; detected: boolean }): void {

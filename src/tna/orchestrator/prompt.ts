@@ -22,6 +22,8 @@ export interface RunPromptInput {
 	/** 人批过的计划 */
 	approvedPlan?: string;
 	priorSummary?: string;
+	/** agent 有没有查询记忆的工具 */
+	memoryTools?: boolean;
 }
 
 interface Answer { question: string; choice: string; note?: string }
@@ -50,6 +52,8 @@ const RULES = `你在一个隔离的代码工作区里执行一项已经由人�
 "decision":{"question":"问题","options":[{"label":"选项","consequence":"后果"}],"recommended":0}}
 \`\`\`
 除 status 与 summary 外都可省略；decision 仅在 status=decision 时给出。`;
+
+const MEMORY_TOOLS = "你有三个记忆工具：memory_search 按关键词查更多约定与决定，memory_expand 按编号读全文，memory_note 记下后面几轮还用得上的事。动手前拿不准约定时先查。";
 
 const REASONS: Record<RunReason, string> = {
 	first: "首次执行。",
@@ -108,7 +112,7 @@ export function buildRunPrompt(input: RunPromptInput, max = PROMPT_MAX_BYTES): s
 	if (input.history) kept.push(block("历次人工决定与修改意见", user(input.history)));
 	if (input.feedback) kept.push(block("反馈", user(input.feedback)));
 
-	const head = [RULES];
+	const head = [RULES, ...(input.memoryTools ? [MEMORY_TOOLS] : [])];
 	if (input.sections.instructions) head.push(fenceSafe(input.sections.instructions));
 
 	// 余量给段落标记与分隔

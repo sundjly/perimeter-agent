@@ -118,6 +118,8 @@ export interface CompileInput {
 	now: number;
 	snapshot: number;
 	vectorizer?: Vectorizer;
+	/** 运行里有没有查询工具：没有时不能叫 agent 去展开。不填 = 沿用旧清单的文字 */
+	canExpand?: boolean;
 }
 
 export interface CompileResult {
@@ -172,9 +174,10 @@ interface Candidate {
 	reason: string;
 }
 
-/** 装载形态：超长条目只装摘要加指针 */
-export function loadForm(e: MemoryEntry, policy: RoutingPolicy): { content: string; form: ManifestItem["form"] } {
-	if (estimateTokens(e.content) <= policy.fullFormMaxTokens) return { content: e.content, form: "full" };
+/** 装载形态：超长条目只装摘要加指针。没有展开工具时能全文就全文，实在太长才截断并照实说 */
+export function loadForm(e: MemoryEntry, policy: RoutingPolicy, canExpand?: boolean): { content: string; form: ManifestItem["form"] } {
+	const fullMax = canExpand === false ? Math.max(policy.fullFormMaxTokens, Math.floor(policy.tokenBudget / 4)) : policy.fullFormMaxTokens;
+	if (estimateTokens(e.content) <= fullMax) return { content: e.content, form: "full" };
 	let head = e.summary;
 	if (!head) {
 		const chars = [...e.content];
@@ -182,7 +185,7 @@ export function loadForm(e: MemoryEntry, policy: RoutingPolicy): { content: stri
 		while (n > 0 && estimateTokens(chars.slice(0, n).join("")) > policy.fullFormMaxTokens / 2) n = Math.floor(n * 0.8);
 		head = chars.slice(0, n).join("");
 	}
-	return { content: `${head}…（摘要，全文用 expand 读取）`, form: "summary_with_pointer" };
+	return { content: `${head}…${canExpand === false ? "（太长，只装了开头；需要全文时在报告里说明）" : "（摘要，全文用 expand 读取）"}`, form: "summary_with_pointer" };
 }
 
 /** 逐条给出装载或排除的决定。compileContext 与「为什么没带上」共用这一份逻辑 */
@@ -209,6 +212,7 @@ export function routeEntries(input: CompileInput): { decisions: Map<string, Deci
 			skip(e.id, "stale", e.supersededBy ? `已被 ${e.supersededBy} 取代` : "已标记过期");
 			continue;
 		}
+		if (e.expiresAt !== undefined && e.expiresAt <= now) { skip(e.id, "stale", "已到有效期"); continue; }
 		const pinned = e.pinnedFor.includes(task.taskType);
 
 		const tokens = tokenize(`${e.content}\n${e.subject ?? ""}\n${e.tags.join(" ")}`);
@@ -247,7 +251,7 @@ export function routeEntries(input: CompileInput): { decisions: Map<string, Deci
 	let pinnedOverflow = false;
 	for (const c of candidates) {
 		const e = c.entry;
-		const { content, form } = loadForm(e, policy);
+		const { content, form } = loadForm(e, policy, input.canExpand);
 		const tokens = estimateTokens(renderItem({ cite: "M000", layer: e.layer, content }));
 		if (pinnedOverflow || tokensUsed + tokens > policy.tokenBudget) {
 			if (c.pinned) pinnedOverflow = true;
@@ -275,6 +279,8 @@ export function inputHashOf(input: CompileInput): string {
 		entries: [...input.entries].sort(byId).map(({ stats: _stats, ...e }) => ({ ...e, penalized: isPenalized({ ...e, stats: _stats }) })),
 		removed: [...input.removed].sort(), policy: input.policy, now: input.now, snapshot: input.snapshot,
 		vectorizer: (input.vectorizer ?? ngramVectorizer).id,
+		// 只在有值时计入：旧清单的摘要不能因为多了一个字段就对不上
+		...(input.canExpand === undefined ? {} : { canExpand: input.canExpand }),
 	});
 }
 

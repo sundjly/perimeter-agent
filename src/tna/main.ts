@@ -6,14 +6,17 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AuditLog } from "../audit/log.ts";
 import { JwtAuthenticator, RemoteJwks } from "../gateway/auth.ts";
+import type { RunTool } from "./agents/bridge.ts";
 import { AgentExecutor } from "./agents/executor.ts";
 import { AgentModelClient } from "./agents/model-client.ts";
 import { type AuthConfig, createTnaServer } from "./api/server.ts";
-import { TnaDb } from "./db.ts";
+import { TnaDb, TnaError } from "./db.ts";
 import { Integrations } from "./integrations/service.ts";
+import type { TnaApp } from "./orchestrator/app.ts";
 import { GitBranchDeliverer } from "./orchestrator/deliverer.ts";
 import { OpenAiModelClient } from "./orchestrator/model-client.ts";
 import type { Executor } from "./orchestrator/ports.ts";
+import { scanRepo } from "./orchestrator/repo-scan.ts";
 import { createTna } from "./orchestrator/wiring.ts";
 import type { WorkspaceGit } from "./orchestrator/workspace-git.ts";
 import { ConfigError, loadServerConfig, type ModelSource, type ServerConfig } from "./server-config.ts";
@@ -44,13 +47,14 @@ function serverAuth(config: ServerConfig): AuthConfig {
 
 interface ExecutorPort { port: Executor; git: WorkspaceGit }
 
-function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agents"]>, closers: (() => unknown)[]): ExecutorPort {
+function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agents"]>, closers: (() => unknown)[], tools: (runId: string) => RunTool[]): ExecutorPort {
 	mkdirSync(dirname(agents.auditFile), { recursive: true });
 	const audit = AuditLog.open(agents.auditFile);
 	closers.push(() => audit.close());
 	const executor = new AgentExecutor({
 		agents: agents.list, defaultAgent: agents.default, policy: config.policy, repos: config.repos, audit,
 		workspaceRoot: agents.workspaceRoot, approvalTimeoutMs: agents.approvalTimeoutMs, stallTimeoutMs: agents.stallTimeoutMs, web: agents.web,
+		tools: (spec) => tools(spec.runId),
 		...(agents.stateDir ? { stateDir: agents.stateDir } : {}),
 	});
 	closers.push(() => executor.close());
@@ -99,18 +103,18 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 	};
 	try {
 		const { agents } = config;
-		const { port, git } = agents ? agentPort(config, agents, closers) : await gatewayPort(config, config.gateway!, closers);
+		const { port, git } = agents ? agentPort(config, agents, closers, (runId) => app.agentMemory.tools(runId)) : await gatewayPort(config, config.gateway!, closers);
 		const client = (source: ModelSource) => {
 			if (!("agent" in source)) return new OpenAiModelClient(source);
 			return new AgentModelClient(agents!.list.find((a) => a.id === source.agent)!, source.model);
 		};
 		const { drafter, attribution, verifier } = config.models;
-		const app = createTna({
+		const app: TnaApp = createTna({
 			db,
 			tenants: config.tenants,
 			executor: port,
 			executorModel: config.executorModel,
-			...(agents ? { agents: { default: agents.default, list: agents.list.map(({ id, name = id, model, planModel, models }) => ({ id, name, ...(model ? { model } : {}), ...(planModel ? { planModel } : {}), ...(models ? { models } : {}) })) } } : {}),
+			...(agents ? { agentTools: true, agents: { default: agents.default, list: agents.list.map(({ id, name = id, model, planModel, models }) => ({ id, name, ...(model ? { model } : {}), ...(planModel ? { planModel } : {}), ...(models ? { models } : {}) })) } } : {}),
 			deliverer: new GitBranchDeliverer(git),
 			policy: config.policy,
 			models: {
@@ -122,6 +126,11 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 				},
 			},
 			...config.scheduler,
+			// 没配 source 的仓库由网关检出，这边没有可读的副本
+			readRepo: (repo) => {
+				const source = config.repos[repo]?.source;
+				return source ? scanRepo(source) : Promise.reject(new TnaError("unavailable", "这个仓库没有配置本机 source，无法扫描；可以改为上传文档"));
+			},
 		});
 		const integrations = new Integrations(app, {
 			config: config.integrations,

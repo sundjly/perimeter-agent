@@ -18,6 +18,8 @@ import { type ApiRequest, type Idempotent, matchPath, type Route } from "./route
 import { governanceRoutes } from "./routes-governance.ts";
 import { enterpriseRoutes } from "./routes-enterprise.ts";
 import { type IntegrationsPort, integrationRoutes } from "./routes-integrations.ts";
+import { withCalibration } from "./calibration-routes.ts";
+import { learningRoutes } from "./routes-learning.ts";
 import { memoryRoutes } from "./routes-memory.ts";
 import { sessionRoutes, taskRoutes } from "./routes-tasks.ts";
 import { traceRoutes } from "./routes-trace.ts";
@@ -77,7 +79,8 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	const stream = new StreamHub(app, { ...STREAM_LIMITS, ...options.stream }, log);
 	const stats = new RequestStats(now());
 	const handlerMs = options.timeouts?.handlerMs ?? 60_000;
-	const routes: Route[] = [
+	const { learning } = app;
+	const base: Route[] = [
 		...taskRoutes(app, db, Math.min(10_000, handlerMs / 2), (r) => (app.isAdmin(r.ctx) ? enterprise.alert(r.ctx.tenantId) : undefined)),
 		...memoryRoutes(app),
 		...governanceRoutes(app, options.tenants, stream, now, {
@@ -87,9 +90,11 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		}),
 		...enterpriseRoutes(app, db, enterprise, options.tenants, now, log, () => routes, API_PREFIX),
 		...traceRoutes(app, db, stats, now),
+		...(learning ? learningRoutes(app, learning) : []),
 		...integrationRoutes(options.integrations),
 		...sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller), (r) => (r.caller.sid === undefined ? undefined : gate.oidc?.logoutUrl(r.caller.sid))),
 	];
+	const routes = learning ? withCalibration(base, learning.calibration, now) : base;
 
 	db.migrate([{
 		id: "api-idem-1",

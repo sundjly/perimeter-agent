@@ -483,11 +483,14 @@ async function start() {
 	});
 }
 
+/** 点了退出、服务端还没回话：这时后台请求先收到 401，也算本人退出 */
+let leaving = false;
+
 /**
  * 各视图有自己的模块级状态（导出的记忆、已查看记录、批量结果……），逐个清迟早漏掉一个，
  * 在途请求回来还会写回去。整页重来，上一个人的东西一样不留。
  */
-function signOut(reason = "expired") {
+function signOut(reason = leaving ? "user" : "expired") {
 	if (!me) return;
 	me = undefined;
 	stream?.stop();
@@ -498,11 +501,14 @@ function signOut(reason = "expired") {
 }
 
 $("logout").addEventListener("click", async () => {
+	leaving = true;
 	try {
 		await api.write("/session", undefined, "DELETE");
 		signOut("user");
 	} catch (err) {
 		if (err.status !== 401) ctx.say(err.message, "bad");
+	} finally {
+		leaving = false;
 	}
 });
 
