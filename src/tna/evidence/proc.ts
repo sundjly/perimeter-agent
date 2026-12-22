@@ -92,7 +92,8 @@ export function startProcess(command: string, cwd: string, env: Record<string, s
 				await Promise.race([exited, new Promise<void>((r) => { timer = setTimeout(r, GRACE_MS); })]);
 				clearTimeout(timer);
 				signal(-pid, "SIGKILL");
-				for (const stray of strays(mark)) signal(stray, "SIGKILL");
+				// 扫描的空档里还可能再生出新的，扫到没有为止
+				for (let round = 0, left = strays(mark); left.length > 0 && round < 10; round++, left = strays(mark)) for (const stray of left) signal(stray, "SIGKILL");
 			}
 			child.stdout.destroy();
 			child.stderr.destroy();
