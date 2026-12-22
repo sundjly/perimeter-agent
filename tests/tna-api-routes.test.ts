@@ -115,6 +115,11 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"GET /cockpit": {},
 		"GET /metrics": {},
 		"GET /stream": {},
+		"GET /tasks/:id/trace": { path: `/tasks/${w.secret}/trace` },
+		"GET /observability": {},
+		"GET /observability/integrity": {},
+		"GET /me/preferences": {},
+		"POST /me/preferences": { body: { theme: "ocean", mode: "auto", glass: true } },
 		"POST /session": {},
 		"DELETE /session": {},
 	};
@@ -224,6 +229,9 @@ describe("各接口的正常路径", () => {
 			["POST", "/grants/rollback", { by: "confirmer", confirmer: "alice", reason: "r" }],
 			["GET", "/proposals"], ["POST", `/spot-checks/${w.task}`, { pass: false, note: "n" }],
 			["GET", "/cockpit?project=alpha"], ["GET", "/metrics?project=alpha&from=0&to=9999999999999"],
+			["GET", `${t}/trace`], ["GET", `${t}/trace?format=otlp`],
+			["GET", "/observability?project=alpha&hours=6"], ["GET", "/observability/integrity?project=alpha"],
+			["POST", "/me/preferences", { theme: "forest", mode: "dark", glass: false }], ["GET", "/me/preferences"],
 		];
 		for (const [method, path, body] of ok) {
 			const res = await h.call("alice", method, path, body);

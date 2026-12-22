@@ -8,6 +8,7 @@ import { buildInbox, type InboxInput } from "../review/inbox.ts";
 import type { PaceMonitor } from "../review/pace.ts";
 import type { TaskService } from "../task/service.ts";
 import type { TaskStore } from "../task/store.ts";
+import type { TraceStore } from "../trace/store.ts";
 import type {
 	AutonomyLevel, Budget, Ctx, Criterion, InboxItem, MemoryEntry, PolicyProposal, ReviewCard, ReviewComment, Task, TaskEvent, TaskEventBody,
 } from "../types.ts";
@@ -53,6 +54,7 @@ export class TnaApp implements TnaCommands {
 	get memory(): MemoryService { return this.#core.memory; }
 	get autonomy(): AutonomyService { return this.#core.autonomy; }
 	get pace(): PaceMonitor { return this.#core.pace; }
+	get trace(): TraceStore { return this.#core.trace; }
 
 	// ───────────────────────────── 生命周期 ─────────────────────────────
 

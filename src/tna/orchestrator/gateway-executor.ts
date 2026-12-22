@@ -15,7 +15,7 @@ import { type ExecutionBackend, TIMEOUT_EXIT } from "../../gateway/execution-bac
 import type { ClientCommand, ClientEvent, MessageView, ToolView, Usage as GatewayUsage } from "../../protocol/types.ts";
 import { TnaError } from "../db.ts";
 import { costOf } from "./model-client.ts";
-import type { ApprovalRequest, ExecResult, Executor, PriceTable, RunHandle, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
+import type { ApprovalRequest, ExecResult, Executor, PriceTable, RunHandle, RunHooks, RunOutcome, RunSpec, RunStep, WorkspaceDiff } from "./ports.ts";
 
 export interface GatewayCredentials {
 	/** demo 模式的共享 token */
@@ -759,7 +759,9 @@ class Run implements RunHandle {
 		await this.#page(link, "tools.page", () => (link.view.tools[0]?.order ?? 0) <= order());
 		for (const tool of this.#ownTools(link)) {
 			this.#command(tool.callId, tool.action.command);
+			this.#toolStep("start", tool.callId, tool.action, { replayed: true });
 			const denied = tool.ok === false ? DENIED.exec(tool.output) : null;
+			if (tool.ok !== undefined && !denied) this.#toolStep("end", tool.callId, tool.action, { ok: tool.ok, replayed: true });
 			if (denied) this.#denied(tool.callId, { tool: tool.action.tool, command: tool.action.command, path: tool.action.path }, denied[1]!, denied[2]!);
 		}
 		this.#pending.clear();
@@ -856,8 +858,11 @@ class Run implements RunHandle {
 			case "usage": this.#usage(event.usage); break;
 			case "tool.start":
 				this.#command(event.callId, event.action.command);
+				this.#toolStep("start", event.callId, event.action);
 				this.#call(() => this.#hooks.onProgress(event.summary.slice(0, 500)));
 				break;
+			case "tool.end": this.#toolStep("end", event.callId, event.action ?? { tool: "" }, { ok: event.ok }); break;
+			case "message.start": if (event.role === "assistant") this.#step({ kind: "model", phase: "first" }); break;
 			case "policy.denied":
 				this.#denied(event.callId ?? `${event.rule}:${event.action.command ?? event.action.path ?? ""}`, event.action, event.rule, event.reason);
 				break;
@@ -868,6 +873,8 @@ class Run implements RunHandle {
 				break;
 			case "agent.end": if (!event.willRetry) this.#agentEnded = true; break;
 			case "message.end":
+				// 只有落库的那条才是一轮的结束；没有 entryId 的是流式内容被整体改写
+				if (event.messageId !== "user-live" && event.entryId !== undefined) this.#step({ kind: "model", phase: "end" });
 				if (event.text && event.messageId !== "user-live") {
 					this.#call(() => this.#hooks.onProgress(event.text.slice(0, 500)));
 				}
@@ -878,6 +885,7 @@ class Run implements RunHandle {
 				break;
 			case "error":
 				if (event.code === "agent_error" || event.code === "aborted") {
+					this.#step({ kind: "model", phase: "error", message: event.message.slice(0, 500) });
 					this.#record.modelError = event.code === "aborted" ? "aborted" : event.message.slice(0, 500);
 					this.#record.modelErrorAt = Math.max(0, ...(this.#link?.view.messages ?? []).map((m: MessageView) => m.order ?? 0).filter((o: number) => o < Number.MAX_SAFE_INTEGER - 1));
 					this.#save();
@@ -892,11 +900,22 @@ class Run implements RunHandle {
 		this.#remember(callId);
 	}
 
+	#step(step: RunStep): void {
+		this.#call(() => this.#hooks.onStep?.(step));
+	}
+
+	#toolStep(phase: "start" | "end", callId: string, action: { tool: string; command?: string; path?: string }, extra: { ok?: boolean; replayed?: boolean } = {}): void {
+		const { tool, command, path } = action;
+		this.#step({ kind: "tool", phase, callId, tool, ...(command ? { command } : {}), ...(path ? { path } : {}), ...extra });
+	}
+
 	#denied(callId: string, action: { tool: string; command?: string; path?: string }, rule: string, reason: string): void {
+		const { tool, command, path } = action;
+		const denial = { tool, ...(command ? { command } : {}), ...(path ? { path } : {}), rule, reason };
+		this.#step({ kind: "denied", callId, denial });
 		const key = `denied:${callId}`;
 		if (this.#record.calls.includes(key)) return;
-		const { tool, command, path } = action;
-		this.#call(() => this.#hooks.onToolDenied({ tool, ...(command ? { command } : {}), ...(path ? { path } : {}), rule, reason }));
+		this.#call(() => this.#hooks.onToolDenied(denial));
 		this.#remember(key);
 	}
 

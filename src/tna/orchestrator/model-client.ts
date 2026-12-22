@@ -1,6 +1,7 @@
 /**
  * 模型网关上的 OpenAI 兼容 chat completions 客户端：起草、归属判断、独立验证用。
  */
+import { activeSpan } from "../trace/store.ts";
 import type { ModelClient, ModelRequest, PriceTable, Usage } from "./ports.ts";
 
 export interface ModelClientConfig {
@@ -127,11 +128,12 @@ export class OpenAiModelClient implements ModelClient {
 			...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
 		});
 		let swapped = false;
+		const parent = activeSpan()?.traceparent;
 		try {
 			for (let attempt = 0; ; attempt++) {
 				const response = await fetch(`${config.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
 					method: "POST",
-					headers: { "content-type": "application/json", authorization: `Bearer ${config.token}` },
+					headers: { "content-type": "application/json", authorization: `Bearer ${config.token}`, ...(parent ? { traceparent: parent } : {}) },
 					body: encode(),
 					redirect: "error",
 					signal,

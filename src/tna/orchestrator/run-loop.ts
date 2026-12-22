@@ -6,6 +6,7 @@ import { type ActiveRun, approversOf, clip, type Core, type Driver, errorText, t
 import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
 import { type AgentReport, parseReport } from "./report.ts";
+import { RunTrace } from "./run-trace.ts";
 import { AGENT_DECISION_TIMEOUT_MIN, MAX_COMMANDS_PER_TASK, MAX_LOST_RUNS, PLAN_TIMEOUT_MIN } from "./settings.ts";
 
 export function repoOf(core: Core, task: Task): string {
@@ -119,7 +120,9 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		const repair = state.repair && (state.repair.purpose === "plan" || !needsPlan(task)) ? state.repair : undefined;
 		const purpose = repair?.purpose ?? (needsPlan(task) ? "plan" : "work");
 		const reason: RunReason = state.nextReason ?? (task.state === "changes_requested" ? "changes" : task.runs === 0 ? "first" : "resumed");
+		const compiling = core.trace.begin(task, { kind: "context", name: "编译上下文", runId });
 		const { manifest, sections } = compileManifest(core, task, runId, repo);
+		compiling.end("ok", { manifest: manifest.id, items: manifest.items.length, tokens: manifest.tokensUsed, tokenBudget: manifest.tokenBudget });
 		const answers = repair ? [] : unconsumedAnswers(task, state);
 		const prompt = repair ? buildFormatRepairPrompt(repair.reason) : buildPrompt(core, task, state, reason, purpose, sections, answers);
 		const agent = core.agent(tenantId).actor;
@@ -152,10 +155,12 @@ export function launchRun(core: Core, tenantId: string, taskId: string): void {
 			runId: run.runId, tenantId, taskId, repo: run.repo, sessionRef: run.sessionRef, model: core.settings.executorModel,
 			prompt: Buffer.from(prompt!.bytes).toString("utf8"), approvers: run.approvers,
 		};
+		const trace = new RunTrace(core.trace, task, run, core.settings.executorModel);
 		let handle;
 		try {
-			handle = core.settings.executor.start(spec, hooksFor(core, driver));
+			handle = core.settings.executor.start(spec, hooksFor(core, driver, trace));
 		} catch (err) {
+			trace.fail(errorText(err));
 			core.fail(tenantId, taskId, `执行端无法启动：${errorText(err)}`);
 			return;
 		}
@@ -167,6 +172,8 @@ export function launchRun(core: Core, tenantId: string, taskId: string): void {
 		const exceeded = attached ? spendExceeded(core, attached) : [];
 		if (exceeded.length > 0) stopForBudget(core, driver, exceeded);
 		const outcome = await handle.result;
+		// 停机时运行还在执行端继续，重启后接着记
+		if (!core.stopped) trace.end(outcome);
 		if (!driver.dead) await settleRun(core, driver, outcome);
 	});
 }
@@ -186,12 +193,13 @@ function recordCommand(core: Core, driver: Driver, command: string): void {
 	else core.update(tenantId, taskId, (s) => { s.commandsDropped = true; });
 }
 
-function hooksFor(core: Core, driver: Driver): RunHooks {
+function hooksFor(core: Core, driver: Driver, trace: RunTrace): RunHooks {
 	const { tenantId, taskId, runId } = driver;
 	const live = () => driver.dead !== "stop";
 	return {
 		onUsage: (delta) => {
 			if (!live()) return;
+			trace.usage(delta);
 			core.tx(() => {
 				const task = core.store.get(core.sys(tenantId), taskId);
 				if (task.state === "accepted" || task.state === "cancelled") return;
@@ -211,6 +219,7 @@ function hooksFor(core: Core, driver: Driver): RunHooks {
 			driver.progressAt = core.now();
 			core.update(tenantId, taskId, (s) => { s.progress = clip(text, 500); });
 		},
+		onStep: (step) => { if (live()) trace.step(step); },
 	};
 }
 
@@ -376,7 +385,8 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 	let diff: WorkspaceDiff | undefined;
 	if (report.status === "done" && run.purpose === "work") {
 		// 取不到 diff 不在这里失败：验证阶段会如实按「分析失败」处理
-		diff = await core.settings.executor.diff(run.sessionRef).catch(() => undefined);
+		diff = await core.trace.begin(task, { kind: "diff", name: "采集改动", runId: run.runId })
+			.run(() => core.settings.executor.diff(run.sessionRef), (d) => ({ attrs: { files: d.files.length, bytes: d.text.length } })).catch(() => undefined);
 		if (!current(core, driver)) return;
 	}
 	core.tx(() => {

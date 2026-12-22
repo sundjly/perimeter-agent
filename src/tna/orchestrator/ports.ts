@@ -43,6 +43,18 @@ export interface ToolDenial {
 	reason: string;
 }
 
+/**
+ * 运行里的一步，只供链路追踪。callId / id 在一次运行内稳定：重连、接回之后同一步会再报一遍，按它去重。
+ * 事件不带时间：执行端与编排器的时钟不保证一致，由收到的一方计时。
+ */
+export type RunStep =
+	| { kind: "tool"; phase: "start" | "end"; callId: string; tool: string; command?: string; path?: string; ok?: boolean; replayed?: boolean }
+	| { kind: "denied"; callId?: string; denial: ToolDenial }
+	/** first = 开始收到回复；end = 这一轮回复收完 */
+	| { kind: "model"; phase: "first" }
+	| { kind: "model"; phase: "end" }
+	| { kind: "model"; phase: "error"; message: string };
+
 /** 回调必须同步返回；任何一个抛错，运行即中止并以 failed 结束（记不下来的运行不能继续跑） */
 export interface RunHooks {
 	/** 自上次回调以来的增量，不是累计值 */
@@ -55,6 +67,7 @@ export interface RunHooks {
 	/** 有人（不是超时）在执行端批复了这个审批 */
 	onApprovalAnswered?(approvalId: string): void;
 	onProgress(text: string): void;
+	onStep?(step: RunStep): void;
 }
 
 export type RunOutcome =

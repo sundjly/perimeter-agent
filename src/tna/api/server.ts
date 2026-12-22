@@ -2,6 +2,7 @@
  * TNA 的 HTTP 入口（docs/tna/http-api.md、技术方案 §8）。
  * /api/v1 下的每个请求都在路由匹配之前完成鉴权；例外只有 /hooks/:source（认签名）、静态页面与 /healthz。
  */
+import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { hashOf, sha256, TnaError, type TnaDb } from "../db.ts";
@@ -14,6 +15,8 @@ import { type ApiRequest, type Idempotent, matchPath, type Route } from "./route
 import { governanceRoutes } from "./routes-governance.ts";
 import { memoryRoutes } from "./routes-memory.ts";
 import { sessionRoutes, taskRoutes } from "./routes-tasks.ts";
+import { traceRoutes } from "./routes-trace.ts";
+import { RequestStats } from "./request-stats.ts";
 import { invalid, obj } from "./schema.ts";
 import { STREAM_LIMITS, StreamHub, type StreamLimits } from "./sse.ts";
 import { serveStatic } from "./static.ts";
@@ -61,11 +64,13 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	const webhooks = new Webhooks(app, options.hooks ?? {}, now);
 	const scheduler = new Scheduler(db, app, options.schedules ?? [], log);
 	const stream = new StreamHub(app, { ...STREAM_LIMITS, ...options.stream }, log);
+	const stats = new RequestStats(now());
 	const handlerMs = options.timeouts?.handlerMs ?? 60_000;
 	const routes: Route[] = [
 		...taskRoutes(app, db, Math.min(10_000, handlerMs / 2)),
 		...memoryRoutes(app),
 		...governanceRoutes(app, options.tenants, stream, now),
+		...traceRoutes(app, db, stats, now),
 		...(options.auth.mode === "production" ? sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller)) : []),
 	];
 
@@ -182,7 +187,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		if (!known) {
 			// 只记类型和调用栈位置：错误消息里可能带着请求体、凭据或记忆内容
 			const frames = err instanceof Error ? (err.stack ?? "").split("\n").filter((l) => l.startsWith("    at ")).join("\n") : "";
-			log(`[tna-api] 500 ${req.method} ${label.route} ${err instanceof Error ? err.name : typeof err}\n${frames}`);
+			log(`[tna-api] 500 ${req.method} ${label.route} ${err instanceof Error ? err.name : typeof err} 请求 ${res.getHeader("x-request-id")}\n${frames}`);
 			known = { status: 500, code: "unavailable", message: "服务器内部错误", headers: {} };
 		}
 		if (res.headersSent) {
@@ -203,6 +208,13 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		maxHeaderSize: 16 * 1024,
 	}, (req, res) => {
 		const label = { route: "-" };
+		const started = performance.now();
+		// 界面报错时带上它，就能在服务端日志里找到同一次请求
+		res.setHeader("x-request-id", randomBytes(6).toString("hex"));
+		// 事件流一直开着，它的「耗时」没有意义；没匹配到路由的不记，免得被扫描灌满
+		res.on("finish", () => {
+			if (label.route.startsWith("/") && label.route !== "/stream") stats.record(`${req.method} ${label.route}`, performance.now() - started, res.statusCode);
+		});
 		void dispatch(req, res, label).catch((err: unknown) => fail(req, res, err, label));
 	});
 	server.maxConnections = 1_000;

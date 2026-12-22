@@ -13,6 +13,7 @@ import { buildCard } from "../src/tna/review/card.ts";
 import { PaceMonitor } from "../src/tna/review/pace.ts";
 import { TaskService } from "../src/tna/task/service.ts";
 import { TaskStore } from "../src/tna/task/store.ts";
+import { TraceStore } from "../src/tna/trace/store.ts";
 import type { Ctx, RiskLevel, Task, TaskEventBody } from "../src/tna/types.ts";
 
 const project = (id: string, name: string, owners: string[], members: string[], repos: string[], maxAutonomy: ProjectConfig["maxAutonomy"] = "L4"): ProjectConfig => ({
@@ -66,7 +67,7 @@ export function makeApp(db: TnaDb) {
 	};
 
 	const app: TnaAppPort = {
-		tasks, store, memory, autonomy, pace,
+		tasks, store, memory, autonomy, pace, trace: new TraceStore(db),
 		confirmMemory: (ctx, id) => ({ memory: memory.confirm(ctx, id).entry, rerun: false }),
 		writeMemory: (ctx, input) => ({ memory: memory.write(ctx, input).entry, rerun: false }),
 		async start() {}, async stop() {}, async idle() {},

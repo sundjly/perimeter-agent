@@ -4,7 +4,9 @@ import { draftContract } from "./drafter.ts";
 import { TnaApp } from "./app.ts";
 import { ModelError } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
+import type { Usage } from "../types.ts";
 import type { DraftFn, Meter, RouteFn, TnaAppOptions, VerifyFn } from "./settings.ts";
+import { activeSpan } from "../trace/store.ts";
 import { verify } from "./verifier.ts";
 
 export interface TnaModels {
@@ -21,19 +23,28 @@ export interface CreateTnaOptions extends Omit<TnaAppOptions, "draft" | "route" 
 	attribution?: { threshold: number; margin: number };
 }
 
-/** 把一次调用的花费报给编排器 */
+const counted = (u: Usage) => ({ inputTokens: u.inputTokens, outputTokens: u.outputTokens, cacheReadTokens: u.cacheReadTokens, costUsd: u.costUsd });
+
+/** 把一次调用的花费报给编排器，并记进当前这一步的链路 */
 const metered = (client: ModelClient | undefined, meter: Meter): ModelClient | undefined => client && {
 	id: client.id,
 	complete: async (request) => {
-		try {
-			const result = await client.complete(request);
-			meter(result.usage);
-			return result;
-		} catch (err) {
-			// 回答不能用也照样收费：不记的话，反复截断会绕过预算
-			if (err instanceof ModelError && err.usage) meter(err.usage);
-			throw err;
-		}
+		const span = activeSpan()?.child({ kind: "model", name: client.id });
+		const call = async () => {
+			try {
+				const result = await client.complete(request);
+				meter(result.usage);
+				return result;
+			} catch (err) {
+				// 回答不能用也照样收费：不记的话，反复截断会绕过预算
+				if (err instanceof ModelError && err.usage) {
+					span?.add(counted(err.usage));
+					meter(err.usage);
+				}
+				throw err;
+			}
+		};
+		return span ? span.run(call, (r) => ({ attrs: counted(r.usage) })) : call();
 	},
 };
 

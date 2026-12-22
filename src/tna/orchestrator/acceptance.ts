@@ -146,9 +146,11 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 		core.settings.db.run(`UPDATE tna_orch_delivery SET status=?, detail=?, attempts=?, next_at=?, escalated=MAX(escalated, ?) ${match}`, status, detail, attempts + 1, core.now() + wait, escalate, ...where);
 	});
 	try {
-		const commit = await core.tasks.effects.perform(ctx, taskId,
-			{ key: `deliver:${taskId}:${repo}:${submission}`, class: "branch_push", description: `推送 tna/${taskId}（${repo}）`, args: input },
-			{ execute: () => core.settings.deliverer.deliver(input), reconcile: () => core.settings.deliverer.reconcile(input) });
+		const commit = await core.trace.begin(task, { kind: "deliver", name: `推送 tna/${taskId}`, attrs: { repo, branch: `tna/${taskId}` } }).run(
+			() => core.tasks.effects.perform(ctx, taskId,
+				{ key: `deliver:${taskId}:${repo}:${submission}`, class: "branch_push", description: `推送 tna/${taskId}（${repo}）`, args: input },
+				{ execute: () => core.settings.deliverer.deliver(input), reconcile: () => core.settings.deliverer.reconcile(input) }),
+			(commit) => ({ attrs: { commit: String(commit) } }));
 		if (core.stopped) return;
 		core.tx(() => {
 			if (!core.store.get(ctx, taskId).delivery.some((d) => d.repo === repo && d.commit === commit)) {

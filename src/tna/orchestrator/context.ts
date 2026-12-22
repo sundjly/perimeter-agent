@@ -6,6 +6,7 @@ import { AutonomyService } from "../review/autonomy.ts";
 import { PaceMonitor } from "../review/pace.ts";
 import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
+import { TraceStore } from "../trace/store.ts";
 import type { Actor, Ctx, Task, TaskEventBody, Usage } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { RunHandle, WorkspaceDiff } from "./ports.ts";
@@ -191,6 +192,7 @@ export class Core {
 	readonly memory: MemoryService;
 	readonly autonomy: AutonomyService;
 	readonly pace: PaceMonitor;
+	readonly trace: TraceStore;
 	readonly drivers = new Map<string, Driver>();
 	readonly jobs = new Map<string, Promise<void>>();
 	started = false;
@@ -209,6 +211,7 @@ export class Core {
 		this.memory = new MemoryService(db, { authority: this.#authority(), promptInUse: (tenantId, blob) => this.#promptInUse(tenantId, blob) });
 		this.autonomy = new AutonomyService(db);
 		this.pace = new PaceMonitor(db);
+		this.trace = new TraceStore(db);
 		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }]);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
 		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));
