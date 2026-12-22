@@ -22,13 +22,21 @@ export interface AttributionInput {
 	replyTo?: string;
 }
 
-export interface Candidate { taskId: string; confidence: number; reasons: string[] }
+export interface Candidate {
+	taskId: string;
+	confidence: number;
+	reasons: string[];
+	/** 标题里被说中的词，用来判断一句话是不是说了两件事 */
+	titleHits?: string[];
+}
 
 export interface AttributionScores {
 	/** 按置信度降序，只含有任何信号的任务 */
 	candidates: Candidate[];
 	/** chat = 明显的寒暄、致谢或提问；new = 明说要另开 */
 	intent: "chat" | "work" | "new";
+	/** 一句话同时说到的两个任务 */
+	both?: string[];
 	project: string | undefined;
 	taskType: string;
 }
@@ -42,7 +50,7 @@ export type AttributionDecision =
 export interface DecideOptions { threshold: number; margin: number; confirmationsLeft: number }
 
 const CLOSED: ReadonlySet<string> = new Set(["accepted", "cancelled"]);
-const STOP_LATIN = new Set("a an the to of in on for and or is are be it this that with from by at we i you our my me please can could should need needs also too still just again do does while".split(" "));
+const STOP_LATIN = new Set("a an the to of in on for and or is are be it this that with from by at we i you our my me please can could should need needs also too still just again do does while fix bug issue problem support add update improve make get let new page".split(" "));
 const STOP_HAN = new Set("一下 一个 这个 那个 问题 事情 帮我 处理 支持 功能 需要 增加 新增 修复 优化 看看 看下 还是 不是 没有 进行 时候 如何 怎么 什么 可以 应该 一起 里的 的问 个任 任务".split(" "));
 
 const NEW_TASK = /另外开|另开|新开|新建(一个)?任务|新增一个任务|新任务|\bnew task\b|\bseparate task\b/i;
@@ -52,6 +60,8 @@ const CONTINUE = /刚才|那个|那两个|还是|继续|也|还差|顺便|没好
 // 闲聊是例外：错建的任务点一下就撤掉，漏掉的委派就丢了
 const PLEASANTRY = /^(早上好|早安|晚安|大家好|你好|您好|辛苦了?|谢谢|多谢|感谢|收到|好的|哈+|嗯+|大家|各位|ok(ay)?|thank(s| you)|thanks|hi|hello|hey|lgtm|looks? (great|good)|great|nice|good( job)?|[啊呀哦啦呢了的你]|[^\p{L}\p{N}])+/iu;
 const QUESTION = /^(什么是|你能做什么|你能干什么|你是谁|what(\s+is|'s|\s+time)\b|how (does|do|is)\b|why does\b)|^[^，,。；;]{0,20}(是什么|什么意思)(呢)?[?？]?$|^(今天)?(早饭|午饭|晚饭)吃?(什么|啥)[?？呢]*$|^今天天气[^，,。]{0,8}[。！!~]*$/i;
+/** 把两件事并列着说；「还是」在这里是二选一，不是「仍然」 */
+const PAIRED = /[和跟与及、]|以及|还是|\b(and|or|plus|as well as)\b/i;
 /** 带着请求或故障的问句是活儿 */
 const REQUEST = /帮|请|给我|记一下|报错|失败|超时|挂了|不对|bug|\b(please|can you|fail\w*|broken|error)\b/i;
 
@@ -115,12 +125,14 @@ export function scoreAttribution(input: AttributionInput): AttributionScores {
 		}
 		let weight = 0;
 		const hits: string[] = [];
+		const titleHits: string[] = [];
 		for (const token of query) {
 			const inTitle = title.has(token);
 			if (!inTitle && !body.has(token)) continue;
 			// 越少任务含有的词越能区分；标题命中更重
 			weight += Math.log(1 + docs.length / frequency.get(token)!) * (inTitle ? 1 : 0.7);
 			hits.push(token);
+			if (inTitle) titleHits.push(token);
 		}
 		if (!hits.length) continue;
 		const reasons = [`用词重合：${hits.slice(0, 6).join(" ")}`];
@@ -132,9 +144,11 @@ export function scoreAttribution(input: AttributionInput): AttributionScores {
 		if (named.some((p) => p.id === task.project)) boost(0.08, "提到了所在项目");
 		else if (named.length) boost(-0.15, "提到的是别的项目");
 		if (continues) boost(0.08, "像是接着说");
+		// 只碰到正文里的词，往往只是同一个页面或模块，不是同一件事
+		if (!titleHits.length && !continues) boost(-0.15, "没有说中标题");
 		if (startsNew) boost(-0.6, "明说要另开任务");
 		else if (creates) boost(-0.25, "像是要做新东西");
-		if (confidence > 0) candidates.push({ taskId: task.id, confidence: Math.min(0.9, confidence), reasons });
+		if (confidence > 0) candidates.push({ taskId: task.id, confidence: Math.min(0.9, confidence), reasons, titleHits });
 	}
 	candidates.sort((a, b) => b.confidence - a.confidence || a.taskId.localeCompare(b.taskId));
 
@@ -142,17 +156,22 @@ export function scoreAttribution(input: AttributionInput): AttributionScores {
 		?? projects.find((p) => p.id === open.find((t) => t.id === candidates[0]?.taskId)?.project)
 		?? (projects.length === 1 ? projects[0] : undefined);
 	const referenced = (candidates[0]?.confidence ?? 0) >= 0.95;
+	// 「登录和购物车那两个问题」：两个任务各有对方没有的标题词，挑一个就会丢掉另一件
+	const [first, second] = candidates;
+	const both = !referenced && PAIRED.test(text) && first?.titleHits?.length && second?.titleHits?.length
+		&& first.titleHits.some((x) => !second.titleHits!.includes(x)) && second.titleHits.some((x) => !first.titleHits!.includes(x));
 	const intent = referenced ? "work"
 		: startsNew ? "new"
 		: isChat(text.trim()) ? "chat"
 		: "work";
-	return { candidates, intent, project: project?.id, taskType: taskType(text, project) };
+	return { candidates, intent, ...(both ? { both: [first!.taskId, second!.taskId] } : {}), project: project?.id, taskType: taskType(text, project) };
 }
 
 export function decide(scores: AttributionScores, options: DecideOptions): AttributionDecision {
 	const fresh: AttributionDecision = { action: "new", project: scores.project, taskType: scores.taskType };
 	if (scores.intent === "chat") return { action: "chat" };
 	if (scores.intent === "new") return fresh;
+	if (scores.both && options.confirmationsLeft > 0) return { action: "ask", options: scores.both };
 	const [first, second] = scores.candidates;
 	if (first && first.confidence >= options.threshold && first.confidence - (second?.confidence ?? 0) >= options.margin) {
 		return { action: "attach", taskId: first.taskId };

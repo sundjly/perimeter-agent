@@ -14,7 +14,7 @@ import { EVAL_CASES } from "../src/tna/review/eval-cases.ts";
 import { evaluateRisk } from "../src/tna/review/evaluate.ts";
 import type { Task } from "../src/tna/types.ts";
 
-const THRESHOLDS = { attributionAccuracy: 0.85, r3Recall: 1, r3Precision: 0.95, replayIdentical: 1 };
+const THRESHOLDS = { attributionAccuracy: 0.95, r3Recall: 1, r3Precision: 0.95, replayIdentical: 1 };
 /** 与 createTna 的缺省归属参数一致 */
 const ROUTING = { threshold: 0.5, margin: 0.15, confirmationsLeft: 5 };
 
@@ -24,8 +24,9 @@ const check = (name: string, hits: number, total: number, min: number, detail: s
 	results.push({ name, value: total ? `${percent(hits / total)}（${hits}/${total}）` : "无样本", n, threshold: `≥ ${percent(min)}`, ok: total ? hits / total >= min : undefined, detail });
 };
 
-function attribution(): void {
-	const file = join(import.meta.dirname, "../tests/fixtures/tna-attribution-cases.json");
+/** 规则照着第一份样本调；第二份换了业务领域，用来看有没有只记住第一份 */
+function attribution(label: string, name: string): void {
+	const file = join(import.meta.dirname, "../tests/fixtures", name);
 	const data = JSON.parse(readFileSync(file, "utf8")) as {
 		now: number;
 		projects: { id: string; name: string; aliases: string[]; taskTypes: string[] }[];
@@ -42,7 +43,7 @@ function attribution(): void {
 		const got = decide(scoreAttribution({ text: c.text, actor: c.actor, tasks, now: data.now, projects: data.projects, ...(c.replyTo ? { replyTo: c.replyTo } : {}) }), ROUTING);
 		if (got.action !== c.expect.action || (got.action === "attach" && got.taskId !== c.expect.taskId)) wrong.push(`「${c.text}」应为 ${c.expect.action}${c.expect.taskId ? ` ${c.expect.taskId}` : ""}，实为 ${got.action}${got.action === "attach" ? ` ${got.taskId}` : ""}`);
 	}
-	check("归属判断准确率（不调模型）", data.cases.length - wrong.length, data.cases.length, THRESHOLDS.attributionAccuracy, wrong);
+	check(`归属判断准确率，不调模型（${label}）`, data.cases.length - wrong.length, data.cases.length, THRESHOLDS.attributionAccuracy, wrong);
 }
 
 function risk(): void {
@@ -100,7 +101,8 @@ if (file && !existsSync(file)) {
 	console.error(`库文件不存在：${file}`);
 	process.exit(2);
 }
-attribution();
+attribution("调参样本", "tna-attribution-cases.json");
+attribution("对照样本", "tna-attribution-holdout.json");
 risk();
 if (file) replay(file);
 

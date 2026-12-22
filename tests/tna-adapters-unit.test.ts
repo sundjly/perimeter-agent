@@ -323,11 +323,13 @@ interface Cases {
 	tasks: { id: string; project: string; taskType: string; title: string; goal: string; state: Task["state"]; delegator: string; updatedAgoMin: number }[];
 	cases: { text: string; actor: string; replyTo?: string; expect: { action: string; taskId?: string } }[];
 }
-const data = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures/tna-attribution-cases.json"), "utf8")) as Cases;
-const universe = data.tasks.map((t) => task({
+const cases = (name: string) => JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", name), "utf8")) as Cases;
+const tasksOf = (data: Cases) => data.tasks.map((t) => task({
 	id: t.id, project: t.project, taskType: t.taskType, title: t.title, state: t.state, updatedAt: data.now - t.updatedAgoMin * 60_000,
 	intent: { goal: t.goal, utteranceRefs: [] }, ownership: { delegator: t.delegator, reviewers: [], executor: "agent:m", watchers: [] },
 }));
+const data = cases("tna-attribution-cases.json");
+const universe = tasksOf(data);
 const OPTIONS = { threshold: 0.5, margin: 0.15, confirmationsLeft: 5 };
 const route = (text: string, extra = {}, options = OPTIONS) => decide(scoreAttribution({ text, actor: "alice", tasks: universe, now: data.now, projects: data.projects, ...extra }), options);
 
@@ -339,23 +341,21 @@ describe("消息归属", () => {
 		assert.deepEqual(route("就这样改", { replyTo: "t-ci" }), { action: "attach", taskId: "t-ci" });
 		assert.equal(route("新任务：购物车金额刷新").action, "new");
 		assert.equal(route("谢谢！").action, "chat");
-		assert.equal(route("结算页有个 bug", {}, { ...OPTIONS, threshold: 0.95 }).action, "ask");
-		assert.equal(route("结算页有个 bug", {}, { ...OPTIONS, threshold: 0.95, confirmationsLeft: 0 }).action, "new");
+		assert.equal(route("结算页有个 bug").action, "ask");
+		assert.equal(route("结算页有个 bug", {}, { ...OPTIONS, confirmationsLeft: 0 }).action, "new");
 		assert.ok(tokenize("cartTotal_refresh 金额").has("total"));
 	});
 
-	test("标注集：无模型路径的准确率不回退", (t) => {
-		assert.ok(data.tasks.length >= 15 && data.cases.length >= 60);
-		const by: Record<string, [number, number]> = {};
-		for (const c of data.cases) {
-			const got = route(c.text, { actor: c.actor, ...(c.replyTo ? { replyTo: c.replyTo } : {}) });
-			const tally = (by[c.expect.action] ??= [0, 0]);
-			tally[1]++;
-			if (got.action === c.expect.action && (got.action !== "attach" || got.taskId === c.expect.taskId)) tally[0]++;
-		}
-		const right = Object.values(by).reduce((n, [ok]) => n + ok, 0);
-		t.diagnostic(`归属准确率 ${right}/${data.cases.length} ${JSON.stringify(by)}`);
-		assert.ok(right / data.cases.length >= 0.85);
+	// 对照样本是另一套业务，没有拿来调规则
+	for (const name of ["tna-attribution-cases.json", "tna-attribution-holdout.json"]) test(`${name}：不调模型也不低于 95%`, (t) => {
+		const set = cases(name);
+		const tasks = tasksOf(set);
+		const wrong = set.cases.filter((c) => {
+			const got = route(c.text, { actor: c.actor, tasks, projects: set.projects, ...(c.replyTo ? { replyTo: c.replyTo } : {}) });
+			return got.action !== c.expect.action || (got.action === "attach" && got.taskId !== c.expect.taskId);
+		});
+		t.diagnostic(`归属准确率 ${set.cases.length - wrong.length}/${set.cases.length}`);
+		assert.ok(1 - wrong.length / set.cases.length >= 0.95, wrong.map((c) => c.text).join("\n"));
 	});
 
 	test("模型裁决只能从候选里挑", async () => {
