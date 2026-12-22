@@ -138,7 +138,7 @@ describe("kill -9 与恢复", { concurrency: false, timeout: 90_000 }, () => {
 		const list = await intact(id, goal, 2);
 		assert.equal(calls("verifier", goal).length, 2, "验证没有副作用，从头再做一次");
 		assert.equal(count(list, "verifier.reported"), 1);
-		assert.equal(count(list, "evidence.attached"), 1);
+		assert.deepEqual(list.filter((e: any) => e.body.type === "evidence.attached").map((e: any) => e.body.evidence.kind).sort(), ["repro", "test_result"], "判据结果与复现步骤各一条，没有因为重做而重复");
 	});
 
 	test("推送之后、记账之前被杀：恰好一个交付提交", async () => {

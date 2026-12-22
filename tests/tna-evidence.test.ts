@@ -93,7 +93,6 @@ describe("性能数值", () => {
 describe("进程", () => {
 	test("停下时连脱离进程组的后代一起收掉", { skip: existsSync("/proc/self/environ") ? false : "没有 /proc" }, async () => {
 		const proc = startProcess("setsid sleep 300 & sleep 300 & echo $! ; wait", tmpdir());
-		while (!proc.tail().trim()) await new Promise((r) => setTimeout(r, 10));
 		const marks = () => readdirSync("/proc").filter((n) => {
 			try {
 				return /^\d+$/.test(n) && readFileSync(`/proc/${n}/cmdline`, "utf8") .split("\0").join(" ").trim() === "sleep 300" && readFileSync(`/proc/${n}/environ`, "utf8").includes("TNA_EVIDENCE_PROC=");
@@ -101,6 +100,8 @@ describe("进程", () => {
 				return false;
 			}
 		}).length;
+		// 起进程到换成 sleep 之间有空档，机器忙时看得到
+		for (let i = 0; i < 500 && marks() < 2; i++) await new Promise((r) => setTimeout(r, 10));
 		assert.equal(marks(), 2);
 		await proc.stop();
 		for (let i = 0; i < 100 && marks() > 0; i++) await new Promise((r) => setTimeout(r, 10));
