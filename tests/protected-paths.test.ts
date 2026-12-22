@@ -324,7 +324,8 @@ test("require_approval：ignored symlink 漂移对 dirty 指纹不可见（规�
 	await waitFor(owner, (es) => es.some((e) => e.type === "session.ready"));
 	const wsPath = (owner.events.find((e) => e.type === "session.ready") as Extract<ClientEvent, { type: "session.ready" }>).workspace;
 	writeFileSync(join(wsPath, "package.json"), "{}");
-	writeFileSync(join(wsPath, "package.json.bak"), "bak");
+	// 内容与原目标相同：编辑 CAS 看不出区别，只有 canonical 复检能拦
+	writeFileSync(join(wsPath, "package.json.bak"), "{}");
 	writeFileSync(join(wsPath, ".gitignore"), "alias.json\n");
 	initGitFixture(wsPath);
 	symlinkSync("package.json", join(wsPath, "alias.json"));
@@ -344,7 +345,7 @@ test("require_approval：ignored symlink 漂移对 dirty 指纹不可见（规�
 	const driftDenied = owner.events.find((e) => e.type === "policy.denied") as Extract<ClientEvent, { type: "policy.denied" }> | undefined;
 	assert.ok(driftDenied && driftDenied.reason.includes("漂移"), "派发期目标漂移必须被拒");
 	assert.equal(readFileSync(join(wsPath, "package.json"), "utf8"), "{}", "package.json 不得被写");
-	assert.equal(readFileSync(join(wsPath, "package.json.bak"), "utf8"), "bak", "备份文件不得被写");
+	assert.equal(readFileSync(join(wsPath, "package.json.bak"), "utf8"), "{}", "备份文件不得被写");
 	const decisions = await auditDecisions(env.auditFile);
 	// B 的 allow 决策审计合法存在；阻断的是 dispatch（文件未变即执行未发生），不存在额外执行 allow
 	assert.equal(decisions.filter((d) => d.kind === "approval.decision").length, 1, "仅一条审批决策审计");
