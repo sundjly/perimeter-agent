@@ -22,6 +22,7 @@ export function railItems(ctx, data) {
 		link("task", "task", "任务过程", { view: "task", id }),
 		task.state === "clarifying" && link("contract", "contract", "契约", { view: "contract", id }),
 		HAS_CARD.includes(task.state) && link("review", "review", "审阅", { view: "review", id }),
+		link("trace", "trace", "链路", { view: "trace", id }),
 		task.manifests?.length > 0 && link("context", "context", "带了哪些上下文", { view: "context", id: task.manifests.at(-1), task: id }),
 	].filter(Boolean);
 	// 只有当前这一页时没有可切换的

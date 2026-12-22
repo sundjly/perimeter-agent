@@ -11,15 +11,18 @@ const LISTENING = ["draft", "clarifying", "ready", "running", "waiting", "verify
 export function delegateBar(ctx) {
 	const task = ctx.route.view === "task" && LISTENING.includes(ctx.data?.task?.state) ? ctx.data.task : undefined;
 	const toKey = `delegate:to:${task?.id}`;
-	const direct = task && ctx.draft(toKey, "this") === "this" ? task : undefined;
+	const target = () => (task && ctx.draft(toKey, "this") === "this" ? task : undefined);
+	const direct = target();
 	const fallback = ctx.projects.length === 1 ? ctx.projects[0].id : "";
 	const send = () => ctx.act("delegate", async () => {
 		const text = ctx.draft("delegate:text", "").trim();
 		if (!text) return;
 		const project = ctx.draft("delegate:project", fallback);
 		const kind = ctx.draft("delegate:kind", "");
-		state.result = await ctx.api.write("/messages", direct ? { text, taskId: direct.id } : { text, ...(project ? { project } : {}), ...(kind ? { kind } : {}) });
-		state.direct = Boolean(direct);
+		// 发送时再认一次对象：刚改完选择、还没重绘就按了回车，也不能发错地方
+		const to = target();
+		state.result = await ctx.api.write("/messages", to ? { text, taskId: to.id } : { text, ...(project ? { project } : {}), ...(kind ? { kind } : {}) });
+		state.direct = Boolean(to);
 		state.moving = false;
 		state.needProject = false;
 		ctx.clearDraft("delegate:text");

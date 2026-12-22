@@ -485,9 +485,10 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.locator('li[data-id="decision:t-decide:d-1"] .btn.option').first().tap();
 		await until(() => state(fx, "t-decide") === "running", "手机决策");
 
-		for (const hash of ["#/contract/t-contract", "#/task/t-auth", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/review/t-login", "#/review/t-auth"]) {
+		for (const hash of ["#/contract/t-contract", "#/task/t-auth", "#/context/m-auth/t-auth", "#/memory", "#/cockpit", "#/trace/t-login", "#/trace/t-auth", "#/observe", "#/review/t-login", "#/review/t-auth"]) {
 			await go(page, hash);
 			assert.equal(await overflow(page), 0, hash);
+			if (/trace|observe/.test(hash)) assert.deepEqual(await smallTargets(page), [], hash);
 		}
 		assert.deepEqual(await smallTargets(page), []);
 
@@ -866,6 +867,159 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await s.close();
 	});
 
+	test("链路：时间去哪了、逐步展开、筛出问题、导出；日志断开时点名", async () => {
+		const s = await open({ hash: "#/task/t-auth" });
+		const { page, fx } = s;
+		await page.locator("#rail [aria-label='链路']").click();
+		const view = page.locator('#view[data-view="trace"]');
+		await view.locator(".lead").waitFor();
+		assert.match(await view.locator(".legend").innerText(), /等人[\s\S]*模型[\s\S]*工具/);
+		// 最后一次运行默认展开，前一次收着
+		const row = (name: string) => view.locator(".wf-row", { hasText: name });
+		assert.equal(await row("第 1 次运行").getAttribute("aria-expanded"), "false");
+		assert.equal(await row("第 2 次运行").getAttribute("aria-expanded"), "true");
+		const bars = await view.locator(".track .bar").evaluateAll((els: Element[]) => els.map((el) => {
+			const [a, b] = [el.getBoundingClientRect(), el.parentElement!.getBoundingClientRect()];
+			return a.width >= 2.9 && a.left >= b.left - 1 && a.right <= b.right + 4;
+		}));
+		assert.ok(bars.length > 20 && bars.every(Boolean), "每个条都看得见、不出轨道");
+
+		await view.locator(".trace-facts .link").click();
+		await until(async () => (await view.locator(".wf-row").count()) === 3, "只剩三处问题");
+		await row("curl").click();
+		assert.match(await view.locator(".span-detail").innerText(), /bash\.pipe_to_shell[\s\S]*不允许把下载的内容直接交给 shell 执行/);
+		assert.match((await row("curl").getAttribute("aria-label"))!, /工具 · bash · 被拦下/);
+
+		await view.getByRole("button", { name: "全部" }).click();
+		const human = row("确认契约").locator(".bar");
+		const before = (await human.boundingBox())!.width;
+		await view.getByRole("button", { name: "按真实比例" }).click();
+		await until(async () => ((await human.boundingBox())?.width ?? 0) > before * 3, "真实比例下等人占大头");
+
+		await view.getByRole("button", { name: "导出" }).click();
+		const text = await view.locator(".export textarea").inputValue();
+		assert.ok(JSON.parse(text).resourceSpans[0].scopeSpans[0].spans.length > 20);
+		assert.match(await view.locator(".chain").innerText(), /完整/);
+
+		fx.trace.chains.set("t-auth", { ok: false, brokenAt: 2 });
+		fx.touch("t-auth");
+		await view.locator(".chain.broken", { hasText: "第 2 条" }).waitFor();
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("链路：需求按子任务分泳道；在跑的任务自己刷新", async () => {
+		const s = await open({ hash: "#/trace/t-login" });
+		const { page, fx } = s;
+		const heads = page.locator(".lane-head");
+		await heads.first().waitFor();
+		assert.equal(await heads.count(), 4);
+		assert.equal(await heads.nth(1).getAttribute("aria-expanded"), "false");
+		await heads.nth(1).click();
+		await page.locator(".wf-row", { hasText: "第 1 次运行" }).waitFor();
+
+		await go(page, "#/trace/t-running");
+		const step = page.locator(".wf-row", { has: page.locator(".bar.lane-model.is-running") });
+		await step.waitFor();
+		const steps = fx.trace.stepsOf(fx.db.tasks.get("t-running"));
+		Object.assign(steps.at(-1), { status: "ok", endedAt: Date.now() });
+		steps.push({ ...steps.at(-1), id: "late", kind: "tool", name: "刚发生的一步", startedAt: Date.now(), status: "running", endedAt: undefined, attrs: {} });
+		await page.locator(".wf-row", { hasText: "刚发生的一步" }).waitFor();
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("运行观测：换时间范围、从问题跳到链路、校验日志；非管理员看不到接口耗时", async () => {
+		const s = await open({ hash: "#/observe" });
+		const { page, fx } = s;
+		await page.locator(".plot").waitFor();
+		assert.equal(await page.locator(".column").count(), 24);
+		assert.equal(await page.getByText("GET /tasks/:id").count(), 1);
+		await page.getByRole("button", { name: "7 天" }).click();
+		await until(() => fx.log.some((e: any) => e.path === "/observability"), "重新取数");
+		await page.locator('.chip[aria-pressed="true"]', { hasText: "7 天" }).waitFor();
+
+		fx.trace.chains.set("t-purge", { ok: false, brokenAt: 3 });
+		await page.getByRole("button", { name: "校验一遍" }).click();
+		await page.locator(".chain.broken").waitFor();
+		assert.match(await page.locator(".observe").innerText(), /清理 90 天前的验证码记录 从第 3 条起/);
+
+		await page.locator(".item-row", { hasText: "不允许把下载的内容直接交给 shell 执行" }).click();
+		await page.locator('#view[data-view="trace"] .lead').waitFor();
+		assert.equal(await page.evaluate(() => location.hash), "#/trace/t-auth");
+		assert.deepEqual(s.problems, []);
+		await s.close();
+
+		const plain = await open({ hash: "#/observe", fixture: { governor: false } });
+		await plain.page.locator(".plot").waitFor();
+		assert.equal(await plain.page.getByText("GET /tasks/:id").count(), 0);
+		await plain.close();
+	});
+
+	test("外观：立刻生效、刷新后还在；关掉毛玻璃就没有半透明；⌘K 也能换", async () => {
+		const s = await open();
+		const { page, fx } = s;
+		const root = () => page.evaluate(() => ({ ...document.documentElement.dataset }));
+		const blur = () => page.evaluate(() => getComputedStyle(document.getElementById("side")!).backdropFilter);
+		assert.match(await blur(), /blur/);
+		await page.locator(".side-foot [data-do='appearance']").click();
+		await page.locator(".swatches .choice", { hasText: "海洋" }).click();
+		await page.locator(".segmented .choice", { hasText: "深色" }).click();
+		await page.locator("#appearance .switch").click();
+		assert.deepEqual(await root(), { theme: "ocean", mode: "dark", glass: "off" });
+		assert.equal(await blur(), "none");
+		assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), "dark");
+		await until(() => fx.preferences.get("lin")?.glass === false, "存到服务端");
+		assert.deepEqual(writes(fx, "/me/preferences").at(-1).body, { theme: "ocean", mode: "dark", glass: false });
+		await s.reload();
+		await until(async () => (await root()).theme === "ocean", "刷新后还在");
+
+		await page.keyboard.press("Control+k");
+		assert.equal(await page.locator(".palette-item", { hasText: "配色：" }).count(), 0, "没搜时不占地方");
+		await page.keyboard.type("玫瑰");
+		await page.keyboard.press("Enter");
+		await until(async () => (await root()).theme === "rose", "换成玫瑰");
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("六套配色 × 深浅：正文、次要文字和按钮在最亮最暗的底色上都够 4.5:1", async () => {
+		const s = await open();
+		const bad = await s.page.evaluate(() => {
+			const probe = document.body.appendChild(document.createElement("i"));
+			const canvas = document.createElement("canvas");
+			canvas.width = canvas.height = 1;
+			const g = canvas.getContext("2d", { willReadFrequently: true })!;
+			/** 把几层颜色依次叠上去，读出真正显示的颜色 */
+			const paint = (...layers: string[]) => {
+				g.clearRect(0, 0, 1, 1);
+				for (const layer of layers) {
+					probe.style.color = `var(--${layer})`;
+					g.fillStyle = getComputedStyle(probe).color;
+					g.fillRect(0, 0, 1, 1);
+				}
+				return [...g.getImageData(0, 0, 1, 1).data].slice(0, 3).map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+			};
+			const lum = (c: number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+			const ratio = (a: number[], b: number[]) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+			const out: string[] = [];
+			const root = document.documentElement.dataset;
+			for (const theme of ["graphite", "ocean", "forest", "dusk", "amber", "rose"]) for (const mode of ["light", "dark"]) {
+				Object.assign(root, { theme, mode, glass: "on" });
+				const grounds = [["bg"], ["surface"], ...["glow-1", "glow-2", "glow-3"].flatMap((x) => [[x], [x, "glass"], [x, "glass", "active"], [x, "card", "sunken"]])];
+				for (const ground of grounds) for (const ink of ["text", "muted", "faint", "pass"]) {
+					const r = ratio(paint(...ground, ink), paint(...ground));
+					if (r < 4.5) out.push(`${theme}/${mode} ${ink} 在 ${ground.join("+")} 上 ${r.toFixed(2)}`);
+				}
+				const r = ratio(paint("on-accent"), paint("accent"));
+				if (r < 4.5) out.push(`${theme}/${mode} 按钮 ${r.toFixed(2)}`);
+			}
+			return out;
+		});
+		assert.deepEqual(bad, []);
+		await s.close();
+	});
+
 	test("要求修改发出后草稿清空，下一轮是空的", async () => {
 		const s = await open({ hash: "#/review/t-auth" });
 		const { page, fx } = s;
@@ -906,13 +1060,13 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 			await page.press(".delegate-text", "Enter");
 			await page.locator(".delegate-result").waitFor();
 			await inert("delegate");
-			const views = [`#/review/${id("t-auth")}`, `#/review/${id("t-login")}`, `#/contract/${id("t-contract")}`, `#/task/${id("t-decide")}`, `#/context/${id("m-auth")}/${id("t-auth")}`, "#/memory", "#/cockpit"];
+			const views = [`#/review/${id("t-auth")}`, `#/review/${id("t-login")}`, `#/contract/${id("t-contract")}`, `#/task/${id("t-decide")}`, `#/context/${id("m-auth")}/${id("t-auth")}`, "#/memory", "#/cockpit", `#/trace/${id("t-auth")}`, "#/observe"];
 			for (const hash of views) {
 				await go(page, hash);
 				// 把能展开的都展开
 				await page.evaluate(async () => {
 					for (let i = 0; i < 12; i++) {
-						const head = document.querySelector<HTMLElement>('#view .block-head[aria-expanded="false"], #view .file-head[aria-expanded="false"]');
+						const head = document.querySelector<HTMLElement>('#view .block-head[aria-expanded="false"], #view .file-head[aria-expanded="false"], #view .wf-row[aria-expanded="false"]');
 						if (!head) return;
 						head.click();
 						await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));

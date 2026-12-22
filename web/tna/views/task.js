@@ -135,14 +135,14 @@ function timeline(ctx, task, events) {
 }
 
 /** 最后一行说清现在怎样：在做哪一步、在等什么、为什么失败、或者一共做了多久 */
-function nowLine(task, total) {
+function nowLine(ctx, task, total) {
 	if (task.failure) return h("p", { className: "notice bad" }, `失败原因：${task.failure.reason}`);
 	if (task.waitingOn) return h("p", { className: "now" }, h("span", { className: "needs-dot" }), `在等：${task.waitingOn.reason}`);
 	if (MOVING.includes(task.state)) {
 		const step = task.plan.find((p) => p.status === "active");
-		return h("p", { className: "now" }, h("span", { className: "spinner" }), step && task.state === "running" ? `正在做：${step.text}` : stateLabel(task.state));
+		return h("p", { className: "now" }, h("span", { className: "spinner" }), step && task.state === "running" ? `正在做：${step.text}` : stateLabel(task.state), " ", button(ctx, "看链路", () => ctx.go({ view: "trace", id: task.id }), { kind: "link" }));
 	}
-	return total.activeMs >= 60_000 && h("p", { className: "now" }, icon("work"), `一共工作了 ${formatDuration(total.activeMs)}`);
+	return total.activeMs >= 60_000 && h("p", { className: "now" }, icon("work"), `一共工作了 ${formatDuration(total.activeMs)}`, " ", button(ctx, "看链路", () => ctx.go({ view: "trace", id: task.id }), { kind: "link" }));
 }
 
 /** 要人做的事停靠在底部，滚到哪里都看得见 */
@@ -182,7 +182,7 @@ export const taskView = {
 			h("div", { className: "task-grid" },
 				h("div", { className: "thread" },
 					timeline(ctx, task, events),
-					nowLine(task, total),
+					nowLine(ctx, task, total),
 					spotCheck(ctx, task),
 					askDock(ctx, task)),
 				h("aside", { className: "facts-col", ariaLabel: "任务信息" },

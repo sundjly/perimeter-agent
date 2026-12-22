@@ -457,7 +457,7 @@ export function formatWhen(ts, now) {
 /** 空格分开的每个词都要出现；标题开头就命中的排前面，其余保持原顺序 */
 export function searchEntries(query, entries) {
 	const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-	if (words.length === 0) return entries;
+	if (words.length === 0) return entries.filter((e) => !e.quiet);
 	return entries
 		.filter((e) => words.every((w) => `${e.title} ${e.hint ?? ""} ${e.keywords ?? ""}`.toLowerCase().includes(w)))
 		.map((e, i) => [e, e.title.toLowerCase().startsWith(words[0]) ? 0 : 1, i])

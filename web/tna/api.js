@@ -41,7 +41,9 @@ export function createApi({ fetch, auth, uuid, onUnauthenticated = () => {} }) {
 			error = undefined;
 		}
 		if (res.status === 401) onUnauthenticated();
-		throw new ApiError(res.status, String(error?.code ?? "unknown"), String(error?.message ?? `请求失败（${res.status}）`));
+		// 服务端的错误日志里是同一个编号，报给管理员就能直接定位
+		const id = res.status >= 500 ? res.headers?.get("x-request-id") : undefined;
+		throw new ApiError(res.status, String(error?.code ?? "unknown"), `${error?.message ?? `请求失败（${res.status}）`}${id ? `（请求编号 ${id}）` : ""}`);
 	}
 
 	async function body(res, read) {

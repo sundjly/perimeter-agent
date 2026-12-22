@@ -1,7 +1,7 @@
 /** hash 路由。服务端给的 id 只经 encodeURIComponent 进出地址栏。 */
 
-const VIEWS = ["inbox", "task", "contract", "review", "context", "memory", "cockpit"];
-const NEEDS_ID = new Set(["task", "contract", "review", "context"]);
+const VIEWS = ["inbox", "task", "contract", "review", "context", "memory", "cockpit", "trace", "observe"];
+const NEEDS_ID = new Set(["task", "contract", "review", "context", "trace"]);
 
 function decode(s) {
 	try {

@@ -8,6 +8,8 @@ export function h(tag, props, ...children) {
 		if (value === undefined || value === null || value === false) continue;
 		if (name === "on") for (const [type, fn] of Object.entries(value)) el.addEventListener(type, fn);
 		else if (name === "data") Object.assign(el.dataset, value);
+		// 图形的位置和长度：走 CSSOM，不写内联样式（CSP 不放行）
+		else if (name === "vars") for (const [key, v] of Object.entries(value)) el.style.setProperty(key, v);
 		else el[name] = value;
 	}
 	append(el, children);

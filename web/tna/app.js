@@ -1,23 +1,27 @@
 import { createApi } from "./api.js";
 import { h, icon } from "./dom.js";
 import { createAttention, createInspection, createLatest, isStale } from "./model.js";
+import { createAppearance, MODES, THEMES } from "./appearance.js";
 import { createPalette } from "./palette.js";
 import { railItems } from "./rail.js";
 import { formatHash, parseHash } from "./router.js";
 import { createSide } from "./side.js";
 import { connectStream } from "./sse.js";
+import { createTip } from "./tip.js";
 import { delegateBar } from "./views/delegate.js";
 import { cockpitView } from "./views/cockpit.js";
 import { contextView } from "./views/context.js";
 import { contractView } from "./views/contract.js";
 import { inboxView } from "./views/inbox.js";
 import { memoryView } from "./views/memory.js";
+import { observeView } from "./views/observe.js";
 import { reviewView } from "./views/review.js";
 import { taskView } from "./views/task.js";
+import { traceView } from "./views/trace.js";
 
-const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView };
+const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView };
 const SURFACE = { review: "review", contract: "contract" };
-const TITLES = { inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单" };
+const TITLES = { inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", observe: "运行观测" };
 /** 委派框常驻在这些页的底部；其余页的底部留给操作条，按需弹出 */
 const DOCKED = ["inbox", "task"];
 
@@ -47,6 +51,7 @@ let stream;
 let composing = false;
 let frame = 0;
 let reloadTimer;
+let refreshTimer;
 let sheetOpen = false;
 let waitingCount = 0;
 
@@ -259,6 +264,12 @@ function paint() {
 		}
 	}
 	for (const fn of after.splice(0)) fn();
+	tip.refresh();
+
+	// 正在变化的页面自己定多久重读一次；页面不可见时不排，切回来的那次重绘会接上
+	clearTimeout(refreshTimer);
+	const every = data !== undefined && !loadError && document.visibilityState === "visible" ? view.refresh?.(data) : undefined;
+	if (every) refreshTimer = setTimeout(() => void reload().finally(render), every);
 }
 
 function renderFlash() {
@@ -344,15 +355,21 @@ function paletteEntries() {
 			ctx.go({ view: "memory" });
 		} },
 		{ group: "操作", title: sideVisible() ? "收起侧栏" : "展开侧栏", hint: "⌘B", keywords: "sidebar", run: toggleSide },
-		page("inbox", "inbox 待办"), page("memory", "memory"), page("cockpit", "cockpit 指标 花费 授权"),
+		{ group: "操作", title: "外观", hint: "配色、深浅、毛玻璃", keywords: "theme appearance 主题 换肤", run: () => appearance.open() },
+		...Object.entries(THEMES).map(([theme, name]) => ({ group: "操作", quiet: true, title: `配色：${name}`, keywords: `theme 主题 ${theme}`, run: () => appearance.set({ theme }) })),
+		...Object.entries(MODES).map(([mode, name]) => ({ group: "操作", quiet: true, title: `深浅：${name}`, keywords: `dark light mode ${mode}`, run: () => appearance.set({ mode }) })),
+		page("inbox", "inbox 待办"), page("memory", "memory"), page("cockpit", "cockpit 指标 花费 授权"), page("observe", "observability 观测 延迟 出错 排队 接口"),
+		...(data?.task ? [{ group: "页面", title: "这个任务的链路", keywords: "trace 耗时 步骤", run: () => ctx.go({ view: "trace", id: data.task.id }) }] : []),
 		...tasks("进行中", working),
 		...tasks("已结束", settled),
 	];
 }
 const palette = createPalette($("palette"), paletteEntries);
+const tip = createTip($("tip"));
+const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement });
 
 for (const el of document.querySelectorAll("[data-icon]")) el.prepend(icon(el.dataset.icon));
-const DO = { side: toggleSide, search: () => palette.toggle(), compose, back: () => history.back(), forward: () => history.forward() };
+const DO = { side: toggleSide, search: () => palette.toggle(), compose, appearance: () => appearance.open(), back: () => history.back(), forward: () => history.forward() };
 for (const el of document.querySelectorAll("[data-do]")) el.addEventListener("click", DO[el.dataset.do]);
 
 function setStatus(status) {
@@ -367,7 +384,7 @@ function setStatus(status) {
 async function start() {
 	try {
 		me = await api.get("/me");
-		projects = (await api.get("/projects")).projects;
+		[{ projects }] = await Promise.all([api.get("/projects"), appearance.load()]);
 	} catch (err) {
 		me = undefined;
 		if (err.status !== 401) $("login-error").textContent = err.message;
