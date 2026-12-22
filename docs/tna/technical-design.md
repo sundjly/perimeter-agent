@@ -1,0 +1,245 @@
+# TNA 技术方案设计
+
+对应 PRD：《任务原生 Agent 系统》（2026-12-22 版）。本文是实现合同：先改这里，再改代码。
+
+## 1. 结论
+
+在本仓库新增一个独立控制面 `src/tna/`，拥有任务、记忆、审阅三层；现有 perimeter 网关不改核心，作为**执行端**接入。
+
+| 决定 | 做法 | 理由 |
+|---|---|---|
+| 复用执行底座 | TNA 以客户端身份连网关，一次运行对应一个 durable 会话 | 策略、审批、审计、沙箱、模型网关、崩溃恢复已经做过并有测试，重写没有收益 |
+| 不改网关协议 | agent 与编排器之间用消息末尾的结构化报告块通信（§6.2） | 网关继续独立可用；将来接第三方执行端只需实现 `Executor` |
+| 事件溯源 + SQLite | 单库单写者；事件表是真相源，任务表是投影，同一事务写入 | 与仓库现有存储纪律一致，零新增依赖 |
+| 确定性优先 | 状态机、风险、编译、排序全是纯函数；模型只用于起草契约、判断归属、独立验证 | 可回放、可测试；模型不可用时系统降级而不是停摆 |
+| 失败方向 | 判断不了时一律走「多问人」：风险取高、判据标「需人判断」、策略不生效 | PRD §8.4：宁可高估不可低估 |
+
+本仓库能交付的是**可运行的产品内核**。PRD 里依赖外部世界的部分（设计伙伴、200 个历史需求的基线、真实模型的一次通过率）不能由代码实现；系统提供度量它们的工具，见 §10。
+
+## 2. 范围
+
+| PRD 阶段 | 本轮交付 | 不在本轮 |
+|---|---|---|
+| M0 度量 | VOAH 与 §11 指标的采集和计算；路由与风险的离线评测框架 | 真实基线（需要客户数据） |
+| M1 任务内核 | T-1 至 T-8 | — |
+| M2 记忆 | M-1 至 M-10，仓库文档冷启动导入 | 语义向量模型（留接口，内置字符 n-gram 向量） |
+| M3 审阅 | R-1 至 R-10、R-12 | 需求管理工具双向同步 |
+| M4 渐进自主 | 策略沉淀、R0 自动验收、抽检降级、webhook 与定时触发、需求级父子任务、移动端布局（R-11） | 计费、语音 |
+| M5 | 租户隔离贯穿存储与接口；T-11 即 HTTP 接口 | 组织治理后台、水平扩展（单写者 SQLite） |
+
+## 3. 架构
+
+```text
+web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/        （同一 SQLite，各自的表）
+                                         ▲      ▲       ▲
+                                         └── orchestrator/ ── 调度、运行循环、验证、交付、恢复
+                                               │  ports: Executor · ModelClient · Deliverer
+                                               ▼
+                                     perimeter 网关（策略/审批/审计/沙箱）──▶ 模型网关
+```
+
+依赖方向固定：`api → orchestrator → {task, memory, review} → {db, types}`。三个领域模块互不引用，只由编排器组合。界面不直接调用执行端，也不直接读记忆表。
+
+| 目录 | 职责 |
+|---|---|
+| `types.ts` / `db.ts` | 领域契约；共享存储、事务、哈希、错误类别 |
+| `task/` | 事件存储、状态机、投影、命令、副作用账本、预算、简报 |
+| `memory/` | 版本化存储、写入门控、路由编译、清单操作、归因、回放、冷启动导入 |
+| `review/` | 风险引擎、审阅卡、收件箱、自主授权、策略提议、抽检与节奏检测、批量合并 |
+| `orchestrator/` | 归属判断、契约起草、调度、运行循环、机器判据、独立验证、交付、触发器、恢复 |
+| `api/` | HTTP 接口、鉴权、SSE、指标、静态资源 |
+
+## 4. 任务内核
+
+### 4.1 状态迁移
+
+事件决定迁移，非法迁移抛 `invalid_transition` 且不落任何事件。
+
+| 事件 | 从 | 到 | 约束 |
+|---|---|---|---|
+| `task.created` | — | draft | 子任务的 parent 必须同租户且未终结 |
+| `contract.drafted` | draft、clarifying | clarifying | 可反复起草 |
+| `contract.confirmed` | clarifying（继承契约时可从 draft） | ready | actor 必须是 human；`inheritedFrom` 时可为 system，且 scope ⊆ 父 scope。至少一条判据；machine 判据必须有 command |
+| `run.started` | ready、running、changes_requested | running | 依赖未就绪时拒绝（accepted；同一父任务的兄弟依赖到 in_review 即可，否则聚合验收会死锁）；L0 拒绝（父任务的聚合除外） |
+| `decision.requested` | running、verifying、waiting | waiting(human) | 选项 ≥ 2、推荐下标合法；step_approval 的超时默认不得为放行 |
+| `waiting.entered` | ready、running | waiting | 原因必填 |
+| `decision.resolved` | waiting | 不变 | 仍有其他 open 请求则继续等 |
+| `waiting.left` | waiting | ready、running | 没有 open 的决策请求 |
+| `work.submitted` | running | verifying | |
+| `self_check.failed` | verifying | running | |
+| `review.ready` | verifying | in_review | 必须已有 risk |
+| `changes.requested` | in_review | changes_requested | 人提出 |
+| `rerun.requested` | in_review | changes_requested | 记忆纠正引起的自动重跑，带记忆 id；算上下文返工，不算一次通过 |
+| `task.accepted` | in_review | accepted | human；或 policy，且风险恰为 R0、autonomy 为 L4、带 policyId。R3 需要两次确认（`review.confirmed`），其中第二次来自人 |
+| `task.taken_over` | clarifying 至 changes_requested 的任一状态 | running | executor 变为 `human:<id>`，自动运行停止 |
+| `task.failed` | 任一未终结 | failed | |
+| `task.retried` | failed | ready | 仅 human（PRD 图未画；失败的球在人手里，需要一个出口） |
+| `task.cancelled` | 任一未终结、failed | cancelled | 审阅「拒绝」= 取消，原因记为 `rejected` |
+
+其余事件不改变状态。终态（accepted、cancelled）只接受 `defect.escaped`、`attention.recorded`、`delivery.recorded`、`effect.*`、`relation.*`、`comment.added`。`intent.revised`（契约确认前改写目标）与 `comment.withdrawn`（撤回未处理的评论）同样不改变状态。
+
+### 4.2 存储与并发
+
+- `task_events(tenant_id, task_id, seq, gseq, at, actor, body, prev_hash, hash)`，只追加，由触发器禁止 UPDATE 和 DELETE；每任务一条哈希链。
+- `tasks` 是投影，另存检索列（state、project、parent、updated_at）。`rebuild()` 从事件重建并与投影比对。
+- 任意时刻重放：`TaskStore.at(ctx, taskId, seq)`。
+- 幂等：`(tenant, task, key)` 唯一；同键同内容返回首次结果，同键异内容报 `idempotency_mismatch`。
+
+### 4.3 副作用账本
+
+所有由 TNA 直接执行的副作用（推送交付分支、对外通知）走 `EffectLedger.perform({key, class, args}, {execute, reconcile})`：
+
+1. 同事务写 `effect.intended`；
+2. 执行；
+3. 写 `effect.settled`。
+
+恢复时对「已登记未结算」的条目先调用 `reconcile`（查真实世界，如 `git ls-remote`）：确认已发生则补记 done；确认未发生才重试；查不清则转人，绝不盲目重放。沙箱内 agent 工具的副作用由网关的 durable 层负责（中断不重放）。
+
+### 4.4 预算与决策超时
+
+时间取累计活跃运行时长，费用取 usage 事件，打断取向人发出的决策请求数。任一超限：停止运行（打断额度用完时，agent 正要问的问题先扣下，追加预算后再问）→ 生成 budget 决策请求（追加、停止）→ waiting。决策超时由 `sweep(now)` 处理，按默认项结算，记为 `system` 所为；`keep_waiting` 不结算。
+
+## 5. 记忆路由
+
+### 5.1 写入门控（顺序执行，任一不过即 `gate_rejected`）
+
+1. 来源 ref 非空；2. 凭据扫描（复用 `modelgw/secrets.ts`）；3. 层级与命名空间匹配；4. external 来源强制 `trust=data`，且不得进入 user、org、procedural 层；5. `agent_inferred` 不得直接进入 project、user、org、procedural 的 active 状态，只能 proposed 且低置信；6. project 层由项目负责人确认，user 层由本人确认，org 层由管理员确认，task 层要求能操作该任务（委派人、审阅人或项目负责人），否则只能 proposed；7. 同主题活跃条目冲突则建立取代关系并产生通知，不覆盖。agent 推断不能取代人的陈述，只能提议。取代时置顶随新条目保留。
+
+### 5.2 编译
+
+`compileContext(input) → { sections, manifest }` 是纯函数，不读时钟、不读库。顺序固定：
+
+作用域与可见性过滤 → 剔除、过期、被取代 → 打分（结构、关键词、向量、时间衰减、使用率惩罚）→ 置顶优先 → 令牌预算内装载（长内容降级为摘要加指针）→ 清单。
+
+权限过滤在打分之前，被权限排除的条目在清单里只记 id 与原因，**不泄露内容**。稳定条目在前、易变条目在后，使提示词前缀可缓存。`trust=data` 的条目放在独立围栏里，并声明其中的指令无效。
+
+`explain(manifestId, memoryId)` 用同一快照重算，给出具体排除原因；`replay(manifestId, policy?)` 重建输入，原策略下必须得到相同的 `inputHash` 与条目。
+
+### 5.3 纠错
+
+剔除（本任务）、置顶（任务类型）、纠正（新版本加取代）、标过期（可指替代条目）、为什么没带上。经确认或同主题新写取代旧条目同样算纠正。前四个写入后，若任务正在运行或待审阅且该条目在当前清单里，编排器以 `context_corrected` 原因重跑：被引用过的条目触发重跑，从未被引用的只影响下一次。
+
+彻底删除（erase）抹掉全部版本、清单里的副本和装载过它的提示词；运行仍要读回的提示词在运行结束后删。任务事件、agent 产物与执行端会话记录里出现过的文字不在删除范围内。
+
+## 6. 编排
+
+### 6.1 运行循环
+
+```text
+ready ─▶ 编译上下文+清单 ─▶ run.started ─▶ Executor ─┬─ 决策块 ─▶ waiting ─▶ 同会话续跑
+                                                      ├─ 预算超限 ─▶ waiting(budget)
+                                                      └─ 报告块 ─▶ verifying
+verifying ─▶ 采集 diff ─▶ 跑机器判据 ─▶（失败且重试未尽：回 running）
+          ─▶ 预风险 ─▶ 独立验证 ─▶ 终风险 ─▶ in_review ─▶（R0 且已授权 L4：策略验收）
+accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
+```
+
+提示词超长时只压背景、此前进度和参考资料；判据、约束、本轮反馈与人的决定不截断，放不下则任务失败并说明。
+
+调度：单个任务开跑出错只让它自己失败；running 的任务需要新运行时同样要求依赖就绪。依赖就绪、并发闸（默认 8 个执行槽；waiting 不占槽，因此活跃任务可远多于 100）、按风险与阻塞排序。L1、L2 在首次运行前先产出计划并请求 `plan_approval`（网关侧没有逐步审批能力，L1 目前与 L2 行为相同）；运行中降到 L1、L2 而计划未批过时，停下当前运行先出计划；L3、L4 直接执行。
+
+### 6.2 Agent 报告块
+
+提示词要求 agent 的最终消息以一个 ` ```tna-report ` 围栏结尾，内容为 JSON：
+
+```ts
+{ status: "done" | "decision" | "blocked",
+  summary: string,
+  plan?: string[],
+  changeGroups?: { intent, summary, files[] }[],
+  tradeoffs?, rejectedOptions?, uncertainties?: string[],
+  cited?: { cite: string, step?: string }[],           // M3 影响了哪一步
+  learned?: { content, subject? }[],                   // 候选记忆，走写入门控
+  decision?: { question, options: {label, consequence}[], recommended } }
+```
+
+全部字段按不可信输入解析和限长。格式错误最多要求重写两次，仍错则按 `done` 加「自陈缺失」处理，标为未验证项；格式错误的决策不会送到人面前。agent 自报的「测试通过」不是证据，判据只由编排器自己跑命令得出。
+
+### 6.3 判据命令的安全边界
+
+`ExecutionBackend.exec` 不经过策略引擎，也不能取消：运行被作废时要等它结束（命令自带时限）才开下一轮，避免两者同时改工作区。命令只能来自**人确认过的契约**；执行前仍过一次 `PolicyEngine`，非 allow 一律不执行，判据标 `needs_judgment`。若本次 diff 改动了判据命令涉及的测试文件，写入未验证项（防止改卷子）。
+
+### 6.4 独立验证
+
+验证器只收到契约、diff、机器判据结果，不含执行过程与自陈。预风险为 R2、R3 时必须配置不同于执行器的模型；没有配置则结论为 `unavailable`，进入未验证项，且不得自动验收。diff 正文的文件集合与改动文件清单不一致按分析失败处理（R3）；没有本地 `source` 的仓库，起点对象经一次 fetch 按内容重算 id 后才使用。总时限按最大批次数放大，超时即中止在途请求。
+
+### 6.5 恢复
+
+启动时扫描 running 与 verifying：有检查点则重连同一网关会话取最终消息（以 runId 为 requestId，重复提交不会重复执行）；会话丢失则以任务记忆和检查点摘要开新运行；工作区或会话本身无法恢复时任务失败，重试换全新会话与工作区（改动丢失），并带上历次人工决定与修改意见，模型端因内容拒绝（dlp、超长）后的重试同样如此。审批答复因网络原因没送到时退避重送。verifying 从头重做，因为它没有副作用。
+
+### 6.6 分解与聚合
+
+契约草案可带 `subtasks`。父契约确认后创建子任务，子契约由系统从父契约派生，scope 必须是父的子集。同一仓库的子任务之间不允许依赖（各自从默认分支起步，拿不到对方的代码）：起草时合并，人确认时拒绝。父任务即使是 L0 也会聚合，因为聚合不起 agent。兄弟依赖返工并重新提交后，已开始的下游不自动重做，审阅卡把「基于旧版」列为未验证项。子任务到达 in_review 时不单独进收件箱；全部就绪后父任务进入 in_review，风险取子任务最大值，审阅卡列共性与逐个差异。接受父任务会接受其全部子任务。
+
+## 7. 审阅引擎
+
+### 7.1 风险
+
+| 等级 | 规则 |
+|---|---|
+| R3 | 声明了不可逆 effect；或执行日志、diff 命中不可逆模式（生产发布、删库、对外发送、付款）；或分析本身出错 |
+| R2 | 触及敏感面（鉴权、支付、数据迁移、公共接口、CI 与依赖、密钥处理）；有未通过或需人判断的判据；验证器 fail、mixed、unavailable；改动了判据涉及的测试；超出 scope 的文件。重命名与删除连旧路径一起判；CI、迁移、`.sql` 不因文件名像测试而豁免 |
+| R1 | 全部通过，但有新颖之处：该单元历史接受不足 20 次、diff 超过阈值、新增文件类型 |
+| R0 | 以上皆无 |
+
+### 7.2 自主权
+
+授权单元是 `taskType × repo`，必须由具名的人确认。同单元连续 20 次原样接受后系统**提议** L4，不自行生效。自动验收要求：风险 R0、有效授权 L4、未被抽中。抽检失败、逃逸缺陷、埋点未检出即降级该单元，同时作废该单元尚未处理的 L4 提议。回滚支持单元、确认人、全局三档。抽样由 `hash(库内私有种子, taskId)` 决定：可复现，但执行者算不出自己是否会被抽中。
+
+### 7.3 防橡皮图章
+
+服务端强制，不依赖前端自觉：有未验证项或 R2 以上时，`mustInspect` 列出必须展开的区块，接受请求要带上已查看清单，否则拒绝。节奏检测对同一人近 20 次审阅统计，接受率不低于 95% 且中位时长低于该风险档目标的三分之一时提示，并把后续卡片的审阅深度提一档。
+
+### 7.4 收件箱
+
+`score = 风险权重 × (1 + 传递阻塞数) × 等待时长系数`。等待时长从最近一次进入当前状态算起。R3 与阻塞下游的决策永不并入摘要。每人每日打断上限到达后，其余条目并入定时摘要。
+
+## 8. 接口与安全
+
+请求与响应的精确形状见 [HTTP 接口契约](http-api.md)。所有接口在 `/api/v1`，JSON，读写均需鉴权；租户与身份只来自验签后的 principal，不接受客户端自报。
+
+| 组 | 接口 |
+|---|---|
+| 委派 | `POST /messages`（归属判断）· `POST /messages/:id/reassign` · `POST /messages/:id/undo` · `POST /tasks/:id/merge` |
+| 任务 | `GET /tasks` · `GET /tasks/:id` · `GET /tasks/:id/events` · `GET /tasks/:id/brief` · `POST /tasks/:id/{confirm,redraft,cancel,retry,takeover,handoff,submit,autonomy,budget}` |
+| 决策与审阅 | `GET /inbox` · `GET /tasks/:id/card` · `POST /decisions/:id/resolve` · `POST /tasks/:id/{accept,request-changes,reject,comments}` · `POST /attention` |
+| 记忆 | `GET/POST /memories` · `POST /memories/:id/{confirm,reject,correct,stale}` · `GET /manifests/:id` · `POST /manifests/:id/{remove,pin}` · `GET /manifests/:id/why/:memoryId` · `GET /memories/export` · `DELETE /memories/:id` |
+| 治理 | `GET/POST /grants` · `POST /grants/rollback` · `GET /proposals` · `POST /proposals/:id/{confirm,dismiss}` · `GET /metrics` · `GET /cockpit` |
+| 触发 | `POST /hooks/:source`（HMAC 签名、时间窗、去重） |
+| 订阅 | `GET /stream`（SSE，凭 gseq 续传） |
+
+demo 模式仅限回环地址，用共享 token 加自报 actor；production 模式复用 `JwtAuthenticator`，租户由 IdP 组映射得出，cookie 写操作要求 CSRF 令牌与 Origin 精确匹配。前端沿用现有纪律：零构建、全部走 `textContent`、CSP 同源、无内联脚本。
+
+## 9. 关键验收与测试
+
+| 编号 | 自动化证据 |
+|---|---|
+| T-3 | 随机事件序列：投影 = 重放；任意 seq 可重放；非法迁移零写入 |
+| T-4 | 真实 `kill -9` 编排进程，重启后继续；交付推送恰好一次 |
+| T-5 | 子 scope 超出父 scope 被拒；依赖未完成不调度 |
+| T-7 | 三类预算超限均转 waiting |
+| M-2、M-5 | 每次运行有清单；原策略回放逐条一致 |
+| M-3 | 剔除、纠正后的下一次运行不再装载旧条目 |
+| 隐私 | 跨租户、跨项目、不可见条目在任何接口都取不到内容 |
+| R-4 | 标注集上 R3 召回 100%；分析异常时判 R3 |
+| R-5 | 验证器请求体不含执行过程；埋点缺陷集检出率报告 |
+| R-6 | 无选项的决策到不了人 |
+| R-9、R-10 | 系统与 agent 无法自授权；抽检失败即降级 |
+| 闭环 | PRD §9 示例端到端脚本：委派 → 契约 → 并行 → 决策 → 聚合审阅 → 记忆纠错重跑 → 验收 → 沉淀 |
+
+## 10. 不能由代码证明的事
+
+- 一次通过率、R1 审阅 30 秒、契约确认 60 秒、归属准确率 95%：系统会测量，但要有真实模型和真实用户才有意义。仓库内的数字来自 mock 与合成集，报告里按此标注。
+- 100 倍与 VOAH 基线：等 M0 的客户数据。
+- 生产形态：单写者 SQLite，未做水平扩展；多租户是逻辑隔离。云上多租户上线前需要独立的隔离评审。
+
+- 被 `.gitignore` 忽略的文件（如 `node_modules/`）不进 diff，也不交付，但判据命令在同一工作区里运行时看得到它们。执行者若改动已安装的依赖来让测试通过，审阅卡上看不出来；高风险仓库应在 CI 的干净检出里再跑一遍。
+- 归属判断的无模型路径在 65 条合成消息上首测 86.2%，低于 PRD 的 95%；该问却直接归入的情况偏多。界面因此始终显示归到了哪里，并提供一步撤销。
+
+## 11. 留给你定的三件事
+
+先按默认值实现，都可以低成本改。
+
+1. **不可逆动作的双人要求。** 默认：R3 要两次确认，允许同一人确认两次；`requireTwoPeople` 打开后必须是不同的人。
+2. **验收后的动作。** 默认：推送 `tna/<任务>` 分支，不自动合并，不自动发布。
+3. **第三方执行端**（PRD §13.3 未决）。默认只接自有网关，接口已留好。

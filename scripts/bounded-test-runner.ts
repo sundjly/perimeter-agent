@@ -1,5 +1,6 @@
 import { execFileSync, spawn, type ChildProcess, type StdioOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { constants } from "node:os";
 
 /**
@@ -92,6 +93,8 @@ export function getProcInfo(pid: number, budgetMs = 3_000, deps?: RunnerDeps): P
 	const timeout = Math.floor(Math.min(3_000, budgetMs));
 	if (!(timeout > 0)) return null;
 	if (deps?.procInfo) return deps.procInfo(pid, timeout);
+	// 先于 ps 读：其间若 PID 被复用，ps 给出的 birth 就对不上，仍然不正证
+	const argv = linuxArgv(pid);
 	try {
 		const out = execFileSync(PS_BIN, ["-p", String(pid), "-o", "pgid=", "-o", "ppid=", "-o", "lstart=", "-o", "command="], {
 			stdio: ["ignore", "pipe", "ignore"],
@@ -104,9 +107,22 @@ export function getProcInfo(pid: number, budgetMs = 3_000, deps?: RunnerDeps): P
 		const pgid = parseInt(tok[0]!, 10);
 		const ppid = parseInt(tok[1]!, 10);
 		if (!Number.isSafeInteger(pgid) || pgid <= 0 || !Number.isSafeInteger(ppid) || ppid <= 0) return null;
-		return { pgid, ppid, birth: tok.slice(2, 7).join(" "), command: tok.slice(7)!.join(" ") };
+		return { pgid, ppid, birth: tok.slice(2, 7).join(" "), command: argv ?? tok.slice(7)!.join(" ") };
 	} catch {
 		return null;
+	}
+}
+
+/**
+ * Linux 的 ps 把 argv 里的换行、制表符等换成 "?" 或 "."，无法还原，带换行的命令永远核验不过、
+ * 忽略 TERM 的目标因此杀不掉。改读内核给的原始 argv；读不到（非 Linux、僵尸进程）回落到 ps。
+ */
+function linuxArgv(pid: number): string | undefined {
+	if (process.platform !== "linux") return undefined;
+	try {
+		return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0$/, "").replaceAll("\0", " ") || undefined;
+	} catch {
+		return undefined;
 	}
 }
 

@@ -3172,7 +3172,19 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 		modelScopedKey = /^[0-9a-fA-F]+$/.test(raw) && raw.length % 2 === 0 ? Buffer.from(raw, "hex") : Buffer.from(raw, "base64url");
 		if (modelScopedKey.length < 32) throw new Error("PERIMETER_MODEL_SCOPED_KEY 解码后不足 32 字节（接受 hex 或 base64url）");
 	}
+	// 两种模式都生效；不设置时保持网关内部默认（50 个会话、审批 120s）。非法值启动期拒绝，不静默回退。
+	const positive = (name: string, max = Number.MAX_SAFE_INTEGER): number | undefined => {
+		if (!process.env[name]) return undefined;
+		const value = Number(process.env[name]);
+		if (!Number.isSafeInteger(value) || value <= 0 || value > max) throw new Error(`${name} 必须为正整数${max < Number.MAX_SAFE_INTEGER ? `且不超过 ${max}` : ""}：${process.env[name]}`);
+		return value;
+	};
+	const maxSessions = positive("PERIMETER_MAX_SESSIONS");
+	// setTimeout 超过 2^31-1 毫秒会立刻触发，审批会瞬间过期
+	const approvalTimeoutMs = positive("PERIMETER_APPROVAL_TIMEOUT_MS", 2_147_483_647);
 	const base = {
+		...(maxSessions !== undefined ? { maxSessions } : {}),
+		...(approvalTimeoutMs !== undefined ? { approvalTimeoutMs } : {}),
 		port: Number(process.env.PORT ?? 8787),
 		host: process.env.HOST ?? "127.0.0.1",
 		policyFile: process.env.PERIMETER_POLICY_FILE ?? join(root, "config/policy.yaml"),

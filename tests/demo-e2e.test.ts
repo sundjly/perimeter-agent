@@ -143,7 +143,7 @@ async function startC3Topology(opts: { approverPreseeded?: boolean } = {}): Prom
 	writeFileSync(join(seed, "README.md"), "C3 upstream seed\n");
 	await git(["add", "."], seed);
 	await git(["commit", "-qm", "初始提交"], seed);
-	await git(["init", "-q", "--bare", upstreamRepo], scmRoot);
+	await git(["init", "-q", "--bare", "-b", "main", upstreamRepo], scmRoot);
 	await git(["remote", "add", "origin", upstreamRepo], seed);
 	await git(["push", "-q", "origin", "main"], seed);
 	const headBefore = (await git(["rev-parse", "refs/heads/main"], upstreamRepo)).stdout.trim();

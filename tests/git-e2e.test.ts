@@ -99,7 +99,7 @@ async function makeUpstream(): Promise<string> {
 	writeFileSync(join(work, "README.md"), "# 上游仓库\n");
 	await git(["add", "."], work);
 	await git(["commit", "-qm", "初始提交"], work);
-	await git(["init", "-q", "--bare", join(root, "app.git")], root);
+	await git(["init", "-q", "--bare", "-b", "main", join(root, "app.git")], root);
 	// 允许推送到已检出的分支（裸仓库默认就行，这里显式设一下更稳）
 	await git(["config", "receive.denyCurrentBranch", "ignore"], join(root, "app.git"));
 	await git(["remote", "add", "origin", join(root, "app.git")], work);

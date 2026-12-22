@@ -1,0 +1,150 @@
+/**
+ * 编排器门面：HTTP 接口、触发器与演示脚本只通过它改变任务（docs/tna/http-api.md 的服务端语义）。
+ * 纯查询直接读 TaskStore / MemoryService / AutonomyService，不在这里重复。
+ *
+ * 约定：ctx.actor 已由调用方鉴权得出；每个命令自行检查该 actor 对该任务的权限；
+ * 失败一律抛 TnaError。命令在事件提交后即返回，执行在后台进行。
+ */
+import type {
+	AutonomyLevel, Budget, Ctx, DecisionRequest, InboxItem, MemoryEntry, PolicyProposal, RequirementSize, ReviewCard, ReviewComment, SubtaskPlan, Task,
+} from "../types.ts";
+
+/** 自由文本入口的上限：接口层与编排器共用，避免接口放行、编排器又拒绝 */
+export const INPUT_LIMITS = { text: 16 * 1024, title: 500, url: 2000 } as const;
+
+export interface ProjectConfig {
+	id: string;
+	name: string;
+	/** 负责人：可确认项目记忆、授予自主权 */
+	owners: string[];
+	/** 可见该项目任务与记忆的人；"*" = 同租户全部成员 */
+	members: string[];
+	aliases: string[];
+	repos: {
+		id: string;
+		name: string;
+		/** 机器判据的唯一命令来源（除模板外） */
+		checks: { id: string; label: string; command: string }[];
+	}[];
+	taskTypes: string[];
+	defaults: { budget: Budget; autonomy: AutonomyLevel };
+	/** 契约与授权都不得超过它 */
+	maxAutonomy: AutonomyLevel;
+}
+
+export interface TenantConfig {
+	id: string;
+	admins: string[];
+	projects: ProjectConfig[];
+}
+
+export interface MessageInput {
+	text: string;
+	project?: string;
+	taskId?: string;
+	kind?: Task["kind"];
+	background?: string;
+}
+
+export interface MessageResult {
+	messageId: string;
+	action: "attached" | "created" | "ask" | "chat" | "undone";
+	taskId?: string;
+	options?: { taskId: string; title: string; confidence: number; reason: string }[];
+	reason: string;
+}
+
+export interface ConfirmInput {
+	expectedVersion: number;
+	tookMs?: number;
+	size?: RequirementSize;
+	/** id 指向草案已有判据则沿用其命令；新增机器判据只能用 checkId 引用项目配置 */
+	criteria?: { id?: string; text: string; check: "machine" | "human"; checkId?: string; repo?: string }[];
+	constraints?: string[];
+	budget?: Budget;
+	autonomy?: AutonomyLevel;
+	subtasks?: SubtaskPlan[];
+}
+
+export interface AcceptInput {
+	expectedVersion: number;
+	inspected: string[];
+	attentionMs?: number;
+}
+
+export interface InboxResult {
+	items: InboxItem[];
+	digest: InboxItem[];
+	groups: { taskType: string; project: string; taskIds: string[] }[];
+	interruptsToday: number;
+	interruptLimit: number;
+}
+
+export interface TriggerInput {
+	source: string;
+	/** 来源侧的投递 id：同一投递只建一个任务 */
+	deliveryId: string;
+	project: string;
+	title: string;
+	body?: string;
+	url?: string;
+	taskType?: string;
+}
+
+export interface TnaCommands {
+	/** 启动调度与恢复；重复调用无副作用 */
+	start(): Promise<void>;
+	/** 停止派发新运行，等在途步骤落库后返回；不取消任务 */
+	stop(): Promise<void>;
+	/** 没有可推进的工作时 resolve（测试与演示用） */
+	idle(timeoutMs?: number): Promise<void>;
+	slots(): { used: number; total: number };
+
+	/** 该 actor 可见的项目；看不见的与不存在的不区分 */
+	projects(ctx: Ctx): ProjectConfig[];
+	isAdmin(ctx: Ctx): boolean;
+	isProjectOwner(ctx: Ctx, projectId: string): boolean;
+	/** 可见则返回，否则抛 not_found。所有按任务 id 的读接口必须先过这里 */
+	readableTask(ctx: Ctx, taskId: string): Task;
+
+	postMessage(ctx: Ctx, input: MessageInput): Promise<MessageResult>;
+	reassignMessage(ctx: Ctx, messageId: string, to: { taskId: string } | { newTask: true; project?: string }): Promise<MessageResult>;
+	undoMessage(ctx: Ctx, messageId: string): Promise<MessageResult>;
+	mergeTask(ctx: Ctx, taskId: string, into: string): Task;
+	/** 外部触发：可建待确认契约的任务，不能自动开始执行 */
+	trigger(tenantId: string, input: TriggerInput): Promise<Task>;
+
+	redraft(ctx: Ctx, taskId: string, input: { goal?: string; background?: string }): Promise<Task>;
+	confirmContract(ctx: Ctx, taskId: string, input: ConfirmInput): Task;
+	cancel(ctx: Ctx, taskId: string, reason: string): Task;
+	retry(ctx: Ctx, taskId: string, reason: string): Task;
+	takeOver(ctx: Ctx, taskId: string): Task;
+	submitManual(ctx: Ctx, taskId: string, summary: string): Task;
+	handoff(ctx: Ctx, taskId: string, to: string, note: string): Task;
+	setAutonomy(ctx: Ctx, taskId: string, level: AutonomyLevel, reason: string): Task;
+	reportDefect(ctx: Ctx, taskId: string, description: string): Task;
+
+	inbox(ctx: Ctx): InboxResult;
+	resolveDecision(ctx: Ctx, taskId: string, requestId: DecisionRequest["id"], option: number, note?: string): Task;
+	card(ctx: Ctx, taskId: string): { card: ReviewCard; version: number };
+	/** R3 的第一次调用只记确认；confirmed 达到 required 才验收 */
+	accept(ctx: Ctx, taskId: string, input: AcceptInput): { task: Task; confirmed: number; required: number };
+	requestChanges(ctx: Ctx, taskId: string, input: { expectedVersion: number; summary: string; commentIds?: string[]; cause?: ReviewComment["cause"]; theme?: string; attentionMs?: number }): Task;
+	reject(ctx: Ctx, taskId: string, input: { expectedVersion: number; reason: string; attentionMs?: number }): Task;
+	comment(ctx: Ctx, taskId: string, input: { text: string; anchor?: ReviewComment["anchor"]; cause?: ReviewComment["cause"] }): { task: Task; commentId: string };
+	recordAttention(ctx: Ctx, taskId: string, surface: "contract" | "decision" | "review" | "other", ms: number): void;
+	spotCheck(ctx: Ctx, taskId: string, pass: boolean, note?: string): Task;
+
+	/** 纠正类操作：影响过当前结果的任务会带着修正后的上下文重跑，返回 rerun=true */
+	correctMemory(ctx: Ctx, memoryId: string, content: string): { memory: MemoryEntry; superseded?: string; rerun: boolean };
+	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string): { memory: MemoryEntry; rerun: boolean };
+	removeFromManifest(ctx: Ctx, manifestId: string, memoryId: string): { rerun: boolean };
+
+	resolveProposal(ctx: Ctx, proposalId: string, confirm: boolean): PolicyProposal;
+
+	/** 评论作者或能操作任务的人；只限未处理的评论 */
+	withdrawComment(ctx: Ctx, taskId: string, commentId: string): Task;
+	/** 已验收任务上卡住的交付：立即再试（缺省全部仓库），从不强推 */
+	retryDelivery(ctx: Ctx, taskId: string, repo?: string): Promise<Task>;
+	abandonDelivery(ctx: Ctx, taskId: string, repo: string, reason: string): Task;
+}

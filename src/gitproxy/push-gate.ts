@@ -129,12 +129,14 @@ const clampTimerMs = (ms: number): number => (ms > TIMER_MAX_MS ? TIMER_MAX_MS :
  *  **不 fork 任何外部进程**（旧的 `while sleep 86400` 与父进程组杀存在 fork 竞态，评审实测
  *  macOS 批量快速调用残留 PPID=1 孤儿 sleep），直到父进程结算：整组 SIGKILL，控制管道写端
  *  关闭为兜底（组长 read 得 EOF 自行退出）。3<&- 保证 fd3 写端只归组长（git/helper 不
- *  持有）；4<&- 同理保证控制管道读端只归组长；<&0 是 POSIX 必需的显式 stdin 重定向——
- *  异步命令的 stdin 在显式重定向前会被指到 /dev/null，不加则 index-pack --stdin 读不到
- *  父进程的管道。limits（Linux）在 git 之前以 && 链接：设置失败 → 后台子链非零退出 →
+ *  持有）；4<&- 同理保证控制管道读端只归组长；stdin 先存到 fd5（GIT_LEADER_PRELUDE）再
+ *  显式接回——异步命令的 stdin 会先被指到 /dev/null，之后才做重定向，所以 <&0 在 dash
+ *  （Debian 的 /bin/sh，控制面镜像即是）下接回的仍是 /dev/null，index-pack 读到空输入、
+ *  每次 push 都被拒。limits（Linux）在 git 之前以 && 链接：设置失败 → 后台子链非零退出 →
  *  wait 回报非零 → git 不启动。 */
+const GIT_LEADER_PRELUDE = "exec 5<&0; ";
 const GIT_LEADER_SCRIPT =
-	'"$@" 3<&- 4<&- <&0 & p=$!; wait "$p"; st=$?; printf \'%s\\n\' "$st" >&3; exec 1>&- 2>&- 3>&-; read _ <&4';
+	'"$@" <&5 3<&- 4<&- 5<&- & p=$!; exec 5<&-; wait "$p"; st=$?; printf \'%s\\n\' "$st" >&3; exec 1>&- 2>&- 3>&-; read _ <&4';
 
 /** 固定失败类别（直接进审计/错误信息，不含客户端可控原文） */
 export type PushGateFailCategory =
@@ -349,7 +351,7 @@ export const defaultRunGit: RunGit = (args, opts) =>
 				: [];
 		const file = posix ? "/bin/sh" : "git";
 		const argv = posix
-			? ["-c", `${limitParts.length > 0 ? `${limitParts.join(" && ")} && ` : ""}${GIT_LEADER_SCRIPT}`, "sh", "git", ...args]
+			? ["-c", `${GIT_LEADER_PRELUDE}${limitParts.length > 0 ? `${limitParts.join(" && ")} && ` : ""}${GIT_LEADER_SCRIPT}`, "sh", "git", ...args]
 			: args;
 		// detached：组长即进程组长（pgid==pid），组身份由常驻组长持有，超时/取消可对整组
 		// SIGKILL（含 git 启动的 helper 孙进程）；fd3 = 状态回报（组长→父），fd4 = 控制管道
@@ -507,6 +509,7 @@ export const defaultRunGit: RunGit = (args, opts) =>
 		});
 		child.on("exit", () => {
 			leaderGone = true; // 组长回收：组身份解除（此后组杀只走直接句柄分支）
+			tryNormalSettle(); // stdout EOF 可能先到：这里不重查，外杀形态就要等到 timeout
 		});
 		child.on("close", (code) => {
 			// POSIX：close ⊆（stdout end + 组长 exit），tryNormalSettle 已覆盖，此处仅 win32 直连

@@ -1,0 +1,58 @@
+/** 审阅节奏检测与埋点缺陷校准（技术方案 §7.3）。个人检出率只有本人可见。 */
+import { type TnaDb, TnaError } from "../db.ts";
+import type { Ctx, ReviewAction, RiskLevel } from "../types.ts";
+
+export const TARGET_MS: Readonly<Record<RiskLevel, number>> = { R0: 15_000, R1: 30_000, R2: 120_000, R3: 300_000 };
+const WINDOW = 20;
+
+export class PaceMonitor {
+	readonly #db: TnaDb;
+
+	constructor(db: TnaDb) {
+		this.#db = db;
+		db.migrate([{
+			id: "review-pace-1",
+			sql: `
+CREATE TABLE review_pace (seq INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL, actor TEXT NOT NULL, task_id TEXT NOT NULL, risk TEXT NOT NULL, action TEXT NOT NULL, attention_ms INTEGER NOT NULL, at INTEGER NOT NULL) STRICT;
+CREATE INDEX review_pace_actor ON review_pace (tenant_id, actor, seq);
+CREATE TABLE review_plants (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, reviewer TEXT NOT NULL, detected INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, task_id, reviewer)) STRICT;`,
+		}]);
+	}
+
+	record(ctx: Ctx, input: { taskId: string; risk: RiskLevel; action: ReviewAction; attentionMs: number }): void {
+		if (ctx.actor.kind !== "human") throw new TnaError("forbidden", "只记录人的审阅");
+		if (!(input.attentionMs >= 0) || !(input.risk in TARGET_MS)) throw new TnaError("invalid_input", "审阅记录不合法");
+		this.#db.tx(() => this.#db.run("INSERT INTO review_pace (tenant_id,actor,task_id,risk,action,attention_ms,at) VALUES (?,?,?,?,?,?,?)",
+			ctx.tenantId, ctx.actor.id, input.taskId, input.risk, input.action, Math.round(input.attentionMs), this.#db.clock.now()));
+	}
+
+	assess(ctx: Ctx, actor: string): { warning?: string; depthBump: 0 | 1 } {
+		if (ctx.actor.kind !== "system" && !(ctx.actor.kind === "human" && ctx.actor.id === actor)) {
+			throw new TnaError("forbidden", "无权读取他人的审阅节奏");
+		}
+		const rows = this.#db.all<{ risk: RiskLevel; action: ReviewAction; attention_ms: number }>(
+			"SELECT risk, action, attention_ms FROM review_pace WHERE tenant_id=? AND actor=? ORDER BY seq DESC LIMIT ?", ctx.tenantId, actor, WINDOW);
+		if (rows.length < WINDOW) return { depthBump: 0 };
+		const acceptRate = rows.filter((r) => r.action === "accept").length / rows.length;
+		// 各风险档目标不同，先归一成比值再取中位数
+		const ratios = rows.map((r) => r.attention_ms / TARGET_MS[r.risk]).sort((a, b) => a - b);
+		const median = (ratios[WINDOW / 2 - 1]! + ratios[WINDOW / 2]!) / 2;
+		if (acceptRate < 0.95 || median >= 1 / 3) return { depthBump: 0 };
+		return { warning: `最近 ${WINDOW} 次审阅几乎全部接受且用时很短，本次请展开查看改动与验收标准`, depthBump: 1 };
+	}
+
+	plantOutcome(ctx: Ctx, input: { taskId: string; reviewer: string; detected: boolean }): void {
+		if (ctx.actor.kind !== "system") throw new TnaError("forbidden", "埋点结果只能由系统记录");
+		this.#db.tx(() => this.#db.run("INSERT OR IGNORE INTO review_plants (tenant_id,task_id,reviewer,detected,at) VALUES (?,?,?,?,?)",
+			ctx.tenantId, input.taskId, input.reviewer, input.detected ? 1 : 0, this.#db.clock.now()));
+	}
+
+	detectionRate(ctx: Ctx, reviewer: string): { total: number; detected: number; rate?: number } {
+		if (reviewer !== "verifier" && !(ctx.actor.kind === "human" && ctx.actor.id === reviewer)) {
+			throw new TnaError("forbidden", "个人检出率只有本人可见");
+		}
+		const r = this.#db.get<{ total: number; detected: number }>(
+			"SELECT COUNT(*) AS total, COALESCE(SUM(detected),0) AS detected FROM review_plants WHERE tenant_id=? AND reviewer=?", ctx.tenantId, reviewer)!;
+		return r.total === 0 ? { total: 0, detected: 0 } : { total: r.total, detected: r.detected, rate: r.detected / r.total };
+	}
+}

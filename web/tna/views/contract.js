@@ -1,0 +1,182 @@
+/** 契约确认：先看待澄清的问题，再看验收标准，一个主按钮确认。 */
+import { h } from "../dom.js";
+import { AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, rebaseContract, restoreSubtask, stateLabel } from "../model.js";
+import { button, empty, field, input, section, select, tag } from "../ui.js";
+
+const openedAt = new Map();
+const path = (id, action) => `/tasks/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
+
+const stampOf = (task) => JSON.stringify([task.intent.goal, task.intent.background, task.draft]);
+const fresh = (task) => ({ stamp: stampOf(task), base: contractForm(task), form: contractForm(task) });
+
+/**
+ * 编辑中的表单跟着草案走：人没改过就直接换成新的；改过就标记过期，让人选了才能确认。
+ */
+function formFor(ctx, task) {
+	const key = `contract:${task.id}`;
+	let held = ctx.draft(key, undefined) ?? fresh(task);
+	if (held.stamp !== stampOf(task) && !contractEdited(held.base, held.form)) held = { ...fresh(task), replaced: true };
+	ctx.setDraft(key, held);
+	return { key, held, outdated: held.stamp !== stampOf(task) };
+}
+
+function criterionRow(ctx, form, c, repoChecks) {
+	const check = repoChecks.find((x) => x.id === c.checkId && x.repo === c.repo);
+	return h("li", { className: "criterion-edit" },
+		h("textarea", {
+			rows: 1, maxLength: 4000, value: c.text, ariaLabel: "验收标准", data: { key: `crit:${c.key}` },
+			on: { input: (e) => (c.text = e.target.value) },
+		}),
+		h("div", { className: "criterion-meta" },
+			tag(c.check === "machine" ? "机器检查" : "人判断"),
+			c.repo && tag(c.repo),
+			check && h("span", { className: "hint" }, check.label),
+			c.command && h("details", null, h("summary", null, "查看命令"), h("code", null, c.command)),
+			button(ctx, "删除", () => {
+				form.criteria.splice(form.criteria.indexOf(c), 1);
+				ctx.render();
+			}, { kind: "quiet", ariaLabel: `删除验收标准：${c.text}` })));
+}
+
+function addRow(ctx, task, form, repoChecks) {
+	const textKey = `contract:${task.id}:new`;
+	const typeKey = `contract:${task.id}:newType`;
+	const add = () => {
+		const text = ctx.draft(textKey, "").trim();
+		if (!text) return ctx.say("先写下这条标准", "bad");
+		const chosen = ctx.draft(typeKey, "human");
+		const check = repoChecks[Number(chosen)];
+		form.added += 1;
+		form.criteria.push({ key: `new-${form.added}`, text, ...(chosen !== "human" && check ? { check: "machine", checkId: check.id, repo: check.repo } : { check: "human" }) });
+		ctx.clearDraft(textKey);
+		ctx.render();
+	};
+	return h("div", { className: "add-row" },
+		input(ctx, textKey, { placeholder: "再加一条标准", ariaLabel: "新的验收标准" }),
+		select(ctx, typeKey, [["human", "人判断"], ...repoChecks.map((c, i) => [String(i), `机器检查：${c.repoName} · ${c.label}`])], { initial: "human", ariaLabel: "检查方式" }),
+		button(ctx, "添加", add));
+}
+
+function renderForm(ctx, task) {
+	const { key, held, outdated } = formFor(ctx, task);
+	const form = held.form;
+	const project = ctx.project(task.project);
+	const repoChecks = (project?.repos ?? []).flatMap((r) => r.checks.map((c) => ({ ...c, repo: r.id, repoName: r.name })));
+	const draft = task.draft;
+	const gone = droppedRepos(draft, form);
+	const resources = draft.scope.resources.filter((r) => !(r.kind === "repo" && r.access === "write" && gone.has(r.id)));
+	const busyKey = `confirm:${task.id}`;
+	const confirm = () => {
+		const problem = contractProblem(task, form);
+		if (problem) return ctx.say(problem, "bad");
+		return ctx.act(busyKey, async () => {
+			await ctx.api.write(path(task.id, "confirm"), confirmRequest(task, form, Date.now() - openedAt.get(task.id)));
+			ctx.attention.take();
+			ctx.clearDraft(key);
+			ctx.say("契约已确认，开始执行。");
+			// 提交期间人可能已经走开，不把他拽回来
+			if (ctx.route.view === "contract" && ctx.route.id === task.id) ctx.go({ view: "task", id: task.id });
+		});
+	};
+	const budgetInput = (name, text) => field(text, h("input", {
+		type: "number", min: "0", step: "any", inputMode: "decimal", value: form.budget[name], data: { key: `budget:${name}` },
+		on: { input: (e) => (form.budget[name] = e.target.value) },
+	}));
+
+	return h("div", { className: "contract" },
+		outdated && h("div", { className: "notice warn", role: "alert" },
+			h("strong", null, "草案在你编辑时更新了。"),
+			h("div", { className: "row" },
+				button(ctx, "换成新草案（丢掉我的修改）", () => {
+					ctx.clearDraft(key);
+					ctx.render();
+				}),
+				button(ctx, "保留我的修改", () => {
+					ctx.setDraft(key, { ...fresh(task), form: rebaseContract(held.base, form, task), rebased: true });
+					ctx.render();
+				}))),
+		!outdated && held.replaced && h("div", { className: "notice warn", role: "status" }, "草案刚刚更新了，下面已经是新内容，请重新看一遍。"),
+		!outdated && held.rebased && h("div", { className: "notice warn", role: "status" }, "你的修改已套到新草案上；草案里已经换掉的条目以新草案为准。请核对后再确认。"),
+		draft.openQuestions.length > 0 && h("div", { className: "questions" },
+			h("h2", null, "先看这几个问题"),
+			h("ul", null, draft.openQuestions.map((q) => h("li", null, q))),
+			field("补充说明", input(ctx, `${key}:background`, { tagName: "textarea", rows: 2 }), "写下答案后让它重新起草；不影响结果的问题可以直接确认。"),
+			button(ctx, "带着补充重新起草", () => ctx.act(busyKey, async () => {
+				const background = ctx.draft(`${key}:background`, "").trim();
+				if (!background) return ctx.say("先写补充说明", "bad");
+				await ctx.api.write(path(task.id, "redraft"), { background });
+				ctx.clearDraft(key, `${key}:background`);
+				await ctx.reload();
+			}), { busyKey })),
+		section(`验收标准（${form.criteria.length}）`,
+			form.criteria.length ? h("ul", { className: "criteria-edit" }, form.criteria.map((c) => criterionRow(ctx, form, c, repoChecks))) : empty("没有验收标准就没法判断做得对不对，至少加一条。"),
+			addRow(ctx, task, form, repoChecks.filter((c) => !gone.has(c.repo)))),
+		task.kind === "requirement" && h("fieldset", { className: "sizes" },
+			h("legend", null, "需求规模（你来定）"),
+			["S", "M", "L"].map((s) => h("label", { className: "check" },
+				h("input", {
+					type: "radio", name: "size", checked: form.size === s, data: { key: `size:${s}` },
+					on: {
+						change: () => {
+							form.size = s;
+							ctx.render();
+						},
+					},
+				}),
+				h("span", null, `${s}${draft.suggestedSize === s ? "（Agent 建议）" : ""}`)))),
+		draft.subtasks.length > 0 && section(`拆成 ${form.subtasks.length} 个子任务`,
+			h("ul", { className: "subtasks-edit" }, form.subtasks.map((s) => h("li", null,
+				tag(s.repo),
+				h("input", { type: "text", value: s.goal, ariaLabel: `子任务 ${s.key} 的目标`, data: { key: `sub:${s.key}` }, on: { input: (e) => (s.goal = e.target.value) } }),
+				button(ctx, "不做", () => {
+					dropSubtask(form, s);
+					ctx.render();
+				}, { kind: "quiet" })))),
+			form.dropped.length > 0 && h("ul", { className: "dropped" }, form.dropped.map((d) => h("li", null,
+				h("span", { className: "hint" }, `不做：${d.subtask.goal}${d.criteria.length ? `（连同 ${d.subtask.repo} 的 ${d.criteria.length} 条机器检查）` : ""}`),
+				button(ctx, "撤销不做", () => {
+					restoreSubtask(form, d);
+					ctx.render();
+				}, { kind: "link", key: `undrop:${d.subtask.key}` }))))),
+		section("预算和自主程度",
+			h("div", { className: "grid-fields" },
+				budgetInput("timeMin", "时长（分钟）"), budgetInput("costUsd", "费用（美元）"), budgetInput("interrupts", "最多打断次数"),
+				field("自主程度", h("select", {
+					value: form.autonomy, data: { key: "autonomy" },
+					on: { change: (e) => (form.autonomy = e.target.value) },
+				}, Object.entries(AUTONOMY_LABELS).map(([v, t]) => h("option", { value: v }, t))))),
+			field("约束（每行一条）", h("textarea", { rows: 3, value: form.constraints, data: { key: "constraints" }, on: { input: (e) => (form.constraints = e.target.value) } }))),
+		section("它能碰什么",
+			h("p", { className: "scope" },
+				resources.map((r) => tag(`${r.access === "write" ? "可改" : "只读"} ${r.id}`)),
+				draft.scope.effects.map((e) => tag(EFFECT_LABELS[e] ?? e, ["prod_deploy", "data_delete", "external_send", "payment"].includes(e) ? "strong" : "")))),
+		h("div", { className: "action-bar" },
+			button(ctx, ctx.isBusy(busyKey) ? "提交中" : "确认并开始", confirm, { kind: "primary", busyKey, key: "confirm", disabled: outdated }),
+			button(ctx, "取消任务", () => ctx.setOpen(`${key}:cancel`, !ctx.isOpen(`${key}:cancel`)), { kind: "quiet" }),
+			ctx.isOpen(`${key}:cancel`) && h("div", { className: "add-row wide" },
+				input(ctx, `${key}:reason`, { placeholder: "为什么取消", ariaLabel: "取消原因" }),
+				button(ctx, "确定取消", () => ctx.act(busyKey, async () => {
+					const reason = ctx.draft(`${key}:reason`, "").trim();
+					if (!reason) return ctx.say("写一下原因", "bad");
+					await ctx.api.write(path(task.id, "cancel"), { reason });
+					if (ctx.route.view === "contract" && ctx.route.id === task.id) ctx.go({ view: "inbox" });
+				}), { kind: "danger", busyKey }))));
+}
+
+export const contractView = {
+	async load(ctx, route) {
+		const out = await ctx.api.get(path(route.id));
+		return { task: { ...out.task, draftHash: out.draftHash }, version: out.task.version };
+	},
+	snapshot: (data) => data?.task,
+	describe: describeChanges,
+	render(ctx, { task }) {
+		if (!openedAt.has(task.id)) openedAt.set(task.id, Date.now());
+		return h("div", null,
+			h("div", { className: "page-head" }, h("h1", null, task.title), h("span", { className: "hint" }, ctx.project(task.project)?.name ?? task.project)),
+			h("p", { className: "goal" }, task.intent.goal),
+			task.state === "clarifying" && task.draft
+				? renderForm(ctx, task)
+				: h("div", { className: "empty" }, h("p", null, `现在不需要确认契约（${stateLabel(task.state)}）。`), button(ctx, "查看任务", () => ctx.go({ view: "task", id: task.id }))));
+	},
+};

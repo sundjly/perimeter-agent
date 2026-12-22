@@ -50,6 +50,11 @@ function gitEnv(home: string): NodeJS.ProcessEnv {
 		GIT_CONFIG_NOSYSTEM: "1",
 		GIT_CONFIG_GLOBAL: "/dev/null",
 		GIT_TERMINAL_PROMPT: "0",
+		// merge / 附注 tag 也要身份：全局配置已切断，不能指望主机名能推出一个
+		GIT_AUTHOR_NAME: "t",
+		GIT_AUTHOR_EMAIL: "t@local",
+		GIT_COMMITTER_NAME: "t",
+		GIT_COMMITTER_EMAIL: "t@local",
 	};
 }
 

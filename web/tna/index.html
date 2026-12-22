@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta name="color-scheme" content="light dark" />
+		<title>TNA</title>
+		<link rel="icon" href="/tna/icon.svg" type="image/svg+xml" />
+		<link rel="stylesheet" href="/tna/app.css" />
+	</head>
+	<body>
+		<div id="shell" hidden>
+			<a class="skip" href="#view">跳到内容</a>
+			<header>
+				<strong class="brand">TNA</strong>
+				<nav id="nav" aria-label="主导航">
+					<a href="#/inbox" data-view="inbox">收件箱</a>
+					<a href="#/memory" data-view="memory">记忆库</a>
+					<a href="#/cockpit" data-view="cockpit">驾驶舱</a>
+				</nav>
+				<span id="conn" class="conn" data-status="retrying" role="status"><span class="dot" aria-hidden="true"></span><span id="conn-text">连接中</span></span>
+				<span id="who" class="who"></span>
+				<button type="button" id="logout" class="btn quiet" hidden>退出</button>
+			</header>
+			<div id="delegate"></div>
+			<main id="view" tabindex="-1"></main>
+		</div>
+		<div id="login" class="login" hidden>
+			<h1>登录 TNA</h1>
+			<p id="login-error" class="error-text" role="alert"></p>
+			<form id="login-form">
+				<label class="field"><span class="field-label">访问令牌</span><input id="token" type="password" autocomplete="off" required /></label>
+				<label class="field"><span class="field-label">你的名字</span><input id="actor" type="text" autocomplete="username" required /></label>
+				<button type="submit" class="btn primary">进入</button>
+			</form>
+			<details>
+				<summary>用企业凭证登录</summary>
+				<form id="credential-form">
+					<label class="field"><span class="field-label">企业凭证（只用来登录，不会保存）</span><input id="credential" type="password" autocomplete="off" required /></label>
+					<button type="submit" class="btn">登录</button>
+				</form>
+			</details>
+		</div>
+		<div id="flash" class="flash" role="status" aria-live="polite"></div>
+		<script type="module" src="/tna/app.js"></script>
+	</body>
+</html>

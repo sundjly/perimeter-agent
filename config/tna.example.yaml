@@ -1,0 +1,87 @@
+# TNA 服务端配置示例。启动：npm run tna -- config/tna.yaml
+# 密钥一律不写在这里，只写环境变量名（*Env 字段）。相对路径以本文件所在目录为基准。
+# 字段说明与所需的网关设置见 docs/tna/README.md。
+
+server:
+  host: 127.0.0.1          # demo 鉴权只允许回环地址
+  port: 8788
+  allowedOrigins: []       # production 必填：精确的 https origin，如 https://tna.example.internal
+  # allowedHosts: ["tna.example.internal"]
+
+db: /var/lib/tna/tna.sqlite
+# policyFile: ./policy.yaml     # 缺省用仓库自带的 config/policy.yaml
+
+auth:
+  mode: demo
+  tokenEnv: TNA_TOKEN
+  tenant: acme
+  # production 写法：
+  # mode: production
+  # issuer: https://idp.example.internal
+  # audience: tna
+  # jwksUrl: https://idp.example.internal/.well-known/jwks.json
+  # groupsClaim: groups
+  # groupTenants: { engineering: acme }
+
+gateway:
+  url: http://127.0.0.1:8787
+  workspaceRoot: /var/lib/perimeter/workspaces   # 必须等于网关的 PERIMETER_WORKSPACES
+  backend: local                                 # 判据命令在本机工作区执行，没有隔离
+  serviceActor: tna-service
+  credentials:
+    tokenEnv: TNA_GATEWAY_TOKEN                  # demo 网关的 PERIMETER_TOKEN
+    # production 网关：
+    # bearerEnv: TNA_GATEWAY_BEARER
+    # approverBearerEnvs:                        # 能在 TNA 里批复网关审批的人
+    #   "https://idp.example.internal|alice-sub": ALICE_GATEWAY_BEARER
+  stallTimeoutMs: 900000                         # 要大于最慢的单条工具命令
+  prices: { inputPerMTok: 3, outputPerMTok: 15, cacheReadPerMTok: 0.3 }
+
+models:
+  executor:
+    model: default         # 必须等于网关的 PERIMETER_MODEL
+  drafter:                 # 可省：省略时按模板起草
+    baseUrl: http://127.0.0.1:8080/v1
+    tokenEnv: TNA_MODEL_TOKEN
+    model: default
+  attribution:             # 可省：只在归属分不开时用
+    baseUrl: http://127.0.0.1:8080/v1
+    tokenEnv: TNA_MODEL_TOKEN
+    model: default
+  verifier:
+    different:             # 必填，且模型必须与 executor 不同
+      baseUrl: http://127.0.0.1:8080/v1
+      tokenEnv: TNA_MODEL_TOKEN
+      model: reviewer
+      prices: { inputPerMTok: 1, outputPerMTok: 5 }
+
+scheduler:
+  slots: 8
+  interruptLimit: 10
+  requireTwoPeople: false
+
+tenants:
+  - id: acme
+    admins: [lin]
+    projects:
+      - id: account
+        name: 账户体系
+        owners: [lin]
+        members: [zhao]          # "*" 表示同租户全部成员
+        aliases: [账户, 登录页]
+        taskTypes: [改动, 修 bug]
+        defaults:
+          budget: { timeMin: 180, costUsd: 10, interrupts: 6 }
+          autonomy: L2
+        maxAutonomy: L3
+        repos:                   # 仓库 id 全局唯一
+          - id: web-shop
+            name: 商城
+            source: /srv/git/web-shop     # 本机 git 仓库：从它 clone，验收后向它推 tna/<任务号>
+            checks:
+              - { id: test, label: 单元测试, command: node --test }
+
+# webhooks:
+#   alerts: { secretEnv: TNA_HOOK_ALERTS, tenant: acme, project: account }
+# schedules:
+#   - { id: weekly-deps, tenant: acme, project: account, title: 检查依赖更新, daily: "09:30", timeZone: Asia/Shanghai }
