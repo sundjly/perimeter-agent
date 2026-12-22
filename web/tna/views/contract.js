@@ -107,6 +107,8 @@ function renderForm(ctx, task) {
 				}))),
 		!outdated && held.replaced && h("div", { className: "notice warn", role: "status" }, tr`草案刚刚更新了，下面已经是新内容，请重新看一遍。`),
 		!outdated && held.rebased && h("div", { className: "notice warn", role: "status" }, tr`你的修改已套到新草案上；草案里已经换掉的条目以新草案为准。请核对后再确认。`),
+		draft.origin.templateId && h("p", { className: "hint from-template" }, tr`按模板「${draft.origin.templateName ?? draft.origin.templateId}」起草。`,
+			button(ctx, tr`看模板`, () => ctx.go({ view: "knowledge", id: "templates", task: task.project }), { kind: "link" })),
 		draft.openQuestions.length > 0 && h("div", { className: "questions" },
 			h("h2", null, tr`先看这几个问题`),
 			h("ul", null, draft.openQuestions.map((q) => h("li", null, ts(q)))),

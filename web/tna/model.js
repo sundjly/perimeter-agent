@@ -474,7 +474,8 @@ export function foldEvents(events) {
 export const inboxRoute = (item) =>
 	item.category === "review" ? { view: "review", id: item.taskId }
 		: item.id.startsWith("contract:") ? { view: "contract", id: item.taskId }
-			: { view: "task", id: item.taskId };
+			: item.id.startsWith("template:") ? { view: "knowledge", id: "templates", task: item.project }
+				: { view: "task", id: item.taskId };
 
 const askLabel = (item) => (item.id.startsWith("contract:") ? tr`待确认` : item.category === "decision" ? tr`等你决定` : categoryLabel(item.category));
 const SETTLED = ["accepted", "cancelled", "failed"];

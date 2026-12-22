@@ -32,8 +32,11 @@ function rollback(ctx, key, title, body) {
 
 function proposal(ctx, p) {
 	const key = `proposal:${p.id}`;
+	const textKey = `${key}:text`;
+	const memory = p.kind === "memory" && typeof p.payload.content === "string";
+	const editable = memory && p.status === "open";
 	const resolve = (action) => ctx.act(key, async () => {
-		await ctx.api.write(`/proposals/${encodeURIComponent(p.id)}/${action}`);
+		await ctx.api.write(`/proposals/${encodeURIComponent(p.id)}/${action}`, action === "confirm" && editable ? { content: ctx.draft(textKey, p.payload.content) } : undefined);
 		ctx.say(action === "confirm" ? tr`已确认生效` : tr`已忽略`);
 		await ctx.reload();
 	});
@@ -42,7 +45,10 @@ function proposal(ctx, p) {
 		h("p", { className: "hint" }, tr`${p.taskType} · ${p.repo} · 依据 ${p.evidenceTaskIds.length} 个任务：`,
 			p.evidenceTaskIds.map((id) => button(ctx, id, () => ctx.go({ view: "task", id }), { kind: "link" }))),
 		// 确认的就是这份内容（可能含要执行的命令），必须原样完整给人看
-		h("pre", { className: "payload" }, JSON.stringify(p.payload, null, 2)),
+		memory ? [
+			editable ? field(tr`记成什么`, input(ctx, textKey, { tagName: "textarea", rows: 2, maxLength: 8192, initial: p.payload.content }), tr`可以改成以后都适用的说法，确认后进入项目记忆。`) : h("p", { className: "memory-content" }, p.payload.content),
+			h("p", { className: "hint" }, tr`${p.payload.author} 的原话：${p.payload.quote ?? p.payload.content}`),
+		] : h("pre", { className: "payload" }, JSON.stringify(p.payload, null, 2)),
 		p.status === "open" ? h("div", { className: "row" },
 			button(ctx, tr`确认生效`, () => resolve("confirm"), { kind: "primary", busyKey: key, key: `${key}:confirm` }),
 			button(ctx, tr`忽略`, () => resolve("dismiss"), { busyKey: key }))

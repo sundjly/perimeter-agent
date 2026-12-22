@@ -119,7 +119,7 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 			if (project !== undefined && !r.view.projectIds.has(project)) throw notFound();
 			// 不指定项目 = 本人负责的全部项目；一个都不负责就是空队列，而不是报错
 			const projects = project === undefined ? [...r.view.projectIds].filter((id) => app.isProjectOwner(r.ctx, id)) : [project];
-			return { items: projects.flatMap((id) => app.memory.reviewQueue(r.ctx, id)).filter((i) => r.view.memoryVisible(i.entry)) };
+			return { items: projects.flatMap((id) => app.memory.reviewQueue(r.ctx, id)).filter((i) => r.view.memoryVisible(i.entry)).map((i) => ({ ...i, entry: r.view.memoryView(i.entry) })) };
 		}),
 		route("GET", "/memories/:id/history", {}, (r) => {
 			const { id } = r.view.memory(r.params.id!);
