@@ -106,6 +106,23 @@ function usage(task, { activeMs, costUsd, interruptsUsed }) {
 	])));
 }
 
+/** 这份契约以后还用得上：负责人存了就生效，别人存的等负责人采用 */
+function saveTemplate(ctx, task) {
+	const key = `save-tpl:${task.id}`;
+	const open = ctx.isOpen(key);
+	return [
+		button(ctx, tr`存为模板`, () => ctx.setOpen(key, !open), { ariaExpanded: String(open), key }),
+		open && h("div", { className: "panel" },
+			field(tr`模板名称`, input(ctx, `${key}:name`, { initial: task.taskType, maxLength: 200 }), tr`存下验收标准、约束、预算和拆法；以后「${task.taskType}」类任务起草时自动套用。`),
+			button(ctx, tr`存下`, () => ctx.act(key, async () => {
+				const name = ctx.draft(`${key}:name`, task.taskType).trim();
+				const { template } = await ctx.api.write(path(task.id, "template"), name ? { name } : {});
+				ctx.setOpen(key, false);
+				ctx.say(template ? tr`已存成模板，下次起草就会套用。` : tr`已提交给项目负责人，采用后才会生效。`);
+			}), { kind: "primary", busyKey: key, key: `${key}:go` })),
+	];
+}
+
 /** 过程：从交办的那句话开始，关键节点单列，中间步骤折成一行；太早的先收着 */
 function timeline(ctx, task, events) {
 	// 创建那条的内容就是开头的原话，不再重复一行
@@ -203,6 +220,7 @@ export const taskView = {
 					section(tr`任务简报`,
 						button(ctx, ctx.isOpen(briefKey) ? tr`收起简报` : tr`查看简报`, () => ctx.setOpen(briefKey, !ctx.isOpen(briefKey)), { key: briefKey }),
 						brief && lazyBlock(brief, (v) => copyable(ctx, v.markdown.split("\n").map(ts).join("\n"), `${briefKey}:text`))),
+					task.contractConfirmed && !task.relations.parent && section(tr`契约模板`, saveTemplate(ctx, task)),
 					section(tr`操作`, actions(ctx, task)))));
 	},
 };

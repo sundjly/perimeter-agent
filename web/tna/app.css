@@ -776,3 +776,32 @@ dialog[open] { animation: pop .22s var(--ease); }
 @media (prefers-reduced-motion: reduce) {
 	*, ::backdrop { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+
+/* ── 项目知识与记忆治理 ── */
+.kb-card { padding: var(--s3) 0; border-bottom: 1px solid var(--line); }
+.kb-card:last-child { border-bottom: 0; }
+.plain > li.kb-card { padding: var(--s3) 0; }
+.skill-version { margin: var(--s2) 0; }
+.batch-items { list-style: none; padding: 0; margin: 0; }
+.batch-item { padding: var(--s3) 0; }
+.batch-item + .batch-item { border-top: 1px solid var(--line); }
+.batch-line { display: flex; gap: var(--s2); align-items: flex-start; }
+.batch-line > .check { flex: none; }
+.batch-body { flex: 1 1 auto; min-width: 0; }
+.batch-body > .memory-content { margin-top: 2px; }
+.batch-line > .btn { flex: none; }
+.batch-tools { position: sticky; top: var(--bar); z-index: 2; margin: var(--s2) calc(-1 * var(--s2)); padding: var(--s1) var(--s2); border-radius: var(--pill); background: var(--glass-heavy); backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); }
+.conflict { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--s3); }
+.conflict-side { padding: var(--s3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); overflow-wrap: anywhere; }
+.conflict-side > p:first-child { margin-top: 0; }
+.template-editor fieldset { margin: var(--s2) 0; }
+.memory-content { overflow-wrap: anywhere; }
+.knowledge .page-head > select { width: auto; max-width: 100%; }
+@media (max-width: 640px) {
+	.batch-line { flex-wrap: wrap; }
+	.batch-line > .check { min-width: 44px; min-height: 44px; justify-content: center; align-items: center; padding: 0; }
+	.batch-line > .batch-body { flex-basis: calc(100% - 60px); }
+	.batch-line > .btn { margin-left: 52px; }
+	.knowledge .chips { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; }
+	.knowledge .chip { flex: none; min-height: 44px; }
+}

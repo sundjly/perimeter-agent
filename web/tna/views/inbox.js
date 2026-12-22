@@ -43,6 +43,28 @@ function deliveryActions(ctx, item) {
 			button(ctx, tr`确定`, abandon, { kind: "primary", busyKey: key })));
 }
 
+/** 契约套了模板又没有疑问：要确认的内容就地摊开，看过再一键确认 */
+function quickConfirm(ctx, item) {
+	const key = `quick:${item.id}`;
+	const q = item.quickConfirm;
+	const open = ctx.isOpen(key);
+	const confirm = () => ctx.act(key, async () => {
+		await ctx.api.write(`/tasks/${encodeURIComponent(item.taskId)}/confirm`, { expectedVersion: q.expectedVersion });
+		ctx.say(tr`契约已确认，开始执行。`);
+		await ctx.reload();
+	});
+	return h("div", { className: "item-actions" },
+		h("div", { className: "row" },
+			h("span", { className: "hint" }, tr`按模板「${q.template}」起草，${q.criteria.length} 条验收标准`),
+			button(ctx, tr`看内容并确认`, () => ctx.setOpen(key, !open), { ariaExpanded: String(open), key })),
+		open && h("div", { className: "panel" },
+			h("ul", null, q.criteria.map((c) => h("li", null, ts(c)))),
+			q.constraints.length > 0 && h("p", { className: "hint" }, tr`约束：${q.constraints.join(tr`；`)}`),
+			h("div", { className: "row" },
+				button(ctx, tr`确认并开始`, confirm, { kind: "primary", busyKey: key, key: `${key}:go` }),
+				button(ctx, tr`打开契约修改`, () => ctx.go(inboxRoute(item)), { kind: "quiet" }))));
+}
+
 function row(ctx, item) {
 	const project = ctx.project(item.project)?.name ?? item.project;
 	// 审阅和契约的请求语是固定的，认任务靠标题
@@ -59,6 +81,7 @@ function row(ctx, item) {
 				item.blocking > 0 && h("strong", null, tr`阻塞 ${item.blocking} 个任务`),
 				h("span", null, tr`已等 ${formatDuration(Date.now() - item.since)}`))),
 		item.decision && decisionPanel(ctx, item.taskId, item.decision),
+		item.quickConfirm && quickConfirm(ctx, item),
 		item.delivery && deliveryActions(ctx, item));
 }
 
@@ -98,7 +121,7 @@ function batchPanel(ctx, group) {
 			h("button", { type: "button", className: "link", on: { click: () => ctx.go({ view: "review", id: card.taskId }) } }, card.title),
 			riskChip(card.risk),
 			h("span", { className: `verdict-small ${verdict.tone}` }, verdict.text),
-			result ? h("strong", { className: result.ok ? "ok-text" : "error-text" }, result.ok ? tr`已接受` : tr`未接受：${ts(result.error?.message) ?? tr`未知原因`}`)
+			result ? h("strong", { className: result.ok && !result.calibration ? "ok-text" : "error-text" }, result.calibration ? tr`这是校准：里面埋了一处缺陷，你接受了它。${ts(result.calibration.explanation)}` : result.ok ? tr`已接受` : tr`未接受：${ts(result.error?.message) ?? tr`未知原因`}`)
 				: why && h("span", { className: "hint" }, tr`不在本批：${why}`));
 	}));
 	return h("li", { className: "batch" }, head, list,

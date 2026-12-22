@@ -6,6 +6,7 @@ import {
 } from "../model.js";
 import { button, checkbox, empty, field, heading, input, lazyBlock, riskChip, select, tag } from "../ui.js";
 import { diffView, loadDiffs } from "./diffview.js";
+import { revealNotice } from "./kb-calibration.js";
 
 /** 第二步出现后的最短停留，防止连着第一下点过去 */
 const ARM_MS = 1000;
@@ -201,6 +202,21 @@ function withdrawButton(ctx, card, comment, mayAct) {
 	}), { kind: "link", busyKey, key: `withdraw:${comment.id}` });
 }
 
+/** 修改意见一键记成项目约定，下次同类任务就带上 */
+function rememberPanel(ctx, card, c) {
+	const key = `remember:${c.id}`;
+	return ctx.isOpen(key) && h("div", { className: "panel" },
+		field(tr`记成什么`, input(ctx, `${key}:text`, { tagName: "textarea", rows: 2, maxLength: 8192, initial: c.text }), tr`写成以后都适用的说法，不要只针对这一处。`),
+		button(ctx, tr`记成项目约定`, () => ctx.act(key, async () => {
+			const content = ctx.draft(`${key}:text`, c.text).trim();
+			if (!content) return ctx.say(tr`先写要记的内容`, "bad");
+			const { memory } = await ctx.api.write(taskPath(card.taskId, `comments/${encodeURIComponent(c.id)}/remember`), { content });
+			ctx.clearDraft(`${key}:text`);
+			ctx.setOpen(key, false);
+			ctx.say(memory.status === "active" ? tr`已记下，现在就生效。` : tr`已记为提议，还没有生效，等负责人确认。`);
+		}), { kind: "primary", busyKey: key, key: `${key}:go` }));
+}
+
 function commentsSection(ctx, card, addComment, mayAct) {
 	const current = new Set(card.artifacts.map((a) => a.id));
 	// 针对旧版本的评论在差异里已经没有位置，位置写成文字
@@ -216,7 +232,9 @@ function commentsSection(ctx, card, addComment, mayAct) {
 			c.status === "withdrawn" && tag(tr`已撤回`, "quiet"),
 			h("strong", null, c.by), " ", c.text,
 			h("span", { className: "hint" }, ` ${where(c)}${formatTime(c.at)}${c.status === "addressed" ? tr` · 已处理` : ""}`),
-			withdrawButton(ctx, card, c, mayAct)))),
+			withdrawButton(ctx, card, c, mayAct),
+			mayAct && c.status !== "withdrawn" && [" ", button(ctx, tr`记成约定`, () => ctx.setOpen(`remember:${c.id}`, !ctx.isOpen(`remember:${c.id}`)), { kind: "link", ariaExpanded: String(ctx.isOpen(`remember:${c.id}`)), key: `remember:${c.id}` })],
+			rememberPanel(ctx, card, c)))),
 		card.state === "in_review" && h("div", { className: "add-row" },
 			input(ctx, key, { placeholder: tr`留一条评论`, ariaLabel: tr`评论` }),
 			button(ctx, tr`评论`, () => addComment(key, "", undefined, () => {}), { busyKey: `comment:${card.taskId}` })));
@@ -228,12 +246,13 @@ function panelFor(ctx, card, version, which, done) {
 	const busyKey = `decide:${card.taskId}`;
 	const openComments = card.comments.filter((c) => c.status === "open");
 	const send = (path, body, message, used = []) => ctx.act(busyKey, async () => {
-		await ctx.api.write(taskPath(card.taskId, path), body);
+		const out = await ctx.api.write(taskPath(card.taskId, path), body);
 		// 发出去的话不留到下一轮，免得把过期意见再发一次
 		ctx.clearDraft(...used);
-		ctx.say(message);
+		if (!out.calibration) ctx.say(message);
 		done();
 		await ctx.reload();
+		if (out.calibration) ctx.setNotice(revealNotice(out.calibration));
 	});
 	if (which === "changes") {
 		const textKey = `changes:${card.taskId}`;
@@ -285,6 +304,11 @@ function actionBar(ctx, card, version) {
 		ctx.setDraft(attKey, attentionMs);
 		const out = await ctx.api.write(taskPath(card.taskId, "accept"), { expectedVersion: version, inspected: ctx.inspection.list(card), attentionMs });
 		ctx.clearDraft(attKey);
+		if (out.calibration) {
+			await ctx.reload();
+			window.scrollTo(0, 0);
+			return ctx.setNotice(revealNotice(out.calibration));
+		}
 		ctx.say(out.confirmed < out.required ? tr`已记录第 1 次确认，任务还没有验收。` : tr`已验收。`);
 		await ctx.reload();
 	});
