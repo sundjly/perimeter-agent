@@ -1,6 +1,25 @@
 # TNA（任务原生 agent 系统）
 
-人按任务委派、确认验收契约、回答决策、审阅结果；agent 在后台执行。TNA 是控制面：任务状态、记忆、审阅与调度在这里，代码执行走本仓库的 Perimeter 网关。设计见 [technical-design.md](technical-design.md)，接口见 [http-api.md](http-api.md)。
+人按任务委派、确认验收契约、回答决策、审阅结果；agent 在后台执行。TNA 是控制面：任务状态、记忆、审阅与调度在这里，代码由本机的编码 agent（Claude Code、Codex、OpenCode 等）或本仓库的 Perimeter 网关执行。设计见 [technical-design.md](technical-design.md)，接口见 [http-api.md](http-api.md)。
+
+## 用本机的编码 agent
+
+在 git 仓库里运行 `npx perimeter-agent`（装好后命令是 `tna`）。第一次会找出已登录的 agent、认出测试命令，在 `~/.tna` 生成配置，再打开带登录信息的地址。登录后换成 30 天的会话 cookie，刷新不用重新登录。
+
+团队部署也可以这样执行：配置里写 `agents`，不写 `gateway`。
+
+| 键 | 说明 |
+|---|---|
+| `agents.default` / `workspaceRoot` | 缺省用哪个 agent；每个任务每个仓库在这里有一份独立检出 |
+| `agents.list[]` | `id`、`kind`（`claude` / `codex` / `acp`）、`command`、`args`、`model`、`fastModel`（起草与归属）、`planModel`、`models`（界面上可选的）、`env`、`passEnv`、`prices` |
+| `agents.approvalTimeoutMs` / `stallTimeoutMs` | 等人批的上限（缺省 24 小时）；多久没动静就停掉（缺省 15 分钟） |
+| `agents.web` / `auditFile` / `stateDir` | 是否允许上网，缺省否；哈希链审计文件；会话状态目录 |
+| `projects[].executor` | 项目缺省的 `{ agent, model }` |
+
+- 每次工具调用都先过 `config/policy.yaml`，要人批的进收件箱。**这是决策层，不是沙箱**：agent 以启动 TNA 的用户身份运行，不可信的代码请放进容器或虚拟机。
+- 委派时可选 agent 与模型；做到一半也能换，新的 agent 从现有改动、契约与反馈接着做。
+- 独立验证缺省用别的 agent；只有一个时用同一家的另一次调用，验证结论会写明不独立。
+- 有的 agent 不报花费（Codex、部分 ACP），费用按 0 记，美元预算也就不起作用；给它配 `prices` 后按用量折算。时间预算始终有效。
 
 ## 运行演示
 
@@ -66,7 +85,7 @@ PERIMETER_MODEL=<执行模型> PERIMETER_VERIFIER_MODEL=<验证模型> npm run t
 
 **语音。** 浏览器支持时，输入框旁有麦克风（需要 https 或本机地址）。识别由浏览器完成，多数浏览器会把录音传到厂商的服务器，第一次用会先提示；识别结果只落进输入框，不会自动发送。
 
-**手机。** 设置里打开「推送到这台设备」后，页面关着也能收到。iPhone 要先「添加到主屏幕」。手机适合做决策和低风险审阅，要细看的会建议到电脑上。demo 模式的令牌只在内存里，从通知打开新页面要重新登录；production 用会话 cookie，不用。
+**手机。** 设置里打开「推送到这台设备」后，页面关着也能收到。iPhone 要先「添加到主屏幕」。手机适合做决策和低风险审阅，要细看的会建议到电脑上。
 
 **链路。** 任务页右侧图标条里的「链路」回答三个问题：时间去哪了（等人、模型、工具、排队各占多少）、每一步什么时候开始花了多久、哪一步出了问题。没有步骤在跑的长空档默认压窄并标出来，点「按真实比例」还原。需求按子任务分泳道。「导出」给出 OTLP JSON 和链路编号，模型网关的审计日志里是同一个编号。
 
@@ -77,6 +96,8 @@ PERIMETER_MODEL=<执行模型> PERIMETER_VERIFIER_MODEL=<验证模型> npm run t
 **管理。** 令牌、基线与规模复核、账单、出站通知、审计与导出。普通成员只看得到自己的令牌；项目负责人多出成员和基线；其余只给管理员。成员与负责人在配置文件里改，页面只读。
 
 **打断。** 设置里可以把每日上限调得比管理员更低，设免打扰时段和摘要时间。不可逆的确认和挡着别人的事不受影响。
+
+**项目知识。** 契约模板、导入约定、技能、装载策略、校准各一个分页，由项目负责人维护。新项目先到「导入约定」扫一遍仓库，确认要留的条目；做过几次的同类任务，在任务页把契约「存为模板」，下次在收件箱里看过内容就能确认。「校准」会在审阅队列里混入带已知缺陷的假任务，作出决定后马上告诉本人；缺省关闭，开启前先和团队说一声。
 
 除了设置，界面不保存任何状态，也不写浏览器存储：侧栏收起状态和草稿刷新后不保留。
 
@@ -141,6 +162,7 @@ tna verify-export tna-export-2026-01-31.ndjson
 | `policyFile` | 缺省 `config/policy.yaml`；应与网关用同一份 |
 | `tenants[].id` / `admins` / `projects` | 租户与项目 |
 | `projects[].owners` / `members` / `aliases` / `taskTypes` | 成员与归属。`aliases` 要写全大家口头叫的名字（含各站点名），否则多项目时会要求指明项目 |
+| `projects[].templates[]` | 契约模板，每种任务类型最多一份；写法见示例配置。界面里也能存、改、停用 |
 | `projects[].defaults.budget` / `autonomy` / `maxAutonomy` | 默认预算（分钟、美元、打断次数）与自主程度 |
 | `repos[].id` / `source` / `checks` | 仓库 id 全局唯一；`source` 是本机 git 仓库；`checks[].command` 必须是策略直接放行的命令。没有 `source` 的仓库全局最多一个 |
 | `repos[].github` | 可省，见[代码托管、需求工具与发布](#代码托管需求工具与发布)。`repo`（owner/name）、`tokenEnv`、`base`（缺省为仓库默认分支）、`apiUrl`（企业版） |
@@ -191,7 +213,7 @@ TNA 只支持 demo 模式、`LocalBackend` 的网关（见下面的限制），�
 
 | 网关环境变量 | 要求 |
 |---|---|
-| `PERIMETER_MODE` / `PERIMETER_TOKEN` | `demo`；令牌即 `gateway.credentials.tokenEnv` 指向的值。页面只把令牌放在内存里，刷新后要重新登录（production 用会话 cookie，不用） |
+| `PERIMETER_MODE` / `PERIMETER_TOKEN` | `demo`；令牌即 `gateway.credentials.tokenEnv` 指向的值。页面用它换会话 cookie，令牌本身不落在浏览器里 |
 | `PERIMETER_WORKSPACES` | 等于 `gateway.workspaceRoot`，且 TNA 与网关看到同一个文件系统 |
 | `PERIMETER_MODEL` | 等于 `models.executor.model` |
 | `PERIMETER_MODEL_GATEWAY_URL` / `PERIMETER_MODEL_PROXY_TOKEN` | 指向模型网关 |
@@ -215,6 +237,8 @@ TNA 读不到网关的设置，启动时只能打印上面的提醒。
 - 单进程、单 SQLite 库，不支持水平扩展。
 - 推送没有对真实厂商的推送服务发过（加密用 RFC 8291 的例子核对，收消息在真实 Chromium 里测过）；语音识别只用替身测过。
 - 端到端测试用 mock 模型，没有验证过任何真实模型的产出质量。
+- 导入与提炼出的记忆以中文写成，英文界面里也显示中文。
+- 埋点样本与技能评测没有用真实模型或真实审阅人验证过，检出率要跑起来才有意义。
 - 审批在 TNA 停机期间既发起又超时的，TNA 不会发现：这一步没有执行，任务仍可能按完成提交审阅。
 
 ## 规模检查
@@ -230,9 +254,10 @@ npm run tna:load
 ```bash
 npm run tna:eval                        # 归属判断、风险引擎
 npm run tna:eval -- /var/lib/tna/tna.sqlite   # 另加记忆编译回放
+npm run tna:eval -- /var/lib/tna/tna.sqlite --policy change.json --project shop [--tenant default]   # 另加装载策略对比
 ```
 
-归属准确率（阈值 85%）和风险引擎 R3 召回 / 精度（100% / 95%）用合成标注样本，不代表真实流量。给了库文件时把每份上下文清单重新编译，必须逐份一致；库文件只复制不改动，含已彻底删除记忆的清单跳过。报告带样本量，任一项不达标退出码 1。阈值在 `scripts/tna-eval.ts` 开头。
+归属准确率（阈值 95%）和风险引擎 R3 召回 / 精度（100% / 95%）用合成标注样本，不代表真实流量。给了库文件时把每份上下文清单重新编译，必须逐份一致；库文件只复制不改动，含已彻底删除记忆的清单跳过。报告带样本量，任一项不达标退出码 1。阈值在 `scripts/tna-eval.ts` 开头。`change.json` 只写要改的参数，如 `{"tokenBudget": 9000}`；命令只比较，切换要在界面里做。
 
 ## 测试
 

@@ -163,7 +163,7 @@ function unverifiedBlock(ctx, card) {
 	const n = card.unverified.length;
 	return block(ctx, card, "unverified", {
 		defaultOpen: true,
-		extra: h("span", { className: n ? "count-unverified" : "hint" }, n ? tr`${n} 项` : tr`无`),
+		extra: h("span", { className: n ? "count-unverified" : "hint" }, n ? String(n) : tr`无`),
 		peek: n ? () => h("ul", { className: "unverified" }, card.unverified.map((u) => h("li", { className: "clamp" }, ts(u)))) : undefined,
 		body: () => n
 			? [h("ul", { className: "unverified" }, card.unverified.map((u) => h("li", null, ts(u)))), h("p", { className: "hint" }, tr`这些部分没有任何检查覆盖，接受前请自己确认。`)]
