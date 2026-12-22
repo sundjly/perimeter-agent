@@ -368,7 +368,8 @@ describe("TNA 界面：项目知识、记忆治理与校准", { skip: chromium ?
 		for (const id of ["risk", "criteria", "changes", "unverified", "verifier", "notes"]) {
 			const head = a.view.locator(`[data-block="${id}"] .block-head`);
 			if ((await head.count()) && (await head.getByText("接受前要看").count()) && (await head.getAttribute("aria-expanded")) !== "true") await head.click();
-			if (await head.count()) await head.scrollIntoViewIfNeeded();
+			// 展开后会重画一次，分两步的滚动可能抓着旧节点不放
+			if (await head.count()) await head.evaluate((el: any) => el.scrollIntoView({ block: "center" }));
 			if (await head.getByText("接受前要看").count()) await a.view.locator(`[data-block="${id}"] .tag.quiet`).waitFor();
 		}
 		await a.view.locator(".btn.accept:not([disabled])").click();
