@@ -127,7 +127,7 @@ ConfirmRequest = {
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
 | `GET /memories?layer=&namespace=&status=&q=` | — | `{ memories: MemoryView[] }` |
-| `POST /memories` | `{ layer, namespace, content, subject?, tags?, visibleTo?, summary? }` | `{ memory: MemoryView, superseded? }` |
+| `POST /memories` | `{ layer, namespace, content, subject?, tags?, visibleTo?, summary?, expiresAt? }` | `{ memory: MemoryView, superseded? }` |
 | `GET /memories/:id/history` | — | `{ versions: MemoryEntry[] }` |
 | `POST /memories/:id/confirm` · `/reject` | — | `{ memory }` |
 | `POST /memories/:id/correct` | `{ content }` | `{ memory, superseded?, rerun: boolean }` |
@@ -135,7 +135,7 @@ ConfirmRequest = {
 | `DELETE /memories/:id` | — | `{}` |
 | `GET /memories/export` | — | `{ owner, entries, history }` |
 | `GET /memories/notices` | — | `{ notices: MemoryNotice[] }` |
-| `GET /memories/review-queue?project=` | — | `{ items: { entry, reason }[] }`；不带 `project` = 本人负责的全部项目 |
+| `GET /memories/review-queue?project=` | — | `{ items: { entry: MemoryView, reason }[] }`；不带 `project` = 本人负责的全部项目 |
 | `GET /manifests/:id` | — | `{ manifest: ContextManifest, removed: string[], citedBy: Record<string, string[]> }`（`removed`：本任务内已被人剔除的记忆 id，只含看得见的；`citedBy`：记忆 id 到引用过它的子任务标题） |
 | `POST /manifests/:id/remove` | `{ memoryId }` | `{ rerun: boolean }` |
 | `POST /manifests/:id/pin` | `{ memoryId, on: boolean }` | `{ memory }` |
@@ -151,7 +151,7 @@ ConfirmRequest = {
 | `POST /grants` | `{ taskType, repo, level, sampleRate }` | `{ grant }` |
 | `POST /grants/rollback` | `{ by: "unit", taskType, repo, reason }` · `{ by: "confirmer", confirmer, reason }` · `{ by: "all", reason }` | `{ grants }` |
 | `GET /proposals` | — | `{ proposals: PolicyProposal[] }` |
-| `POST /proposals/:id/confirm` · `/dismiss` | — | `{ proposal }` |
+| `POST /proposals/:id/confirm` · `/dismiss` | `{ content? }`（只对 `confirm` 的记忆提议有意义：确认前改过措辞） | `{ proposal }` |
 | `POST /spot-checks/:taskId` | `{ pass: boolean, note? }` | `{ task }` |
 | `GET /cockpit?project=` | — | `Cockpit` |
 | `GET /metrics?project=&from=&to=` | — | `Metrics` |
@@ -227,3 +227,38 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 ## 11. 静态页面
 
 `GET /` 与 `/tna/*` 提供 `web/tna/`，带同源 CSP（`default-src 'self'`，无内联脚本与样式）、`nosniff`、`Referrer-Policy: no-referrer`、`frame-ancestors 'none'`。
+
+## 12. 项目知识：导入、模板、技能、装载策略、校准
+
+除注明外，写接口只对项目负责人开放；看不见的项目、任务、记忆一律 404。
+
+| 方法与路径 | 请求 | 响应 |
+|---|---|---|
+| `GET /projects/:id/import` | — | `{ imports, pending: MemoryView[], vanished: MemoryView[] }`（`vanished`：来源文档里已经没有的条目） |
+| `POST /projects/:id/import/repos` | `{ repos?: string[] }`（缺省 = 全部） | `{ imports }` |
+| `POST /projects/:id/import/documents` | `{ files: { path, text }[] }` | `{ imports }` |
+| `POST /projects/:id/import/requirements` | `{ file, format: "csv"\|"json", text }` | `{ imports }` |
+| `POST /memories/batch` | `{ items: { id, action: "confirm"\|"reject"\|"stale"\|"keep", content? }[] }`，最多 200 条 | `{ done, failed: { id, code, message }[] }`，逐条生效，权限同单条接口 |
+| `POST /memories/:id/amend` | `{ visibleTo?, tags?, expiresAt?: number\|null }` | `{ memory }` |
+| `POST /memories/notices/:id/resolve` | `{ keep?: "new"\|"old"\|"both" }` | `{ rerun }`；`keep` 只用于「可能矛盾」的通知，不带则只关闭 |
+| `POST /tasks/:id/comments/:commentId/remember` | `{ content? }` | `{ memory, rerun }`；能看见任务的人都可以提，未经负责人的只成为提议 |
+| `GET /projects/:id/templates` | — | 模板与待确认的系统提议 |
+| `POST /projects/:id/templates/:taskType` | `{ name, criteria, constraints, budget?, autonomy?, subtasks }` | `{ template }` |
+| `POST /projects/:id/templates/:taskType/status` · `DELETE /projects/:id/templates/:taskType` | `{ active }` · — | `{ template }` · 删除结果 |
+| `POST /tasks/:id/template` | `{ name? }` | `{ template }`，非负责人得到 `{ proposal }`，等负责人确认；限能操作该任务的人，契约须已确认 |
+| `POST /template-proposals/:id/confirm` · `/dismiss` | `{ body? }`（改过的模板）· — | `{ template }` · `{}` |
+| `GET /projects/:id/skills` | — | `{ skills }`，含全部版本与评测结果 |
+| `POST /skills/:id/revise` · `/evaluate` | `{ content }` · — | `{ skill }` · `{ evaluation }` |
+| `POST /skills/:id/publish` | `{ acknowledged? }` | 未评测（样本少于 5）时必须带 `acknowledged: true`，否则拒绝 |
+| `POST /skills/:id/rollback` · `/retire` | `{ version? }` · — | 发布后的技能与是否重跑 |
+| `GET /routing-policy?project=` | — | 现行参数、来源与切换记录；不带 `project` = 整个租户，只限管理员 |
+| `POST /routing-policy/compare` | `{ project?, change }` | 装载差异、被引用条目保留率、标注样本结果、一次通过率估计（含方法与样本量） |
+| `POST /routing-policy/activate` · `/rollback` | `{ project?, change, note }` · `{ project?, note }` | `{ version }` |
+| `GET /calibration` | — | 本人的校准记录，任何人都只能看自己的 |
+| `GET /projects/:id/calibration` | — | `{ settings, verifier }`；不含任何人的个人结果 |
+| `POST /projects/:id/calibration` | `{ everyDays, verifier, humans }`，`everyDays: 0` = 不定期投放 | `{ settings }` |
+| `POST /projects/:id/calibration/start` | `{ verifier, humans }` | `{ started }` |
+
+- `/import/` 下的请求体上限 2 MB；历史需求只提炼常见验收标准与术语，原文不入库。
+- `change` 只写要改的参数：`tokenBudget`、`minScore`、`recencyHalfLifeDays`、`fullFormMaxTokens`、`usagePenalty`、`weights`。会让标注样本装进不该装的记忆的参数不能切换。
+- 埋点混在本人的 `GET /inbox` 里，形状与真任务相同，走同一组 `/tasks/:id…` 接口。作出决定（`accept`、`request-changes`、`reject`，含 `/batch/accept` 的单条结果）时，响应多一个 `calibration` 字段，说明这是埋点、缺陷是什么、有没有发现。对埋点做其他写操作会让它作废，不计入结果。其他人访问同一编号得到 404。

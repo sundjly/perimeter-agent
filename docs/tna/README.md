@@ -63,6 +63,8 @@ PERIMETER_MODEL=<执行模型> PERIMETER_VERIFIER_MODEL=<验证模型> npm run t
 
 **观测。** 左侧「观测」看一段时间内全局的情况：执行槽、排队、出错、被策略拦下的操作、每类步骤的耗时，以及（管理员）接口耗时。「校验一遍」会重算事件日志的哈希链，指出从哪一条起对不上。
 
+**项目知识。** 契约模板、导入约定、技能、装载策略、校准各一个分页，由项目负责人维护。新项目先到「导入约定」扫一遍仓库，确认要留的条目；做过几次的同类任务，在任务页把契约「存为模板」，下次在收件箱里看过内容就能确认。「校准」会在审阅队列里混入带已知缺陷的假任务，作出决定后马上告诉本人；缺省关闭，开启前先和团队说一声。
+
 除了设置，界面不保存任何状态，也不写浏览器存储：侧栏收起状态和草稿刷新后不保留。
 
 ## 部署服务端
@@ -83,6 +85,7 @@ npm run tna -- /etc/tna/tna.yaml      # 或设置 TNA_CONFIG
 | `policyFile` | 缺省 `config/policy.yaml`；应与网关用同一份 |
 | `tenants[].id` / `admins` / `projects` | 租户与项目 |
 | `projects[].owners` / `members` / `aliases` / `taskTypes` | 成员与归属。`aliases` 要写全大家口头叫的名字（含各站点名），否则多项目时会要求指明项目 |
+| `projects[].templates[]` | 契约模板，每种任务类型最多一份；写法见示例配置。界面里也能存、改、停用 |
 | `projects[].defaults.budget` / `autonomy` / `maxAutonomy` | 默认预算（分钟、美元、打断次数）与自主程度 |
 | `repos[].id` / `source` / `checks` | 仓库 id 全局唯一；`source` 是本机 git 仓库；`checks[].command` 必须是策略直接放行的命令。没有 `source` 的仓库全局最多一个 |
 | `auth` | `mode: demo`（`tokenEnv`、`tenant`，只允许回环地址）或 `mode: production`（`issuer`、`audience`、`jwksUrl`、`groupsClaim`、`groupTenants`） |
@@ -122,6 +125,8 @@ TNA 读不到网关的设置，启动时只能打印上面的提醒。
 - TNA 的 production 登录和带 bearer 的网关凭证没有对真实 IdP 测过；bearer 从环境变量读取、不会轮换。
 - 单进程、单 SQLite 库，不支持水平扩展。
 - 端到端测试用 mock 模型，没有验证过任何真实模型的产出质量。
+- 导入与提炼出的记忆以中文写成，英文界面里也显示中文。
+- 埋点样本与技能评测没有用真实模型或真实审阅人验证过，检出率要跑起来才有意义。
 - 审批在 TNA 停机期间既发起又超时的，TNA 不会发现：这一步没有执行，任务仍可能按完成提交审阅。
 
 ## 规模检查
@@ -137,9 +142,10 @@ npm run tna:load
 ```bash
 npm run tna:eval                        # 归属判断、风险引擎
 npm run tna:eval -- /var/lib/tna/tna.sqlite   # 另加记忆编译回放
+npm run tna:eval -- /var/lib/tna/tna.sqlite --policy change.json --project shop [--tenant default]   # 另加装载策略对比
 ```
 
-归属准确率（阈值 85%）和风险引擎 R3 召回 / 精度（100% / 95%）用合成标注样本，不代表真实流量。给了库文件时把每份上下文清单重新编译，必须逐份一致；库文件只复制不改动，含已彻底删除记忆的清单跳过。报告带样本量，任一项不达标退出码 1。阈值在 `scripts/tna-eval.ts` 开头。
+归属准确率（阈值 85%）和风险引擎 R3 召回 / 精度（100% / 95%）用合成标注样本，不代表真实流量。给了库文件时把每份上下文清单重新编译，必须逐份一致；库文件只复制不改动，含已彻底删除记忆的清单跳过。报告带样本量，任一项不达标退出码 1。阈值在 `scripts/tna-eval.ts` 开头。`change.json` 只写要改的参数，如 `{"tokenBudget": 9000}`；命令只比较，切换要在界面里做。
 
 ## 测试
 
