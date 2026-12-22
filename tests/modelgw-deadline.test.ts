@@ -369,7 +369,8 @@ test("S4a：总时长超时 → 持续滴流的上游被中止、审计 segment=
 
 test("S4a：慢读客户端触发背压 → 网关暂停读上游（缓冲有界），恢复读后完整收到、计量不变", async () => {
 	const CHUNK = "x".repeat(64 * 1024);
-	const TOTAL = 4 * 1024 * 1024; // 远超任何 socket 缓冲，逼出真实背压
+	// Linux 的 socket 缓冲会自动涨到数 MiB，两跳合计约 8 MiB 会被内核吸收，要明显大于它才逼得出背压
+	const TOTAL = 64 * 1024 * 1024;
 	const trailer =
 		"\n" +
 		`data: ${JSON.stringify({ choices: [{}], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } })}\n\n` +
@@ -408,7 +409,7 @@ test("S4a：慢读客户端触发背压 → 网关暂停读上游（缓冲有界
 	client.pause(); // 客户端暂停读 → 网关 write 返回 false → 等 drain → 停止读上游
 	const stable = await untilStable(() => sent);
 	assert.ok(sawBackpressure, "上游必须观测到 write 返回 false（背压经网关逐级传播）");
-	assert.ok(stable < TOTAL, "上游必须停在中途，而不是把 4MiB 全部吐进网关内存");
+	assert.ok(stable < TOTAL, "上游必须停在中途，而不是把全部内容吐进网关内存");
 	await sleep(400);
 	assert.equal(sent, stable, "客户端暂停读期间上游输出必须保持停止 —— 网关在等 drain，不是无界缓冲");
 	client.resume();
