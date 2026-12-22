@@ -19,6 +19,8 @@
     "demo": "node scripts/demo.ts",
     "tna": "node src/tna/main.ts",
     "tna:demo": "node scripts/tna-demo.ts",
+    "tna:load": "node scripts/tna-load.ts",
+    "tna:eval": "node scripts/tna-eval.ts",
     "gen:netpol": "node scripts/gen-netpol.ts",
     "gen:policy-cm": "node scripts/gen-policy-cm.ts",
     "gen:deploy": "npm run gen:netpol && npm run gen:policy-cm",

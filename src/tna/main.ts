@@ -112,6 +112,17 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 	}
 }
 
+/** 网关的设置 TNA 读不到，配错了要到运行中途才暴露，启动时直接说清要设什么 */
+function gatewayNotice(config: ServerConfig): string {
+	return [
+		"请确认网关按下面设置启动（TNA 读不到网关的设置，无法代为检查）：",
+		`  PERIMETER_WORKSPACES=${config.gateway.workspaceRoot}`,
+		`  PERIMETER_MODEL=${config.executorModel}`,
+		"  PERIMETER_APPROVAL_TIMEOUT_MS=86400000   不设则 120 秒没人批就按拒绝处理，任务照常往下走",
+		"  PERIMETER_MAX_SESSIONS=500               不设则只有 50 个会话，未结束的任务多了新的运行会失败",
+	].join("\n");
+}
+
 if (process.argv[1] && import.meta.filename === process.argv[1]) {
 	const file = process.argv[2] ?? process.env.TNA_CONFIG;
 	if (!file) {
@@ -119,8 +130,10 @@ if (process.argv[1] && import.meta.filename === process.argv[1]) {
 		process.exit(2);
 	}
 	try {
-		const runtime = await startTna(loadServerConfig(file));
+		const config = loadServerConfig(file);
+		const runtime = await startTna(config);
 		console.log(`TNA 已启动：${runtime.url}`);
+		console.error(gatewayNotice(config));
 		let stopping = false;
 		const stop = () => {
 			if (stopping) return;

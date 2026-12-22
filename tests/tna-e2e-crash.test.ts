@@ -4,13 +4,13 @@
  * 再在运行中杀掉网关。
  */
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import { type Api, apiClient, EXECUTOR_MODEL, git, ROOT, type Stack, startStack, tnaConfig } from "../scripts/tna-scenario.ts";
+import { type Api, apiClient, git, launch, launchGateway, type Proc, type Stack, startStack, tnaConfig } from "../scripts/tna-scenario.ts";
 
 async function until<T>(what: string, probe: () => Promise<T | undefined | false> | T | undefined | false, timeoutMs = 20_000): Promise<T> {
 	const deadline = Date.now() + timeoutMs;
@@ -20,23 +20,6 @@ async function until<T>(what: string, probe: () => Promise<T | undefined | false
 		if (Date.now() > deadline) throw new Error(`等待超时：${what}`);
 		await new Promise((r) => setTimeout(r, 30));
 	}
-}
-
-interface Proc { child: ChildProcess; url: string; output(): string; kill9(): Promise<void> }
-
-/** 起子进程并等它打印监听地址 */
-async function launch(args: string[], env: Record<string, string>, ready: RegExp, track: Set<ChildProcess>): Promise<Proc> {
-	const child = spawn(process.execPath, args, { cwd: ROOT, env: { PATH: process.env.PATH!, HOME: process.env.HOME ?? tmpdir(), ...env }, stdio: ["ignore", "pipe", "pipe"] });
-	track.add(child);
-	let text = "";
-	child.stdout!.on("data", (d) => (text += d));
-	child.stderr!.on("data", (d) => (text += d));
-	const exited = new Promise<void>((r) => child.once("exit", () => r()));
-	const url = await until(`子进程就绪：${args[0]}`, () => {
-		if (child.exitCode !== null) throw new Error(`子进程启动失败：${text}`);
-		return ready.exec(text)?.[1];
-	}, 10_000);
-	return { child, url, output: () => text, kill9: async () => { child.kill("SIGKILL"); await exited; } };
 }
 
 const freePort = () => new Promise<number>((done) => {
@@ -56,14 +39,11 @@ describe("kill -9 与恢复", { concurrency: false, timeout: 90_000 }, () => {
 	let api: Api;
 	const processes = new Set<ChildProcess>();
 
-	const startGateway = () => launch(["src/gateway/server.ts"], {
-		PERIMETER_MODE: "demo", PERIMETER_TOKEN: stack.gatewayToken, PORT: String(gatewayPort),
-		PERIMETER_WORKSPACES: stack.workspaceRoot, PERIMETER_AUDIT_FILE: join(dir, "audit.jsonl"),
-		PERIMETER_MODEL_GATEWAY_URL: stack.modelUrl, PERIMETER_MODEL_PROXY_TOKEN: stack.modelToken, PERIMETER_MODEL: EXECUTOR_MODEL,
-	}, /(http:\/\/127\.0\.0\.1:\d+)\//, processes);
+	const track = (child: ChildProcess) => void processes.add(child);
+	const startGateway = () => launchGateway(stack, gatewayPort, track);
 
 	const startServer = async () => {
-		tna = await launch(["src/tna/main.ts", join(dir, "tna.json")], env, /TNA 已启动：(\S+)/, processes);
+		tna = await launch(["src/tna/main.ts", join(dir, "tna.json")], env, /TNA 已启动：(\S+)/, track);
 		api = apiClient(tna.url, "crash-token");
 	};
 	let env: Record<string, string>;

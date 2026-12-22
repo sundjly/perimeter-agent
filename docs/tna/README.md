@@ -10,7 +10,7 @@ npm run tna:demo
 
 不需要 Docker、网络和任何凭据：mock 模型 → 模型网关 → 网关 → TNA，在临时目录里建五个真实 git 仓库（四个站点、一个接口网关）。终端打印地址、令牌和用户名 `lin`。启动后经公开接口派发一个跨仓库需求和一个单仓库 bug，并记几条记忆；库里的数据都是真实流程跑出来的。Ctrl-C 结束并删除临时目录。
 
-建议走法：确认需求契约（把旧版活动页点「不做」，并删掉它那条验收标准）→ 回答管理台的版本冲突决策 → 审阅聚合结果 → 在上下文清单里纠正旧埋点规范，看只有商城子任务重跑 → 接受。
+建议走法：确认需求契约（旧版活动页点「不做」）→ 回答管理台的版本冲突决策 → 审阅聚合结果 → 在上下文清单里纠正旧埋点规范，看只有商城子任务重跑 → 接受。
 
 mock 模型只认识演示场景。自己输入的其它任务只会在 `CHANGES.md` 记一笔。归属判断可能把「记一下」这类说法当成闲聊，换成带「改、加、修、实现」的说法。
 
@@ -56,30 +56,54 @@ npm run tna -- /etc/tna/tna.yaml      # 或设置 TNA_CONFIG
 
 ## 需要的网关设置
 
-| 网关侧 | 要求 |
+TNA 只支持 demo 模式、`LocalBackend` 的网关（见下面的限制），两者在同一台机器上。
+
+| 网关环境变量 | 要求 |
 |---|---|
+| `PERIMETER_MODE` / `PERIMETER_TOKEN` | `demo`；令牌即 `gateway.credentials.tokenEnv` 指向的值 |
 | `PERIMETER_WORKSPACES` | 等于 `gateway.workspaceRoot`，且 TNA 与网关看到同一个文件系统 |
 | `PERIMETER_MODEL` | 等于 `models.executor.model` |
 | `PERIMETER_MODEL_GATEWAY_URL` / `PERIMETER_MODEL_PROXY_TOKEN` | 指向模型网关 |
-| `PERIMETER_IDLE_TIMEOUT_MS` | 缺省 30 分钟。空闲回收保留工作区；回收后再续跑没有端到端测过 |
+| `PERIMETER_APPROVAL_TIMEOUT_MS` | 建议 `86400000`（24 小时）。缺省 120000；上限 2147483647 |
+| `PERIMETER_MAX_SESSIONS` | 建议 `500`。缺省 50 |
 
-网关命令行目前没有开放下面两项，会直接限制 TNA：
+TNA 读不到网关的设置，启动时只能打印上面的提醒。
 
-- **会话上限 50（`maxSessions`）。** 一个任务的每个仓库占一个会话，验收或取消后才主动释放。未结束的任务超过约 50 个时，新的运行会失败，直到空闲回收腾出名额。
-- **审批 120 秒过期（`approvalTimeoutMs`）。** 写敏感路径等需要人批的步骤，两分钟没人批就按拒绝处理：TNA 里的审批项变为撤回，任务继续往下走并可能照常提交审阅。
+**审批时限。** 写敏感路径等步骤要人批。到时没人批按拒绝处理：TNA 里的审批项撤回或按默认项「拒绝」结束，任务继续往下走并可能照常提交审阅，所以时限要长到人回得来。等待期间运行不占执行槽，停滞判定（`stallTimeoutMs`）不计时，网关也不会把这个会话当空闲回收（用秒级的值测过，没有真等过 24 小时）。等审批时重启网关的情况没有测过。
+
+**会话。** 一个任务的每个仓库占一个会话，验收或取消时释放；空闲 30 分钟的会话被网关回收（工作区保留），之后返工、验收照常。`PERIMETER_MAX_SESSIONS` 要盖住 30 分钟内活跃过的任务加上正在等审批的任务，超出后新的运行会失败。空闲时限在 demo 模式下不可配置（网关命令行只在 production 模式读 `PERIMETER_IDLE_TIMEOUT_MS`）。
 
 ## 限制
 
-- 判据命令在 TNA 主机的工作区里直接执行，没有隔离（`backend: local`）。production 网关要求 docker / kubectl 后端，这种组合没有验证过。
+- **尚不支持 production 网关（docker / kubectl 后端）。** 判据命令和改动快照由 TNA 在本机工作区里直接执行，没有隔离。要支持需要：判据命令和快照改在沙箱里执行（TNA 装配同一后端，或网关提供执行接口）；工作区不在 TNA 本机时的 clone 与交付走 git 代理；网关能按会话选仓库（现在一个实例只有一个 `PERIMETER_REPO_URL`）；服务身份与审批人的 bearer 能自动续期。
 - 交付只支持推到本机的 `source` 仓库（`tna/<任务号>` 分支，不自动合并）。后续任务仍从 `source` 的默认分支开始。
-- production 模式下网关审批需要每个审批人单独的 bearer，且从环境变量读取、不会轮换；过期需重启。没有凭据的人不能批步骤审批。这条路径没有对真实 IdP 测过。
+- TNA 的 production 登录和带 bearer 的网关凭证没有对真实 IdP 测过；bearer 从环境变量读取、不会轮换。
 - 单进程、单 SQLite 库，不支持水平扩展。
 - 端到端测试用 mock 模型，没有验证过任何真实模型的产出质量。
+
+## 规模检查
+
+```bash
+npm run tna:load
+```
+
+100 个任务同时委派并确认，执行槽 8；网关和 TNA 各一个子进程。核对全部到达待审阅、运行不丢不重，运行期间收件箱接口最慢 < 1 s、上下文清单接口最慢 < 2 s（PRD §10.2），不达标退出码 1。`TNA_LOAD_TASKS`（上限 100）、`TNA_LOAD_SLOTS` 可调。mock 模型零延迟，结果只说明控制面自身的开销。
+
+## 离线评测
+
+```bash
+npm run tna:eval                        # 归属判断、风险引擎
+npm run tna:eval -- /var/lib/tna/tna.sqlite   # 另加记忆编译回放
+```
+
+归属准确率（阈值 85%）和风险引擎 R3 召回 / 精度（100% / 95%）用合成标注样本，不代表真实流量。给了库文件时把每份上下文清单重新编译，必须逐份一致；库文件只复制不改动，含已彻底删除记忆的清单跳过。报告带样本量，任一项不达标退出码 1。阈值在 `scripts/tna-eval.ts` 开头。
 
 ## 测试
 
 ```bash
 node --test tests/tna-server-config.test.ts
-node --test tests/tna-e2e-loop.test.ts     # PRD §9 闭环，约 30 秒
-node --test tests/tna-e2e-crash.test.ts    # kill -9 恢复与网关重启，约 20 秒
+node --test tests/tna-e2e-loop.test.ts      # PRD §9 闭环，约 30 秒
+node --test tests/tna-e2e-crash.test.ts     # kill -9 恢复与网关重启，约 20 秒
+node --test tests/tna-e2e-idle.test.ts      # 会话回收与长时间等审批，约 15 秒
+node --test tests/gateway-cli-env.test.ts   # 网关的两个环境变量
 ```

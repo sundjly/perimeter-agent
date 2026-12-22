@@ -53,10 +53,10 @@ async function startRealStack(): Promise<Stack> {
 		policyFile: join(ROOT, "config/policy.yaml"), auditFile: join(dir, "audit.jsonl"),
 		workspaceRoot, stateRoot: join(dir, "gateway-state"), webRoot: join(ROOT, "web"),
 		model: { baseUrl: modelUrl, token: modelToken, model: need("PERIMETER_MODEL") },
-		backend: new LocalBackend(), approvalTimeoutMs: 10 * 60_000,
+		backend: new LocalBackend(), approvalTimeoutMs: 24 * 3600_000, maxSessions: 500,
 	});
 	const gatewayUrl = `http://127.0.0.1:${await gateway.listen()}`;
-	return { dir, repos, workspaceRoot, gatewayUrl, gatewayToken, modelUrl, modelToken, modelLog: "", requests: () => [], close: () => gateway.close() };
+	return { dir, repos, workspaceRoot, gatewayUrl, gatewayToken, modelUrl, modelToken, modelLog: "", requests: () => [], sessionCount: () => gateway.sessionCount, close: () => gateway.close() };
 }
 
 async function main(): Promise<void> {
@@ -87,7 +87,7 @@ TNA 演示环境就绪（${real ? "真实模型" : "mock 模型，无需凭据"}
   你的名字： ${OWNER}
 
 收件箱里有两件事在等你：
-  1. 「${REQUIREMENT}」—— 看契约，把「旧版活动页」点「不做」并删掉它那条验收标准，确认。
+  1. 「${REQUIREMENT}」—— 看契约，「旧版活动页」点「不做」，确认。
      子任务并行执行；管理台那个会来问一个决策；帮助中心那个第一次测试不过会自己返工。
      聚合审阅卡出来后，在任务的上下文清单里把「埋点规范 v1」标为过期（或直接纠正成 v2），
      只有用过它的商城子任务会重跑。看完接受。

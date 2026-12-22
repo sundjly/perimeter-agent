@@ -3,13 +3,14 @@
  * mock 模型 → 模型网关 → 网关（LocalBackend）→ TNA 服务端，真实 git 仓库与真实测试命令。
  */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { startTna, type TnaRuntime } from "../src/tna/main.ts";
 import { loadServerConfig } from "../src/tna/server-config.ts";
-import { type Api, apiClient, git, MEMBER, NOTE_MARK, REQUIREMENT, seedMemories, type Stack, startStack, tnaConfig } from "../scripts/tna-scenario.ts";
+import { type Api, apiClient, git, MEMBER, NOTE_MARK, REQUIREMENT, ROOT, seedMemories, type Stack, startStack, tnaConfig } from "../scripts/tna-scenario.ts";
 
 async function until<T>(what: string, probe: () => Promise<T | undefined | false>, timeoutMs = 20_000): Promise<T> {
 	const deadline = Date.now() + timeoutMs;
@@ -232,5 +233,11 @@ describe("PRD §9 闭环（真实全链路）", { concurrency: false, timeout: 6
 		const cockpit = await api("GET", "/cockpit");
 		assert.equal(cockpit.byState.accepted, 7);
 		assert.ok(cockpit.spend.totalUsd >= spent - 1e-9);
+	});
+
+	test("离线评测能在运行中的库上回放每一份上下文清单", () => {
+		const out = execFileSync(process.execPath, [join(ROOT, "scripts/tna-eval.ts"), join(dir, "tna.sqlite")], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+		const hit = /记忆编译回放一致（你给的库）：100\.0%（(\d+)\/(\d+)）/.exec(out);
+		assert.ok(hit && Number(hit[2]) >= 7, out);
 	});
 });

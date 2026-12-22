@@ -232,6 +232,8 @@ export interface Stack {
 	modelLog: string;
 	/** 模型端点收到的请求 */
 	requests(): { kind: string; rule: number; step: number; user: string; body: { messages: unknown[] } }[];
+	/** 网关里活着的会话数（网关不在本进程时恒为 0） */
+	sessionCount(): number;
 	close(): Promise<void>;
 }
 
@@ -255,6 +257,8 @@ export interface StackOptions {
 	/** 不在本进程里起网关（由调用方另起进程） */
 	noGateway?: boolean;
 	approvalTimeoutMs?: number;
+	idleTimeoutMs?: number;
+	maxSessions?: number;
 }
 
 export async function startStack(dir: string, options: StackOptions = {}): Promise<Stack> {
@@ -276,20 +280,25 @@ export async function startStack(dir: string, options: StackOptions = {}): Promi
 		closers.push(() => modelGw.close());
 		const modelUrl = `http://127.0.0.1:${await modelGw.listen()}/v1`;
 		let gatewayUrl = "";
+		let sessions = () => 0;
 		if (!options.noGateway) {
 			const gateway = new Gateway({
 				mode: "demo", port: 0, host: "127.0.0.1", token: gatewayToken,
 				policyFile: join(ROOT, "config/policy.yaml"), auditFile: join(dir, "audit.jsonl"),
 				workspaceRoot, stateRoot: join(dir, "gateway-state"), webRoot: join(ROOT, "web"),
 				model: { baseUrl: modelUrl, token: modelToken, model: EXECUTOR_MODEL },
-				// 网关命令行启动时审批默认 120 秒过期且不可配置，见 docs/tna/README.md
+				// 网关默认审批 120 秒过期；部署值见 docs/tna/README.md
 				backend: new LocalBackend(), approvalTimeoutMs: options.approvalTimeoutMs ?? 10 * 60_000,
+				...(options.idleTimeoutMs ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+				...(options.maxSessions ? { maxSessions: options.maxSessions } : {}),
 			});
 			closers.push(() => gateway.close());
+			sessions = () => gateway.sessionCount;
 			gatewayUrl = `http://127.0.0.1:${await gateway.listen()}`;
 		}
 		return {
 			dir, repos, workspaceRoot, gatewayUrl, gatewayToken, modelUrl, modelToken, modelLog: mock.log,
+			sessionCount: () => sessions(),
 			requests: () => (existsSync(mock.log) ? readFileSync(mock.log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []),
 			close,
 		};
@@ -343,6 +352,37 @@ export function tnaConfig(stack: Stack, options: ConfigOptions): { config: Recor
 		},
 		env: { TNA_TOKEN: options.token, TNA_GATEWAY_TOKEN: stack.gatewayToken, TNA_MODEL_TOKEN: stack.modelToken },
 	};
+}
+
+// ───────────────────────────── 子进程 ───────────────────────────────
+
+export interface Proc { child: ChildProcess; url: string; output(): string; kill9(): Promise<void> }
+
+/** 起仓库里的一个 node 入口，等它打印监听地址（ready 的第 1 个捕获组） */
+export async function launch(args: string[], env: Record<string, string>, ready: RegExp, track: (child: ChildProcess) => void): Promise<Proc> {
+	const child = spawn(process.execPath, args, { cwd: ROOT, env: { PATH: process.env.PATH!, HOME: process.env.HOME ?? "/tmp", ...env }, stdio: ["ignore", "pipe", "pipe"] });
+	track(child);
+	let text = "";
+	child.stdout!.on("data", (d) => (text += d));
+	child.stderr!.on("data", (d) => (text += d));
+	const exited = new Promise<void>((r) => child.once("exit", () => r()));
+	const deadline = Date.now() + 15_000;
+	let hit: RegExpExecArray | null;
+	while (!(hit = ready.exec(text))) {
+		if (child.exitCode !== null || Date.now() > deadline) throw new Error(`子进程 ${args[0]} 没有就绪：${text}`);
+		await new Promise((r) => setTimeout(r, 30));
+	}
+	return { child, url: hit[1]!, output: () => text, kill9: async () => { child.kill("SIGKILL"); await exited; } };
+}
+
+/** 与 docs/tna/README.md 一致地启动网关命令行 */
+export function launchGateway(stack: Stack, port: number, track: (child: ChildProcess) => void, extra: Record<string, string> = {}): Promise<Proc> {
+	return launch(["src/gateway/server.ts"], {
+		PERIMETER_MODE: "demo", PERIMETER_TOKEN: stack.gatewayToken, PORT: String(port),
+		PERIMETER_WORKSPACES: stack.workspaceRoot, PERIMETER_AUDIT_FILE: join(stack.dir, "audit.jsonl"),
+		PERIMETER_MODEL_GATEWAY_URL: stack.modelUrl, PERIMETER_MODEL_PROXY_TOKEN: stack.modelToken, PERIMETER_MODEL: EXECUTOR_MODEL,
+		...extra,
+	}, /(http:\/\/127\.0\.0\.1:\d+)\//, track);
 }
 
 // ───────────────────────────── 公开接口 ─────────────────────────────
