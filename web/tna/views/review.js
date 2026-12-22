@@ -6,6 +6,7 @@ import {
 } from "../model.js";
 import { button, checkbox, empty, field, heading, input, lazyBlock, riskChip, select, tag } from "../ui.js";
 import { diffView, loadDiffs } from "./diffview.js";
+import { shippedLine } from "./release.js";
 
 /** 第二步出现后的最短停留，防止连着第一下点过去 */
 const ARM_MS = 1000;
@@ -269,7 +270,7 @@ function panelFor(ctx, card, version, which, done) {
 		}, { kind: "primary", busyKey }));
 }
 
-function actionBar(ctx, card, version) {
+function actionBar(ctx, card, version, task) {
 	const busyKey = `decide:${card.taskId}`;
 	const state = acceptState(card, ctx.inspection.list(card), ctx.me.actor);
 	const panelKey = `panel:${card.taskId}`;
@@ -297,6 +298,7 @@ function actionBar(ctx, card, version) {
 	if (!state.offered) {
 		return h("div", { className: "action-bar" },
 			h("strong", null, card.state === "accepted" ? tr`已验收` : tr`当前状态：${stateLabel(card.state)}`),
+			shippedLine(ctx, task),
 			h("div", { className: "actions" }, others, button(ctx, tr`回收件箱`, () => ctx.go({ view: "inbox" }), { kind: "primary" })));
 	}
 	const waiting = Date.now() < held;
@@ -378,6 +380,6 @@ export const reviewView = {
 			h("div", { className: "review-grid" },
 				h("div", { className: "col col-risk" }, riskBlock(ctx, card), unverifiedBlock(ctx, card), verifierBlock(ctx, card), notesBlock(ctx, card)),
 				h("div", { className: "col col-main" }, criteriaBlock(ctx, card), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment, mayAct))),
-			actionBar(ctx, card, version));
+			actionBar(ctx, card, version, task));
 	},
 };
