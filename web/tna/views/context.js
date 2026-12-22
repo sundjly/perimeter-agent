@@ -55,13 +55,15 @@ function item(ctx, manifest, i, memory, memories, { removed, taskType, citedBy }
 				await ctx.api.write(`${url}/pin`, { memoryId: i.memoryId, on: !pinned });
 				ctx.say(pinned ? "已取消置顶" : "已置顶，同类任务都会带上。");
 			}), { busyKey, key: `${key}:pin` }),
-			button(ctx, "纠正", () => toggle("correct"), { ariaExpanded: String(panel === "correct"), key: `${key}:correct` }),
+			// 清单里的长记忆只是摘要，拿它当底稿保存会把全文盖掉
+			memory && button(ctx, "纠正", () => toggle("correct"), { ariaExpanded: String(panel === "correct"), key: `${key}:correct` }),
 			button(ctx, "标过期", () => toggle("stale"), { ariaExpanded: String(panel === "stale"), key: `${key}:stale` })),
-		panel === "correct" && h("div", { className: "panel" },
-			field("正确的内容", input(ctx, `${key}:content`, { tagName: "textarea", rows: 3, initial: i.content })),
+		!gone && !memory && h("p", { className: "hint" }, "读不到这一条的全文，不能在这里纠正。"),
+		memory && panel === "correct" && h("div", { className: "panel" },
+			field("正确的内容", input(ctx, `${key}:content`, { tagName: "textarea", rows: 3, maxLength: 8192, initial: memory.content })),
 			button(ctx, "保存纠正", () => {
-				const content = ctx.draft(`${key}:content`, i.content).trim();
-				if (!content || content === i.content) return ctx.say("内容没有变化", "bad");
+				const content = ctx.draft(`${key}:content`, memory.content).trim();
+				if (!content || content === memory.content) return ctx.say("内容没有变化", "bad");
 				return run(async () => {
 					const { rerun } = await ctx.api.write(`/memories/${mem(i.memoryId)}/correct`, { content });
 					ctx.clearDraft(`${key}:content`);

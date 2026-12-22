@@ -72,9 +72,9 @@ describe("PRD §9 闭环（真实全链路）", { concurrency: false, timeout: 6
 	});
 
 	test("排除一个仓库后确认，三个子任务真正并行", async () => {
-		const { task } = await detail(parent);
+		const { task, draftHash } = await detail(parent);
 		await api("POST", `/tasks/${parent}/confirm`, {
-			expectedVersion: task.version, size: "L", tookMs: 40_000,
+			expectedVersion: task.version, draftHash, size: "L", tookMs: 40_000,
 			criteria: task.draft.contract.criteria.filter((c: any) => c.repo !== "web-legacy").map((c: any) => ({ id: c.id, text: c.text, check: c.check, ...(c.repo ? { repo: c.repo } : {}) })),
 			subtasks: task.draft.subtasks.filter((s: any) => s.repo !== "web-legacy"),
 		});

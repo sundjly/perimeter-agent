@@ -4,6 +4,8 @@ import { after, before, describe, test } from "node:test";
 import { latestSlot, type ScheduleTrigger } from "../src/tna/api/hooks.ts";
 import { createTnaServer } from "../src/tna/api/server.ts";
 import { DEMO, harness, type Harness, HUMAN, TENANTS } from "./tna-api-fixture.test.ts";
+import { TnaError } from "../src/tna/db.ts";
+import { as, harness as realHarness, tenants as realTenants } from "./fixtures/tna-fakes.ts";
 
 const SECRET = "hook-secret-0123456789";
 const NOW = Date.UTC(2026, 5, 1, 12, 0, 0);
@@ -101,7 +103,7 @@ describe("定时触发", () => {
 			now += 3_600_000;
 			await Promise.all([h.server.runSchedules(), h.server.runSchedules()]);
 			await h.server.runSchedules();
-			assert.deepEqual(fired(), [`schedule:triage:${NOW + 3_600_000}`]);
+			assert.deepEqual(fired(), [`schedule.triage:${NOW + 3_600_000}`]);
 
 			// 同一个库上的新实例 = 重启；停机跨过了 5 个时刻
 			now += 5 * 3_600_000;
@@ -109,7 +111,7 @@ describe("定时触发", () => {
 			await restarted.runSchedules();
 			await restarted.runSchedules();
 			await restarted.close();
-			assert.deepEqual(fired().slice(1), [`schedule:triage:${NOW + 6 * 3_600_000}`]);
+			assert.deepEqual(fired().slice(1), [`schedule.triage:${NOW + 6 * 3_600_000}`]);
 
 			// 投递失败不记水位，下次重试同一个 deliveryId
 			now += 3_600_000;
@@ -118,7 +120,7 @@ describe("定时触发", () => {
 			await h.server.runSchedules();
 			h.app.trigger = original;
 			await h.server.runSchedules();
-			assert.deepEqual(fired().slice(2), [`schedule:triage:${NOW + 7 * 3_600_000}`]);
+			assert.deepEqual(fired().slice(2), [`schedule.triage:${NOW + 7 * 3_600_000}`]);
 			assert.ok(h.logs.some((l) => l.includes("triage")));
 		} finally {
 			await h.close();
@@ -137,6 +139,61 @@ describe("定时触发", () => {
 			assert.throws(() => createTnaServer({ app: h.app, db: h.db, auth: DEMO, tenants: TENANTS, webRoot: h.webRoot, schedules: [every, every] }));
 		} finally {
 			await h.close();
+		}
+	});
+});
+
+describe("触发器接真实编排器", () => {
+	/** 真实 TnaApp：替身不做来源与长度校验，只有这里能发现接口层与编排器对不上 */
+	async function real(options: { hooks?: Parameters<typeof createTnaServer>[0]["hooks"]; schedules?: ScheduleTrigger[] }) {
+		const h = realHarness();
+		const logs: string[] = [];
+		const server = createTnaServer({ app: h.app, db: h.db, auth: DEMO, tenants: realTenants, webRoot: ".", log: (l) => logs.push(l), ...options });
+		await server.listen();
+		return { h, server, logs, base: `http://127.0.0.1:${server.port}`, async close() { await server.close(); await h.close(); } };
+	}
+
+	test("定时触发真的建出任务；最长的 id、标题和正文也放得下", async () => {
+		const schedule: ScheduleTrigger = { id: "s".repeat(64), tenantId: "t1", project: "web", title: "题".repeat(500), body: "文".repeat(16 * 1024), everyMinutes: 1 };
+		const w = await real({ schedules: [schedule] });
+		try {
+			await w.server.runSchedules();
+			w.h.clock.at += 3 * 60_000;
+			await w.server.runSchedules();
+			await w.h.idle();
+			assert.deepEqual(w.logs, []);
+			assert.equal(w.h.app.store.list(as("alice")).length, 1);
+
+			w.h.app.trigger = async () => { throw new TnaError("invalid_input", "不该进日志的内容"); };
+			w.h.clock.at += 60_000;
+			await w.server.runSchedules();
+			assert.match(w.logs.join("\n"), /失败 invalid_input$/);
+		} finally {
+			await w.close();
+		}
+	});
+
+	test("接口层与编排器的正文上限一致", async () => {
+		const w = await real({ hooks: { ci: { secret: SECRET, tenantId: "t1", project: "web" } } });
+		try {
+			const hook = async (delivery: string, payload: object) => {
+				const body = JSON.stringify(payload);
+				const ts = String(w.h.clock.at);
+				const signature = `sha256=${createHmac("sha256", SECRET).update(`${ts}.${delivery}.${body}`).digest("hex")}`;
+				const res = await fetch(`${w.base}/hooks/ci`, { method: "POST", body, headers: { "content-type": "application/json", "x-tna-timestamp": ts, "x-tna-delivery": delivery, "x-tna-signature": signature } });
+				return { status: res.status, body: (await res.json()) as any };
+			};
+			assert.equal((await hook("max", { title: "t", body: "a".repeat(16 * 1024), url: `https://x.example/${"a".repeat(1900)}` })).status, 202);
+			const over = await hook("over", { title: "t", body: "a".repeat(16 * 1024 + 1) });
+			assert.deepEqual([over.status, over.body.error.message], [400, "body 最长 16384 个字符"]);
+			assert.match((await hook("url", { title: "t", url: `https://x.example/${"a".repeat(2000)}` })).body.error.message, /url 最长 2000/);
+			const message = await fetch(`${w.base}/api/v1/messages`, {
+				method: "POST", headers: { authorization: `Bearer ${DEMO.mode === "demo" ? DEMO.token : ""}`, "x-actor": "alice", "content-type": "application/json" },
+				body: JSON.stringify({ text: "修".repeat(16 * 1024 + 1), project: "web" }),
+			});
+			assert.match(((await message.json()) as any).error.message, /text 最长 16384/);
+		} finally {
+			await w.close();
 		}
 	});
 });

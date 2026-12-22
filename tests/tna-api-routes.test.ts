@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { SESSION_COOKIE } from "../src/tna/api/auth.ts";
 import { TnaError } from "../src/tna/db.ts";
+import { createTnaServer } from "../src/tna/api/server.ts";
+import { as, harness as realHarness, tenants as realTenants } from "./fixtures/tna-fakes.ts";
 import { confirmed, createTask, harness, type Harness, HUMAN, ORIGIN, toReview } from "./tna-api-fixture.test.ts";
 
 interface World {
@@ -479,5 +481,117 @@ describe("各接口的正常路径", () => {
 		assert.equal((await h.call("alice", "POST", `/tasks/${w.task}/takeover`, undefined, { headers: { "idempotency-key": "x".repeat(129) } })).status, 400);
 		const write = () => h.call("alice", "POST", "/memories", { layer: "user", namespace: "user:alice", content: "幂等" }, { headers: { "idempotency-key": "m1" } });
 		assert.equal((await write()).body.memory.id, (await write()).body.memory.id);
+	});
+});
+
+describe("写接口的 Idempotency-Key", () => {
+	let h: Harness;
+	before(async () => { h = await harness(); });
+	after(async () => { await h?.close(); });
+	const key = (k: string) => ({ headers: { "idempotency-key": k } });
+	const twice = async (actor: string, method: string, path: string, body: unknown, k: string) => {
+		const first = await h.call(actor, method, path, body, key(k));
+		const again = await h.call(actor, method, path, body, key(k));
+		assert.equal(first.status, 200, `${method} ${path} ${first.text}`);
+		assert.deepEqual([again.status, again.body], [200, first.body], `${method} ${path}`);
+		return first.body;
+	};
+	const ledger = () => JSON.stringify([
+		h.db.all("SELECT * FROM tna_api_idem"),
+		h.db.all("SELECT name FROM sqlite_master WHERE name='tna_orch_idem'").length ? h.db.all("SELECT * FROM tna_orch_idem") : [],
+	]);
+
+	test("记忆与授权的写接口重发返回首次结果；账本里没有正文，删除后指纹也清掉", async () => {
+		const add = (content: string, k: string) => twice("bob", "POST", "/memories", { layer: "project", namespace: "project:alpha", content }, k);
+		const one = (await add("不可外传的约定甲", "add-1")).memory.id;
+		const two = (await add("不可外传的约定乙", "add-2")).memory.id;
+		await twice("alice", "POST", `/memories/${one}/confirm`, undefined, "k-confirm");
+		await twice("alice", "POST", `/memories/${two}/reject`, undefined, "k-reject");
+		const corrected = await twice("alice", "POST", `/memories/${one}/correct`, { content: "不可外传的约定丙" }, "k-correct");
+		const mismatch = await h.call("alice", "POST", `/memories/${one}/correct`, { content: "别的内容" }, key("k-correct"));
+		assert.deepEqual([mismatch.status, mismatch.body.error.code], [409, "idempotency_mismatch"]);
+		const next = corrected.memory.id;
+		await twice("alice", "POST", `/memories/${next}/stale`, {}, "k-stale");
+		assert.doesNotMatch(ledger(), /不可外传/);
+
+		await twice("alice", "DELETE", `/memories/${next}`, undefined, "k-delete");
+		assert.equal(h.db.all("SELECT 1 FROM tna_api_idem WHERE subject=? OR json_extract(result, '$.memoryId')=?", next, next).length, 1, "只剩删除本身这一条");
+
+		const grant = await twice("alice", "POST", "/grants", { taskType: "bug-fix", repo: "web", level: "L3", sampleRate: 0.1 }, "k-grant");
+		assert.equal(h.app.autonomy.listGrants(HUMAN("alice")).length, 1);
+		assert.equal(h.app.autonomy.listGrants(HUMAN("alice"))[0]!.id, grant.grant.id);
+		await twice("alice", "POST", "/grants/rollback", { by: "unit", taskType: "bug-fix", repo: "web", reason: "停" }, "k-rollback");
+	});
+});
+
+describe("接真实编排器", () => {
+	async function real() {
+		const h = realHarness();
+		await h.app.start();
+		const server = createTnaServer({ app: h.app, db: h.db, auth: { mode: "demo", token: "tok", tenantId: "t1" }, tenants: realTenants, webRoot: "." });
+		await server.listen();
+		const call = async (actor: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+			const res = await fetch(`http://127.0.0.1:${server.port}/api/v1${path}`, {
+				method, headers: { authorization: "Bearer tok", "x-actor": actor, ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
+				...(body === undefined ? {} : { body: JSON.stringify(body) }),
+			});
+			return { status: res.status, body: (await res.json()) as any };
+		};
+		return { h, call, async close() { await server.close(); await h.close(); } };
+	}
+
+	test("确认契约核对草案标识：判据 id 相同的另一版草案不会被当成看过的那版", async () => {
+		const w = await real();
+		try {
+			const draft = w.h.draft;
+			w.h.draft = async (r) => {
+				const d = await draft(r);
+				if (r.background?.includes("支付")) d.contract.constraints = ["不得修改支付模块"];
+				return d;
+			};
+			const id = await w.h.delegate();
+			const before = (await w.call("alice", "GET", `/tasks/${id}`)).body;
+			await w.call("olivia", "POST", `/tasks/${id}/redraft`, { background: "不要动支付" });
+			const now = (await w.call("alice", "GET", `/tasks/${id}`)).body;
+			assert.notEqual(now.draftHash, before.draftHash);
+			const criteria = before.task.draft.contract.criteria.map((c: any) => ({ id: c.id, text: c.text, check: c.check }));
+			const stale = await w.call("alice", "POST", `/tasks/${id}/confirm`, { expectedVersion: now.task.version, draftHash: before.draftHash, criteria });
+			assert.deepEqual([stale.status, stale.body.error.code], [409, "conflict"]);
+			const blind = await w.call("alice", "POST", `/tasks/${id}/confirm`, { expectedVersion: now.task.version, criteria });
+			assert.equal(blind.status, 400);
+			const body = { expectedVersion: now.task.version, draftHash: now.draftHash, criteria };
+			const ok = await w.call("alice", "POST", `/tasks/${id}/confirm`, body, { "idempotency-key": "c1" });
+			assert.equal(ok.status, 200, JSON.stringify(ok.body));
+			const again = await w.call("alice", "POST", `/tasks/${id}/confirm`, body, { "idempotency-key": "c1" });
+			assert.equal(again.status, 200, "同键重发拿到首次结果");
+		} finally {
+			await w.close();
+		}
+	});
+
+	test("抽中复核的任务不进批量分组，批量接受拒绝，审阅卡标明并要求查看", async () => {
+		const w = await real();
+		try {
+			// 先攒够按原样接受的记录，L4 授权才生效
+			for (let i = 0; i < 21; i++) {
+				w.h.accept(await w.h.run(`修复登录超时 ${i}`));
+				await w.h.idle();
+			}
+			const grant = await w.call("olivia", "POST", "/grants", { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 1 });
+			assert.equal(grant.status, 200, JSON.stringify(grant.body));
+			const ids = [await w.h.run("修复登录超时 X", {}, { autonomy: "L4" }), await w.h.run("修复登录超时 Y", {}, { autonomy: "L4" })];
+			assert.deepEqual(ids.map((id) => w.h.task(id).state), ["in_review", "in_review"]);
+			assert.deepEqual((await w.call("alice", "GET", "/inbox")).body.groups, []);
+			const cards = await Promise.all(ids.map((id) => w.call("alice", "GET", `/tasks/${id}/card`)));
+			assert.equal(cards[0]!.body.card.sampled, true);
+			assert.deepEqual(cards[0]!.body.card.mustInspect, ["criteria", "changes", "verifier"]);
+			const items = cards.map((c) => ({ taskId: c.body.card.taskId, expectedVersion: c.body.version, inspected: c.body.card.mustInspect }));
+			const out = await w.call("alice", "POST", "/batch/accept", { items });
+			assert.deepEqual(out.body.results.map((r: any) => [r.ok, r.error.code]), [[false, "forbidden"], [false, "forbidden"]]);
+			const single = await w.call("alice", "POST", `/tasks/${ids[0]}/accept`, { expectedVersion: items[0]!.expectedVersion, inspected: [] });
+			assert.equal(single.status, 403);
+		} finally {
+			await w.close();
+		}
 	});
 });

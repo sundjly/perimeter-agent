@@ -1,6 +1,6 @@
 /** 会话与项目、委派与归属、任务、收件箱与审阅（docs/tna/http-api.md §2–§5） */
-import { TnaError, type TnaDb } from "../db.ts";
-import type { MessageResult } from "../orchestrator/commands.ts";
+import { hashOf, TnaError, type TnaDb } from "../db.ts";
+import { INPUT_LIMITS, type MessageResult } from "../orchestrator/commands.ts";
 import { renderBrief, type AggregateProgress } from "../task/service.ts";
 import { TASK_STATES, type Task, type TaskState } from "../types.ts";
 import type { TnaAppPort } from "./app-port.ts";
@@ -16,7 +16,6 @@ const MAX_IMAGE = 8 * 1024 * 1024;
 const PAGE = 200;
 
 const TEXT = str(4000);
-const LONG = str(32 * 1024);
 const OPT_TEXT = opt(str(4000, 0));
 const SIZE = oneOf(["S", "M", "L"]);
 const CAUSE = oneOf(["context_missing", "context_wrong", "execution", "contract", "taste"]);
@@ -28,6 +27,7 @@ const REASON = obj({ reason: TEXT });
 
 const CONFIRM = obj({
 	expectedVersion: VERSION,
+	draftHash: opt(str(64)),
 	tookMs: opt(MS),
 	size: opt(SIZE),
 	criteria: opt(arr(obj({ id: opt(ID), text: TEXT, check: oneOf(["machine", "human"]), checkId: opt(ID), repo: opt(ID) }), 100)),
@@ -147,7 +147,7 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 			})),
 		})),
 
-		route("POST", "/messages", { body: obj({ text: LONG, project: opt(ID), taskId: opt(ID), kind: opt(oneOf(["task", "requirement"])), background: opt(str(32 * 1024, 0)) }) }, async (r) => {
+		route("POST", "/messages", { body: obj({ text: str(INPUT_LIMITS.text), project: opt(ID), taskId: opt(ID), kind: opt(oneOf(["task", "requirement"])), background: opt(str(INPUT_LIMITS.text, 0)) }) }, async (r) => {
 			if (r.body.taskId !== undefined) r.view.task(r.body.taskId);
 			if (r.body.project !== undefined && !r.view.projectIds.has(r.body.project)) throw notFound();
 			return messageView(r.view, await app.postMessage(r.ctx, r.body));
@@ -173,6 +173,8 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 			const children = readableChildren(r.view, task);
 			return {
 				task: r.view.publicTask(task), summary: r.view.summary(task),
+				// 判据 id（c1…）跨草案复用，确认时靠它认出「看的是哪一版」
+				...(task.draft ? { draftHash: hashOf(task.draft) } : {}),
 				...(children.length > 0 ? { progress: progressOf(r.view, task.id, children), rollup: rollupOf(r.view, task, children) } : {}),
 				children: children.map((c) => r.view.summary(c)),
 			};
@@ -198,15 +200,24 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 			return download(db, r.ctx.tenantId, evidence, evidence.kind === "screenshot");
 		}),
 
-		route("POST", "/tasks/:id/confirm", { body: CONFIRM }, (r) => onTask(r, (id) => app.confirmContract(r.ctx, id, r.body))),
-		route("POST", "/tasks/:id/redraft", { body: obj({ goal: opt(TEXT), background: opt(str(32 * 1024, 0)) }) }, async (r) => {
+		route("POST", "/tasks/:id/confirm", { body: CONFIRM }, (r) => onTask(r, (id) => {
+			const { draftHash, ...input } = r.body;
+			const task = r.view.task(id);
+			// 已经确认过的不在这里拦：同键重发要拿到首次结果
+			if (task.state === "clarifying" && task.draft) {
+				if (draftHash !== undefined && draftHash !== hashOf(task.draft)) throw new TnaError("conflict", "草案已经更新，请按新草案确认");
+				if (draftHash === undefined && input.criteria?.some((c) => c.id !== undefined)) invalid("draftHash", "沿用草案判据时必须提供");
+			}
+			return app.confirmContract(r.ctx, id, input);
+		})),
+		route("POST", "/tasks/:id/redraft", { body: obj({ goal: opt(TEXT), background: opt(str(32_000, 0)) }) }, async (r) => {
 			r.view.task(r.params.id!);
 			return { task: r.view.publicTask(await app.redraft(r.ctx, r.params.id!, r.body)) };
 		}),
 		command("cancel", REASON, (r, id) => app.cancel(r.ctx, id, r.body.reason)),
 		command("retry", REASON, (r, id) => app.retry(r.ctx, id, r.body.reason)),
 		command("takeover", undefined, (r, id) => app.takeOver(r.ctx, id)),
-		command("submit", obj({ summary: LONG }), (r, id) => app.submitManual(r.ctx, id, r.body.summary)),
+		command("submit", obj({ summary: TEXT }), (r, id) => app.submitManual(r.ctx, id, r.body.summary)),
 		command("handoff", obj({ to: ID, note: str(4000, 0) }), (r, id) => app.handoff(r.ctx, id, r.body.to, r.body.note)),
 		command("autonomy", obj({ level: oneOf(AUTONOMY), reason: TEXT }), (r, id) => app.setAutonomy(r.ctx, id, r.body.level, r.body.reason)),
 		command("defects", obj({ description: TEXT }), (r, id) => app.reportDefect(r.ctx, id, r.body.description)),
@@ -236,7 +247,7 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 			const out = app.accept(r.ctx, r.params.id!, r.body);
 			return { ...out, task: r.view.publicTask(out.task) };
 		}),
-		command("request-changes", obj({ expectedVersion: VERSION, summary: LONG, commentIds: opt(arr(ID, 100)), cause: opt(CAUSE), theme: opt(str(200)), attentionMs: opt(MS) }),
+		command("request-changes", obj({ expectedVersion: VERSION, summary: TEXT, commentIds: opt(arr(ID, 100)), cause: opt(CAUSE), theme: opt(str(200)), attentionMs: opt(MS) }),
 			(r, id) => app.requestChanges(r.ctx, id, r.body)),
 		command("reject", obj({ expectedVersion: VERSION, reason: TEXT, attentionMs: opt(MS) }), (r, id) => app.reject(r.ctx, id, r.body)),
 		route("POST", "/tasks/:id/comments", {
@@ -268,7 +279,9 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 			results: r.body.items.map(({ taskId, ...input }) => {
 				try {
 					r.view.task(taskId);
-					if (app.card(r.ctx, taskId).card.risk === "R3") throw new TnaError("forbidden", "R3 任务不能批量接受");
+					const { card } = app.card(r.ctx, taskId);
+					if (card.risk === "R3") throw new TnaError("forbidden", "R3 任务不能批量接受");
+					if (card.sampled) throw new TnaError("forbidden", "抽中复核的任务不能批量接受，请单独审阅");
 					const ctx = r.ctx.idempotencyKey === undefined ? r.ctx : { ...r.ctx, idempotencyKey: `${r.ctx.idempotencyKey}:${taskId}` };
 					const out = app.accept(ctx, taskId, input);
 					if (out.confirmed < out.required) throw new TnaError("forbidden", "还需要再次确认，请单独审阅");

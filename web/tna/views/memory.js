@@ -41,7 +41,7 @@ function row(ctx, m) {
 			button(ctx, "历史", () => toggle("history"), { ariaExpanded: String(panel === "history"), key: `${key}:history` }),
 			button(ctx, "删除", () => toggle("delete"), { kind: "quiet", ariaExpanded: String(panel === "delete"), key: `${key}:delete` })),
 		panel === "correct" && h("div", { className: "panel" },
-			field("正确的内容", input(ctx, `${key}:content`, { tagName: "textarea", rows: 3, initial: m.content })),
+			field("正确的内容", input(ctx, `${key}:content`, { tagName: "textarea", rows: 3, maxLength: 8192, initial: m.content })),
 			button(ctx, "保存纠正", () => {
 				const content = ctx.draft(`${key}:content`, m.content).trim();
 				if (!content || content === m.content) return ctx.say("内容没有变化", "bad");

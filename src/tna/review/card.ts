@@ -14,6 +14,8 @@ export interface CardInput {
 	reviewDepthBump?: 0 | 1;
 	paceWarning?: string;
 	requireTwoPeople?: boolean;
+	/** 抽中人工复核 */
+	sampled?: boolean;
 }
 
 const unassessed: RiskAssessment = {
@@ -179,6 +181,9 @@ export function buildCard(input: CardInput): ReviewCard {
 		if (serious || unverified.length > 0) must.add("notes").add("verifier");
 	}
 
+	// 抽检的任务多半低风险、本来没有必看区块
+	if (input.sampled) must.add("criteria").add("changes").add("verifier");
+
 	const confirmed = (task.state === "accepted" ? task.acceptedBy?.confirmations : task.reviewConfirmations) ?? [];
 	const card: ReviewCard = {
 		taskId: task.id,
@@ -206,6 +211,7 @@ export function buildCard(input: CardInput): ReviewCard {
 		},
 		mustInspect: BLOCKS.filter((b) => must.has(b)),
 	};
+	if (input.sampled) card.sampled = true;
 	if (verifier) card.verifier = verifier;
 	const manifest = task.manifests.at(-1);
 	if (manifest !== undefined) card.manifestRef = manifest;

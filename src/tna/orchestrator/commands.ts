@@ -9,6 +9,9 @@ import type {
 	AutonomyLevel, Budget, Ctx, DecisionRequest, InboxItem, MemoryEntry, PolicyProposal, RequirementSize, ReviewCard, ReviewComment, SubtaskPlan, Task,
 } from "../types.ts";
 
+/** 自由文本入口的上限：接口层与编排器共用，避免接口放行、编排器又拒绝 */
+export const INPUT_LIMITS = { text: 16 * 1024, title: 500, url: 2000 } as const;
+
 export interface ProjectConfig {
 	id: string;
 	name: string;

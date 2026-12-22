@@ -5,9 +5,10 @@
 ## 1. 通则
 
 - 前缀 `/api/v1`，请求与响应都是 JSON（UTF-8）。请求体上限 256 KiB。时间一律是毫秒时间戳。
+- 文本上限（按字符）：`/messages` 的 `text`、`background` 与触发器、定时任务的正文 16384；触发标题 500（Webhook 为 200），链接 2000；审阅意见、提交说明、各类原因 4000。超出回 400 并指出字段。
 - 身份：demo 模式用 `Authorization: Bearer <共享 token>` 加 `X-Actor: <名字>`；production 模式用 JWT（Bearer 或登录会话 cookie）。**请求体里的任何身份字段都不被采信。**
 - cookie 会话的写请求必须带 `X-CSRF-Token`，且 Origin 精确匹配。
-- 写请求可带 `Idempotency-Key`（≤ 128 字符）：同键同内容返回首次结果。
+- 写请求可带 `Idempotency-Key`（≤ 128 字符）：同键同内容返回首次结果（会话接口除外）。记忆写接口只记结果里的 id 与标志位，重发时返回该条目的现状；账本不存记忆正文，删除记忆时一并清掉相关记录。
 - 乐观并发：会改变审阅结论的写请求带 `expectedVersion`（= `Task.version`），不匹配返回 409。
 - 错误体：`{ "error": { "code": TnaErrorCode, "message": string } }`。`message` 可直接给用户看。
 
@@ -65,7 +66,7 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
 | `GET /tasks?project=&state=a,b&parent=&kind=&limit=&before=` | — | `{ tasks: TaskSummary[], next?: string }` |
-| `GET /tasks/:id` | — | `{ task: Task, summary: TaskSummary, progress?: AggregateProgress, rollup?: { activeMs, costUsd, interruptsUsed, decisions }, children: TaskSummary[] }`（`rollup`：有子任务时，父子合计） |
+| `GET /tasks/:id` | — | `{ task: Task, summary: TaskSummary, draftHash?: string, progress?: AggregateProgress, rollup?: { activeMs, costUsd, interruptsUsed, decisions }, children: TaskSummary[] }`（`rollup`：有子任务时，父子合计；`draftHash`：当前契约草案的标识） |
 | `GET /tasks/:id/events?from=` | — | `{ events: TaskEvent[] }` |
 | `GET /tasks/:id/brief` | — | `{ brief: TaskBrief, markdown: string }` |
 | `GET /tasks/:id/artifacts/:artifactId` | — | `text/plain`，强制 `nosniff`、`Content-Disposition: attachment`；正文超过 1 MiB（截图 8 MiB）时截断并带 `X-Truncated: 1`；父任务路径也能取到可见的直接子任务的产物，同号不同内容返回 409 |
@@ -83,6 +84,7 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 ```ts
 ConfirmRequest = {
   expectedVersion: number, tookMs?: number, size?: RequirementSize,
+  draftHash?: string,   // 人看的是哪一版草案；criteria 里沿用草案判据（带 id）时必填，不符返回 409
   // 以草案为底的编辑；缺省 = 原样确认
   criteria?: { id?: string, text: string, check: "machine"|"human", checkId?: string, repo?: string }[],
   constraints?: string[], budget?: Budget, autonomy?: AutonomyLevel,
@@ -111,7 +113,8 @@ ConfirmRequest = {
 
 - R3 的 `accept` 第一次只记确认（`confirmed: 1, required: 2`，任务仍在 `in_review`），第二次才验收。前端必须把两次操作做成两个明确动作，不得自动补发。
 - `inspected` 必须包含 `card.mustInspect` 的全部区块，否则 403。区块 id：`criteria`、`unverified`、`risk`、`notes`、`changes`、`verifier`。
-- 批量接受逐条校验、逐条生效；R3 不允许进批量。
+- 批量接受逐条校验、逐条生效；R3 与抽中复核的任务不允许进批量。
+- 抽中复核的任务：`card.sampled = true`，`mustInspect` 至少含 `criteria`、`changes`、`verifier`，不出现在收件箱的 `groups` 里。
 - `card.irreversible: EffectClass[]`：本次改动里的不可逆操作类别（父任务为子任务的并集），供第二步确认逐项列出。验收本身只推送分支，不执行这些操作。
 - 撤回评论：评论作者或能操作该任务的人，只限 `open` 的评论；撤回后 `ReviewComment.status` 为 `"withdrawn"`，仍出现在卡片里，但不能再带进要求修改。`:id` 可以是父任务（卡片里含子任务的评论）。
 - 卡住的交付：收件箱条目带 `InboxItem.delivery?: { repo, status: "conflict"|"failed"|"manual" }`（`manual` = 查不清推没推出去）。只对已验收任务；重试从不强推。
@@ -172,7 +175,9 @@ Metrics = {
 
 ## 8. 触发器
 
-`POST /hooks/:source`：不走用户鉴权，只认签名。头 `X-TNA-Timestamp`（毫秒，偏差 ≤ 5 分钟）、`X-TNA-Delivery`（去重 id）、`X-TNA-Signature: sha256=<hex>`，签名内容为 `<timestamp>.<delivery>.<原始请求体>`。请求体 `{ title, body?, url?, taskType? }` 一律按外部资料处理：可以创建待确认契约的任务，不能自动开始执行。成功返回 `202 { taskId }`，重复投递返回同一 `taskId`。
+`POST /hooks/:source`：不走用户鉴权，只认签名。头 `X-TNA-Timestamp`（毫秒，偏差 ≤ 5 分钟）、`X-TNA-Delivery`（去重 id）、`X-TNA-Signature: sha256=<hex>`，签名内容为 `<timestamp>.<delivery>.<原始请求体>`。请求体 `{ title, body?, url?, taskType? }` 一律按外部资料处理：可以创建待确认契约的任务，不能自动开始执行。成功返回 `202 { taskId }`，重复投递返回同一 `taskId`。上限见 §1。
+
+定时任务的来源记为 `schedule.<id>`（Webhook 来源名不含点，两者不会撞）；标题与正文超限时启动即报错。
 
 ## 9. 事件流
 

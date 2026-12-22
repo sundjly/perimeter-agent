@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { PolicyEngine } from "../policy/engine.ts";
 import type { HookSource, ScheduleTrigger } from "./api/hooks.ts";
-import type { ProjectConfig, TenantConfig } from "./orchestrator/commands.ts";
+import { INPUT_LIMITS, type ProjectConfig, type TenantConfig } from "./orchestrator/commands.ts";
 import type { ModelClientConfig } from "./orchestrator/model-client.ts";
 import type { PriceTable } from "./orchestrator/ports.ts";
 import type { AutonomyLevel } from "./types.ts";
@@ -183,8 +183,9 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		const name = n.str(key);
 		if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return fail(n.at(key), "必须是环境变量名（不是密钥本身）");
 		const value = env[name];
-		if (!value) return fail(n.at(key), `指向的环境变量 ${name} 没有设置`);
-		if (value.length < minLength) return fail(n.at(key), `环境变量 ${name} 至少要 ${minLength} 个字符`);
+		// 不回显名字：密钥被误填到这里时，它长得可能就像个变量名
+		if (!value) return fail(n.at(key), "指向的环境变量没有设置");
+		if (value.length < minLength) return fail(n.at(key), `指向的环境变量至少要 ${minLength} 个字符`);
 		return value;
 	};
 
@@ -419,8 +420,12 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 			}
 		}
 		const body = n.optStr("body");
+		const title = n.str("title");
+		// 与触发时的校验同一上限，否则启动正常、运行时次次失败
+		if (title.length > INPUT_LIMITS.title) fail(n.at("title"), `最长 ${INPUT_LIMITS.title} 个字符`);
+		if ((body?.length ?? 0) > INPUT_LIMITS.text) fail(n.at("body"), `最长 ${INPUT_LIMITS.text} 个字符`);
 		const out: ScheduleTrigger = {
-			id, tenantId, project: projectRef(n, tenantId, "project"), title: n.str("title"),
+			id, tenantId, project: projectRef(n, tenantId, "project"), title,
 			...(body ? { body } : {}), ...(everyMinutes === undefined ? { daily: daily!, timeZone: timeZone! } : { everyMinutes }),
 		};
 		n.done();

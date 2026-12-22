@@ -543,6 +543,8 @@ export interface ReviewCard {
 	actions: ReviewAction[];
 	/** R3：需要的确认次数（1 或 2）与已确认人 */
 	confirmations: { required: number; by: string[] };
+	/** 抽中人工复核：不能批量接受 */
+	sampled?: boolean;
 	/** 防橡皮图章：需要先展开的区块；为空则可直接接受 */
 	mustInspect: string[];
 	/** 接受率异常高且审阅过快时的提示 */

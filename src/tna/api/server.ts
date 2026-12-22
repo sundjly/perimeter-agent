@@ -4,13 +4,13 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { sha256, type TnaDb } from "../db.ts";
+import { hashOf, sha256, TnaError, type TnaDb } from "../db.ts";
 import type { TenantConfig } from "../orchestrator/commands.ts";
 import type { TnaAppPort } from "./app-port.ts";
 import { type AuthConfig, Gate } from "./auth.ts";
 import { type HookSource, Scheduler, type ScheduleTrigger, Webhooks } from "./hooks.ts";
 import { errorBody, HttpError, notFound, parseJson, readBody, Reply, requireJsonType, sendJson } from "./http.ts";
-import { matchPath, type Route } from "./router.ts";
+import { type ApiRequest, type Idempotent, matchPath, type Route } from "./router.ts";
 import { governanceRoutes } from "./routes-governance.ts";
 import { memoryRoutes } from "./routes-memory.ts";
 import { sessionRoutes, taskRoutes } from "./routes-tasks.ts";
@@ -69,6 +69,29 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		...(options.auth.mode === "production" ? sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller)) : []),
 	];
 
+	db.migrate([{
+		id: "api-idem-1",
+		sql: "CREATE TABLE tna_api_idem (tenant_id TEXT NOT NULL, key TEXT NOT NULL, hash TEXT NOT NULL, subject TEXT, result TEXT NOT NULL, PRIMARY KEY (tenant_id, key)) STRICT;",
+	}]);
+	/** 查账、执行、记账在同一个事务里；处理器必须是同步的 */
+	const once = (idem: Idempotent, request: ApiRequest & { handler: () => unknown }, key: string): unknown => db.tx(() => {
+		const { tenantId } = request.ctx;
+		const hash = hashOf(request.body ?? null);
+		const seen = db.get<{ hash: string; result: string }>("SELECT hash, result FROM tna_api_idem WHERE tenant_id=? AND key=?", tenantId, key);
+		if (seen) {
+			if (seen.hash !== hash) throw new TnaError("idempotency_mismatch", "同一幂等键对应了不同的内容");
+			return idem.restore(request, JSON.parse(seen.result));
+		}
+		const out = request.handler();
+		// 异步处理器会在提交之后才出错，还会把空对象记成结果：宁可当场失败
+		if (out instanceof Promise) throw new Error("路由层记账只支持同步处理器");
+		const subject = request.params.id ?? null;
+		// 合规删除要删干净：连这条记忆上记过的请求指纹一起去掉
+		if (request.req.method === "DELETE" && subject !== null) db.run("DELETE FROM tna_api_idem WHERE tenant_id=? AND (subject=? OR json_extract(result, '$.memoryId')=?)", tenantId, subject, subject);
+		db.run("INSERT INTO tna_api_idem (tenant_id, key, hash, subject, result) VALUES (?,?,?,?,?)", tenantId, key, hash, subject, JSON.stringify(idem.keep(out)));
+		return out;
+	});
+
 	/** 模型调用可能很慢：超时只结束响应，客户端凭同一幂等键重试 */
 	const withDeadline = async (work: unknown): Promise<unknown> => {
 		if (!(work instanceof Promise)) return work;
@@ -115,7 +138,14 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 			ctx.idempotencyKey = `api:${sha256(`${ctx.actor.id}\0${req.method}\0${url.pathname}\0${key}`)}`;
 		}
 
-		const out = await withDeadline(route.handler({ req, caller, ctx, view: new View(app, ctx), params: match.params, query: parsedQuery, body }));
+		const { idem } = route;
+		const ledgerKey = idem ? ctx.idempotencyKey : undefined;
+		// 路由层记账的请求不再把键传下去，下层就不会另存一份完整结果
+		if (idem) delete ctx.idempotencyKey;
+		const request = { req, caller, ctx, view: new View(app, ctx), params: match.params, query: parsedQuery, body };
+		const out = await withDeadline(idem && ledgerKey !== undefined
+			? once(idem, { ...request, handler: () => route.handler(request) }, ledgerKey)
+			: route.handler(request));
 		if (out instanceof Reply) out.send(res);
 		else sendJson(res, 200, out);
 	}

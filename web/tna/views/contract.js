@@ -1,18 +1,23 @@
 /** 契约确认：先看待澄清的问题，再看验收标准，一个主按钮确认。 */
 import { h } from "../dom.js";
-import { AUTONOMY_LABELS, confirmRequest, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, restoreSubtask, stateLabel } from "../model.js";
+import { AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, rebaseContract, restoreSubtask, stateLabel } from "../model.js";
 import { button, empty, field, input, section, select, tag } from "../ui.js";
 
 const openedAt = new Map();
 const path = (id, action) => `/tasks/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
 
-/** 编辑中的表单跟着草案走：草案没变就保留人的修改 */
+const stampOf = (task) => JSON.stringify([task.intent.goal, task.intent.background, task.draft]);
+const fresh = (task) => ({ stamp: stampOf(task), base: contractForm(task), form: contractForm(task) });
+
+/**
+ * 编辑中的表单跟着草案走：人没改过就直接换成新的；改过就标记过期，让人选了才能确认。
+ */
 function formFor(ctx, task) {
 	const key = `contract:${task.id}`;
-	const stamp = JSON.stringify(task.draft);
-	const held = ctx.draft(key, undefined) ?? { stamp, form: contractForm(task) };
+	let held = ctx.draft(key, undefined) ?? fresh(task);
+	if (held.stamp !== stampOf(task) && !contractEdited(held.base, held.form)) held = { ...fresh(task), replaced: true };
 	ctx.setDraft(key, held);
-	return { key, held, outdated: held.stamp !== stamp };
+	return { key, held, outdated: held.stamp !== stampOf(task) };
 }
 
 function criterionRow(ctx, form, c, repoChecks) {
@@ -87,9 +92,11 @@ function renderForm(ctx, task) {
 					ctx.render();
 				}),
 				button(ctx, "保留我的修改", () => {
-					held.stamp = JSON.stringify(draft);
+					ctx.setDraft(key, { ...fresh(task), form: rebaseContract(held.base, form, task), rebased: true });
 					ctx.render();
 				}))),
+		!outdated && held.replaced && h("div", { className: "notice warn", role: "status" }, "草案刚刚更新了，下面已经是新内容，请重新看一遍。"),
+		!outdated && held.rebased && h("div", { className: "notice warn", role: "status" }, "你的修改已套到新草案上；草案里已经换掉的条目以新草案为准。请核对后再确认。"),
 		draft.openQuestions.length > 0 && h("div", { className: "questions" },
 			h("h2", null, "先看这几个问题"),
 			h("ul", null, draft.openQuestions.map((q) => h("li", null, q))),
@@ -144,7 +151,7 @@ function renderForm(ctx, task) {
 				resources.map((r) => tag(`${r.access === "write" ? "可改" : "只读"} ${r.id}`)),
 				draft.scope.effects.map((e) => tag(EFFECT_LABELS[e] ?? e, ["prod_deploy", "data_delete", "external_send", "payment"].includes(e) ? "strong" : "")))),
 		h("div", { className: "action-bar" },
-			button(ctx, ctx.isBusy(busyKey) ? "提交中" : "确认并开始", confirm, { kind: "primary", busyKey, key: "confirm" }),
+			button(ctx, ctx.isBusy(busyKey) ? "提交中" : "确认并开始", confirm, { kind: "primary", busyKey, key: "confirm", disabled: outdated }),
 			button(ctx, "取消任务", () => ctx.setOpen(`${key}:cancel`, !ctx.isOpen(`${key}:cancel`)), { kind: "quiet" }),
 			ctx.isOpen(`${key}:cancel`) && h("div", { className: "add-row wide" },
 				input(ctx, `${key}:reason`, { placeholder: "为什么取消", ariaLabel: "取消原因" }),
@@ -159,7 +166,7 @@ function renderForm(ctx, task) {
 export const contractView = {
 	async load(ctx, route) {
 		const out = await ctx.api.get(path(route.id));
-		return { task: out.task, version: out.task.version };
+		return { task: { ...out.task, draftHash: out.draftHash }, version: out.task.version };
 	},
 	snapshot: (data) => data?.task,
 	describe: describeChanges,

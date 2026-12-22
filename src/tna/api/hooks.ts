@@ -2,7 +2,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { TnaError, type TnaDb } from "../db.ts";
-import type { TnaCommands } from "../orchestrator/commands.ts";
+import { INPUT_LIMITS, type TnaCommands } from "../orchestrator/commands.ts";
 import { HttpError, parseJson, readBody, requireJsonType } from "./http.ts";
 import { invalid, obj, opt, str } from "./schema.ts";
 
@@ -17,7 +17,7 @@ const MAX_SKEW_MS = 5 * 60_000;
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 /** 不含 "."：签名串用它分隔，投递 id 带点会让边界有歧义 */
 const DELIVERY = /^[A-Za-z0-9_:-]{1,128}$/;
-const PAYLOAD = obj({ title: str(200), body: opt(str(64 * 1024, 0)), url: opt(str(2048)), taskType: opt(str(64)) });
+const PAYLOAD = obj({ title: str(200), body: opt(str(INPUT_LIMITS.text, 0)), url: opt(str(INPUT_LIMITS.url)), taskType: opt(str(64)) });
 
 export class Webhooks {
 	readonly #sources: Map<string, HookSource>;
@@ -112,7 +112,7 @@ export class Scheduler {
 		for (const s of schedules) {
 			const interval = s.everyMinutes !== undefined && Number.isInteger(s.everyMinutes) && s.everyMinutes >= 1 && s.daily === undefined;
 			const daily = s.everyMinutes === undefined && /^([01]\d|2[0-3]):[0-5]\d$/.test(s.daily ?? "") && !!s.timeZone;
-			if (!NAME.test(s.id) || ids.has(`${s.tenantId}\0${s.id}`) || !(interval || daily) || !s.title || !s.project || !s.tenantId) {
+			if (!NAME.test(s.id) || ids.has(`${s.tenantId}\0${s.id}`) || !(interval || daily) || !s.title.trim() || s.title.length > INPUT_LIMITS.title || (s.body?.length ?? 0) > INPUT_LIMITS.text || !s.project || !s.tenantId) {
 				throw new TnaError("invalid_input", `定时触发配置不合法：${s.id}`);
 			}
 			// 时区写错要在启动时就失败
@@ -157,13 +157,14 @@ export class Scheduler {
 				if (last !== undefined) {
 					// 先投递后记水位：中间崩溃会重投，由同一个 deliveryId 去重
 					await this.#app.trigger(s.tenantId, {
-						source: `schedule:${s.id}`, deliveryId: `schedule:${s.id}:${slot}`, project: s.project, title: s.title,
+						// 用点分隔：trigger() 不收冒号，webhook 来源名不含点，两边撞不上
+						source: `schedule.${s.id}`, deliveryId: `schedule.${s.id}:${slot}`, project: s.project, title: s.title,
 						...(s.body === undefined ? {} : { body: s.body }),
 					});
 				}
 				this.#db.run("INSERT INTO tna_api_schedules (tenant_id, id, last_slot) VALUES (?,?,?) ON CONFLICT (tenant_id, id) DO UPDATE SET last_slot=excluded.last_slot", s.tenantId, s.id, slot);
 			} catch (err) {
-				this.#log(`[tna-api] 定时触发 ${s.id} 失败 ${err instanceof Error ? err.name : typeof err}`);
+				this.#log(`[tna-api] 定时触发 ${s.id} 失败 ${err instanceof TnaError ? err.code : err instanceof Error ? err.name : typeof err}`);
 			}
 		}
 	}

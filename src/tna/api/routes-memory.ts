@@ -4,7 +4,7 @@ import { HIDDEN } from "../memory/service.ts";
 import { MEMORY_LAYERS, type ContextManifest, type MemoryEntry } from "../types.ts";
 import type { TnaAppPort } from "./app-port.ts";
 import { notFound } from "./http.ts";
-import { route, type ApiRequest, type Route } from "./router.ts";
+import { route, type ApiRequest, type Idempotent, type Route } from "./router.ts";
 import { ID } from "./routes-common.ts";
 import { readableChildren } from "./routes-tasks.ts";
 import { arr, bool, invalid, obj, oneOf, opt, str } from "./schema.ts";
@@ -62,10 +62,20 @@ function requireNamespace(r: ApiRequest<unknown, unknown>, namespace: string): v
 	if (kind === "working") invalid("namespace", "运行期记忆只由执行端写入");
 }
 
+/** 记忆写接口只记 id 与标志位：正文一旦进了账本，合规删除就删不干净 */
+const MEMORY_IDEM: Idempotent = {
+	keep: (out) => Object.fromEntries(Object.entries(out as Record<string, unknown>).flatMap(([k, v]) =>
+		k === "memory" ? [["memoryId", (v as MemoryEntry).id]] : typeof v === "string" || typeof v === "boolean" ? [[k, v]] : [])),
+	restore: (r, kept) => {
+		const { memoryId, ...rest } = kept as { memoryId?: string };
+		return memoryId === undefined ? rest : { ...rest, memory: r.view.memoryView(r.view.memory(memoryId)) };
+	},
+};
+
 export function memoryRoutes(app: TnaAppPort): Route[] {
 	const views = (r: { view: View }, entries: MemoryEntry[]) => entries.filter((e) => r.view.memoryVisible(e)).map((e) => r.view.memoryView(e));
 
-	return [
+	const routes = [
 		route("GET", "/memories", { query: { layer: opt(oneOf(MEMORY_LAYERS)), namespace: opt(str(256)), status: opt(STATUS), q: opt(str(200)) } }, (r) => {
 			const { q, ...filter } = r.query;
 			const needle = q?.toLowerCase();
@@ -148,4 +158,6 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 			return app.memory.explain(r.ctx, r.params.id!, visible ? memoryId : "");
 		}),
 	];
+	for (const r of routes) if (r.method !== "GET") r.idem = MEMORY_IDEM;
+	return routes;
 }

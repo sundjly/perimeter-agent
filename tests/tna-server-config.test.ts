@@ -71,7 +71,7 @@ describe("TNA 服务端配置", () => {
 		rejects("auth.token", /tokenEnv/, (c) => { c.auth.token = "abc"; });
 		rejects("models.drafter.apiKey", /apiKeyEnv/, (c) => { c.models.drafter.apiKey = "abc"; });
 		rejects("auth.tokenEnv", /环境变量名/, (c) => { c.auth.tokenEnv = "sk-abc.def"; });
-		rejects("auth.tokenEnv", /TNA_TOKEN 没有设置/, () => {}, { ...ENV, TNA_TOKEN: "" });
+		rejects("auth.tokenEnv", /指向的环境变量没有设置/, () => {}, { ...ENV, TNA_TOKEN: "" });
 		rejects("gateway.url", /凭据/, (c) => { c.gateway.url = "http://u:p@127.0.0.1:8787"; });
 		rejects("webhooks.alerts.secretEnv", /16/, (c) => { c.webhooks = { alerts: { secretEnv: "SHORT", tenant: "acme", project: "account" } }; });
 	});

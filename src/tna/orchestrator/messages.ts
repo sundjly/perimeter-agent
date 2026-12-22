@@ -1,6 +1,7 @@
 /** 委派入口：归属判断、归属更正与合并、外部触发、契约起草。 */
 import { hashOf, TnaError } from "../db.ts";
 import type { AutonomyLevel, ContractDraft, Ctx, Task, Usage } from "../types.ts";
+import { INPUT_LIMITS } from "./commands.ts";
 import type { MessageInput, MessageResult, ProjectConfig, TriggerInput } from "./commands.ts";
 import { clip, type Core, errorText, humanExecuted, isParent } from "./context.ts";
 import { childrenOf, liveChildren } from "./acceptance.ts";
@@ -10,7 +11,7 @@ import type { DraftRequest, Meter, RouteResult } from "./settings.ts";
 import { MAX_ASKS_PER_DAY } from "./settings.ts";
 import { reopenParent } from "./subtasks.ts";
 
-const MAX_TEXT = 16 * 1024;
+const MAX_TEXT = INPUT_LIMITS.text;
 const DAY = 86_400_000;
 const AUTONOMY: readonly AutonomyLevel[] = ["L0", "L1", "L2", "L3", "L4"];
 export const lowestAutonomy = (...levels: AutonomyLevel[]): AutonomyLevel => AUTONOMY[Math.min(...levels.map((l) => AUTONOMY.indexOf(l)))]!;
@@ -410,7 +411,7 @@ export async function trigger(core: Core, tenantId: string, input: TriggerInput)
 	const project = core.project(tenantId, input.project);
 	if (!project) throw new TnaError("not_found", "项目不存在");
 	const title = input.title?.trim();
-	if (!/^[\w.-]{1,64}$/.test(input.source) || !input.deliveryId || input.deliveryId.length > 200 || !title || title.length > 500 || (input.body?.length ?? 0) > MAX_TEXT || (input.url?.length ?? 0) > 2000) {
+	if (!/^[\w.-]{1,80}$/.test(input.source) || !input.deliveryId || input.deliveryId.length > 200 || !title || title.length > INPUT_LIMITS.title || (input.body?.length ?? 0) > MAX_TEXT || (input.url?.length ?? 0) > INPUT_LIMITS.url) {
 		throw new TnaError("invalid_input", "触发内容不合法");
 	}
 	const delegator = project.owners[0];

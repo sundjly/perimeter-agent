@@ -24,6 +24,15 @@ export interface Route {
 	body?: Schema<unknown>;
 	query?: Record<string, Schema<unknown>>;
 	handler: (request: ApiRequest) => unknown;
+	/** 编排器命令自带幂等；不经它们（或它们会把记忆正文缓存下来）的写接口在路由层记账 */
+	idem?: Idempotent;
+}
+
+export interface Idempotent {
+	/** 从响应里取出要记下的部分 */
+	keep(out: unknown): unknown;
+	/** 用记下的部分重建响应 */
+	restore(request: ApiRequest, kept: unknown): unknown;
 }
 
 type Shape = Record<string, Schema<unknown>>;

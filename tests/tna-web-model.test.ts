@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { createApi } from "../web/tna/api.js";
 import { groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
 import {
-	acceptState, batchEligibility, confirmRequest, contractForm, contractProblem, createAttention, createInspection, createLatest,
+	acceptState, batchEligibility, confirmRequest, contractForm, contractEdited, contractProblem, rebaseContract, createAttention, createInspection, createLatest,
 	decisionTiming, describeChanges, describeEvent, formatMetric, formatSample, formatUsd, isStale, progressText, riskInfo, verdictView,
 } from "../web/tna/model.js";
 import { formatHash, parseHash } from "../web/tna/router.js";
@@ -245,4 +245,41 @@ test("相同路径相同内容的改动合并，来源都记着；不同内容�
 	// 几个子任务同名的意图合成一组
 	const same = group([{ intent: "接入", summary: "甲做法", files: ["a.js"], taskId: "2" }, { intent: "接入", summary: "乙做法", files: ["a.js"], taskId: "3" }] as any, merged);
 	assert.deepEqual(same.map((g: any) => [g.summary, g.files.length, g.missing.length]), [["甲做法；乙做法", 2, 0]]);
+});
+
+test("保留我的修改：只套人改过的部分；复用的判据 id 不会给旧文字配上新命令", () => {
+	const draft = (text: string, command: string, constraints: string[], subtaskGoal = "做甲") => ({
+		version: 3,
+		draft: {
+			contract: {
+				criteria: [{ id: "c1", text, check: "machine", command }, { id: "c2", text: "看页面", check: "human" }],
+				constraints, budget: { timeMin: 60, costUsd: 5, interrupts: 3 }, autonomy: "L2",
+			},
+			subtasks: [{ key: "a", goal: subtaskGoal, repo: "r", criteriaIds: ["c1"], dependsOn: [] }],
+		},
+	});
+	const old = draft("旧：单测通过", "npm test", ["别动样式"]);
+	const next = draft("新：支付回归通过", "npm run all", ["别动样式", "不得修改支付模块"]);
+	const base = contractForm(old);
+	const untouched = contractForm(old);
+	untouched.added = 1;
+	assert.equal(contractEdited(base, untouched), false);
+
+	const mine = contractForm(old);
+	mine.criteria[0]!.text = "我改过的";
+	mine.criteria.splice(1, 1);
+	mine.constraints = "别动文案";
+	mine.budget.costUsd = "9";
+	assert.equal(contractEdited(base, mine), true);
+	const merged = rebaseContract(base, mine, next);
+	assert.deepEqual(merged.criteria.map((c) => [c.id, c.text, c.check, c.command]), [["c1", "新：支付回归通过", "machine", "npm run all"], [undefined, "我改过的", "human", undefined]]);
+	assert.equal(merged.constraints, "不得修改支付模块\n别动文案");
+	assert.deepEqual([merged.budget.costUsd, merged.budget.timeMin], ["9", "60"]);
+
+	// 只改了预算：判据与约束原样跟新草案，请求里不再带它们
+	const budgetOnly = contractForm(old);
+	budgetOnly.budget.costUsd = "9";
+	const request = confirmRequest(next, rebaseContract(base, budgetOnly, next), 1);
+	assert.deepEqual(Object.keys(request).sort(), ["budget", "expectedVersion", "tookMs"]);
+	assert.equal(batchEligibility({ risk: "R0", sampled: true, actions: ["accept"], mustInspect: [] }), "抽中复核，要单独审阅");
 });

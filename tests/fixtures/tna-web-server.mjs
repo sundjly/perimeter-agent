@@ -3,7 +3,7 @@
  * 审阅卡、收件箱、批量分组直接用产品里的纯函数，保证 mustInspect 等语义一致。
  * 单独运行：node tests/fixtures/tna-web-server.mjs [端口]
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, normalize } from "node:path";
@@ -399,6 +399,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 		return { total: list.length, byState, blocked: list.filter((c) => c.waitingOn || c.failure).map((c) => ({ taskId: c.id, reason: c.waitingOn?.reason ?? c.failure.reason })) };
 	};
 	const card = (t) => buildCard({ task: t, children: childrenOf(t.id) });
+	const hashOf = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 	function move(t, state, over = {}) {
 		Object.assign(t, { state, ball: state === "running" ? "agent" : state === "in_review" || state === "failed" || state === "clarifying" ? "human" : "system" }, over);
@@ -504,7 +505,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 	route("GET", "/tasks/:id", ({ params: [id] }) => {
 		const t = get(id);
 		const children = childrenOf(id).map(summary);
-		return { task: t, summary: summary(t), children, ...(children.length ? { progress: progress(id), rollup: rollup([t, ...childrenOf(id)]) } : {}) };
+		return { task: t, summary: summary(t), children, ...(t.draft ? { draftHash: hashOf(t.draft) } : {}), ...(children.length ? { progress: progress(id), rollup: rollup([t, ...childrenOf(id)]) } : {}) };
 	});
 	route("GET", "/tasks/:id/events", ({ params: [id] }) => ({ events: taskEvents(id) }));
 	route("GET", "/tasks/:id/brief", ({ params: [id] }) => {
@@ -523,6 +524,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 		const t = get(id);
 		need(t, "clarifying");
 		expect(t, body);
+		if (body.draftHash !== undefined && body.draftHash !== hashOf(t.draft)) throw conflict();
 		const draft = t.draft.contract;
 		const criteria = body.criteria
 			? body.criteria.map((c, i) => {

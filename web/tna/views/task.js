@@ -78,6 +78,7 @@ function spotCheck(ctx, task) {
 		const note = ctx.draft(noteKey, "").trim();
 		if (!pass && !note) return ctx.say("不通过要写明问题", "bad");
 		await ctx.api.write(`/spot-checks/${encodeURIComponent(task.id)}`, { pass, ...(note ? { note } : {}) });
+		ctx.clearDraft(noteKey);
 		ctx.say(pass ? "抽检通过" : "抽检未通过，这类任务会降级");
 		await ctx.reload();
 	});

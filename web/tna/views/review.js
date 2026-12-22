@@ -226,8 +226,10 @@ function commentsSection(ctx, card, addComment, mayAct) {
 function panelFor(ctx, card, version, which, done) {
 	const busyKey = `decide:${card.taskId}`;
 	const openComments = card.comments.filter((c) => c.status === "open");
-	const send = (path, body, message) => ctx.act(busyKey, async () => {
+	const send = (path, body, message, used = []) => ctx.act(busyKey, async () => {
 		await ctx.api.write(taskPath(card.taskId, path), body);
+		// 发出去的话不留到下一轮，免得把过期意见再发一次
+		ctx.clearDraft(...used);
 		ctx.say(message);
 		done();
 		await ctx.reload();
@@ -244,7 +246,8 @@ function panelFor(ctx, card, version, which, done) {
 				const summary = ctx.draft(textKey, "").trim() || (commentIds.length ? "按评论修改" : "");
 				if (!summary) return ctx.say("写一下要改什么", "bad");
 				const cause = ctx.draft(`${textKey}:cause`, "");
-				return send("request-changes", { expectedVersion: version, summary, commentIds, ...(cause ? { cause } : {}), attentionMs: ctx.attention.take() }, "已发回修改。");
+				return send("request-changes", { expectedVersion: version, summary, commentIds, ...(cause ? { cause } : {}), attentionMs: ctx.attention.take() }, "已发回修改。",
+					[textKey, `${textKey}:cause`, ...openComments.map((c) => `${textKey}:c:${c.id}`)]);
 			}, { kind: "primary", busyKey }));
 	}
 	if (which === "reject") {
@@ -254,7 +257,7 @@ function panelFor(ctx, card, version, which, done) {
 			button(ctx, "确定拒绝", () => {
 				const reason = ctx.draft(textKey, "").trim();
 				if (!reason) return ctx.say("写一下原因", "bad");
-				return send("reject", { expectedVersion: version, reason, attentionMs: ctx.attention.take() }, "已拒绝。");
+				return send("reject", { expectedVersion: version, reason, attentionMs: ctx.attention.take() }, "已拒绝。", [textKey]);
 			}, { kind: "danger", busyKey }));
 	}
 	return h("div", { className: "panel" },
@@ -357,7 +360,7 @@ export const reviewView = {
 			const cause = causeKey ? ctx.draft(causeKey, "") : "";
 			return ctx.act(`comment:${card.taskId}`, async () => {
 				await ctx.api.write(taskPath(card.taskId, "comments"), { text, ...(anchor ? { anchor } : {}), ...(cause ? { cause } : {}) });
-				ctx.clearDraft(textKey);
+				ctx.clearDraft(textKey, causeKey);
 				after();
 				await ctx.reload();
 			});
@@ -370,6 +373,7 @@ export const reviewView = {
 				riskChip(card.risk),
 				button(ctx, "任务详情", () => ctx.go({ view: "task", id: card.taskId }), { kind: "link" })),
 			h("p", { className: `verdict ${verdict.tone}` }, verdict.text),
+			card.sampled && h("p", { className: "notice warn" }, "抽中复核：这个任务本可自动验收，请仔细审阅后再决定。"),
 			card.paceWarning && h("p", { className: "notice warn" }, card.paceWarning),
 			h("div", { className: "review-grid" },
 				h("div", { className: "col col-risk" }, riskBlock(ctx, card), unverifiedBlock(ctx, card), verifierBlock(ctx, card), notesBlock(ctx, card)),

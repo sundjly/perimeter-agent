@@ -20,6 +20,7 @@ export function cardFor(core: Core, ctx: Ctx, task: Task): ReviewCard {
 		reviewDepthBump: pace.depthBump,
 		...(pace.warning ? { paceWarning: pace.warning } : {}),
 		requireTwoPeople: core.settings.requireTwoPeople,
+		sampled: task.state === "in_review" && isSampledNow(core, task),
 	});
 }
 

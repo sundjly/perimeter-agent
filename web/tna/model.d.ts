@@ -49,6 +49,8 @@ export interface ContractForm {
 	added: number;
 }
 export function contractForm(task: object): ContractForm;
+export function contractEdited(base: ContractForm, form: ContractForm): boolean;
+export function rebaseContract(base: ContractForm, mine: ContractForm, task: object): ContractForm;
 export function confirmRequest(task: object, form: ContractForm, tookMs: number): Record<string, unknown> & { expectedVersion: number };
 export function contractProblem(task: object, form: ContractForm): string;
 export function describeEvent(event: object): { at: number; who: string; text: string };

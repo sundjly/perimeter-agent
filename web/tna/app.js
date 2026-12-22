@@ -26,6 +26,9 @@ const attention = createAttention(Date.now);
 
 // 令牌只在内存里：web/ 不写任何浏览器存储，刷新后重新登录（production 走会话 cookie，不受影响）
 let auth = {};
+// 上一页退出时只留下原因（放在地址里：这里不写浏览器存储）
+const left = new URLSearchParams(location.search).get("signout");
+if (left) history.replaceState(null, "", location.pathname);
 let me;
 let projects = [];
 let route = parseHash(location.hash);
@@ -305,23 +308,22 @@ async function start() {
 	});
 }
 
-function signOut(message = "登录已失效，请重新登录。") {
+/**
+ * 各视图有自己的模块级状态（导出的记忆、已查看记录、批量结果……），逐个清迟早漏掉一个，
+ * 在途请求回来还会写回去。整页重来，上一个人的东西一样不留。
+ */
+function signOut(reason = "expired") {
 	if (!me) return;
 	me = undefined;
 	stream?.stop();
-	stream = undefined;
-	data = undefined;
-	release();
-	drafts.clear();
-	auth = {};
-	$("login-error").textContent = message;
-	paint();
+	$("shell").hidden = true;
+	location.replace(`${location.pathname}?signout=${reason}`);
 }
 
 $("logout").addEventListener("click", async () => {
 	try {
 		await api.write("/session", undefined, "DELETE");
-		signOut("已退出。");
+		signOut("user");
 	} catch (err) {
 		if (err.status !== 401) ctx.say(err.message, "bad");
 	}
@@ -386,4 +388,5 @@ document.addEventListener("keydown", (e) => {
 	e.preventDefault();
 });
 
+if (left) $("login-error").textContent = left === "user" ? "已退出。" : "登录已失效，请重新登录。";
 void start();

@@ -49,7 +49,7 @@ export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig
 		return app.store.list(r.ctx, project === undefined ? {} : { project }).filter((t) => r.view.canRead(t.id));
 	};
 
-	return [
+	const routes = [
 		route("GET", "/grants", {}, (r) => {
 			requireGovernor(r.ctx);
 			return { grants: app.autonomy.listGrants(r.ctx).filter((g) => governs(r.ctx, g.repo)) };
@@ -137,4 +137,7 @@ export function governanceRoutes(app: TnaAppPort, tenants: readonly TenantConfig
 		route("GET", "/stream", { query: { since: opt(intText(0, Number.MAX_SAFE_INTEGER)) } }, (r) =>
 			new Reply((res) => stream.open(r.req, res, r.caller, r.query.since))),
 	];
+	// 授权服务不认幂等键；结果里没有记忆内容，整份记下
+	for (const r of routes) if (r.method === "POST" && r.path.startsWith("/grants")) r.idem = { keep: (out) => out, restore: (_, kept) => kept };
+	return routes;
 }

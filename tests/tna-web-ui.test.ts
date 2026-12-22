@@ -678,6 +678,114 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await s.close();
 	});
 
+	test("契约草案更新：没改过就换成新的；改过就得先选，才能确认", async () => {
+		const s = await open({ hash: "#/contract/t-contract" });
+		const { page, fx } = s;
+		const first = page.locator(".criterion-edit textarea").first();
+		const confirm = page.getByRole("button", { name: "确认并开始" });
+		await first.waitFor();
+		await page.locator('#conn[data-status="live"]').waitFor();
+		const redraft = (text: string, constraint: string) => fx.touch("t-contract", (t: any) => {
+			const d = structuredClone(t.draft);
+			d.contract.criteria[0].text = text;
+			d.contract.constraints = [constraint];
+			t.draft = d;
+			t.version += 1;
+		});
+		redraft("第二版标准", "不得修改支付模块");
+		await page.locator(".contract .notice", { hasText: "草案刚刚更新了" }).waitFor();
+		assert.equal(await first.inputValue(), "第二版标准");
+		assert.equal(await confirm.isDisabled(), false);
+
+		await page.getByRole("spinbutton", { name: "费用（美元）" }).fill("9");
+		redraft("第三版标准", "不得修改订单模块");
+		await page.locator(".contract .notice[role=alert]").waitFor();
+		assert.equal(await confirm.isDisabled(), true);
+		await page.getByRole("button", { name: "保留我的修改" }).click();
+		await until(async () => (await first.inputValue()) === "第三版标准", "没改过的字段跟新草案");
+		assert.equal(await page.locator('[data-key="constraints"]').inputValue(), "不得修改订单模块");
+		assert.equal(await page.getByRole("spinbutton", { name: "费用（美元）" }).inputValue(), "9");
+		await page.getByRole("radio", { name: /M/ }).check();
+		await confirm.click();
+		await until(() => state(fx, "t-contract") === "ready", "确认");
+		const sent = writes(fx, "/confirm")[0].body;
+		assert.deepEqual([sent.constraints, sent.criteria, sent.budget.costUsd, typeof sent.draftHash], [undefined, undefined, 9, "string"]);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("会话失效后换人登录：上一个人的导出内容和已查看记录都不在了", async () => {
+		const s = await open({ fixture: { mode: "production", token: "corp-jwt" }, login: false, allow: [401] });
+		const { page } = s;
+		const signIn = async () => {
+			await page.locator("#login details").evaluate((el: HTMLDetailsElement) => (el.open = true));
+			await page.fill("#credential", "corp-jwt");
+			await page.click("#credential-form button");
+			await page.locator("#view[data-view]").waitFor();
+		};
+		const expire = async () => {
+			await page.context().clearCookies();
+			await page.evaluate(() => (location.hash = "#/cockpit"));
+			await page.locator("#login-error", { hasText: "登录已失效" }).waitFor();
+		};
+		await signIn();
+		await go(page, "#/review/t-purge");
+		await expand(page, "risk");
+		await go(page, "#/memory");
+		await page.getByRole("button", { name: "导出我的记忆" }).click();
+		await page.locator(".copyable textarea").waitFor();
+
+		await expire();
+		await signIn();
+		await go(page, "#/memory");
+		await page.locator(".memory-list").waitFor();
+		assert.equal(await page.locator(".copyable textarea").count(), 0);
+		await go(page, "#/review/t-purge");
+		assert.equal(await page.locator('[data-block="risk"] .tag.quiet').count(), 0);
+		assert.equal(await page.locator('[data-block="risk"] .block-head').getAttribute("aria-expanded"), "false");
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("纠正长记忆预填全文；读不到全文就不给纠正", async () => {
+		const s = await open({ hash: "#/context/m-auth/t-auth" });
+		const { page, fx } = s;
+		const full = `${"登录改动先灰度。".repeat(700)}尾部规则：禁止在周五发布`;
+		fx.db.memories.get("mem-gray").content = full;
+		Object.assign(fx.db.manifests.get("m-auth").items[0], { content: `${full.slice(0, 60)}…（摘要，全文用 expand 读取）`, form: "summary_with_pointer" });
+		fx.db.memories.delete("mem-wiki");
+		await s.reload();
+		const items = page.locator(".memory-item");
+		await items.first().getByRole("button", { name: "纠正" }).click();
+		const box = items.first().getByLabel("正确的内容");
+		assert.equal(await box.inputValue(), full);
+		assert.ok((await box.evaluate((el: HTMLTextAreaElement) => el.maxLength)) >= full.length);
+		assert.equal(await items.nth(2).getByRole("button", { name: "纠正" }).count(), 0);
+		assert.match(await items.nth(2).innerText(), /读不到这一条的全文/);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("要求修改发出后草稿清空，下一轮是空的", async () => {
+		const s = await open({ hash: "#/review/t-auth" });
+		const { page, fx } = s;
+		await page.getByRole("button", { name: "要求修改" }).click();
+		await page.getByLabel("要改什么").fill("第一轮：把超时改成 30 秒");
+		await page.getByLabel("原因（可选）").selectOption({ index: 1 });
+		await page.getByRole("button", { name: "提交修改要求" }).click();
+		await until(() => state(fx, "t-auth") !== "in_review", "发回");
+		await page.locator(".action-bar", { hasText: "返工中" }).waitFor();
+		fx.touch("t-auth", (t: any) => {
+			t.state = "in_review";
+			t.version += 1;
+		});
+		await page.getByRole("button", { name: "要求修改" }).click();
+		assert.equal(await page.getByLabel("要改什么").inputValue(), "");
+		assert.equal(await page.getByLabel("原因（可选）").inputValue(), "");
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
 	for (const hostile of ["text", "all"]) {
 		test(`恶意字符串（${hostile === "text" ? "文本与 id" : "含枚举字段"}）只作为文字显示`, async () => {
 			const s = await open({ fixture: { hostile } });

@@ -452,7 +452,8 @@ export class TnaApp implements TnaCommands {
 		return {
 			items: [...items, ...extras].sort((a, b) => b.score - a.score || a.since - b.since),
 			digest,
-			groups: groupHomogeneous(tasks.filter(mine)),
+			// 抽检是自动验收的刹车，抽中的必须逐个看
+			groups: groupHomogeneous(tasks.filter((t) => mine(t) && !isSampledNow(core, t))),
 			interruptsToday: today.length,
 			interruptLimit,
 		};

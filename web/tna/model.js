@@ -148,6 +148,7 @@ export function acceptState(card, inspected, actor) {
 /** 批量接受只收「没有必看区块且不是 R3」的；其余要逐个看 */
 export function batchEligibility(card) {
 	if (card.risk === "R3") return "R3 只能单独审阅";
+	if (card.sampled) return "抽中复核，要单独审阅";
 	if (!card.actions.includes("accept")) return "当前状态不能接受";
 	if (card.mustInspect.length > 0) return `要先查看${card.mustInspect.map((b) => pick(BLOCK_LABELS, b)).join("、")}`;
 	return "";
@@ -220,16 +221,64 @@ export function droppedRepos(draft, form) {
 }
 
 const lines = (s) => s.split("\n").map((x) => x.trim()).filter(Boolean);
+const differs = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
+
+/** 人有没有动过表单（加了又删掉不算） */
+export const contractEdited = (base, form) => differs({ ...form, added: 0 }, { ...base, added: 0 });
+
+/**
+ * 「保留我的修改」：只把人改过的部分套到新草案上，没改的跟新草案走。
+ * 判据 id（c1…）和子任务 key 跨草案复用，一律按内容认；原条目在新草案里已经变了的，
+ * 人改过的判据文字留作「人判断」，不能悄悄配上新草案的命令。
+ */
+export function rebaseContract(base, mine, task) {
+	const next = contractForm(task);
+	const content = (c) => JSON.stringify([c.text, c.check, c.repo, c.command]);
+	const keep = (c) => next.criteria.push({ ...c, key: `kept-${++next.added}` });
+	for (const old of base.criteria) {
+		const edited = mine.criteria.find((c) => c.key === old.key);
+		if (edited && content(edited) === content(old)) continue;
+		const at = next.criteria.findIndex((c) => content(c) === content(old));
+		if (!edited) {
+			// 连同子任务一起去掉的判据由下面的 dropSubtask 处理
+			if (at >= 0 && !mine.dropped.some((d) => d.criteria.some((x) => x.item.key === old.key))) next.criteria.splice(at, 1);
+		} else if (at >= 0) next.criteria[at] = { ...next.criteria[at], text: edited.text };
+		else keep({ text: edited.text, check: "human", ...(edited.repo ? { repo: edited.repo } : {}) });
+	}
+	for (const c of mine.criteria) if (!c.id && !base.criteria.some((b) => b.key === c.key)) keep(c);
+
+	const before = lines(base.constraints);
+	const after = lines(mine.constraints);
+	if (differs(before, after)) {
+		const fresh = lines(next.constraints);
+		next.constraints = [
+			...fresh.filter((x) => !before.includes(x) || after.includes(x)),
+			...after.filter((x) => !before.includes(x) && !fresh.includes(x)),
+		].join("\n");
+	}
+	for (const name of Object.keys(next.budget)) if (mine.budget[name] !== base.budget[name]) next.budget[name] = mine.budget[name];
+	for (const name of ["autonomy", "size"]) if (mine[name] !== base[name]) next[name] = mine[name];
+
+	const counterpart = (key) => {
+		const old = base.subtasks.find((s) => s.key === key);
+		return old && next.subtasks.find((s) => s.goal === old.goal && s.repo === old.repo);
+	};
+	const edits = mine.subtasks.map((s) => [counterpart(s.key), s.goal, base.subtasks.find((b) => b.key === s.key)?.goal]);
+	const drops = mine.dropped.map((d) => counterpart(d.subtask.key));
+	for (const [target, goal, old] of edits) if (target && goal !== old) target.goal = goal;
+	for (const target of drops) if (target) dropSubtask(next, target);
+	return next;
+}
 
 /** 缺省 = 原样确认，所以只发改过的部分 */
 export function confirmRequest(task, form, tookMs) {
 	const base = contractForm(task);
-	const request = { expectedVersion: task.version, tookMs };
+	// draftHash：服务端据此确认人看的就是现在这一版草案
+	const request = { expectedVersion: task.version, tookMs, ...(task.draftHash ? { draftHash: task.draftHash } : {}) };
 	const wire = (list) => list.map((c) => ({
 		...(c.id ? { id: c.id } : {}), text: c.text.trim(), check: c.check,
 		...(c.checkId ? { checkId: c.checkId } : {}), ...(c.repo ? { repo: c.repo } : {}),
 	}));
-	const differs = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
 	if (differs(wire(form.criteria), wire(base.criteria))) request.criteria = wire(form.criteria);
 	if (differs(lines(form.constraints), lines(base.constraints))) request.constraints = lines(form.constraints);
 	const budget = { timeMin: Number(form.budget.timeMin), costUsd: Number(form.budget.costUsd), interrupts: Number(form.budget.interrupts) };
