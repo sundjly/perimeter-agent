@@ -1,0 +1,134 @@
+/** 子进程：独立进程组启动、整组杀净、环境变量过滤、进程身份核对。 */
+import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
+import type { AgentKind } from "./types.ts";
+
+/** 看起来像凭据的一律不给；agent 自身登录需要的在 KEEP 里单独放行 */
+const SECRET = /(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_KEY$|APIKEY|^GH_|^GITHUB_|^GITLAB_|^NPM_|^TNA_|^PERIMETER_|^SSH_|^GIT_|DATABASE_URL|_DSN$)/i;
+/** 从另一个 agent 里启动时，它的会话变量会让子 agent 误以为自己是嵌套运行 */
+const NESTED = /^(CLAUDE_CODE_(?!USE_|MAX_OUTPUT_TOKENS|OAUTH_TOKEN|SUBAGENT_MODEL)|CLAUDECODE$|CODEX_SANDBOX|NODE_TEST_CONTEXT|NODE_OPTIONS$)/;
+const KEEP: Record<AgentKind, RegExp> = {
+	claude: /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CONFIG_DIR$|AWS_|GOOGLE_APPLICATION_CREDENTIALS$|CLOUD_ML_REGION$)/,
+	codex: /^(OPENAI_API_KEY$|OPENAI_BASE_URL$|CODEX_HOME$|CODEX_API_KEY$|CODEX_CA_CERTIFICATE$)/,
+	acp: /^$/,
+};
+
+export function agentEnv(kind: AgentKind, options: { passEnv?: readonly string[]; env?: Record<string, string>; base?: NodeJS.ProcessEnv } = {}): NodeJS.ProcessEnv {
+	const base = options.base ?? process.env;
+	const out: NodeJS.ProcessEnv = {};
+	for (const [key, value] of Object.entries(base)) {
+		if (value === undefined) continue;
+		const allowed = options.passEnv?.includes(key) || KEEP[kind].test(key) || (!SECRET.test(key) && !NESTED.test(key));
+		if (allowed) out[key] = value;
+	}
+	const noProxy = [base.NO_PROXY ?? base.no_proxy, "127.0.0.1", "localhost"].filter(Boolean).join(",");
+	return {
+		...out,
+		NO_PROXY: noProxy, no_proxy: noProxy,
+		// 交付只由 TNA 做：不读用户的 git 凭据，也不走 ssh
+		GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "false", GIT_ASKPASS: "false",
+		GIT_AUTHOR_NAME: "agent", GIT_AUTHOR_EMAIL: "agent@localhost", GIT_COMMITTER_NAME: "agent", GIT_COMMITTER_EMAIL: "agent@localhost",
+		...options.env,
+	};
+}
+
+/** 验收命令的环境：不带任何凭据，也不带 test runner 注入的变量 */
+export function commandEnv(): NodeJS.ProcessEnv {
+	const out: NodeJS.ProcessEnv = {};
+	for (const key of ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TZ", "SHELL", "USER"]) if (process.env[key] !== undefined) out[key] = process.env[key];
+	return out;
+}
+
+export function killGroup(pid: number, signal: NodeJS.Signals): void {
+	try {
+		process.kill(-pid, signal);
+	} catch {
+		// 已经没了
+	}
+}
+
+const groupAlive = (pid: number): boolean => {
+	try {
+		process.kill(-pid, 0);
+		return true;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code === "EPERM";
+	}
+};
+
+/** 先礼后兵，返回时整个进程组已经不在 */
+export async function stopGroup(pid: number, graceMs = 3000): Promise<void> {
+	killGroup(pid, "SIGTERM");
+	const deadline = Date.now() + graceMs;
+	while (groupAlive(pid)) {
+		if (Date.now() >= deadline) {
+			killGroup(pid, "SIGKILL");
+			if (Date.now() >= deadline + 2000) return;
+		}
+		await new Promise((r) => setTimeout(r, 25));
+	}
+}
+
+/** 进程号会被复用：连启动时间一起记，杀之前核对 */
+export function processIdentity(pid: number): string | undefined {
+	try {
+		return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { PATH: process.env.PATH, LC_ALL: "C" } }).trim() || undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+export interface AgentProcess {
+	child: ChildProcessWithoutNullStreams;
+	exited: Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: string }>;
+	/** 标准错误的末尾，用于说明为什么失败 */
+	stderr(): string;
+	stop(): Promise<void>;
+}
+
+export function spawnAgent(command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; onSpawn(pid: number): void }): AgentProcess {
+	const child = spawn(command, args, { cwd: options.cwd, env: options.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+	let tail = "";
+	child.stderr.setEncoding("utf8").on("data", (text: string) => { tail = (tail + text).slice(-4000); });
+	// 进程先退出时写管道会报错，结果以退出码为准
+	child.stdin.on("error", () => {});
+	const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: string }>((done) => {
+		child.on("error", (err) => done({ code: null, signal: null, error: (err as NodeJS.ErrnoException).code === "ENOENT" ? `找不到命令 ${command}` : err.message }));
+		child.on("close", (code, signal) => done({ code, signal }));
+	});
+	const stop = async () => { if (child.pid) await stopGroup(child.pid); };
+	const onAbort = () => void stop();
+	options.signal.addEventListener("abort", onAbort, { once: true });
+	void exited.then(() => {
+		options.signal.removeEventListener("abort", onAbort);
+		// 主进程走了，它留在后台的开发服务器之类也要收掉
+		if (child.pid) void stopGroup(child.pid, 500);
+	});
+	if (child.pid) options.onSpawn(child.pid);
+	if (options.signal.aborted) onAbort();
+	return { child, exited, stderr: () => tail.trim(), stop };
+}
+
+export const TIMEOUT_CODE = 124;
+const OUTPUT_CAP = 8 * 1024 * 1024;
+
+/** 在工作区跑一条人确认过的命令；超时整组杀掉。失败不抛错，看退出码 */
+export function runShell(command: string, cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv = commandEnv()): Promise<{ code: number; stdout: string; stderr: string }> {
+	return new Promise((done) => {
+		const child = spawn("/bin/sh", ["-c", command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+		let stdout = "";
+		let stderr = "";
+		let timedOut = false;
+		child.stdout.setEncoding("utf8").on("data", (d: string) => { if (stdout.length < OUTPUT_CAP) stdout += d; });
+		child.stderr.setEncoding("utf8").on("data", (d: string) => { if (stderr.length < OUTPUT_CAP) stderr += d; });
+		const timer = setTimeout(() => {
+			timedOut = true;
+			if (child.pid) void stopGroup(child.pid, 1000);
+		}, timeoutMs);
+		child.on("error", (err) => { clearTimeout(timer); done({ code: 127, stdout, stderr: err.message }); });
+		child.on("exit", () => {
+			// 命令留在后台的进程会占着管道，close 就永远等不到
+			if (child.pid) void stopGroup(child.pid, 200);
+		});
+		child.on("close", (code) => { clearTimeout(timer); done({ code: timedOut ? TIMEOUT_CODE : code ?? 1, stdout, stderr }); });
+	});
+}

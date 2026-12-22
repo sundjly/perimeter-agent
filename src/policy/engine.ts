@@ -203,8 +203,11 @@ function matchesScope(r: CompiledRule, tool: string, ctx: PolicyContext): boolea
  */
 function splitCommand(command: string): string[] {
 	const whole = collapse(command);
-	const parts = whole
-		.split(/\|\||&&|[;\n|&(){}]/)
+	// 折叠会把换行也变成空格，所以先按行拆：第二行的 git push 同样是一条命令
+	const parts = command
+		.replace(/\\\r?\n/g, " ")
+		.split(/\r?\n/)
+		.flatMap((line) => collapse(line).split(/\|\||&&|[;|&(){}]/))
 		.map((p) => stripLeadingTokens(collapse(p)))
 		.filter((s) => s.length > 0);
 	const all = [whole, stripLeadingTokens(whole), ...parts];

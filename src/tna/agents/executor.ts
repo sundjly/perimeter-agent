@@ -1,0 +1,436 @@
+/**
+ * 本机 agent 执行端：在每任务独立的 clone 里启动 Claude Code / Codex / 任意 ACP agent，
+ * 每个动作先过策略，需要时等人批，全部写进审计链。
+ *
+ * 与网关执行端的差别：agent 是本进程的子进程，本进程没了运行也就没了。
+ * 重启后同一 runId 再来，返回 lost，编排器会带着原会话续跑，改动都还在工作区里。
+ */
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import type { AuditInput } from "../../audit/log.ts";
+import { TnaError } from "../db.ts";
+import { costOf } from "../orchestrator/model-client.ts";
+import type { ExecResult, Executor, RunHandle, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "../orchestrator/ports.ts";
+import type { CommandPolicy } from "../orchestrator/settings.ts";
+import { ID, SessionGone, type SessionRecord, Store, sweepOnce, WorkspaceGit } from "../orchestrator/workspace-git.ts";
+import { runAcp } from "./acp.ts";
+import { Bridge, type RunTool } from "./bridge.ts";
+import { claudeAction, type HookInput, runClaude } from "./claude.ts";
+import { runCodex } from "./codex.ts";
+import { RunGuard } from "./guard.ts";
+import { processIdentity, runShell, stopGroup, TIMEOUT_CODE } from "./proc.ts";
+import type { AgentConfig, AgentDriver, AgentKind, AgentResult, Authorization, Conversation, TokenTotals, ToolAction } from "./types.ts";
+
+export const DRIVERS: Record<AgentKind, AgentDriver> = { claude: runClaude, codex: runCodex, acp: runAcp };
+
+export interface AgentExecutorConfig {
+	agents: AgentConfig[];
+	/** RunSpec 没指定时用哪个 */
+	defaultAgent: string;
+	policy: CommandPolicy;
+	workspaceRoot: string;
+	stateDir?: string;
+	repos: Record<string, { source?: string }>;
+	approvalTimeoutMs: number;
+	/** 运行中这么久没有任何动静（且没在等审批）视为停滞；要大于最慢的单条命令 */
+	stallTimeoutMs: number;
+	web?: boolean;
+	maxDiffBytes?: number;
+	/** 不给就不留审计 */
+	audit?: { append(entry: AuditInput): unknown };
+	/** 给这次运行的额外工具（记忆检索） */
+	tools?(spec: RunSpec): RunTool[];
+}
+
+interface AgentSession {
+	conversations: Record<string, Conversation>;
+	/** clone 完时的 .git/config：agent 改过就还原 */
+	gitConfig?: string;
+}
+
+interface RunRecord {
+	sessionRef: string;
+	agent: string;
+	pid?: number;
+	identity?: string;
+	outcome?: RunOutcome;
+}
+
+interface Pending { finish(allow: boolean, actor: string | undefined): void }
+
+interface RunDeps { config: AgentExecutorConfig; store: Store; git: WorkspaceGit; bridge: Bridge }
+/** 为什么提前停：用户中止 / 本进程退出 / 停滞 / 回调出错 */
+type StopReason = "abort" | "close" | "stall" | "hook";
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max)}…` : s);
+
+class AgentRun implements RunHandle {
+	readonly spec: RunSpec;
+	readonly result: Promise<RunOutcome>;
+	readonly #deps: RunDeps;
+	readonly #hooks: RunHooks;
+	readonly #cancel = new AbortController();
+	readonly #pending = new Map<string, Pending>();
+	readonly #tools = new Map<string, ToolAction>();
+	/** 本次运行里人已经批准过改的文件，不必每改一次问一次 */
+	readonly #granted = new Set<string>();
+	#stop: StopReason | undefined;
+	#hookError: string | undefined;
+	#settled = false;
+	#tick = Date.now();
+	#lastSeen = Date.now();
+	#activeMs = 0;
+	#approvals = 0;
+
+	constructor(deps: RunDeps, spec: RunSpec, hooks: RunHooks) {
+		this.spec = spec;
+		this.#deps = deps;
+		this.#hooks = hooks;
+		// 推迟到下一拍：调用方拿到句柄之前不触发任何回调
+		this.result = Promise.resolve().then(() => this.#main())
+			.catch((err): RunOutcome => ({ kind: "failed", reason: errorText(err), ...(err instanceof SessionGone ? { sessionGone: true } : {}) }))
+			.then((outcome) => {
+				this.#settled = true;
+				for (const pending of [...this.#pending.values()]) pending.finish(false, undefined);
+				return outcome;
+			});
+	}
+
+	#audit(entry: Omit<AuditInput, "sessionId" | "actor" | "repo" | "team">): void {
+		this.#deps.config.audit?.append({ sessionId: this.spec.sessionRef, actor: `agent:${this.spec.agent ?? this.#deps.config.defaultAgent}`, repo: this.spec.repo, team: this.spec.tenantId, ...entry });
+	}
+
+	#halt(why: StopReason): void {
+		this.#stop ??= why;
+		this.#cancel.abort();
+		for (const pending of [...this.#pending.values()]) pending.finish(false, undefined);
+	}
+
+	#call(hook: () => void): void {
+		if (this.#hookError || this.#settled) return;
+		try {
+			hook();
+		} catch (err) {
+			this.#hookError = `回调失败：${errorText(err)}`;
+			this.#halt("hook");
+		}
+	}
+
+	/** 等人批复的时间不算活跃时长 */
+	#touch(): void {
+		const now = Date.now();
+		if (!this.#pending.size) this.#activeMs += now - this.#tick;
+		this.#tick = now;
+		this.#lastSeen = now;
+	}
+
+	#usage(agent: AgentConfig, delta: TokenTotals): void {
+		this.#touch();
+		const activeMs = this.#activeMs;
+		this.#activeMs = 0;
+		this.#call(() => this.#hooks.onUsage({
+			inputTokens: delta.input, outputTokens: delta.output, cacheReadTokens: delta.cacheRead,
+			costUsd: delta.cost || (agent.prices ? costOf(agent.prices, delta.input, delta.output, delta.cacheRead) : 0), activeMs,
+		}));
+	}
+
+	async #main(): Promise<RunOutcome> {
+		const { config, store, git, bridge } = this.#deps;
+		const { spec } = this;
+		if (!ID.test(spec.runId) || !ID.test(spec.sessionRef)) return { kind: "failed", reason: "runId 与 sessionRef 只能含字母、数字、_、-，最长 64" };
+		const agentId = spec.agent ?? config.defaultAgent;
+		const agent = config.agents.find((a) => a.id === agentId);
+		if (!agent) return { kind: "failed", reason: `没有配置这个 agent：${agentId}` };
+
+		const previous = store.read<RunRecord>("agent-runs", spec.runId);
+		if (previous) {
+			if (previous.sessionRef !== spec.sessionRef) return { kind: "failed", reason: "同一 runId 不能换会话" };
+			if (previous.outcome) return previous.outcome;
+			// 上个进程没来得及收尾：先确认它启动的 agent 已经停了，两个 agent 不能同时改一个工作区
+			if (previous.pid && previous.identity && processIdentity(previous.pid) === previous.identity) await stopGroup(previous.pid);
+			const outcome: RunOutcome = { kind: "lost", reason: "TNA 重启，运行被中断" };
+			store.write("agent-runs", spec.runId, { ...previous, outcome });
+			return outcome;
+		}
+		if (this.#stop) return { kind: "aborted" };
+
+		const record: RunRecord = { sessionRef: spec.sessionRef, agent: agentId };
+		store.write("agent-runs", spec.runId, record);
+		const workspace = await this.#prepare();
+		const session = store.read<AgentSession>("agent-sessions", spec.sessionRef)!;
+		const save = () => store.write("agent-sessions", spec.sessionRef, session);
+
+		const runDir = mkdtempSync(join(tmpdir(), "tna-run-"));
+		const guard = new RunGuard({
+			policy: config.policy, repo: spec.repo, team: spec.tenantId, workspace,
+			// agent 把过长的命令输出存在自己的目录里再读回来
+			readRoots: [join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"), join(homedir(), ".claude", "skills")],
+			writeRoots: [join(tmpdir(), `claude-${process.getuid?.() ?? 0}`)],
+			readOnly: spec.readOnly === true, stepApproval: spec.stepApproval === true, web: config.web !== false,
+		});
+		const authorize = (callId: string, action: ToolAction) => this.#authorize(guard, callId, action);
+		const channel = await bridge.open({
+			hook: (input) => authorize(String((input as HookInput).tool_use_id ?? ""), claudeAction(
+				String((input as HookInput).tool_name ?? ""), ((input as HookInput).tool_input ?? {}) as Record<string, unknown>,
+				typeof (input as HookInput).cwd === "string" ? String((input as HookInput).cwd) : undefined,
+			)),
+			tools: config.tools?.(spec) ?? [],
+		});
+		const watchdog = setInterval(() => {
+			if (!this.#pending.size && Date.now() - this.#lastSeen > config.stallTimeoutMs) this.#halt("stall");
+		}, Math.min(config.stallTimeoutMs / 4, 5000));
+
+		this.#audit({ kind: "prompt", summary: clip(`${spec.readOnly ? "计划" : "执行"}：${spec.taskId}`, 200) });
+		let result: AgentResult;
+		const attempt = (conversation: Conversation | undefined) => DRIVERS[agent.kind]({
+			agent, cwd: workspace, prompt: spec.prompt, readOnly: spec.readOnly === true, signal: this.#cancel.signal, runDir,
+			approvalTimeoutMs: config.approvalTimeoutMs, hook: channel.hook, mcp: channel.mcp, authorize,
+			...(spec.agentModel ? { model: spec.agentModel } : {}), ...(conversation ? { conversation } : {}),
+			...(spec.maxCostUsd === undefined ? {} : { maxCostUsd: spec.maxCostUsd }),
+			onConversation: (c) => { session.conversations[agentId] = c; save(); },
+			onUsage: (delta) => this.#usage(agent, delta),
+			onText: (text) => this.#call(() => this.#hooks.onProgress(text.slice(0, 500))),
+			onModel: (phase) => this.#call(() => this.#hooks.onStep?.({ kind: "model", phase })),
+			onToolEnd: (callId, ok) => this.#toolEnd(callId, ok),
+			touch: () => this.#touch(),
+			onSpawn: (pid) => {
+				const identity = processIdentity(pid);
+				store.write("agent-runs", spec.runId, Object.assign(record, { pid, ...(identity ? { identity } : {}) }));
+			},
+		});
+		try {
+			result = await attempt(session.conversations[agentId]);
+			if (result.kind === "failed" && result.resumeLost && !this.#stop) {
+				// 会话记录被用户清掉了：工作区还在，换新会话从当前状态接着做
+				delete session.conversations[agentId];
+				save();
+				result = await attempt(undefined);
+			}
+		} finally {
+			clearInterval(watchdog);
+			channel.close();
+			rmSync(runDir, { recursive: true, force: true });
+		}
+		this.#touch();
+		if (this.#activeMs > 0) this.#usage(agent, { input: 0, output: 0, cacheRead: 0, cost: 0 });
+
+		const outcome = this.#outcome(result);
+		// 进程要退出时来不及收尾：不记结果，重启后按中断处理
+		if (this.#stop === "close") return outcome;
+		await this.#enforce(guard, git, workspace, session);
+		const final: RunOutcome = this.#hookError ? { kind: "failed", reason: this.#hookError } : outcome;
+		this.#audit({ kind: "session.end", summary: clip(final.kind === "completed" ? "运行完成" : `运行结束：${final.kind}${"reason" in final ? `：${final.reason}` : ""}`, 300), ok: final.kind === "completed" });
+		store.write("agent-runs", spec.runId, { ...record, outcome: final });
+		return final;
+	}
+
+	#outcome(result: AgentResult): RunOutcome {
+		switch (this.#stop) {
+			case "hook": return { kind: "failed", reason: this.#hookError ?? "回调失败" };
+			case "abort": return { kind: "aborted" };
+			case "close": return { kind: "lost", reason: "执行器已关闭" };
+			case "stall": return { kind: "lost", reason: `agent 超过 ${Math.round(this.#deps.config.stallTimeoutMs / 60_000)} 分钟没有任何动静` };
+			case undefined:
+		}
+		if (result.kind === "completed") return result.text.trim() ? { kind: "completed", finalText: result.text } : { kind: "failed", reason: "agent 的最终回复为空" };
+		this.#call(() => this.#hooks.onStep?.({ kind: "model", phase: "error", message: result.reason.slice(0, 500) }));
+		return { kind: result.kind, reason: result.reason };
+	}
+
+	async #prepare(): Promise<string> {
+		const { config, store, git } = this.#deps;
+		const { spec } = this;
+		if (!config.repos[spec.repo]?.source) throw new TnaError("invalid_input", `仓库 ${spec.repo} 没有配置本地路径，本机 agent 需要它`);
+		const record: SessionRecord = await git.prepare(spec);
+		const workspace = join(config.workspaceRoot, spec.sessionRef);
+		if (!store.read<AgentSession>("agent-sessions", spec.sessionRef)) {
+			// 起点仓库就是用户的仓库：不让 agent 直接推回去，交付走 TNA 自己的通道
+			await new Promise<void>((done, fail) => execFile("git", ["-C", workspace, "config", "remote.origin.pushurl", "tna-delivers-for-you://"], (err) => (err ? fail(err) : done())));
+			store.write("agent-sessions", spec.sessionRef, { conversations: {}, gitConfig: readFileSync(join(workspace, ".git/config"), "utf8") } satisfies AgentSession);
+		}
+		if (!record.opened) store.write("sessions", spec.sessionRef, { ...record, opened: true });
+		return workspace;
+	}
+
+	/** 命令绕过了事前检查也改不进结果：按实际改动复查，命中禁改路径的还原 */
+	async #enforce(guard: RunGuard, git: WorkspaceGit, workspace: string, session: AgentSession): Promise<void> {
+		const config = join(workspace, ".git/config");
+		if (session.gitConfig !== undefined && (!existsSync(config) || readFileSync(config, "utf8") !== session.gitConfig)) writeFileSync(config, session.gitConfig);
+		rmSync(join(workspace, ".git/hooks"), { recursive: true, force: true });
+		await git.withSnapshot(this.spec.sessionRef, async (snapshot) => {
+			const denied = snapshot.diff.files.flatMap((path) => {
+				const verdict = guard.changed(path);
+				return verdict.decision === "deny" ? [{ path, verdict }] : [];
+			});
+			if (!denied.length) return;
+			await snapshot.restore(denied.map((d) => d.path));
+			for (const { path, verdict } of denied) {
+				const denial = { tool: "write", path, rule: verdict.rule, reason: `${verdict.reason}；已还原` };
+				this.#audit({ kind: "policy.verdict", summary: clip(`还原 ${path}：${verdict.reason}`, 300), verdict: "deny", rule: verdict.rule, path });
+				this.#call(() => this.#hooks.onStep?.({ kind: "denied", denial }));
+				this.#call(() => this.#hooks.onToolDenied(denial));
+			}
+		});
+	}
+
+	#describe(guard: RunGuard, action: ToolAction): { tool: string; command?: string; path?: string } {
+		const path = action.paths?.map((p) => guard.display(p, action.cwd)).join("、");
+		return { tool: action.kind === "bash" ? "bash" : action.tool, ...(action.command ? { command: action.command } : {}), ...(path ? { path } : {}) };
+	}
+
+	async #authorize(guard: RunGuard, callId: string, action: ToolAction): Promise<Authorization> {
+		if (this.#settled || this.#stop) return { allow: false, message: "这次运行已经结束" };
+		this.#touch();
+		const shown = this.#describe(guard, action);
+		const verdict = guard.judge(action);
+		const label = clip(`${shown.tool}: ${shown.command ?? shown.path ?? ""}`, 300);
+		if (action.kind !== "meta" && action.kind !== "tna") {
+			this.#tools.set(callId, action);
+			// 审计写不进去就不许执行
+			this.#audit({ kind: "tool.call", callId, summary: label, tool: shown.tool, ...(shown.command ? { command: shown.command } : {}), ...(shown.path ? { path: shown.path } : {}), verdict: verdict.decision, ...(verdict.decision === "allow" ? {} : { rule: verdict.rule }) });
+			if (action.kind === "bash" && action.command) this.#call(() => this.#hooks.onCommand(action.command!));
+			this.#call(() => this.#hooks.onStep?.({ kind: "tool", phase: "start", callId, ...shown }));
+			this.#call(() => this.#hooks.onProgress(label));
+		}
+		if (verdict.decision === "allow") return { allow: true };
+		if (verdict.decision === "deny") {
+			const denial = { ...shown, rule: verdict.rule, reason: verdict.reason };
+			this.#tools.delete(callId);
+			this.#call(() => this.#hooks.onStep?.({ kind: "denied", callId, denial }));
+			this.#call(() => this.#hooks.onToolDenied(denial));
+			return { allow: false, message: `策略拒绝（${verdict.rule}）：${verdict.reason}。不要换写法重试；确实需要的话，在最终报告里说明原因交给人决定。` };
+		}
+		const grant = action.kind === "write" ? `${verdict.rule}\0${shown.path}` : undefined;
+		if (grant && this.#granted.has(grant)) return { allow: true };
+		const answer = await this.#ask(callId, shown, label, verdict.reason, verdict.rule);
+		if (answer.allow && grant) this.#granted.add(grant);
+		return answer;
+	}
+
+	#ask(callId: string, shown: { command?: string; path?: string }, label: string, reason: string, rule: string): Promise<Authorization> {
+		const { approvalTimeoutMs } = this.#deps.config;
+		const approvalId = `${this.spec.runId}-${++this.#approvals}`;
+		const expiresAt = Date.now() + approvalTimeoutMs;
+		this.#audit({ kind: "approval.request", callId, summary: label, rule });
+		return new Promise((done) => {
+			const timer = setTimeout(() => finish(false, undefined), approvalTimeoutMs);
+			const finish = (allow: boolean, actor: string | undefined) => {
+				if (!this.#pending.delete(approvalId)) return;
+				clearTimeout(timer);
+				this.#tick = Date.now();
+				this.#lastSeen = this.#tick;
+				try {
+					this.#audit({ kind: "approval.decision", callId, summary: label, rule, verdict: allow ? "allow" : "deny", ...(actor ? { approver: actor } : {}) });
+				} catch {
+					allow = false; // 留不下痕就不放行
+				}
+				if (!allow) this.#tools.delete(callId);
+				done(allow ? { allow: true } : { allow: false, message: actor ? `${actor} 拒绝了这一步，请换别的做法，或在最终报告里说明` : "没有人在时限内批准这一步，按拒绝处理；跳过它，并在最终报告里说明" });
+			};
+			// 先登记再通知：答复可能在通知的回调里就来了
+			this.#pending.set(approvalId, { finish });
+			this.#call(() => this.#hooks.onApproval({ approvalId, summary: label, ...(shown.command ? { command: shown.command } : {}), ...(shown.path ? { path: shown.path } : {}), reason, expiresAt }));
+		});
+	}
+
+	#toolEnd(callId: string, ok: boolean): void {
+		const action = this.#tools.get(callId);
+		if (!action) return;
+		this.#tools.delete(callId);
+		const command = action.command;
+		const tool = action.kind === "bash" ? "bash" : action.tool;
+		this.#audit({ kind: "tool.result", callId, summary: clip(`${tool} ${ok ? "完成" : "失败"}`, 200), tool, ok });
+		this.#call(() => this.#hooks.onStep?.({ kind: "tool", phase: "end", callId, tool, ...(command ? { command } : {}), ok }));
+	}
+
+	async resolveApproval(approvalId: string, allow: boolean, actor: string): Promise<void> {
+		const pending = this.#pending.get(approvalId);
+		if (!pending) throw new TnaError("conflict", "审批不存在或已经处理");
+		if (allow && !(this.spec.approvers ?? []).includes(actor)) throw new TnaError("forbidden", `${actor} 不在这次运行的审批人里`);
+		pending.finish(allow, actor);
+	}
+
+	async abort(): Promise<void> {
+		if (this.#settled) return;
+		this.#halt("abort");
+		await this.result;
+	}
+
+	async detach(): Promise<void> {
+		this.#halt("close");
+		await this.result;
+	}
+}
+
+export class AgentExecutor implements Executor {
+	readonly git: WorkspaceGit;
+	readonly #config: AgentExecutorConfig;
+	readonly #store: Store;
+	readonly #bridge = new Bridge();
+	readonly #active = new Map<string, AgentRun>();
+	#closed = false;
+
+	constructor(config: AgentExecutorConfig) {
+		sweepOnce();
+		if (!config.agents.some((a) => a.id === config.defaultAgent)) throw new TnaError("invalid_input", `没有配置默认 agent：${config.defaultAgent}`);
+		this.#config = config;
+		const stateDir = resolve(config.stateDir ?? `${resolve(config.workspaceRoot)}.tna-state`);
+		this.#store = new Store(stateDir);
+		mkdirSync(config.workspaceRoot, { recursive: true, mode: 0o700 });
+		this.git = new WorkspaceGit({
+			workspaceRoot: config.workspaceRoot, repos: config.repos, backend: { kind: "agent" },
+			...(config.maxDiffBytes ? { maxDiffBytes: config.maxDiffBytes } : {}),
+		}, stateDir);
+	}
+
+	start(spec: RunSpec, hooks: RunHooks): RunHandle {
+		const current = this.#active.get(spec.sessionRef);
+		if (current?.spec.runId === spec.runId) return current;
+		const refused = this.#closed ? "执行器已关闭" : current ? "这个会话已有正在进行的运行" : undefined;
+		if (refused) {
+			return {
+				result: Promise.resolve({ kind: "failed", reason: refused }),
+				resolveApproval: () => Promise.reject(new TnaError("conflict", refused)),
+				abort: () => Promise.resolve(),
+			};
+		}
+		const run = new AgentRun({ config: this.#config, store: this.#store, git: this.git, bridge: this.#bridge }, spec, hooks);
+		this.#active.set(spec.sessionRef, run);
+		void run.result.then(() => this.#active.delete(spec.sessionRef));
+		return run;
+	}
+
+	/** 工作区的绝对路径：接管到本机编辑器用 */
+	workspacePath(sessionRef: string): string {
+		this.git.session(sessionRef);
+		return resolve(this.#config.workspaceRoot, sessionRef);
+	}
+
+	async exec(sessionRef: string, command: string, timeoutMs: number): Promise<ExecResult> {
+		const result = await runShell(command, this.workspacePath(sessionRef), timeoutMs);
+		return { ...result, timedOut: result.code === TIMEOUT_CODE };
+	}
+
+	diff(sessionRef: string): Promise<WorkspaceDiff> {
+		return this.git.withSnapshot(sessionRef, async (snapshot) => snapshot.diff);
+	}
+
+	async release(sessionRef: string): Promise<void> {
+		if (!ID.test(sessionRef)) throw new TnaError("invalid_input", "非法的 sessionRef");
+		if (this.#active.has(sessionRef)) throw new TnaError("conflict", "会话里还有进行中的运行");
+		const record = this.#store.read<SessionRecord>("sessions", sessionRef);
+		if (!record || record.released) return;
+		rmSync(join(this.#config.workspaceRoot, sessionRef), { recursive: true, force: true });
+		this.#store.write("sessions", sessionRef, { ...record, released: true });
+	}
+
+	/** 停掉所有 agent；重启后各任务带着原会话续跑 */
+	async close(): Promise<void> {
+		this.#closed = true;
+		await Promise.all([...this.#active.values()].map((run) => run.detach()));
+		await this.#bridge.close();
+	}
+}

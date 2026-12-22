@@ -4,7 +4,7 @@
  * 所以重试不会产生第二个提交，对账只需比较远端指向。
  */
 import { hashOf, TnaError } from "../db.ts";
-import type { WorkspaceGit } from "./gateway-executor.ts";
+import type { WorkspaceGit } from "./workspace-git.ts";
 import type { Deliverer, DeliverInput, EffectIo, ReconcileResult } from "./ports.ts";
 
 export const deliveryBranch = (taskId: string): string => `refs/heads/tna/${taskId}`;

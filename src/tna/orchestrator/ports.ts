@@ -24,6 +24,17 @@ export interface RunSpec {
 	 * 事后再授权等于直接拒绝。
 	 */
 	approvers?: readonly string[];
+	// ───── 以下只有本机 agent 执行端认；网关执行端忽略 ─────
+	/** 用哪个 agent，缺省用部署默认的 */
+	agent?: string;
+	/** 该 agent 用哪个模型，缺省用它自己的设置 */
+	agentModel?: string;
+	/** 只出计划：不许改动任何东西 */
+	readOnly?: boolean;
+	/** 每个会改东西的动作都要人批 */
+	stepApproval?: boolean;
+	/** 还剩多少预算，超了由 agent 自己停 */
+	maxCostUsd?: number;
 }
 
 export interface ApprovalRequest {
