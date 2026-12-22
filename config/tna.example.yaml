@@ -22,6 +22,17 @@ auth:
   # jwksUrl: https://idp.example.internal/.well-known/jwks.json
   # groupsClaim: groups
   # groupTenants: { engineering: acme }
+  # oidc:                                        # 可省：省略时只能粘贴企业凭证登录
+  #   clientId: tna
+  #   clientSecretEnv: TNA_OIDC_SECRET           # 公共客户端不用设，靠 PKCE
+  #   redirectUri: https://tna.example.internal/auth/oidc/callback   # 要在 IdP 登记
+  #   scopes: [profile, groups, offline_access]  # 没有 refresh token 时，会话只活到 id_token 过期
+  #   sessionHours: 12                           # 绝对上限，续期也不能超过
+  #   endpoints:                                 # 可省：缺省读 <issuer>/.well-known/openid-configuration
+  #     authorization: https://idp.example.internal/authorize
+  #     token: https://idp.example.internal/token
+  #     jwks: https://idp.example.internal/jwks
+  #     endSession: https://idp.example.internal/logout
 
 gateway:
   url: http://127.0.0.1:8787
@@ -57,7 +68,8 @@ models:
 
 scheduler:
   slots: 8
-  interruptLimit: 10
+  interruptLimit: 10       # 每人每天的打断上限；个人只能再往下调
+  askLimit: 5              # 归属拿不准时每人每天最多问几次，超出后默认新建任务
   requireTwoPeople: false
 
 tenants:
@@ -85,3 +97,18 @@ tenants:
 #   alerts: { secretEnv: TNA_HOOK_ALERTS, tenant: acme, project: account }
 # schedules:
 #   - { id: weekly-deps, tenant: acme, project: account, title: 检查依赖更新, daily: "09:30", timeZone: Asia/Shanghai }
+
+# 计费：只出账单与导出，不接支付渠道，也不会扣款。
+# billing:
+#   currency: USD
+#   seatPrice: 30            # 每个审阅席位每月（当月有审阅动作的人）
+#   pointPrice: 12           # 每个已验收需求点
+#   monthlyBudget: 5000      # 可省：到 alertAt 的比例时提醒管理员
+#   alertAt: [0.8, 1]
+#   hourlyRateUsd: 60        # 可省：人工时薪，算「成本占等价人工」用，还需要锁定的基线
+
+# 出站 webhook：订阅由管理员在界面上建，这里限定能发到哪些主机。只支持 https，不走代理。
+# outbound:
+#   hosts: [hooks.example.com]
+#   signingKeyEnv: TNA_OUTBOUND_KEY   # 至少 32 个字符；换掉它，所有订阅的签名密钥都会变
+#   allowPrivate: false               # 收方在内网时才打开

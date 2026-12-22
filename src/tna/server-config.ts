@@ -7,6 +7,8 @@ import { dirname, join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { PolicyEngine } from "../policy/engine.ts";
 import type { HookSource, ScheduleTrigger } from "./api/hooks.ts";
+import type { OidcConfig } from "./api/oidc.ts";
+import type { EnterpriseOptions } from "./enterprise/index.ts";
 import { INPUT_LIMITS, type ProjectConfig, type TenantConfig } from "./orchestrator/commands.ts";
 import type { ModelClientConfig } from "./orchestrator/model-client.ts";
 import type { PriceTable } from "./orchestrator/ports.ts";
@@ -30,6 +32,8 @@ export type ServerAuth =
 		groupsClaim?: string;
 		/** IdP 组 → 租户；按组名排序取第一个命中 */
 		groupTenants: Record<string, string>;
+		/** 设了就有「用公司账号登录」；issuer 与上面相同 */
+		oidc?: Pick<OidcConfig, "clientId" | "clientSecret" | "redirectUri" | "endpoints" | "scopes" | "sessionMaxMs">;
 	};
 
 export interface ServerConfig {
@@ -51,7 +55,7 @@ export interface ServerConfig {
 	executorModel: string;
 	models: { drafter?: ModelClientConfig; attribution?: ModelClientConfig; verifier: { same?: ModelClientConfig; different: ModelClientConfig } };
 	scheduler: {
-		slots?: number; interruptLimit?: number; requireTwoPeople?: boolean;
+		slots?: number; interruptLimit?: number; askLimit?: number; requireTwoPeople?: boolean;
 		checkTimeoutMs?: number; modelTimeoutMs?: number; sweepMs?: number;
 	};
 	tenants: TenantConfig[];
@@ -59,6 +63,7 @@ export interface ServerConfig {
 	repos: Record<string, { source?: string }>;
 	webhooks: Record<string, HookSource>;
 	schedules: ScheduleTrigger[];
+	enterprise: Pick<EnterpriseOptions, "billing" | "hourlyRateUsd" | "outbound">;
 }
 
 type Obj = Record<string, unknown>;
@@ -307,6 +312,26 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 			mode, issuer: a.str("issuer"), audience: a.str("audience"), jwksUrl: url(a, "jwksUrl", ["https:"]), groupTenants,
 			...(algorithms.length ? { algorithms } : {}), ...(groupsClaim ? { groupsClaim } : {}),
 		};
+		const o = a.optNode("oidc");
+		if (o) {
+			const redirectUri = url(o, "redirectUri", ["https:"]);
+			const { origin, pathname, search, hash } = new URL(redirectUri);
+			if (pathname !== "/auth/oidc/callback" || search || hash) fail(o.at("redirectUri"), "路径必须是 /auth/oidc/callback");
+			if (!listen.allowedOrigins.includes(origin)) fail(o.at("redirectUri"), "它的 origin 必须在 server.allowedOrigins 里");
+			const e = o.optNode("endpoints");
+			const endSession = e?.raw("endSession") === undefined ? undefined : url(e, "endSession", ["https:"]);
+			const endpoints = e && { authorization: url(e, "authorization", ["https:"]), token: url(e, "token", ["https:"]), jwks: url(e, "jwks", ["https:"]), ...(endSession ? { endSession } : {}) };
+			e?.done();
+			const scopes = o.strings("scopes");
+			const hours = o.num("sessionHours", 12, 0.25, 168);
+			auth.oidc = {
+				clientId: o.str("clientId"), redirectUri, sessionMaxMs: hours * 3600_000,
+				...(o.raw("clientSecretEnv") === undefined ? {} : { clientSecret: secret(o, "clientSecretEnv") }),
+				...(endpoints ? { endpoints } : {}), ...(scopes.length ? { scopes } : {}),
+			};
+			o.done();
+			if (!URL.canParse(auth.issuer) || new URL(auth.issuer).protocol !== "https:") fail("auth.issuer", "用 OIDC 登录时必须是 https 地址");
+		}
 		if (listen.allowedOrigins.length === 0) fail("server.allowedOrigins", "缺失：production 模式必须列出精确的 https origin");
 		for (const [i, origin] of listen.allowedOrigins.entries()) {
 			if (!URL.canParse(origin) || new URL(origin).origin !== origin || !origin.startsWith("https://") || origin.includes("*")) {
@@ -379,7 +404,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	const s = root.optNode("scheduler");
 	const scheduler: ServerConfig["scheduler"] = {};
 	if (s) {
-		const ints = [["slots", 1], ["interruptLimit", 0], ["checkTimeoutMs", 1000], ["modelTimeoutMs", 1000], ["sweepMs", 100]] as const;
+		const ints = [["slots", 1], ["interruptLimit", 0], ["askLimit", 0], ["checkTimeoutMs", 1000], ["modelTimeoutMs", 1000], ["sweepMs", 100]] as const;
 		for (const [key, min] of ints) {
 			const value = s.optInt(key, min);
 			if (value !== undefined) scheduler[key] = value;
@@ -387,6 +412,31 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		const two = s.bool("requireTwoPeople");
 		if (two !== undefined) scheduler.requireTwoPeople = two;
 		s.done();
+	}
+
+	// ───── 计费与出站 ─────
+	const enterprise: ServerConfig["enterprise"] = {};
+	const bn = root.optNode("billing");
+	if (bn) {
+		const currency = bn.str("currency", "USD");
+		if (!/^[A-Z]{3}$/.test(currency)) fail(bn.at("currency"), "要写成三个大写字母，如 USD");
+		const alertAt = bn.list("alertAt", (item, at) => (typeof item === "number" && item > 0 && item <= 10 ? item : fail(at, "必须是大于 0、不超过 10 的数，1 表示用满预算")));
+		enterprise.billing = {
+			currency, seatPrice: bn.num("seatPrice", 0, 0), pointPrice: bn.num("pointPrice", 0, 0),
+			...(bn.raw("monthlyBudget") === undefined ? {} : { monthlyBudget: bn.num("monthlyBudget", undefined, 0) }), ...(alertAt.length ? { alertAt } : {}),
+		};
+		if (bn.raw("hourlyRateUsd") !== undefined) enterprise.hourlyRateUsd = bn.num("hourlyRateUsd", undefined, 0.01);
+		bn.done();
+	}
+	const out = root.optNode("outbound");
+	if (out) {
+		const hosts = out.list("hosts", (item, at) => {
+			const text = String(item);
+			return /^[a-z0-9.-]+(:\d{1,5})?$/.test(text) && URL.canParse(`https://${text}`) && new URL(`https://${text}`).host === text ? text : fail(at, "必须是精确的主机名（小写，可带端口，不带协议、路径与通配符）");
+		}, { required: true });
+		const allowPrivate = out.bool("allowPrivate");
+		enterprise.outbound = { hosts, signingKey: secret(out, "signingKeyEnv", 32), ...(allowPrivate === undefined ? {} : { allowPrivate }) };
+		out.done();
 	}
 
 	const webhooks: Record<string, HookSource> = {};
@@ -433,7 +483,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	});
 	root.done();
 
-	return { listen, db, policy, auth, gateway, executorModel, models, scheduler, tenants, repos, webhooks, schedules };
+	return { listen, db, policy, auth, gateway, executorModel, models, scheduler, tenants, repos, webhooks, schedules, enterprise };
 }
 
 export function loadServerConfig(file: string, env: NodeJS.ProcessEnv = process.env): ServerConfig {

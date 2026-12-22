@@ -131,6 +131,8 @@ export class View {
 		const owner = e.namespace.slice(colon + 1);
 		if (kind === "project" || kind === "procedural") return this.projectIds.has(owner);
 		if (kind === "task") return this.canRead(owner);
+		// 限定了项目的令牌多半给了别的系统，个人记忆不跟着出去
+		if (kind === "user" && this.ctx.actor.only !== undefined) return false;
 		if (kind === "working") return e.proposedBy === this.ctx.actor.id;
 		return true;
 	}
