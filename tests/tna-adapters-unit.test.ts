@@ -180,6 +180,15 @@ describe("模型客户端", () => {
 		});
 	});
 
+	test("回答被截断时，已计费的用量随错误带出", async () => {
+		const usage = { prompt_tokens: 100, completion_tokens: 40, prompt_tokens_details: { cached_tokens: 20 } };
+		const billed = (e: unknown) => e instanceof ModelError && /长度上限/.test(e.message) && e.usage?.inputTokens === 80 && e.usage.outputTokens === 40 && e.usage.cacheReadTokens === 20;
+		const sse = [{ choices: [{ delta: {}, finish_reason: "length" }] }, { choices: [], usage }].map((d) => `data: ${JSON.stringify(d)}\n\n`).join("");
+		for (const body of [`${sse}data: [DONE]\n\n`, JSON.stringify({ choices: [{ message: { content: "半" }, finish_reason: "length" }], usage })]) {
+			await withServer((_q, res) => res.end(body), async (url) => { await assert.rejects(client(url).complete(request), billed); });
+		}
+	});
+
 	test("缺省流式；输出被长度上限截断不当作答案；上限参数名不被接受时换另一个并记住", async () => {
 		const bodies: any[] = [];
 		await withServer(async (req, res) => {
@@ -375,6 +384,8 @@ describe("独立验证", () => {
 		for (const answer of [new Error("超时"), "pass", '{"conclusion":"great","findings":[]}', '{"conclusion":"pass"}', '{"conclusion":"pass","findings":[{"severity":"fatal","text":"x"}]}']) {
 			assert.equal((await verify(verifierInput({ clients: { different: fake("j", answer) } }))).conclusion, "unavailable", String(answer));
 		}
+		const cut = await verify(verifierInput({ clients: { different: fake("j", new ModelError("bad_response", "模型输出达到长度上限被截断")) } }));
+		assert.match(cut.findings.at(-1)!.text, /独立验证不可用：模型输出达到长度上限/, "要说清为什么不可用");
 	});
 
 	test("大 diff 分批，看不到的逐个列出且不能给 pass", async () => {

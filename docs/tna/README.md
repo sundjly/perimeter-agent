@@ -28,7 +28,13 @@ PERIMETER_DEMO_REAL=1 TNA_DEMO_UPSTREAM_URL=https://<端点>/v1 TNA_DEMO_UPSTREA
 PERIMETER_MODEL=<执行模型> PERIMETER_VERIFIER_MODEL=<验证模型> npm run tna:demo
 ```
 
-用量按 `TNA_DEMO_PRICES=输入,输出,缓存读`（每百万 token 美元）计费，不填按 3,15,0.3。已有模型网关时，改用 `PERIMETER_MODEL_GATEWAY_URL` 与 `PERIMETER_MODEL_PROXY_TOKEN`。**演示网关不隔离 agent 执行的命令**，请在一次性的机器或容器里跑。真实模型这条路径没有跑过。
+用量按 `TNA_DEMO_PRICES=输入,输出,缓存读`（每百万 token 美元）计费，不填按 3,15,0.3。已有模型网关时，改用 `PERIMETER_MODEL_GATEWAY_URL` 与 `PERIMETER_MODEL_PROXY_TOKEN`。**演示网关不隔离 agent 执行的命令**，请在一次性的机器或容器里跑。
+
+真实模型跑通过一次完整闭环（两个低价推理模型，演示仓库）：起草两份契约、三个子任务并行、独立验证、纠正记忆后重跑、接受并推送四个分支。那一轮共 65 次模型调用、供应商实扣约 0.025 美元。要知道的几点：
+
+- 推理模型会把思考算进输出上限，起草与验证的上限因此是 16000 token。端点余额不够覆盖上限时返回 402，契约页会写明原因并给出通用模板。
+- 模型网关的出口检查会拦下像真密钥的字符串，包括测试里编的假令牌。被拦后重试会换全新的工作区。
+- 前沿模型没有跑过完整闭环。
 
 ## 部署服务端
 

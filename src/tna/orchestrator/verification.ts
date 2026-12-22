@@ -139,7 +139,7 @@ async function verify(core: Core, driver: Driver): Promise<void> {
 	driver.discardable = true;
 	const report = await verifierReport(core, {
 		contract: assessed.contract!,
-		goal: task.intent.goal,
+		goal: task.relations.parent === undefined ? task.intent.goal : `${task.intent.goal}（这是一个需求拆出的子任务，只负责仓库 ${submission.repo}；其他仓库由别的任务交付，没有出现在这里不算缺失）`,
 		diffs: diff ? [{ repo: submission.repo, text: diff.text, files: diff.files, truncated: diff.truncated }] : [],
 		checkResults: checks.map((c) => ({
 			criterionId: c.criterion.id, status: c.status,

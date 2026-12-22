@@ -140,3 +140,13 @@ it("父任务 R3 两步确认传到子任务", async (h) => {
 	h.accept(parent);
 	assert.deepEqual(state(h, [parent, ...children]), ["accepted", "accepted", "accepted", "accepted"]);
 });
+
+it("子任务看到的父需求原话只是背景，验证者也知道它只负责一个仓库", async (h) => {
+	await requirement(h);
+	const goals = h.verifications.map((v) => v.goal);
+	const prompt = h.executor.specs[0]!.prompt;
+	assert.match(prompt, /所属需求的原话（仅供了解背景[^）]*）：暗色模式/);
+	assert.doesNotMatch(prompt, /补充说明/);
+	assert.equal(goals.length, 3);
+	assert.ok(goals.every((g) => /只负责仓库 [abc]；其他仓库由别的任务交付/.test(g)));
+});

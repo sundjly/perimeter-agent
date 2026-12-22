@@ -2,6 +2,7 @@
 import { decide, scoreAttribution, breakTie } from "./attribution.ts";
 import { draftContract } from "./drafter.ts";
 import { TnaApp } from "./app.ts";
+import { ModelError } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
 import type { DraftFn, Meter, RouteFn, TnaAppOptions, VerifyFn } from "./settings.ts";
 import { verify } from "./verifier.ts";
@@ -24,9 +25,15 @@ export interface CreateTnaOptions extends Omit<TnaAppOptions, "draft" | "route" 
 const metered = (client: ModelClient | undefined, meter: Meter): ModelClient | undefined => client && {
 	id: client.id,
 	complete: async (request) => {
-		const result = await client.complete(request);
-		meter(result.usage);
-		return result;
+		try {
+			const result = await client.complete(request);
+			meter(result.usage);
+			return result;
+		} catch (err) {
+			// 回答不能用也照样收费：不记的话，反复截断会绕过预算
+			if (err instanceof ModelError && err.usage) meter(err.usage);
+			throw err;
+		}
 	},
 };
 

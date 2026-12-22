@@ -35,11 +35,12 @@ export function compileManifest(core: Core, task: Task, runId: string, repo: str
 }
 
 /** 归到本任务、但建任务之后才说的话：撤销归属后自然从提示词里消失 */
-export function attachedMessages(core: Core, task: Task): { id: string; text: string }[] {
+/** ofParent：建父需求的那句原话，不是对本子任务的要求 */
+export function attachedMessages(core: Core, task: Task): { id: string; text: string; ofParent: boolean }[] {
 	return task.intent.utteranceRefs.flatMap((id) => {
 		const row = core.settings.db.get<{ data: string }>("SELECT data FROM tna_orch_messages WHERE tenant_id=? AND id=?", task.tenantId, id);
 		const data = row && JSON.parse(row.data) as { text: string; createdTaskId?: string };
-		return data && data.createdTaskId !== task.id ? [{ id, text: data.text }] : [];
+		return data && data.createdTaskId !== task.id ? [{ id, text: data.text, ofParent: task.relations.parent !== undefined && data.createdTaskId === task.relations.parent }] : [];
 	});
 }
 
@@ -60,7 +61,9 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 		state.feedback,
 		...task.comments.filter((c) => c.status === "open").map((c) => `评论（${c.by}）：${c.text}${
 			c.anchor?.path ? ` @${c.anchor.path}:${c.anchor.line ?? ""}` : ""}${c.anchor?.quote ? `（所指原文：${c.anchor.quote}）` : ""}`),
-		...attachedMessages(core, task).map((m) => `补充说明：${m.text}`),
+		...attachedMessages(core, task).map((m) => m.ofParent
+			? `所属需求的原话（仅供了解背景：你只做上面契约里的这一部分，其他仓库由别的任务负责，不必提及也不必为它们预留代码）：${m.text}`
+			: `补充说明：${m.text}`),
 	].filter(Boolean).join("\n");
 	const prior = [task.checkpoints.at(-1)?.summary, state.progress].filter(Boolean).join("\n");
 	const { intent } = task;

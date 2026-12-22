@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { TnaError } from "../src/tna/db.ts";
 import { sweepGitTemps } from "../src/tna/orchestrator/gateway-executor.ts";
+import { ModelError } from "../src/tna/orchestrator/model-client.ts";
 import { createTna } from "../src/tna/orchestrator/wiring.ts";
 import { alice, as, harness, type Harness, type HarnessOptions } from "./fixtures/tna-fakes.ts";
 
@@ -291,4 +292,22 @@ it("模型端拒绝请求内容后，重试换全新的会话；重试原因带�
 	assert.match(seen[2]!.prompt, /假令牌换个写法[\s\S]*从头做/);
 	const card = h.app.card(alice, id);
 	assert.ok(card.card.artifacts.some((a) => a.kind === "diff"), "验证与快照用的是新工作区");
+});
+
+it("起草模型的回答被截断：退回模板并说明原因，花掉的钱照样记账", async (h) => {
+	const usage = { inputTokens: 10, outputTokens: 8000, cacheReadTokens: 0, costUsd: 0.02, activeMs: 5 };
+	const drafter = { id: "drafter", complete: async () => { throw new ModelError("bad_response", "模型输出达到长度上限被截断", usage); } };
+	const app = createTna({ ...(h.db.close(), await h.app.stop(), h.options()), models: { drafter } });
+	await app.start();
+	try {
+		const { taskId } = await app.postMessage(alice, { text: "把首页标题改成蓝色", project: "web", kind: "task" });
+		await app.idle();
+		const task = app.store.get(alice, taskId!);
+		assert.equal(task.draft!.origin.kind, "fallback");
+		assert.match(task.draft!.openQuestions.join(), /达到长度上限/);
+		assert.equal(task.usage.costUsd, 0.02);
+	} finally {
+		await app.stop();
+		h.db.close();
+	}
 });

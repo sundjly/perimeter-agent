@@ -17,14 +17,17 @@ export interface ModelClientConfig {
 
 export class ModelError extends Error {
 	readonly code: "timeout" | "aborted" | "http" | "too_large" | "bad_response" | "network";
-	constructor(code: ModelError["code"], message: string) {
+	/** 回答不能用，但供应商已经计费的用量 */
+	readonly usage: Usage | undefined;
+	constructor(code: ModelError["code"], message: string, usage?: Usage) {
 		super(message);
 		this.name = "ModelError";
 		this.code = code;
+		this.usage = usage;
 	}
 }
 
-const DEFAULT_TIMEOUT_MS = 60_000;
+const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 
 export function costOf(prices: PriceTable | undefined, input: number, output: number, cacheRead: number): number {
@@ -64,34 +67,38 @@ async function readBounded(response: Response, max: number): Promise<string> {
 	return text + decoder.decode();
 }
 
-interface Completion { text: string; usage: Record<string, unknown> | undefined }
+/** problem：回答不能用的原因。用量照样带出来 */
+interface Completion { text: string; usage: Record<string, unknown> | undefined; problem?: string }
+const CUT = "模型输出达到长度上限被截断";
 
 function fromJson(body: string): Completion {
 	const data = JSON.parse(body) as { choices?: { message?: { content?: unknown }; finish_reason?: unknown }[]; usage?: Record<string, unknown> } | null;
-	if (data?.choices?.[0]?.finish_reason === "length") throw new ModelError("bad_response", "模型输出达到长度上限被截断");
+	const usage = data?.usage;
+	if (data?.choices?.[0]?.finish_reason === "length") return { text: "", usage, problem: CUT };
 	const content = data?.choices?.[0]?.message?.content;
-	if (typeof content !== "string") throw new ModelError("bad_response", "模型响应缺少文本内容");
-	return { text: content, usage: data!.usage };
+	if (typeof content !== "string") return { text: "", usage, problem: "模型响应缺少文本内容" };
+	return { text: content, usage };
 }
 
 function fromSse(body: string): Completion {
 	let text = "";
 	let done = false;
+	let problem: string | undefined;
 	let usage: Record<string, unknown> | undefined;
 	for (const line of body.split("\n")) {
 		if (!line.startsWith("data:")) continue;
 		const payload = line.slice(5).trim();
 		if (payload === "[DONE]") { done = true; continue; }
 		const data = JSON.parse(payload) as { choices?: { delta?: { content?: unknown }; finish_reason?: unknown }[]; usage?: Record<string, unknown> | null; error?: unknown };
-		if (data.error) throw new ModelError("bad_response", "模型流返回错误");
-		if (data.choices?.[0]?.finish_reason === "length") throw new ModelError("bad_response", "模型输出达到长度上限被截断");
+		if (data.error) problem ??= "模型流返回错误";
+		if (data.choices?.[0]?.finish_reason === "length") problem ??= CUT;
 		const delta = data.choices?.[0]?.delta?.content;
 		if (typeof delta === "string") text += delta;
 		if (data.usage) usage = data.usage;
 	}
 	// 没有结束标记 = 流被截断，半截答案不能当答案用
-	if (!done) throw new ModelError("bad_response", "模型流提前结束");
-	return { text, usage };
+	if (!done) problem ??= "模型流提前结束";
+	return { text, usage, ...(problem ? { problem } : {}) };
 }
 
 export class OpenAiModelClient implements ModelClient {
@@ -150,7 +157,9 @@ export class OpenAiModelClient implements ModelClient {
 				const raw = await readBounded(response, config.maxResponseBytes ?? DEFAULT_MAX_BYTES);
 				// 有的上游不支持流式，照样回一整个 JSON
 				const completion = stream && !raw.trimStart().startsWith("{") ? fromSse(raw) : fromJson(raw);
-				return { text: completion.text, usage: this.#usage(completion.usage, Date.now() - started) };
+				const usage = this.#usage(completion.usage, Date.now() - started);
+				if (completion.problem) throw new ModelError("bad_response", completion.problem, usage);
+				return { text: completion.text, usage };
 			}
 		} catch (err) {
 			if (err instanceof ModelError) throw err;
