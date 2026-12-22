@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一分支只保留最新一次；main 上的每次都跑完
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: "22.24"
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+
+  test:
+    name: test (${{ matrix.shard }}/6)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      # 真实容器测试在镜像缺失时会静默跳过，所以每个分片都先建好
+      - name: Build test images
+        run: |
+          docker build -q -t perimeter-sandbox:test -f deploy/sandbox.Dockerfile .
+          docker build -q -t perimeter-control-plane:smoke -f deploy/control-plane.Dockerfile .
+      # 单个文件卡死时 10 分钟后判失败，不拖到整个 job 超时
+      - name: Test
+        run: node --test --test-shard=${{ matrix.shard }}/6 --test-timeout=600000 --test-reporter=spec "tests/**/*.test.ts"
+
+  web:
+    name: web (browser)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      # Playwright 不是项目依赖，只在这里装
+      - run: npm install --no-save --no-package-lock playwright@1.63.0
+      - run: npx playwright install --with-deps --only-shell chromium
+      # 没有浏览器时这个文件会整体跳过：先确认能启动
+      - run: node -e 'require("playwright").chromium.launch().then((b) => b.close())'
+      - run: node --test --test-reporter=spec tests/tna-web-ui.test.ts
