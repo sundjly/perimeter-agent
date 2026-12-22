@@ -14,7 +14,6 @@ import { taskView } from "./views/task.js";
 
 const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView };
 const SURFACE = { review: "review", contract: "contract" };
-const AUTH_KEY = "tna.auth";
 
 const $ = (id) => document.getElementById(id);
 const drafts = new Map();
@@ -25,7 +24,8 @@ const latest = createLatest();
 const after = [];
 const attention = createAttention(Date.now);
 
-let auth = readAuth();
+// 令牌只在内存里：web/ 不写任何浏览器存储，刷新后重新登录（production 走会话 cookie，不受影响）
+let auth = {};
 let me;
 let projects = [];
 let route = parseHash(location.hash);
@@ -38,14 +38,6 @@ let stream;
 let composing = false;
 let frame = 0;
 let reloadTimer;
-
-function readAuth() {
-	try {
-		return JSON.parse(sessionStorage.getItem(AUTH_KEY)) ?? {};
-	} catch {
-		return {};
-	}
-}
 
 const api = createApi({
 	fetch: (url, init) => fetch(url, init),
@@ -313,11 +305,6 @@ async function start() {
 	});
 }
 
-function forgetAuth() {
-	auth = {};
-	sessionStorage.removeItem(AUTH_KEY);
-}
-
 function signOut(message = "登录已失效，请重新登录。") {
 	if (!me) return;
 	me = undefined;
@@ -326,7 +313,7 @@ function signOut(message = "登录已失效，请重新登录。") {
 	data = undefined;
 	release();
 	drafts.clear();
-	forgetAuth();
+	auth = {};
 	$("login-error").textContent = message;
 	paint();
 }
@@ -345,7 +332,7 @@ $("credential-form").addEventListener("submit", async (e) => {
 	const input = $("credential");
 	const credential = input.value.trim();
 	input.value = "";
-	forgetAuth();
+	auth = {};
 	$("login-error").textContent = "";
 	try {
 		await api.login(credential);
@@ -360,7 +347,6 @@ $("login-form").addEventListener("submit", (e) => {
 	e.preventDefault();
 	auth = { token: $("token").value.trim(), actor: $("actor").value.trim() };
 	$("token").value = "";
-	sessionStorage.setItem(AUTH_KEY, JSON.stringify(auth));
 	void start();
 });
 

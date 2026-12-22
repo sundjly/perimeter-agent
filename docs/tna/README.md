@@ -60,7 +60,7 @@ TNA 只支持 demo 模式、`LocalBackend` 的网关（见下面的限制），�
 
 | 网关环境变量 | 要求 |
 |---|---|
-| `PERIMETER_MODE` / `PERIMETER_TOKEN` | `demo`；令牌即 `gateway.credentials.tokenEnv` 指向的值 |
+| `PERIMETER_MODE` / `PERIMETER_TOKEN` | `demo`；令牌即 `gateway.credentials.tokenEnv` 指向的值。页面只把令牌放在内存里，刷新后要重新登录（production 用会话 cookie，不用） |
 | `PERIMETER_WORKSPACES` | 等于 `gateway.workspaceRoot`，且 TNA 与网关看到同一个文件系统 |
 | `PERIMETER_MODEL` | 等于 `models.executor.model` |
 | `PERIMETER_MODEL_GATEWAY_URL` / `PERIMETER_MODEL_PROXY_TOKEN` | 指向模型网关 |

@@ -20,6 +20,8 @@ interface Session {
 	fx: any;
 	page: any;
 	problems: string[];
+	/** 刷新并重新登录 */
+	reload(): Promise<void>;
 	close(): Promise<void>;
 }
 
@@ -31,9 +33,10 @@ async function open(options: { fixture?: Record<string, unknown>; viewport?: { w
 	const context = await browser.newContext({ viewport, hasTouch: mobile, isMobile: mobile });
 	context.setDefaultTimeout(5000);
 	const problems: string[] = [];
+	// 令牌只在内存里：打开和刷新页面后先收到一次 401，再登录
+	let signedIn = options.login === false;
 	await context.exposeBinding("__violation", (_: unknown, v: string) => problems.push(`CSP ${v}`));
 	await context.addInitScript(() => document.addEventListener("securitypolicyviolation", (e) => (window as any).__violation(`${e.violatedDirective} ${e.blockedURI}`)));
-	if (options.login !== false) await context.addInitScript((token: string) => sessionStorage.setItem("tna.auth", JSON.stringify({ token, actor: "lin" })), fx.token);
 	const page = await context.newPage();
 	page.on("pageerror", (e: Error) => problems.push(e.stack ?? e.message));
 	page.on("dialog", (d: any) => {
@@ -44,12 +47,26 @@ async function open(options: { fixture?: Record<string, unknown>; viewport?: { w
 		if (m.type() !== "error" && m.type() !== "warning") return;
 		// 只放过本场景里故意制造的状态码
 		const status = /status of (\d{3})/.exec(m.text())?.[1];
+		if (!signedIn && status === "401") return;
 		if (options.allowNetwork && m.text().includes(options.allowNetwork)) return;
 		if (!status || !options.allow?.includes(Number(status))) problems.push(m.text());
 	});
+	const signIn = async () => {
+		await page.fill("#token", fx.token);
+		await page.fill("#actor", "lin");
+		await page.click("#login-form button");
+		await page.locator("#view[data-view]").waitFor();
+		signedIn = true;
+	};
 	await page.goto(`${fx.url}/${options.hash ?? ""}`);
+	if (options.login !== false) await signIn();
 	return {
 		fx, page, problems,
+		async reload() {
+			signedIn = false;
+			await page.reload();
+			await signIn();
+		},
 		async close() {
 			await context.close();
 			fixtures.delete(fx);
@@ -445,14 +462,14 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		const s = await open({ hash: "#/context/m-auth/t-auth" });
 		const { page, fx } = s;
 		fx.db.memories.get("mem-gray").pinnedFor = ["bug-fix"];
-		await page.reload();
+		await s.reload();
 		const first = page.locator(".memory-item").first();
 		await first.getByRole("button", { name: "置顶", exact: true }).click();
 		await first.getByRole("button", { name: "取消置顶" }).waitFor();
 		assert.deepEqual(fx.db.memories.get("mem-gray").pinnedFor, ["bug-fix", "feature"]);
 		await first.getByRole("button", { name: "剔除" }).click();
 		await page.locator(".memory-item.removed").waitFor();
-		await page.reload();
+		await s.reload();
 		await page.locator(".memory-item.removed").waitFor();
 		assert.match(await page.locator(".memory-item.removed").innerText(), /已剔除/);
 		assert.equal(await page.locator(".memory-item.removed").getByRole("button", { name: "剔除" }).count(), 0);
