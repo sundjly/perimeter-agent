@@ -24,7 +24,7 @@ import { createTna } from "./orchestrator/wiring.ts";
 import type { WorkspaceGit } from "./orchestrator/workspace-git.ts";
 import { PushService } from "./push/service.ts";
 import { localVapid } from "./push/webpush.ts";
-import { ConfigError, loadServerConfig, type ModelSource, type ServerConfig } from "./server-config.ts";
+import { ConfigError, GATEWAY_AGENT, loadServerConfig, type ModelSource, type ServerConfig } from "./server-config.ts";
 
 export interface TnaRuntime {
 	url: string;
@@ -51,8 +51,10 @@ function serverAuth(config: ServerConfig): AuthConfig {
 }
 
 interface ExecutorPort { port: Executor; git: WorkspaceGit }
+/** 网关执行端：独当一面，或作为列表里的一个 agent */
+type GatewayPort = Executor & { close(): Promise<void> };
 
-function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agents"]>, closers: (() => unknown)[], tools: (runId: string) => RunTool[], boxes: Boxes | undefined): ExecutorPort {
+function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agents"]>, closers: (() => unknown)[], tools: (runId: string) => RunTool[], boxes: Boxes | undefined, gateway: GatewayPort | undefined): ExecutorPort {
 	mkdirSync(dirname(agents.auditFile), { recursive: true });
 	const audit = AuditLog.open(agents.auditFile);
 	closers.push(() => audit.close());
@@ -61,13 +63,14 @@ function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agent
 		workspaceRoot: agents.workspaceRoot, approvalTimeoutMs: agents.approvalTimeoutMs, stallTimeoutMs: agents.stallTimeoutMs, web: agents.web,
 		tools: (spec) => tools(spec.runId),
 		...(agents.stateDir ? { stateDir: agents.stateDir } : {}), ...(boxes ? { boxes } : {}),
+		...(gateway ? { remotes: { [GATEWAY_AGENT]: gateway } } : {}),
 	});
 	closers.push(() => executor.close());
 	return { port: executor, git: executor.git };
 }
 
 /** 网关的依赖只在用到时加载：本机 agent 模式不需要装它们 */
-async function gatewayPort(config: ServerConfig, gateway: NonNullable<ServerConfig["gateway"]>, closers: (() => unknown)[]): Promise<ExecutorPort> {
+async function gatewayPort(config: ServerConfig, gateway: NonNullable<ServerConfig["gateway"]>): Promise<{ port: GatewayPort; git: WorkspaceGit }> {
 	const [{ GatewayExecutor }, { LocalBackend }] = await Promise.all([import("./orchestrator/gateway-executor.ts"), import("../gateway/execution-backend.ts")]);
 	const { credentials } = gateway;
 	const executor = new GatewayExecutor({
@@ -87,14 +90,14 @@ async function gatewayPort(config: ServerConfig, gateway: NonNullable<ServerConf
 		...(gateway.stateDir ? { stateDir: gateway.stateDir } : {}),
 		...(gateway.prices ? { prices: gateway.prices } : {}),
 	});
-	closers.push(() => executor.close());
 
 	// production 下没有某人的网关凭证就没法代他批复；把他列进审批人只会让开跑失败
-	const port: Executor = credentials.mode === "demo" ? executor : {
+	const port: GatewayPort = credentials.mode === "demo" ? executor : {
 		start: (run, hooks) => executor.start({ ...run, approvers: (run.approvers ?? []).filter((a) => Object.hasOwn(credentials.approvers, a)) }, hooks),
 		exec: (ref, command, timeoutMs) => executor.exec(ref, command, timeoutMs),
 		diff: (ref) => executor.diff(ref),
 		release: (ref) => executor.release(ref),
+		close: () => executor.close(),
 	};
 	return { port, git: executor.git };
 }
@@ -109,7 +112,9 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 	try {
 		const { agents } = config;
 		const boxes = agents?.sandbox ? new Boxes(join(agents.stateDir ?? `${agents.workspaceRoot}.tna-state`, "boxes")) : undefined;
-		const { port, git } = agents ? agentPort(config, agents, closers, (runId) => app.agentMemory.tools(runId), boxes) : await gatewayPort(config, config.gateway!, closers);
+		const gateway = config.gateway && await gatewayPort(config, config.gateway);
+		if (gateway) closers.push(() => gateway.port.close());
+		const { port, git } = agents ? agentPort(config, agents, closers, (runId) => app.agentMemory.tools(runId), boxes, gateway?.port) : gateway!;
 		const client = (source: ModelSource) => {
 			if (!("agent" in source)) return new OpenAiModelClient(source);
 			return new AgentModelClient(agents!.list.find((a) => a.id === source.agent)!, source.model);
@@ -118,12 +123,19 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 		const previews = new LivePreviews(evidence, config.previews);
 		closers.push(() => previews.close());
 		const { drafter, attribution, verifier } = config.models;
+		const catalog = agents && {
+			default: agents.default,
+			list: [
+				...agents.list.map(({ id, name = id, model, planModel, models }) => ({ id, name, ...(model ? { model } : {}), ...(planModel ? { planModel } : {}), ...(models ? { models } : {}) })),
+				...(config.gateway ? [{ id: GATEWAY_AGENT, name: config.gateway.name, ...(config.gateway.model ? { model: config.gateway.model } : {}), remote: true }] : []),
+			],
+		};
 		const app: TnaApp = createTna({
 			db,
 			tenants: config.tenants,
 			executor: port,
 			executorModel: config.executorModel,
-			...(agents ? { agentTools: true, agents: { default: agents.default, list: agents.list.map(({ id, name = id, model, planModel, models }) => ({ id, name, ...(model ? { model } : {}), ...(planModel ? { planModel } : {}), ...(models ? { models } : {}) })) } } : {}),
+			...(catalog ? { agentTools: true, agents: catalog } : {}),
 			deliverer: new GitBranchDeliverer(git),
 			policy: config.policy,
 			evidence,
@@ -188,7 +200,7 @@ function gatewayNotice(config: ServerConfig, gateway: NonNullable<ServerConfig["
 	return [
 		"请确认网关按下面设置启动（TNA 读不到网关的设置，无法代为检查）：",
 		`  PERIMETER_WORKSPACES=${gateway.workspaceRoot}`,
-		`  PERIMETER_MODEL=${config.executorModel}`,
+		`  PERIMETER_MODEL=${config.agents ? gateway.model ?? "<网关自己的模型>" : config.executorModel}`,
 		"  PERIMETER_APPROVAL_TIMEOUT_MS=86400000   不设则 120 秒没人批就按拒绝处理，这一步不执行，跑完会来问你",
 		"  PERIMETER_MAX_SESSIONS=500               不设则只有 50 个会话，未结束的任务多了新的运行会失败",
 	].join("\n");

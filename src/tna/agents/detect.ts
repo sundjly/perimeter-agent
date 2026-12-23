@@ -3,7 +3,8 @@ import { execFile } from "node:child_process";
 import { accessSync, constants, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import type { AgentConfig, AgentKind } from "./types.ts";
+import { findPi, type Tuning } from "./pi-keys.ts";
+import type { AgentKind } from "./types.ts";
 
 export interface KnownAgent {
 	id: string;
@@ -62,10 +63,17 @@ export interface DetectedAgent extends KnownAgent {
 	outdated: boolean;
 	/** undefined = 看不出来 */
 	signedIn?: boolean;
+	/** 只有 pi 有：模型从哪来、默认用哪几个 */
+	pi?: { provider: string; source: string; ambient: boolean; tuning: Tuning };
 }
 
-export async function detectAgents(known: readonly KnownAgent[] = KNOWN_AGENTS): Promise<DetectedAgent[]> {
-	const found = await Promise.all(known.map(async (agent): Promise<DetectedAgent | undefined> => {
+/** TNA 自带的：有模型密钥或本机模型就能用，不用装 */
+const PI: KnownAgent = { id: "pi", name: "pi", kind: "pi", command: "pi", args: [], loginHint: "运行 tna key openrouter" };
+
+/** pi 排在最后：装好的 agent 用的是各自的订阅，pi 多半按量计费 */
+export async function detectAgents(keyFile?: string): Promise<DetectedAgent[]> {
+	const pi = findPi(keyFile);
+	const found = await Promise.all(KNOWN_AGENTS.map(async (agent): Promise<DetectedAgent | undefined> => {
 		const path = findCommand(agent.command);
 		if (!path) return undefined;
 		const output = await new Promise<string>((done) => execFile(path, ["--version"], { timeout: 10_000 }, (_err, stdout) => done(stdout)));
@@ -73,7 +81,6 @@ export async function detectAgents(known: readonly KnownAgent[] = KNOWN_AGENTS):
 		const signedIn = agent.loggedIn?.();
 		return { ...agent, path, outdated: Boolean(version && agent.minVersion && olderThan(version, agent.minVersion)), ...(version ? { version } : {}), ...(signedIn === undefined ? {} : { signedIn }) };
 	}));
-	return found.filter((a) => a !== undefined);
+	const access = await pi;
+	return [...found.filter((a) => a !== undefined), ...(access ? [{ ...PI, path: "", outdated: false, signedIn: true, pi: access }] : [])];
 }
-
-export const toConfig = ({ id, kind, command, args }: KnownAgent): AgentConfig => ({ id, kind, command, args: [...args], passEnv: [], env: {} });

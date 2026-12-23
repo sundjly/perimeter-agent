@@ -51,11 +51,16 @@ export function wslRunner(cli, run = capture) {
 	return runner;
 }
 
-export function capture(command, args, options = {}) {
+/** input 从标准输入给：密钥不能出现在命令行里 */
+export function capture(command, args, { input, ...options } = {}) {
 	return new Promise((done) => {
-		execFile(command, args, { timeout: 60_000, maxBuffer: 16 << 20, windowsHide: true, ...options, encoding: "buffer" }, (err, stdout, stderr) => {
+		const child = execFile(command, args, { timeout: 60_000, maxBuffer: 16 << 20, windowsHide: true, ...options, encoding: "buffer" }, (err, stdout, stderr) => {
 			done({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: decode(stdout ?? Buffer.alloc(0)), stderr: decode(stderr ?? Buffer.alloc(0)) || (err && typeof err.code !== "number" ? err.message : "") });
 		});
+		if (input === undefined) return;
+		// 对方先退了也没关系，看退出码就行
+		child.stdin.on("error", () => {});
+		child.stdin.end(input);
 	});
 }
 
@@ -89,12 +94,12 @@ export class LocalServer extends EventEmitter {
 		return this.#tail.join("\n");
 	}
 
-	async #tna(args) {
+	async #tna(args, input) {
 		if (!this.#checked) {
 			await this.#runner.check();
 			this.#checked = true;
 		}
-		return capture(this.#runner.command, [...this.#runner.args, ...args], { env: { ...this.#env, ...this.#runner.env } });
+		return capture(this.#runner.command, [...this.#runner.args, ...args], { env: { ...this.#env, ...this.#runner.env }, ...(input === undefined ? {} : { input }) });
 	}
 
 	async status() {
@@ -111,6 +116,12 @@ export class LocalServer extends EventEmitter {
 	async add(dir) {
 		const { code, stdout, stderr } = await this.#tna(["add", await this.#runner.path(dir)]);
 		if (code !== 0) throw new LocalError(t("没有添加成功"), clean(stderr) || clean(stdout));
+	}
+
+	/** 给自带的 pi 存一把模型密钥；存之前会真的用它问一句 */
+	async key(provider, secret) {
+		const { code, stdout, stderr } = await this.#tna(["key", provider, "--token", "-"], `${secret}\n`);
+		if (code !== 0) throw new LocalError(t("密钥没有存"), clean(stderr) || clean(stdout));
 	}
 
 	async #link() {

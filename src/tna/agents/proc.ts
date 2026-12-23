@@ -14,6 +14,8 @@ const KEEP: Record<AgentKind, RegExp> = {
 	claude: /^(ANTHROPIC_|(CLAUDE_CODE_)?MAX_(OUTPUT|THINKING)_TOKENS$|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CONFIG_DIR$|AWS_|GOOGLE_APPLICATION_CREDENTIALS$|CLOUD_ML_REGION$)/,
 	codex: /^(OPENAI_API_KEY$|OPENAI_BASE_URL$|CODEX_HOME$|CODEX_API_KEY$|CODEX_CA_CERTIFICATE$)/,
 	acp: /^$/,
+	// 密钥从标准输入给它：进程的环境变量，它执行的命令读得到
+	pi: /^$/,
 };
 
 /** 交付只由 TNA 做：不读用户的 git 凭据，也不走 ssh */

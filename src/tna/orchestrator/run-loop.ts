@@ -24,7 +24,7 @@ const planApproved = (task: Task): boolean =>
 
 /** L1 是每一步都批：本机 agent 做得到；网关执行端没有逐步审批，至少和 L2 一样先批计划 */
 export const needsPlan = (core: Core, task: Task): boolean =>
-	(task.contract?.autonomy === "L2" || (task.contract?.autonomy === "L1" && !core.settings.agents)) && !planApproved(task);
+	(task.contract?.autonomy === "L2" || (task.contract?.autonomy === "L1" && core.executorOf(task).remote)) && !planApproved(task);
 
 /** 时长与费用超限即停；打断次数只在要再打断人时才算数 */
 export const spendExceeded = (core: Core, task: Task): BudgetDimension[] => core.tasks.checkBudget(task).exceeded.filter((d) => d !== "interrupts");
@@ -111,7 +111,7 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 		...(state.replayHistory ? { history: humanHistory(core, task) } : {}),
 		...(feedback ? { feedback } : {}),
 		...(reason !== "first" && prior ? { priorSummary: prior } : {}),
-		...(core.settings.agentTools ? { memoryTools: true } : {}),
+		...(core.settings.agentTools && !core.executorOf(task).remote ? { memoryTools: true } : {}),
 	};
 	if (purpose === "plan") return buildPlanPrompt(input);
 	const approved = task.plan.length > 0 && planApproved(task) ? task.plan.map((p) => `- ${p.text}`).join("\n") : "";

@@ -3,11 +3,12 @@
  * 「委派 → 确认 → 执行 → 独立验证 → 验收 → 分支」。用法：node scripts/package-smoke.ts <dist 目录>
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type AddressInfo, createServer } from "node:net";
+import { fakeOpenAi } from "../tests/fixtures/fake-openai.ts";
 
 const dist = resolve(process.argv[2] ?? "dist");
 const fake = resolve(import.meta.dirname, "../tests/fixtures/fake-agent.mjs");
@@ -57,6 +58,25 @@ try {
 	// PATH 里只有一个假的 Claude Code：每次都写同一个文件；当验证者时答复「通过」
 	const bin = join(dir, "bin");
 	mkdirSync(bin);
+	// 一个编码 agent 都没装，只开着本机模型：自带的 pi 顶上，打进包里的那份引擎真的跑得起来
+	{
+		const model = await fakeOpenAi();
+		const only = join(dir, "bin-none");
+		mkdirSync(only);
+		for (const name of ["git", "sh", "bash", "env", "ps"]) symlinkSync(run("which", [name]), join(only, name));
+		const env = { PATH: only, HOME: join(dir, "nohome"), TNA_HOME: join(dir, "home-pi"), TNA_LANG: "zh", OLLAMA_HOST: new URL(model.baseUrl).host };
+		// 假模型就在本进程里，不能用同步的 spawnSync 堵住它
+		const cli = (...args: string[]) => new Promise<string>((done, fail) => execFile(process.execPath, ["--disable-warning=ExperimentalWarning", join(dir, "node_modules/tna-cli/src/tna/cli.js"), ...args], { cwd: join(dir, "shop"), env, timeout: 60_000 }, (err, stdout, stderr) => (err ? fail(new Error(`tna ${args.join(" ")}\n${stdout}${stderr}`)) : done(stdout))));
+		try {
+			assert.match(await cli("add"), /可用的 agent：pi/);
+			assert.match(await cli("doctor", "--probe"), /pi 答复正常/);
+			assert.equal(model.seen.at(-1)!.model, "fake-coder");
+			console.log("✓ 没装任何 agent，只有本机模型也能用");
+		} finally {
+			model.close();
+		}
+	}
+
 	const report = `\`\`\`tna-report\n${JSON.stringify({ status: "done", summary: "加了问候", changeGroups: [{ intent: "问候", summary: "新文件", files: ["hello.txt"] }] })}\n\`\`\``;
 	writeFileSync(join(bin, "claude"), `#!/bin/sh
 if [ "$1" = --version ]; then echo "9.9.9 (fake)"; exit; fi

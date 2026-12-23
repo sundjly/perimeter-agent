@@ -79,12 +79,40 @@ describe("TNA 服务端配置", () => {
 		assert.equal(config.agents!.workspaceRoot, join(dir, "ws"));
 		assert.deepEqual(config.models, { verifier: { different: [{ agent: "oc" }], same: { agent: "claude" } }, drafter: { agent: "claude", model: "haiku" }, attribution: { agent: "claude", model: "haiku" } });
 		assert.deepEqual(load((c) => { local(c); c.tenants[0].projects[0].executor = { agent: "oc" }; }).tenants[0]!.projects[0]!.executor, { agent: "oc" });
-		rejects("agents", /只能配置一个/, (c) => { const { gateway } = c; local(c); c.gateway = gateway; });
 		rejects("agents.list[0].kind", /claude/, (c) => { local(c); c.agents.list[0].kind = "x"; });
 		rejects("agents.list[1].command", /缺失/, (c) => { local(c); delete c.agents.list[1].command; });
 		rejects("agents.default", /没有这个 agent/, (c) => { local(c); c.agents.default = "x"; });
 		rejects("tenants[0].projects[0].executor.agent", /没有配置这个 agent/, (c) => { local(c); c.tenants[0].projects[0].executor = { agent: "x" }; });
 		rejects("tenants[0].projects[0].repos[0].source", /本地目录/, (c) => { local(c); delete c.tenants[0].projects[0].repos[0].source; });
+	});
+
+	test("网关与本机 agent 一起配置：网关是列表里的又一个 agent，共用同一份工作区", () => {
+		const both = (c: any) => {
+			const { url, backend, credentials } = c.gateway;
+			local(c);
+			c.gateway = { url, backend, credentials, model: "glm" };
+		};
+		const env = { ...ENV, TNA_TOKEN: "t" };
+		const config = load(both, env);
+		assert.equal(config.gateway!.workspaceRoot, config.agents!.workspaceRoot);
+		assert.deepEqual(config.models.verifier.different, [{ agent: "oc" }], "网关不接一问一答，不拿来复核");
+		assert.deepEqual(load((c) => { both(c); c.tenants[0].projects[0].executor = { agent: "gateway" }; }, env).tenants[0]!.projects[0]!.executor, { agent: "gateway" });
+		const first = load((c) => { both(c); c.agents.default = "gateway"; }, env);
+		assert.equal(first.executorModel, "gateway/glm");
+		assert.deepEqual(first.models.verifier.different, [{ agent: "claude" }, { agent: "oc" }]);
+		assert.deepEqual(first.models.drafter, { agent: "claude", model: "haiku" }, "起草借用列表里的第一个");
+		rejects("gateway.workspaceRoot", /相同/, (c) => { both(c); c.gateway.workspaceRoot = "elsewhere"; });
+		rejects("gateway.stateDir", /共用/, (c) => { both(c); c.gateway.stateDir = "x"; });
+		rejects("agents.list", /留给了/, (c) => { both(c); c.agents.list[0].id = "gateway"; });
+	});
+
+	test("自带的 pi：要写明模型；密钥文件跟着数据库走；接口地址与密钥名可配", () => {
+		const pi = (c: any) => { local(c); c.agents.list = [{ id: "pi", kind: "pi", model: "ollama/qwen", baseUrl: "http://127.0.0.1:1/v1", keyEnv: "MY_KEY" }]; };
+		const [agent] = load(pi, { TNA_TOKEN: "t" }).agents!.list;
+		assert.deepEqual([agent!.model, agent!.baseUrl, agent!.keyEnv], ["ollama/qwen", "http://127.0.0.1:1/v1", "MY_KEY"]);
+		assert.equal(agent!.keyFile, "/var/lib/tna/keys.json");
+		rejects("agents.list[0].model", /服务商\/模型/, (c) => { pi(c); delete c.agents.list[0].model; });
+		rejects("agents.list[0].baseUrl", /./, (c) => { pi(c); c.agents.list[0].baseUrl = "file:///x"; });
 	});
 
 	test("demo 鉴权不能监听非回环地址", () => {

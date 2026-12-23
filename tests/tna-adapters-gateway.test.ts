@@ -17,6 +17,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { LocalBackend } from "../src/gateway/execution-backend.ts";
 import { Gateway } from "../src/gateway/server.ts";
+import { PolicyEngine } from "../src/policy/engine.ts";
+import { AgentExecutor } from "../src/tna/agents/executor.ts";
+import { fakeOpenAi } from "./fixtures/fake-openai.ts";
 import { GatewayExecutor, type GatewayExecutorConfig, WorkspaceGit } from "../src/tna/orchestrator/gateway-executor.ts";
 import type { RunHooks, RunSpec, RunStep, Usage } from "../src/tna/orchestrator/ports.ts";
 
@@ -229,6 +232,34 @@ describe("GatewayExecutor 对真实网关", { concurrency: false }, () => {
 		await assert.rejects(executor.diff("s-happy"), /释放/);
 		const again = await executor.start(spec("happy2", "CASE-HAPPY", { sessionRef: "s-happy", taskId: "task-happy" }), collect().hooks).result;
 		assert.equal(again.kind, "failed");
+	});
+
+	test("网关与本机 agent 在同一个任务上接力：共用工作区，审批与事后复查都在，收尾时终结网关会话", async () => {
+		const model = await fakeOpenAi();
+		const executor = new AgentExecutor({
+			agents: [{ id: "pi", kind: "pi", command: "pi", args: [], passEnv: [], env: {}, model: "m", baseUrl: model.baseUrl }], defaultAgent: "pi",
+			policy: PolicyEngine.fromYaml(readFileSync(join(ROOT, "config/policy.yaml"), "utf8")), workspaceRoot: rig.workspaceRoot, repos: { app: { source: rig.source } },
+			approvalTimeoutMs: 20_000, stallTimeoutMs: 20_000, remotes: { gateway: rig.executor() },
+		});
+		try {
+			const both = { sessionRef: "s-relay", taskId: "task-relay", approvers: ["alice"] };
+			const first = collect({ onApproval: (a) => void gated.resolveApproval(a.approvalId, true, "alice") });
+			const gated = executor.start(spec("relay1", "CASE-APPROVAL", { ...both, agent: "gateway" }), first.hooks);
+			assert.equal((await gated.result).kind, "completed");
+			const next = collect();
+			const outcome = await executor.start(spec("relay2", '<script>[{"read":"package.json"},{"write":"pi.txt","content":"pi\\n"},{"say":"接着做完了"}]</script>', { ...both, agent: "pi" }), next.hooks).result;
+			assert.deepEqual(outcome, { kind: "completed", finalText: "接着做完了" });
+			assert.match(JSON.stringify(model.seen.at(-1)!.messages), /name/, "读到网关写的文件");
+			const back = collect({ onApproval: (a) => void third.resolveApproval(a.approvalId, true, "alice") });
+			const third = executor.start(spec("relay3", "再来一次", { ...both, agent: "gateway" }), back.hooks);
+			assert.equal((await third.result).kind, "completed", "还能换回网关");
+			assert.deepEqual((await executor.diff("s-relay")).files.sort(), ["package.json", "pi.txt"]);
+			await executor.release("s-relay");
+			assert.equal(existsSync(join(rig.workspaceRoot, "s-relay")), false);
+		} finally {
+			await executor.close();
+			model.close();
+		}
 	});
 
 	test("进程丢失后用同一 runId 接回：不重复生成，用量不重复计", async () => {

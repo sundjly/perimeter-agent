@@ -2,13 +2,17 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { PolicyEngine } from "../src/policy/engine.ts";
 import { type DetectedAgent, KNOWN_AGENTS, olderThan } from "../src/tna/agents/detect.ts";
+import { findPi, type PiAccess, saveKey } from "../src/tna/agents/pi-keys.ts";
 import { agentEnv } from "../src/tna/agents/proc.ts";
-import { addAgents, addProject, createConfig, localToken, openHome, TOKEN_ENV } from "../src/tna/cli/home.ts";
+import { addAgents, addPiModels, addProject, createConfig, localToken, openHome, TOKEN_ENV } from "../src/tna/cli/home.ts";
 import { detectProject } from "../src/tna/cli/project.ts";
 import { loadServerConfig } from "../src/tna/server-config.ts";
 
@@ -61,6 +65,50 @@ describe("本机模式", () => {
 		assert.deepEqual(addAgents(home, [agent("claude"), agent("codex")]), ["Codex"]);
 		assert.deepEqual(load().models.verifier.different, [{ agent: "codex" }], "有了第二家就交给它验证");
 		assert.deepEqual(addAgents(home, [agent("codex")]), []);
+	});
+
+	test("自带的 pi：只有它也能开工，写的和查的用不同模型；环境里碰巧有的密钥不主动花", async () => {
+		const shop = detectProject(repo("pi-shop", { "package.json": '{"scripts":{"test":"x"}}' }), policy);
+		const start = (name: string, agents: DetectedAgent[]) => {
+			const home = openHome({ TNA_HOME: join(dir, name) });
+			createConfig(home, agents, shop);
+			return { home, load: () => loadServerConfig(home.config, { [TOKEN_ENV]: localToken(home) }) };
+		};
+		const pi = (access: PiAccess | undefined): DetectedAgent => ({ id: "pi", name: "pi", kind: "pi", command: "pi", args: [], loginHint: "", path: "", outdated: false, signedIn: true, pi: access! });
+		const keys = join(dir, "keys.json");
+		assert.equal(await findPi(keys, {}), undefined, "没有密钥也没有本机模型");
+		const ambient = pi(await findPi(keys, { OPENAI_API_KEY: "sk" }));
+		saveKey(keys, "openrouter", "or-key");
+		assert.equal(statSync(keys).mode & 0o777, 0o600);
+		const chosen = pi(await findPi(keys, { OPENAI_API_KEY: "sk" }));
+		assert.deepEqual([ambient.pi!.source, ambient.pi!.ambient, chosen.pi!.source, chosen.pi!.ambient], ["OPENAI_API_KEY", true, "tna key", false]);
+
+		const alone = start("pi-only", [chosen]).load();
+		assert.equal(alone.executorModel, "pi/openrouter/anthropic/claude-sonnet-5.5");
+		assert.deepEqual(alone.models.verifier.different, [{ agent: "pi", model: "openrouter/openai/gpt-6-sol" }]);
+		assert.deepEqual(start("pi-claude", [agent("claude"), chosen]).load().models.verifier.different, [{ agent: "pi", model: "openrouter/openai/gpt-6-sol" }], "专门存的密钥拿来复核");
+		assert.deepEqual(start("pi-ambient", [agent("claude"), ambient]).load().models.verifier.different, [{ agent: "claude", model: "opus" }]);
+
+		const late = start("pi-late", [agent("claude")]);
+		assert.deepEqual(addAgents(late.home, [ambient]), ["pi"]);
+		assert.deepEqual(late.load().models.verifier.different, [{ agent: "claude", model: "opus" }]);
+		assert.equal(addPiModels(late.home, chosen.pi!.tuning), true);
+		const added = late.load().agents!.list[1]!;
+		assert.equal(added.model, "openai/gpt-6-sol", "原来默认的模型不动");
+		assert.ok(added.models!.includes("openrouter/anthropic/claude-sonnet-5.5"));
+		saveKey(keys, "openrouter", undefined);
+		assert.equal(await findPi(keys, {}), undefined);
+	});
+
+	test("本机模型：Ollama 开着就用它，不要密钥；写代码的模型优先，不拿嵌入模型", async () => {
+		const server = createServer((_req, res) => res.end(JSON.stringify({ data: [{ id: "nomic-embed-text" }, { id: "llama4" }, { id: "qwen3-coder" }] }))).listen(0, "127.0.0.1");
+		await once(server, "listening");
+		try {
+			const found = await findPi(undefined, { OLLAMA_HOST: `127.0.0.1:${(server.address() as AddressInfo).port}` });
+			assert.deepEqual([found!.provider, found!.ambient, found!.tuning], ["Ollama", false, { model: "ollama/qwen3-coder", models: ["ollama/llama4"], verifier: "ollama/llama4" }]);
+		} finally {
+			server.close();
+		}
 	});
 
 	const cli = (args: string[], cwd: string, extra: NodeJS.ProcessEnv = {}) => {

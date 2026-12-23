@@ -5,19 +5,20 @@ import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { type Document, isMap, isSeq, parseDocument, stringify } from "yaml";
 import { ts } from "../../../web/tna/i18n.js";
-import { type DetectedAgent, toConfig } from "../agents/detect.ts";
+import type { Tuning } from "../agents/pi-keys.ts";
+import type { DetectedAgent } from "../agents/detect.ts";
 import type { DetectedProject } from "./project.ts";
 
 export const TOKEN_ENV = "TNA_LOCAL_TOKEN";
 export const DEFAULT_PORT = 8788;
 const TENANT = "local";
 
-export interface Home { dir: string; config: string; token: string }
+export interface Home { dir: string; config: string; token: string; keys: string }
 
 export function openHome(env: NodeJS.ProcessEnv = process.env): Home {
 	const dir = resolve(env.TNA_HOME ?? join(homedir(), ".tna"));
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	return { dir, config: join(dir, "config.yaml"), token: join(dir, "token") };
+	return { dir, config: join(dir, "config.yaml"), token: join(dir, "token"), keys: join(dir, "keys.json") };
 }
 
 /** 登录令牌重启后不变，浏览器里的登录不会失效 */
@@ -48,6 +49,24 @@ const HEADER = `# TNA 本机配置，改完重启生效。
 /** Claude 分得清快慢强弱，其余 agent 用各自登录时选好的模型 */
 const TUNING: Record<string, object> = { claude: { model: "sonnet", fastModel: "haiku", planModel: "opus", models: ["opus", "haiku"] } };
 
+/** 写进配置的样子 */
+function agentNode(a: DetectedAgent): object {
+	const { model, fastModel, models } = a.pi?.tuning ?? {};
+	return {
+		id: a.id, name: a.name, kind: a.kind, ...(a.pi ? { model, ...(fastModel ? { fastModel } : {}), ...(models?.length ? { models } : {}) } : { command: a.command, ...(a.args.length ? { args: a.args } : {}) }),
+		...TUNING[a.id],
+	};
+}
+
+/** 谁来独立复核；undefined = 交给列表里的其他 agent */
+function verifierOf(agents: DetectedAgent[]): object | undefined {
+	const [only, ...more] = agents.filter((a) => !a.pi);
+	const pi = agents.find((a) => a.pi)?.pi;
+	// 一把密钥能调多家模型时，写的和查的用不同的模型
+	if (!more.length && pi?.tuning.verifier && (!only || !pi.ambient)) return { agent: "pi", model: pi.tuning.verifier };
+	return only?.id === "claude" && !more.length ? { agent: "claude", model: "opus" } : undefined;
+}
+
 function projectNode(project: DetectedProject, id: string): object {
 	const actor = localActor();
 	return {
@@ -63,14 +82,13 @@ const slug = (name: string): string => name.replace(/[^A-Za-z0-9_-]+/g, "-").rep
 
 export function createConfig(home: Home, agents: DetectedAgent[], project: DetectedProject, port = DEFAULT_PORT): void {
 	const [first] = agents;
-	const list = agents.map((a) => ({ id: a.id, name: a.name, kind: a.kind, command: a.command, ...(a.args.length ? { args: a.args } : {}), ...TUNING[a.id] }));
-	// 只有 Claude 一家时换一个模型来验证；有两家就默认交给另一家
-	const models = agents.length === 1 && first!.id === "claude" ? { models: { verifier: { different: { agent: "claude", model: "opus" } } } } : {};
+	const different = verifierOf(agents);
+	const models = different ? { models: { verifier: { different } } } : {};
 	save(home, ts(HEADER) + stringify({
 		server: { host: "127.0.0.1", port },
 		db: "tna.sqlite",
 		auth: { mode: "demo", tokenEnv: TOKEN_ENV, tenant: TENANT },
-		agents: { workspaceRoot: "workspaces", default: first!.id, list },
+		agents: { workspaceRoot: "workspaces", default: first!.id, list: agents.map(agentNode) },
 		...models,
 		tenants: [{ id: TENANT, admins: [localActor()], projects: [projectNode(project, slug(project.name))] }],
 	}));
@@ -124,12 +142,28 @@ export function addAgents(home: Home, agents: DetectedAgent[]): string[] {
 	if (!isSeq(list)) return [];
 	const known = new Set(list.items.map((a) => (isMap(a) ? String(a.get("id")) : "")));
 	const fresh = agents.filter((a) => !known.has(a.id));
-	for (const a of fresh) {
-		const { id, kind, command, args } = toConfig(a);
-		list.add(doc.createNode({ id, name: a.name, kind, command, ...(args.length ? { args } : {}), ...TUNING[id] }));
+	for (const a of fresh) list.add(doc.createNode(agentNode(a)));
+	// 只剩一家时写死的「自己换个模型验证自己」，有了第二家就该让位；环境里碰巧有的密钥不算
+	if (fresh.some((a) => !a.pi?.ambient) && isMap(doc.getIn(["models", "verifier", "different"])) && doc.getIn(["models", "verifier", "different", "agent"]) === "claude" && list.items.length > fresh.length) {
+		const model = fresh.length === 1 ? fresh[0]!.pi?.tuning.verifier : undefined;
+		if (model) doc.setIn(["models", "verifier", "different"], doc.createNode({ agent: "pi", model }));
+		else doc.deleteIn(["models"]);
 	}
-	// 只剩一家时写死的「自己换个模型验证自己」，有了第二家就该让位
-	if (fresh.length && isMap(doc.getIn(["models", "verifier", "different"])) && doc.getIn(["models", "verifier", "different", "agent"]) === "claude" && list.items.length > fresh.length) doc.deleteIn(["models"]);
 	if (fresh.length) save(home, doc.toString());
 	return fresh.map((a) => a.name);
+}
+
+/** 又存了一家的密钥：把它的模型加进 pi 的可选项，默认用哪个不动。没有 pi 就返回 false */
+export function addPiModels(home: Home, tuning: Tuning): boolean {
+	const doc = readDoc(home);
+	const list = doc.getIn(["agents", "list"]);
+	const pi = isSeq(list) ? list.items.find((a) => isMap(a) && a.get("kind") === "pi" && !a.has("baseUrl")) : undefined;
+	if (!isMap(pi)) return false;
+	const had = pi.toJS(doc) as { model?: string; models?: string[] };
+	const models = [...new Set([...(had.models ?? []), tuning.model, ...(tuning.models ?? [])])].filter((m) => m !== had.model);
+	if (models.length > (had.models?.length ?? 0)) {
+		pi.set("models", doc.createNode(models));
+		save(home, doc.toString());
+	}
+	return true;
 }

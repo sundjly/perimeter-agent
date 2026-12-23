@@ -25,6 +25,8 @@ const BUILT_IN = new Set(["claude", "codex", "copilot", "cursor", "devin", "dock
 
 /** 这个 agent 用哪个沙箱模板；undefined = 要在配置里写 kit */
 export function kitOf(agent: Pick<AgentConfig, "kind" | "command" | "kit">): string | undefined {
+	// pi 自己留在宿主上，沙箱里只跑它的命令
+	if (agent.kind === "pi") return agent.kit ?? PLAIN_KIT;
 	const name = agent.kit ?? (agent.kind === "acp" ? agent.command.split("/").pop()! : agent.kind);
 	return agent.kit || BUILT_IN.has(name) ? name : undefined;
 }

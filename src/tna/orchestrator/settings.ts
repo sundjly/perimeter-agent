@@ -58,8 +58,11 @@ export interface CommandPolicy {
 export interface AgentCatalog {
 	/** 任务和项目都没指定时用它 */
 	default: string;
-	/** planModel：出计划用的模型，通常比执行用的强 */
-	list: { id: string; name: string; model?: string; planModel?: string; models?: string[] }[];
+	/**
+	 * planModel：出计划用的模型，通常比执行用的强。
+	 * remote：在隔离网关里跑，那边没有记忆工具，也不能逐步批准（L1 改为先批计划）
+	 */
+	list: { id: string; name: string; model?: string; planModel?: string; models?: string[]; remote?: boolean }[];
 }
 
 export interface TnaAppOptions {

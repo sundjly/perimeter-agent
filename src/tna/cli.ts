@@ -10,13 +10,14 @@ import { canScrub } from "./agents/claude.ts";
 import { AgentModelClient } from "./agents/model-client.ts";
 import { type DetectedAgent, detectAgents, KNOWN_AGENTS, olderThan } from "./agents/detect.ts";
 import { AGENT_MARK } from "./agents/proc.ts";
+import { findPi, KEY_PROVIDERS, qualified, savedKeys, saveKey } from "./agents/pi-keys.ts";
 import { MIN_SBX, probeSandbox, type SandboxState } from "./agents/sandbox.ts";
 import { type Call, fieldsOf, type Globals, parseCall, readInput, requireAll, typeName, UsageError, usage } from "./cli/args.ts";
 import { ApiError, checkUrl, Client, forgetRemote, saveRemote, targetOf } from "./cli/client.ts";
 import { AUTOMATIC, type Command, commands, daily, findCommand, grouped, inGroup, local } from "./cli/commands.ts";
 import { announce, BACKGROUND, halt, launch, logTail, running } from "./cli/daemon.ts";
 import { EXTRA, HANDLERS } from "./cli/daily.ts";
-import { addAgents, addProject, createConfig, DEFAULT_PORT, type Home, localActor, localToken, openHome, projectAt, setSandbox, TOKEN_ENV } from "./cli/home.ts";
+import { addAgents, addPiModels, addProject, createConfig, DEFAULT_PORT, type Home, localActor, localToken, openHome, projectAt, setSandbox, TOKEN_ENV } from "./cli/home.ts";
 import { detectProject, gitRoot, hasCommits } from "./cli/project.ts";
 import { bold, cyan, dim, generic, green, red, table, yellow } from "./cli/render.ts";
 import type { TnaRuntime } from "./main.ts";
@@ -53,7 +54,7 @@ const usable = (a: DetectedAgent): boolean => !a.outdated && a.signedIn !== fals
 
 function noAgentHelp(found: DetectedAgent[]): string {
 	const lines = found.map((a) => (a.outdated ? `${a.name} ${a.version} 太旧，至少要 ${a.minVersion}` : `${a.name} 还没登录：${ts(a.loginHint)}`));
-	return ["没有找到能用的编码 agent。装好并登录下面任意一个，再运行一次 tna：", `  ${KNOWN_AGENTS.map((a) => a.name).join("、")}`, ...lines, "想先看看它是怎么回事：npx tna-cli try"].map((l) => ts(l)).join("\n");
+	return ["没有找到能用的编码 agent。选一种，再运行一次 tna：", "  tna key openrouter    用自带的 pi：存一把 API 密钥就行，也可以用 anthropic、openai、google 等", "  开着 Ollama 或 LM Studio    pi 直接用本机的模型，不要密钥", `  装好并登录其中一个：${KNOWN_AGENTS.map((a) => a.name).join("、")}`, ...lines, "想先看看它是怎么回事：npx tna-cli try"].map((l) => ts(l)).join("\n");
 }
 
 /** 登记目录里的仓库；返回配置是否新建或改动 */
@@ -69,12 +70,14 @@ async function register(home: Home, dir: string | undefined, port: number): Prom
 	const { PolicyEngine } = await import("../policy/engine.ts");
 	const project = detectProject(root, PolicyEngine.fromYaml(readFileSync(join(ROOT, "config/policy.yaml"), "utf8")));
 	if (fresh) {
-		const found = await detectAgents();
+		const found = await detectAgents(home.keys);
 		const agents = found.filter(usable);
 		if (!agents.length) throw new Stop(noAgentHelp(found));
 		createConfig(home, agents, project, port);
 		say(`已生成配置：${home.config}`);
 		say(`可用的 agent：${agents.map((a) => a.name).join("、")}`);
+		const pi = agents.find((a) => a.pi)?.pi;
+		if (pi) say(pi.ambient && agents.length > 1 ? `pi 用的是环境变量 ${pi.source}，按量计费：你选它时才会用到` : `pi 用的是 ${pi.provider}（${pi.source}）`);
 	} else if (!addProject(home, project)) return;
 	say(`已登记仓库：${project.name}`);
 	say(project.checks.length ? `自动验收命令：${project.checks.map((c) => c.command).join("、")}` : "没有认出测试命令：机器判据需要你在配置的 checks 里补上");
@@ -173,12 +176,14 @@ async function doctor(home: Home, options: { probe: boolean; fix: boolean }): Pr
 	line(major > 22 || (major === 22 && minor >= 19) ? "ok" : "bad", `Node.js ${process.versions.node}（至少要 22.19）`);
 	const git = await new Promise<string | undefined>((done) => execFile("git", ["--version"], (err, out) => done(err ? undefined : out.trim())));
 	line(git ? "ok" : "bad", git ?? "没有找到 git");
-	const found = await detectAgents();
+	const found = await detectAgents(home.keys);
 	for (const a of found) {
 		if (a.outdated) line("warn", `${a.name} ${a.version} 太旧，至少要 ${a.minVersion}`);
 		else if (a.signedIn === false) line("warn", `${a.name} 还没登录：${ts(a.loginHint)}`);
+		else if (a.pi) line("ok", `自带的 pi：${a.pi.provider}（${a.pi.source}）`);
 		else line("ok", `${a.name} ${a.version ?? ""}`.trim());
 	}
+	if (!found.some((a) => a.pi)) line("ok", "自带的 pi 还没有模型可用（可选）：运行 tna key openrouter 存一把密钥，或开着 Ollama");
 	if (!found.some(usable)) line("bad", "没有能用的编码 agent");
 	const isolation = await probeSandbox(olderThan);
 	if (isolation.state === "ready" || isolation.state === "missing") line("ok", isolation.state === "ready" ? sandboxLine(isolation) : "没有装 Docker Sandboxes（可选）：agent 直接在本机运行，靠策略拦截");
@@ -199,6 +204,8 @@ async function doctor(home: Home, options: { probe: boolean; fix: boolean }): Pr
 		for (const p of projects) for (const r of p.repos) line(r.checks.length ? "ok" : "warn", r.checks.length ? `仓库 ${r.name}：${r.checks.map((c) => c.command).join("、")}` : `仓库 ${r.name} 没有自动验收命令，每次都要你自己判断`);
 		const keyed = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].find((name) => env[name]);
 		if (keyed && !canScrub() && config.agents?.list.some((a) => a.kind === "claude")) line("warn", `agent 执行的命令读得到环境变量 ${keyed}：改用 claude 的 /login，或在 Linux 上安装 bubblewrap`);
+		const pi = found.find((a) => a.pi)?.pi;
+		if (pi?.ambient && !config.agents?.sandbox && config.agents?.list.some((a) => a.kind === "pi")) line("warn", `agent 执行的命令可能读到 TNA 进程的环境变量 ${pi.source}：用 tna key 存进文件，策略会拦住读取；要彻底隔开就 tna sandbox on`);
 		if (options.probe) {
 			await Promise.all((config.agents?.list ?? []).map(async (agent) => {
 				const started = Date.now();
@@ -215,6 +222,58 @@ async function doctor(home: Home, options: { probe: boolean; fix: boolean }): Pr
 		line("bad", err instanceof Error ? err.message : String(err));
 	}
 	return ok;
+}
+
+// ───────────────────────────── pi 的密钥 ─────────────────────────────
+
+async function readSecret(name: string): Promise<string> {
+	if (!process.stdin.isTTY) return readInput("-").trim();
+	const { createInterface } = await import("node:readline/promises");
+	const { Writable } = await import("node:stream");
+	// 不回显
+	const rl = createInterface({ input: process.stdin, output: new Writable({ write: (_chunk, _enc, done) => done() }), terminal: true });
+	process.stdout.write(ts(`粘贴 ${name} 的 API 密钥（不会显示）：`));
+	try {
+		return (await rl.question("")).trim();
+	} finally {
+		rl.close();
+		console.log();
+	}
+}
+
+async function key(home: Home, id: string | undefined, options: { token?: string; remove: boolean }): Promise<number> {
+	const saved = savedKeys(home.keys);
+	if (id === undefined) {
+		console.log(table(KEY_PROVIDERS.map((p) => [`  ${p.id}`, p.name, saved[p.id] ? green(ts("已存")) : p.env.find((e) => env[e]) ?? dim("—")])));
+		const pi = await findPi(home.keys);
+		say(pi ? `pi 现在用 ${pi.provider}（${pi.source}），默认模型 ${pi.tuning.model}` : "pi 还没有模型可用：tna key openrouter，或开着 Ollama");
+		return 0;
+	}
+	const provider = KEY_PROVIDERS.find((p) => p.id === id);
+	if (!provider) throw new UsageError(`不认识的服务商：${id}；可以用的有 ${KEY_PROVIDERS.map((p) => p.id).join("、")}`);
+	if (options.remove) {
+		if (!saved[id]) return say(`没有存过 ${provider.name} 的密钥`), 0;
+		saveKey(home.keys, id, undefined);
+		return say(`已删掉 ${provider.name} 的密钥`), 0;
+	}
+	const text = options.token === undefined ? await readSecret(provider.name) : options.token === "-" ? readInput("-").trim() : options.token;
+	if (!/^\S{8,}$/.test(text)) throw new Stop("这不像一把密钥");
+	saveKey(home.keys, id, text);
+	const tuning = qualified(id, provider.tuning);
+	say("正在用它问模型一句话…");
+	try {
+		await new AgentModelClient({ id: "pi", name: "pi", kind: "pi", command: "pi", args: [], passEnv: [], env: {}, keyFile: home.keys }, tuning.fastModel ?? tuning.model).complete({ system: "Reply with exactly: ok", user: "ping", timeoutMs: 60_000 });
+	} catch (err) {
+		// 不留下一把用不了的
+		saveKey(home.keys, id, saved[id]?.key);
+		throw new Stop(`没有存：${err instanceof Error ? err.message : String(err)}`);
+	}
+	say(`存好了，只有你能读：${home.keys}`);
+	if (!existsSync(home.config)) return say("到你的 git 仓库目录里运行 tna 就能开始"), 0;
+	if (!addPiModels(home, tuning)) addAgents(home, (await detectAgents(home.keys)).filter((a) => a.pi));
+	say(`pi 可以用了，模型有 ${[tuning.model, ...(tuning.models ?? [])].join("、")}`);
+	if (running(home)) say("运行 tna restart 后生效");
+	return 0;
 }
 
 // ───────────────────────────── 沙箱 ─────────────────────────────
@@ -384,6 +443,7 @@ async function invoke(command: Command, call: Call & { globals: Globals; given: 
 const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean" }>> = {
 	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
+	key: { token: { type: "string" }, remove: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
 };
 
@@ -448,6 +508,7 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			return console.log(logTail(home, count) || dim(ts("还没有日志"))), 0;
 		}
 		case "sandbox": return sandbox(home, params.mode);
+		case "key": return key(home, params.provider, { remove: globals.remove === true, ...(globals.token === undefined ? {} : { token: String(globals.token) }) });
 		case "doctor": return (await doctor(home, { probe: globals.probe === true, fix: globals.fix === true })) ? 0 : 1;
 		case "relay deploy": {
 			const domain = globals.domain === undefined ? undefined : String(globals.domain);

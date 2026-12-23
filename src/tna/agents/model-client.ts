@@ -38,7 +38,7 @@ export class AgentModelClient implements ModelClient {
 		const usage: Usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, activeMs: 0 };
 		try {
 			const result = await DRIVERS[agent.kind]({
-				agent, cwd: dir, runDir: dir, prompt: request.user, oneShot: { system: request.system }, readOnly: true, signal, approvalTimeoutMs: 0,
+				agent, cwd: dir, runDir: dir, sessionDir: dir, prompt: request.user, oneShot: { system: request.system }, readOnly: true, signal, approvalTimeoutMs: 0,
 				...(this.#model ? { model: this.#model } : {}),
 				authorize: async () => ({ allow: false, message: "只回答问题，不要使用工具" }),
 				onConversation: () => {}, onText: () => {}, onModel: () => {}, onToolEnd: () => {}, touch: () => {}, onSpawn: () => {},

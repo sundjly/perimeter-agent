@@ -179,6 +179,7 @@ const LOCAL: Row[] = [
 	["link", "", "打印带登录信息的本机地址；等于密码，别发给别人", "Print this computer's sign-in link; treat it like a password"],
 	["logs", "", "后台日志；--lines 指定行数", "Background log; --lines to choose how many"],
 	["add [dir]", "", "只登记仓库，不启动", "Register a repository without starting"],
+	["key [provider]", "", "存一把模型密钥，自带的 pi 就能干活；不写服务商就列出现状，--token - 从标准输入读，--remove 删掉", "Save a model API key so the built-in pi agent can work. Without a provider it lists what is set up; --token - reads the key from standard input, --remove deletes it"],
 	["sandbox [mode]", "", "agent 隔离：on、off 或查看现状（Docker Sandboxes）", "Agent isolation: on, off, or show the current state (Docker Sandboxes)"],
 	["doctor", "", "检查这台机器能不能用；--probe 真的问每个 agent 一句，--fix 把新装的加进配置", "Check this machine; --probe asks every agent a question, --fix adds newly installed ones"],
 	["login <url>", "", "登录团队的 TNA；--token - 从标准输入读凭证", "Sign in to your team's TNA; --token - reads a credential from standard input"],

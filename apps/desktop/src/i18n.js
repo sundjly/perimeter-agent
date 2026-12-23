@@ -1,6 +1,8 @@
 /** 桌面外壳自己的文案：以中文原文为键，英文查表。页面里的文案由服务端的网页自己管。 */
 const EN = {
 	"在这台电脑上用": "Use it on this computer", "选一个 git 仓库，用你已经登录的 Claude Code、Codex 等 agent 开始干活。": "Pick a git repository and start with the agents you're already signed in to, such as Claude Code or Codex.",
+	"没装 agent？用自带的 pi": "No agent installed? Use the built-in pi", "填一把模型的 API 密钥就能开始，费用由那家服务商按量收。密钥只存在这台电脑上。开着 Ollama 或 LM Studio 就不用填。": "All it needs is a model API key. The provider bills you by usage, and the key stays on this computer. With Ollama or LM Studio running, you don't need a key.",
+	"模型服务商": "Model provider", "API 密钥": "API key", "存好": "Save", "密钥没有存": "The key wasn't saved", "密钥可以用了。选一个仓库就能开始。": "The key works. Choose a repository to start.", "正在用它问模型一句话…": "Trying it with a quick question to the model…",
 	"选择仓库文件夹…": "Choose a repository…", "连接别处的 TNA": "Connect to TNA elsewhere", "另一台电脑或团队服务器上的 TNA。把配对链接或地址粘进来。": "TNA on another computer or your team's server. Paste a pairing link or its address.",
 	"配对链接或地址": "Pairing link or address", "连接": "Connect", "正在启动 TNA…": "Starting TNA…", "正在看看这个仓库和本机的 agent…": "Checking the repository and the agents on this computer…", "正在连接…": "Connecting…",
 	"再试一次": "Try again", "查看日志": "Open log", "把仓库文件夹拖到这里也行。": "You can also drop a repository folder here.",

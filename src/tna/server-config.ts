@@ -54,8 +54,11 @@ export interface ServerConfig {
 	db: string;
 	policy: PolicyEngine;
 	auth: ServerAuth;
-	/** 与 agents 二选一：在独立网关里跑，还是直接用本机的编码 agent */
+	/** 在独立网关里跑的 pi。与 agents 一起配置时，它就是列表里的又一个 agent */
 	gateway?: {
+		name: string;
+		/** 网关用的模型，只作展示与「是否同一个模型」的判断 */
+		model?: string;
 		url: string;
 		workspaceRoot: string;
 		stateDir?: string;
@@ -100,7 +103,9 @@ export interface ServerConfig {
 
 type Obj = Record<string, unknown>;
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
-const AGENT_KINDS: readonly AgentKind[] = ["claude", "codex", "acp"];
+const AGENT_KINDS: readonly AgentKind[] = ["claude", "codex", "acp", "pi"];
+/** 网关与本机 agent 一起配置时，它在列表里的 id */
+export const GATEWAY_AGENT = "gateway";
 const LEVELS: readonly AutonomyLevel[] = ["L0", "L1", "L2", "L3", "L4"];
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** 常见的把密钥直接写进配置的字段名 */
@@ -540,7 +545,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 
 	// ───── 执行端 ─────
 	type Gateway = NonNullable<ServerConfig["gateway"]>;
-	const parseGateway = (g: Node): Gateway => {
+	const parseGateway = (g: Node, shared?: NonNullable<ServerConfig["agents"]>): Gateway => {
 		const backend = g.str("backend");
 		if (backend !== "local") fail("gateway.backend", "目前只支持 local（判据命令在 TNA 所在机器上、与网关共享的工作区里执行，没有隔离）");
 		const c = g.node("credentials");
@@ -556,15 +561,22 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		}
 		c.done();
 		const gatewayPrices = prices(g.optNode("prices"));
-		const stateDir = g.optStr("stateDir");
+		const own = g.optStr("stateDir");
+		if (shared && own !== undefined) fail("gateway.stateDir", "与 agents 一起配置时共用 agents.stateDir，不要单独写");
+		const stateDir = shared ? shared.stateDir : own && path(own);
+		const workspaceRoot = path(g.str("workspaceRoot", shared?.workspaceRoot));
+		// 同一个任务要能在两边接力，只能是同一份检出
+		if (shared && workspaceRoot !== shared.workspaceRoot) fail("gateway.workspaceRoot", "必须与 agents.workspaceRoot 相同，任务才能在它们之间换手");
+		const model = shared && g.optStr("model");
 		const gateway: Gateway = {
+			name: g.str("name", "pi（隔离网关）"), ...(model ? { model } : {}),
 			url: url(g, "url", ["http:", "https:", "ws:", "wss:"]),
-			workspaceRoot: path(g.str("workspaceRoot")),
+			workspaceRoot,
 			serviceActor: g.str("serviceActor", "tna-service"),
 			credentials,
 			connectTimeoutMs: g.num("connectTimeoutMs", 15_000, 100, 600_000),
 			stallTimeoutMs: g.num("stallTimeoutMs", 15 * 60_000, 1000, 24 * 3600_000),
-			...(stateDir ? { stateDir: path(stateDir) } : {}),
+			...(stateDir ? { stateDir } : {}),
 			...(gatewayPrices ? { prices: gatewayPrices } : {}),
 		};
 		g.done();
@@ -582,15 +594,22 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 			const agent: AgentConfig = {
 				id, kind, command: n.str("command", kind === "acp" ? undefined : kind), args: n.strings("args"), passEnv: n.strings("passEnv"), env,
 				...optionals(n, ["name", "model", "fastModel", "planModel", "kit"]),
+				...(kind === "pi" ? { keyFile: join(dirname(db), "keys.json"), ...optionals(n, ["baseUrl", "keyEnv"]) } : {}),
 				...(n.raw("models") === undefined ? {} : { models: n.strings("models") }),
 				...(p ? { prices: p } : {}),
 			};
+			if (kind === "pi") {
+				if (!agent.model) fail(n.at("model"), "缺失：写成「服务商/模型」，如 openrouter/anthropic/claude-sonnet-5.5");
+				if (agent.baseUrl) url(n, "baseUrl", ["http:", "https:"]);
+			}
 			n.done();
 			return agent;
 		}, { required: true });
 		if (new Set(list.map((x) => x.id)).size !== list.length) fail(a.at("list"), "agent id 重复");
 		const fallback = a.str("default", list[0]!.id);
-		if (!list.some((x) => x.id === fallback)) fail(a.at("default"), `没有这个 agent：${fallback}`);
+		const gated = root.raw("gateway") !== undefined;
+		if (gated && list.some((x) => x.id === GATEWAY_AGENT)) fail(a.at("list"), `id ${GATEWAY_AGENT} 留给了下面配置的网关`);
+		if (!list.some((x) => x.id === fallback) && !(gated && fallback === GATEWAY_AGENT)) fail(a.at("default"), `没有这个 agent：${fallback}`);
 		const stateDir = a.optStr("stateDir");
 		const sandbox = a.optStr("sandbox");
 		if (sandbox !== undefined && sandbox !== "sbx" && sandbox !== "none") fail(a.at("sandbox"), "只能是 sbx 或 none");
@@ -609,17 +628,18 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		return out;
 	};
 	const agentsNode = root.optNode("agents");
-	if (agentsNode && root.raw("gateway") !== undefined) fail("agents", "与 gateway 只能配置一个");
 	const agents = agentsNode && parseAgents(agentsNode);
 	if (agents && unsourced.length) fail(unsourced[0]!, "缺失：用本机 agent 执行时，每个仓库都要给出本地目录");
-	const gateway = agents ? undefined : parseGateway(root.node("gateway"));
+	const gatewayNode = agents ? root.optNode("gateway") : root.node("gateway");
+	const gateway = gatewayNode && parseGateway(gatewayNode, agents);
 	const agentNamed = (n: Node, key: string): AgentConfig => {
 		const id = n.str(key);
 		return agents?.list.find((x) => x.id === id) ?? fail(n.at(key), `没有配置这个 agent：${id}`);
 	};
 	for (const { node, set } of projectExecutors) {
 		const model = node.optStr("model");
-		set({ agent: agentNamed(node, "agent").id, ...(model ? { model } : {}) });
+		const agent = gateway && agents && node.str("agent") === GATEWAY_AGENT ? GATEWAY_AGENT : agentNamed(node, "agent").id;
+		set({ agent, ...(model ? { model } : {}) });
 		node.done();
 	}
 
@@ -643,15 +663,17 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		return out;
 	};
 	/** 没写就用默认 agent；短调用优先用它便宜的模型 */
-	const main = agents?.list.find((x) => x.id === agents.default);
+	const gated = agents?.default === GATEWAY_AGENT;
+	// 网关只会干活，不接一问一答：它是默认时，起草与归属借用列表里的第一个
+	const main = gated ? agents.list[0] : agents?.list.find((x) => x.id === agents.default);
 	const borrowed = main && { agent: main.id, ...(main.fastModel ? { model: main.fastModel } : {}) };
 	const v = agents ? m?.optNode("verifier") : m!.node("verifier");
 	let executorModel: string;
 	let different: ModelSource[];
 	if (main) {
-		executorModel = agentModelId(main);
+		executorModel = gated ? [GATEWAY_AGENT, gateway!.model].filter(Boolean).join("/") : agentModelId(main);
 		const listed = v?.raw("different");
-		different = listed === undefined ? agents!.list.filter((x) => x !== main).map((x) => ({ agent: x.id }))
+		different = listed === undefined ? agents!.list.filter((x) => gated || x !== main).map((x) => ({ agent: x.id }))
 			: Array.isArray(listed) ? v!.list("different", (item, at) => endpoint(new Node(item, at))) : [endpoint(v!.node("different"))];
 	} else {
 		const executor = m!.node("executor");

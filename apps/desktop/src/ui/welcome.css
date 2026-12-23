@@ -13,6 +13,12 @@ button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid
 button.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
 button:focus-visible, input:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
 form { display: flex; gap: 8px; }
+select { font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: inherit; }
+details { margin-top: 14px; }
+summary { cursor: pointer; }
+summary:focus-visible, select:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
+details p { margin: 8px 0 12px; font-size: 13px; }
+.ready { margin: 14px 0 0; color: inherit; }
 input { flex: 1; min-width: 0; font: inherit; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: inherit; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; }
 .error { color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; max-height: 40vh; overflow: auto; }

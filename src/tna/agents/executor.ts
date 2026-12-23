@@ -20,11 +20,12 @@ import { Bridge, type RunTool } from "./bridge.ts";
 import { claudeAction, type HookInput, runClaude } from "./claude.ts";
 import { runCodex } from "./codex.ts";
 import { AGENT_CONFIG_ROOTS, RunGuard } from "./guard.ts";
+import { runPi, SPILL } from "./pi.ts";
 import { processIdentity, runShell, stopGroup, TIMEOUT_CODE } from "./proc.ts";
 import { BOX_HOME, type Box, Boxes, kitOf } from "./sandbox.ts";
 import type { AgentConfig, AgentDriver, AgentKind, AgentResult, Authorization, Conversation, TokenTotals, ToolAction } from "./types.ts";
 
-export const DRIVERS: Record<AgentKind, AgentDriver> = { claude: runClaude, codex: runCodex, acp: runAcp };
+export const DRIVERS: Record<AgentKind, AgentDriver> = { claude: runClaude, codex: runCodex, acp: runAcp, pi: runPi };
 
 export interface AgentExecutorConfig {
 	agents: AgentConfig[];
@@ -46,6 +47,12 @@ export interface AgentExecutorConfig {
 	audit?: { append(entry: AuditInput): unknown };
 	/** 给这次运行的额外工具（记忆检索） */
 	tools?(spec: RunSpec): RunTool[];
+	/**
+	 * 在别处跑、但与本机 agent 同列的执行端（隔离网关里的 pi），键就是 agent id。
+	 * 工作区、准备命令、事后复查都由这里统一做，所以能与本机 agent 接力、比稿、互相复核。
+	 * 它必须与本执行端共用 workspaceRoot 与 stateDir
+	 */
+	remotes?: Record<string, Executor & { close(): Promise<void> }>;
 }
 
 const SETUP_TIMEOUT_MS = 15 * 60_000;
@@ -58,7 +65,11 @@ interface AgentSession {
 	setup?: string;
 	/** 为它开过的沙箱，释放会话时一并删掉 */
 	boxes?: string[];
+	/** 在哪些远程执行端上开过会话，释放时也要去终结 */
+	remotes?: string[];
 }
+/** 会话由 TNA 替它保存的 agent（pi）：每个任务一个目录 */
+const CONVERSATIONS = "agent-conversations";
 
 interface RunRecord {
 	sessionRef: string;
@@ -75,7 +86,7 @@ const CHECKS = "checks";
 interface Pending { finish(allow: boolean, actor: string | undefined): void }
 
 interface RunDeps {
-	config: AgentExecutorConfig; store: Store; git: WorkspaceGit; bridge: Bridge;
+	config: AgentExecutorConfig; stateDir: string; store: Store; git: WorkspaceGit; bridge: Bridge;
 	/** 打开会话的某个沙箱；新开的要先跑一遍准备命令 */
 	openBox(sessionRef: string, use: string, kit?: string): Promise<{ box: Box; fresh: boolean } | undefined>;
 }
@@ -106,6 +117,7 @@ class AgentRun implements RunHandle {
 	readonly #deps: RunDeps;
 	readonly #hooks: RunHooks;
 	readonly #cancel = new AbortController();
+	#remote: RunHandle | undefined;
 	readonly #pending = new Map<string, Pending>();
 	/** 来问过策略的调用，不论放没放行 */
 	readonly #asked = new Set<string>();
@@ -177,17 +189,20 @@ class AgentRun implements RunHandle {
 	}
 
 	async #main(): Promise<RunOutcome> {
-		const { config, store, git, bridge } = this.#deps;
+		const { config, store } = this.#deps;
 		const { spec } = this;
 		if (!ID.test(spec.runId) || !ID.test(spec.sessionRef)) return { kind: "failed", reason: "runId 与 sessionRef 只能含字母、数字、_、-，最长 64" };
 		const agentId = spec.agent ?? config.defaultAgent;
+		const remote = config.remotes?.[agentId];
 		const agent = config.agents.find((a) => a.id === agentId);
-		if (!agent) return { kind: "failed", reason: `没有配置这个 agent：${agentId}` };
+		if (!agent && !remote) return { kind: "failed", reason: `没有配置这个 agent：${agentId}` };
 
 		const previous = store.read<RunRecord>("agent-runs", spec.runId);
 		if (previous) {
 			if (previous.sessionRef !== spec.sessionRef) return { kind: "failed", reason: "同一 runId 不能换会话" };
 			if (previous.outcome) return previous.outcome;
+		}
+		if (previous && !remote) {
 			// 上个进程没来得及收尾：先确认它启动的 agent 已经停了，两个 agent 不能同时改一个工作区
 			if (previous.pid && previous.identity && processIdentity(previous.pid) === previous.identity) await stopGroup(previous.pid);
 			await config.boxes?.existing(boxKey(spec.sessionRef, previous.agent)).stop();
@@ -199,18 +214,56 @@ class AgentRun implements RunHandle {
 
 		const record: RunRecord = { sessionRef: spec.sessionRef, agent: agentId };
 		store.write("agent-runs", spec.runId, record);
+		if (remote) return this.#runRemote(remote, agentId, record);
+		return this.#runLocal(agent!, agentId, record);
+	}
+
+	#guard(workspace: string, roots: { readRoots?: string[]; writeRoots?: string[] } = {}): RunGuard {
+		const { config } = this.#deps;
+		const { spec } = this;
+		return new RunGuard({
+			policy: config.policy, repo: spec.repo, team: spec.tenantId, workspace, ...roots,
+			secretFiles: config.agents.flatMap((a) => (a.keyFile ? [resolve(a.keyFile)] : [])),
+			readOnly: spec.readOnly === true, stepApproval: spec.stepApproval === true, web: config.web !== false,
+		});
+	}
+
+	/** 逐步裁决与审批在远程那边；工作区的准备与事后复查仍在这里。TNA 重启后用同一 runId 接回，不重跑 */
+	async #runRemote(remote: Executor, agentId: string, record: RunRecord): Promise<RunOutcome> {
+		const { store, git } = this.#deps;
+		const { spec } = this;
+		const { workspace } = await this.#prepare();
+		if (this.#stop) return this.#stop === "abort" ? { kind: "aborted" } : { kind: "lost", reason: "执行器已关闭" };
+		const session = store.read<AgentSession>("agent-sessions", spec.sessionRef)!;
+		if (!session.remotes?.includes(agentId)) store.write("agent-sessions", spec.sessionRef, { ...session, remotes: [...(session.remotes ?? []), agentId] } satisfies AgentSession);
+		this.#audit({ kind: "prompt", summary: clip(`${spec.readOnly ? "计划" : "执行"}：${spec.taskId}`, 200) });
+		this.#remote = remote.start(spec, this.#hooks);
+		const outcome = await this.#remote.result;
+		if (this.#stop === "close") return outcome;
+		await this.#enforce(this.#guard(workspace), git, workspace, session);
+		return this.#finish(record, outcome);
+	}
+
+	#finish(record: RunRecord, outcome: RunOutcome): RunOutcome {
+		const final: RunOutcome = this.#hookError ? { kind: "failed", reason: this.#hookError } : outcome;
+		this.#audit({ kind: "session.end", summary: clip(final.kind === "completed" ? "运行完成" : `运行结束：${final.kind}${"reason" in final ? `：${final.reason}` : ""}`, 300), ok: final.kind === "completed" });
+		this.#deps.store.write("agent-runs", this.spec.runId, { ...record, outcome: final });
+		return final;
+	}
+
+	async #runLocal(agent: AgentConfig, agentId: string, record: RunRecord): Promise<RunOutcome> {
+		const { config, store, git, bridge } = this.#deps;
+		const { spec } = this;
 		const { workspace, box } = await this.#prepare(agent);
 		if (this.#stop === "abort") return { kind: "aborted" };
 		const session = store.read<AgentSession>("agent-sessions", spec.sessionRef)!;
 		const save = () => store.write("agent-sessions", spec.sessionRef, session);
 
 		const runDir = mkdtempSync(join(box?.shared ?? tmpdir(), "tna-run-"));
-		const guard = new RunGuard({
-			policy: config.policy, repo: spec.repo, team: spec.tenantId, workspace,
+		const guard = this.#guard(workspace, {
 			// agent 把过长的命令输出存在自己的目录里再读回来
-			readRoots: box ? [join(BOX_HOME, ".claude")] : [join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"), join(homedir(), ".claude", "skills")],
+			readRoots: agent.kind === "pi" ? [join(runDir, SPILL)] : box ? [join(BOX_HOME, ".claude")] : [join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"), join(homedir(), ".claude", "skills")],
 			writeRoots: box ? [] : [join(tmpdir(), `claude-${process.getuid?.() ?? 0}`)],
-			readOnly: spec.readOnly === true, stepApproval: spec.stepApproval === true, web: config.web !== false,
 		});
 		const authorize = (callId: string, action: ToolAction) => this.#authorize(guard, callId, action);
 		const channel = await bridge.open({
@@ -219,7 +272,7 @@ class AgentRun implements RunHandle {
 				typeof (input as HookInput).cwd === "string" ? String((input as HookInput).cwd) : undefined,
 			)),
 			tools: config.tools?.(spec) ?? [],
-		}, box && ((port) => box.reach(port)));
+		}, box && agent.kind !== "pi" ? (port) => box.reach(port) : undefined);
 		const watchdog = setInterval(() => {
 			if (!this.#pending.size && Date.now() - this.#lastSeen > config.stallTimeoutMs) this.#halt("stall");
 		}, Math.min(config.stallTimeoutMs / 4, 5000));
@@ -227,7 +280,7 @@ class AgentRun implements RunHandle {
 		this.#audit({ kind: "prompt", summary: clip(`${spec.readOnly ? "计划" : "执行"}：${spec.taskId}`, 200) });
 		let result: AgentResult;
 		const attempt = (conversation: Conversation | undefined) => DRIVERS[agent.kind]({
-			agent, cwd: workspace, prompt: spec.prompt, readOnly: spec.readOnly === true, signal: this.#cancel.signal, runDir, ...(box ? { box } : {}),
+			agent, cwd: workspace, prompt: spec.prompt, readOnly: spec.readOnly === true, signal: this.#cancel.signal, runDir, sessionDir: join(this.#deps.stateDir, CONVERSATIONS, spec.sessionRef, agentId), ...(box ? { box } : {}),
 			approvalTimeoutMs: config.approvalTimeoutMs, hook: channel.hook, mcp: channel.mcp, authorize,
 			...(spec.agentModel ? { model: spec.agentModel } : {}), ...(conversation ? { conversation } : {}),
 			...(spec.maxCostUsd === undefined ? {} : { maxCostUsd: spec.maxCostUsd }),
@@ -266,10 +319,7 @@ class AgentRun implements RunHandle {
 		// 进程要退出时来不及收尾：不记结果，重启后按中断处理
 		if (this.#stop === "close") return outcome;
 		await this.#enforce(guard, git, workspace, session);
-		const final: RunOutcome = this.#hookError ? { kind: "failed", reason: this.#hookError } : outcome;
-		this.#audit({ kind: "session.end", summary: clip(final.kind === "completed" ? "运行完成" : `运行结束：${final.kind}${"reason" in final ? `：${final.reason}` : ""}`, 300), ok: final.kind === "completed" });
-		store.write("agent-runs", spec.runId, { ...record, outcome: final });
-		return final;
+		return this.#finish(record, outcome);
 	}
 
 	#outcome(result: AgentResult): RunOutcome {
@@ -285,7 +335,7 @@ class AgentRun implements RunHandle {
 		return { kind: result.kind, reason: result.reason };
 	}
 
-	async #prepare(agent: AgentConfig): Promise<{ workspace: string; box?: Box }> {
+	async #prepare(agent?: AgentConfig): Promise<{ workspace: string; box?: Box }> {
 		const { config, store, git } = this.#deps;
 		const { spec } = this;
 		if (!config.repos[spec.repo]?.source) throw new TnaError("invalid_input", `仓库 ${spec.repo} 没有配置本地路径，本机 agent 需要它`);
@@ -298,8 +348,8 @@ class AgentRun implements RunHandle {
 			store.write("agent-sessions", spec.sessionRef, { conversations: {}, gitConfig: readFileSync(join(workspace, ".git/config"), "utf8"), ...(setup ? { setup } : {}) } satisfies AgentSession);
 		}
 		const session = store.read<AgentSession>("agent-sessions", spec.sessionRef)!;
-		if (config.boxes) this.#call(() => this.#hooks.onProgress("准备沙箱"));
-		const opened = await this.#deps.openBox(spec.sessionRef, agent.id, kitOf(agent));
+		if (config.boxes && agent) this.#call(() => this.#hooks.onProgress("准备沙箱"));
+		const opened = agent && await this.#deps.openBox(spec.sessionRef, agent.id, kitOf(agent));
 		const box = opened?.box;
 		const ready = { workspace, ...(box ? { box } : {}) };
 		Object.assign(session, store.read<AgentSession>("agent-sessions", spec.sessionRef));
@@ -426,6 +476,7 @@ class AgentRun implements RunHandle {
 	}
 
 	async resolveApproval(approvalId: string, allow: boolean, actor: string): Promise<void> {
+		if (this.#remote && !this.#settled) return this.#remote.resolveApproval(approvalId, allow, actor);
 		const pending = this.#pending.get(approvalId);
 		if (!pending) throw new TnaError("conflict", "审批不存在或已经处理");
 		if (allow && !(this.spec.approvers ?? []).includes(actor)) throw new TnaError("forbidden", `${actor} 不在这次运行的审批人里`);
@@ -435,6 +486,7 @@ class AgentRun implements RunHandle {
 	async abort(): Promise<void> {
 		if (this.#settled) return;
 		this.#halt("abort");
+		await this.#remote?.abort();
 		await this.result;
 	}
 
@@ -448,15 +500,17 @@ export class AgentExecutor implements Executor {
 	readonly git: WorkspaceGit;
 	readonly #config: AgentExecutorConfig;
 	readonly #store: Store;
+	readonly #stateDir: string;
 	readonly #bridge = new Bridge();
 	readonly #active = new Map<string, AgentRun>();
 	#closed = false;
 
 	constructor(config: AgentExecutorConfig) {
 		sweepOnce();
-		if (!config.agents.some((a) => a.id === config.defaultAgent)) throw new TnaError("invalid_input", `没有配置默认 agent：${config.defaultAgent}`);
+		if (!config.agents.some((a) => a.id === config.defaultAgent) && !config.remotes?.[config.defaultAgent]) throw new TnaError("invalid_input", `没有配置默认 agent：${config.defaultAgent}`);
 		this.#config = config;
 		const stateDir = resolve(config.stateDir ?? `${resolve(config.workspaceRoot)}.tna-state`);
+		this.#stateDir = stateDir;
 		this.#store = new Store(stateDir);
 		mkdirSync(config.workspaceRoot, { recursive: true, mode: 0o700 });
 		this.git = new WorkspaceGit({
@@ -476,7 +530,7 @@ export class AgentExecutor implements Executor {
 				abort: () => Promise.resolve(),
 			};
 		}
-		const run = new AgentRun({ config: this.#config, store: this.#store, git: this.git, bridge: this.#bridge, openBox: (ref, use, kit) => this.#openBox(ref, use, kit) }, spec, hooks);
+		const run = new AgentRun({ config: this.#config, stateDir: this.#stateDir, store: this.#store, git: this.git, bridge: this.#bridge, openBox: (ref, use, kit) => this.#openBox(ref, use, kit) }, spec, hooks);
 		this.#active.set(spec.sessionRef, run);
 		void run.result.then(() => this.#active.delete(spec.sessionRef));
 		return run;
@@ -522,16 +576,21 @@ export class AgentExecutor implements Executor {
 		if (this.#active.has(sessionRef)) throw new TnaError("conflict", "会话里还有进行中的运行");
 		const record = this.#store.read<SessionRecord>("sessions", sessionRef);
 		if (!record || record.released) return;
-		const { boxes } = this.#config;
-		if (boxes) await Promise.all((this.#store.read<AgentSession>("agent-sessions", sessionRef)?.boxes ?? []).map((use) => boxes.existing(boxKey(sessionRef, use)).remove()));
+		const { boxes, remotes } = this.#config;
+		const session = this.#store.read<AgentSession>("agent-sessions", sessionRef);
+		if (boxes) await Promise.all((session?.boxes ?? []).map((use) => boxes.existing(boxKey(sessionRef, use)).remove()));
+		for (const id of session?.remotes ?? []) await remotes?.[id]?.release(sessionRef);
 		rmSync(join(this.#config.workspaceRoot, sessionRef), { recursive: true, force: true });
+		rmSync(join(this.#stateDir, CONVERSATIONS, sessionRef), { recursive: true, force: true });
 		this.#store.write("sessions", sessionRef, { ...record, released: true });
 	}
 
 	/** 停掉所有 agent；重启后各任务带着原会话续跑 */
 	async close(): Promise<void> {
 		this.#closed = true;
-		await Promise.all([...this.#active.values()].map((run) => run.detach()));
+		// 先标记再断开：远程的运行还在继续，不能记成有了结果
+		const runs = [...this.#active.values()].map((run) => run.detach());
+		await Promise.all([...Object.values(this.#config.remotes ?? {}).map((r) => r.close()), ...runs]);
 		await this.#bridge.close();
 	}
 }

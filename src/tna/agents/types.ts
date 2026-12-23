@@ -5,14 +5,15 @@
 import type { PriceTable } from "../orchestrator/ports.ts";
 import type { Box } from "./sandbox.ts";
 
-export type AgentKind = "claude" | "codex" | "acp";
+/** pi：TNA 自带的，用模型密钥或本机模型干活，不用另装 */
+export type AgentKind = "claude" | "codex" | "acp" | "pi";
 
 export interface AgentConfig {
 	id: string;
 	/** 给人看的名字，缺省同 id */
 	name?: string;
 	kind: AgentKind;
-	/** 可执行文件，缺省按 kind 取 claude / codex */
+	/** 可执行文件，缺省按 kind 取 claude / codex；pi 是自带的，用不上 */
 	command: string;
 	args: string[];
 	model?: string;
@@ -30,6 +31,13 @@ export interface AgentConfig {
 	kit?: string;
 	/** 只有不自带费用的 agent（Codex）才需要 */
 	prices?: PriceTable;
+	// ───── 只有 pi 认；它的 model 写成「服务商/模型」 ─────
+	/** 任何兼容 OpenAI 的接口；这时 model 就是那边的模型名 */
+	baseUrl?: string;
+	/** baseUrl 的密钥放在哪个环境变量里 */
+	keyEnv?: string;
+	/** `tna key` 存密钥的文件 */
+	keyFile?: string;
 }
 
 /** kind=meta：agent 自己的内部动作（待办、子 agent），不碰工作区与网络 */
@@ -73,6 +81,8 @@ export interface AgentRunContext {
 	mcp?: McpEndpoint;
 	/** 本次运行专用的目录（工作区之外），放配置文件 */
 	runDir: string;
+	/** 会话要由 TNA 保存的 agent（pi）放在这里，随任务一起删 */
+	sessionDir: string;
 	/** 给了就在沙箱里跑，否则直接在本机跑 */
 	box?: Box;
 	approvalTimeoutMs: number;

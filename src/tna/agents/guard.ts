@@ -22,6 +22,8 @@ export interface GuardOptions {
 	readRoots?: string[];
 	/** 工作区之外允许写的目录：agent 自己的临时目录 */
 	writeRoots?: string[];
+	/** 不许碰的文件：部署把密钥放在别处时用 */
+	secretFiles?: string[];
 	/** 只出计划：任何会改东西的动作都拒绝 */
 	readOnly?: boolean;
 	/** 每个会改东西的动作都要人批（L1） */
@@ -31,10 +33,13 @@ export interface GuardOptions {
 }
 
 /** 各 agent 在工作区根上放配置的位置 */
-export const AGENT_CONFIG_ROOTS = [".claude", ".mcp.json", ".codex", ".opencode", "opencode.json", "opencode.jsonc", ".cursor", ".gemini"];
+export const AGENT_CONFIG_ROOTS = [".claude", ".mcp.json", ".codex", ".opencode", "opencode.json", "opencode.jsonc", ".cursor", ".gemini", ".pi"];
 /** 这些文件会改变 agent 自己下次启动时的行为：改了等于给自己放权 */
-const AGENT_CONFIG = ["**/.claude/settings*.json", "**/.claude/hooks/**", "**/.mcp.json", "**/.codex/**", "**/.opencode/**", "**/opencode.json", "**/opencode.jsonc", "**/.cursor/**", "**/.gemini/**"]
+const AGENT_CONFIG = ["**/.claude/settings*.json", "**/.claude/hooks/**", "**/.mcp.json", "**/.codex/**", "**/.opencode/**", "**/opencode.json", "**/opencode.jsonc", "**/.cursor/**", "**/.gemini/**", "**/.pi/**"]
 	.map((glob) => ({ glob, re: pathGlobToRegex(glob) }));
+
+/** 模型的登录与 TNA 自己的令牌：agent 干活用不到，读了只会外泄 */
+const LOGINS = [/(^|\/)\.tna\/(keys\.json|token)$/, /(^|\/)\.claude\/\.credentials\.json$/, /(^|\/)\.codex\/auth\.json$/, /(^|\/)opencode\/auth\.json$/];
 
 const allow: Verdict = { decision: "allow" };
 const deny = (rule: string, reason: string): Verdict => ({ decision: "deny", rule, reason });
@@ -330,6 +335,7 @@ export class RunGuard {
 			const verdict = this.#evaluate(access === "read" ? "read" : "write", rel);
 			if (verdict.decision === "deny") return verdict;
 			if (verdict.decision === "require_approval") approval ??= verdict;
+			if (LOGINS.some((p) => p.test(target)) || this.#options.secretFiles?.includes(target)) return deny("logins-off-limits", "这是模型的登录信息，agent 不能读写");
 			if (access === "write") {
 				const hit = AGENT_CONFIG.find((p) => p.re.test(rel));
 				if (hit) return deny("agent-config-off-limits", `agent 不能改自己的配置：${hit.glob}`);

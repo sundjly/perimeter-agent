@@ -318,15 +318,15 @@ export class Core {
 		return { tenantId, actor: { kind: "system", id: "orchestrator" } };
 	}
 	/** 这个任务交给谁做；label 同时用于展示、留痕与「是否同一个模型」的判断 */
-	executorOf(task: Pick<Task, "tenantId" | "project" | "contract">, purpose: ActiveRun["purpose"] = "work"): { agent?: string; model?: string; label: string } {
+	executorOf(task: Pick<Task, "tenantId" | "project" | "contract">, purpose: ActiveRun["purpose"] = "work"): { agent?: string; model?: string; label: string; remote: boolean } {
 		const { agents, executorModel } = this.settings;
-		if (!agents) return { label: executorModel };
+		if (!agents) return { label: executorModel, remote: true };
 		const chosen = task.contract?.executor ?? this.project(task.tenantId, task.project)?.executor;
 		// 配置里已经删掉的 agent 退回默认，不让任务卡死
 		const known = agents.list.find((a) => a.id === chosen?.agent);
 		const agent = known ?? agents.list.find((a) => a.id === agents.default)!;
 		const model = (known && chosen?.model) ?? (purpose === "plan" ? agent.planModel : undefined) ?? agent.model;
-		return { agent: agent.id, ...(model ? { model } : {}), label: model ? `${agent.id}/${model}` : agent.id };
+		return { agent: agent.id, ...(model ? { model } : {}), label: model ? `${agent.id}/${model}` : agent.id, remote: agent.remote === true };
 	}
 	agent(task: Pick<Task, "tenantId" | "project" | "contract">): Ctx {
 		return { tenantId: task.tenantId, actor: { kind: "agent", id: `agent:${this.executorOf(task).label}` } };

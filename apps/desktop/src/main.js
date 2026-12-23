@@ -554,6 +554,9 @@ function listen() {
 					owner.win.hide();
 				}
 			});
+		} else if (name === "key" && owner === windows.get(LOCAL) && /^[a-z]+$/.test(value?.provider) && typeof value.key === "string") {
+			void owner.screen({ screen: "busy", title: t("正在用它问模型一句话…") });
+			void local.key(value.provider, value.key).then(() => owner.screen({ screen: "welcome", ready: true }), (err) => owner.screen({ screen: "welcome", error: errorText(err) }));
 		} else if (name === "pick" && owner === windows.get(LOCAL)) void pickRepo(owner.win);
 		else if (name === "retry" && owner instanceof ServerWindow) void owner.connect();
 		else if (name === "log") openLog();
