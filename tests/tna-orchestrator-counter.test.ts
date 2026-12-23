@@ -45,7 +45,7 @@ it("测试写得松：退回一次让它补，补上了才送审，不额外打�
 	assert.ok(first!.missed.length > 0);
 	assert.deepEqual([last!.missed, last!.old, last!.fresh, last!.live], [[], "pass", "fail", true]);
 	assert.ok(!task.risk!.reasons.some((r) => r.includes("判据涉及的文件")), task.risk!.reasons.join());
-	assert.equal(task.risk!.engineVersion, "risk-2");
+	assert.equal(task.risk!.engineVersion, "risk-3");
 });
 
 it("补过一轮还有漏洞：不再来回，逐行交给人；人要求修改后重新给一次机会", async (h) => {

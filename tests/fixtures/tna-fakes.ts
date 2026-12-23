@@ -188,6 +188,27 @@ export class FakeExecutor implements Executor {
 			return fork;
 		};
 	}
+	/** R0 要正面证据：写一行改得坏的代码，副本里改坏它检查就挂 */
+	proven(): void {
+		const code = "export const over = (n: number) => n > 1;";
+		this.script = async (run) => {
+			const file = `src/${run.spec.taskId}.ts`;
+			run.write(file, code);
+			run.hooks.onUsage({ inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, costUsd: 0.1, activeMs: 1000 });
+			return run.complete({ changeGroups: [{ intent: "实现", summary: "改动", files: [file] }] });
+		};
+		this.fork = async (sessionRef) => {
+			const files = new Map(this.workspaces.get(sessionRef));
+			const before = new Map(files);
+			return {
+				sandboxed: true,
+				read: async (p) => files.get(p) ?? null,
+				write: async (p, text) => { if (text === null) files.delete(p); else files.set(p, text); },
+				exec: async () => ({ code: [...before].every(([p, text]) => files.get(p) === text) ? 0 : 1, stdout: "", stderr: "", timedOut: false }),
+				close: async () => {},
+			};
+		};
+	}
 	relays(repo: string): boolean {
 		return this.relay(repo);
 	}

@@ -659,6 +659,8 @@ describe("接真实编排器", () => {
 	test("抽中复核的任务不进批量分组，批量接受拒绝，审阅卡标明并要求查看", async () => {
 		const w = await real();
 		try {
+			// 抽检只发生在本可自动验收的任务上：改动要有检查盯着
+			w.h.executor.proven();
 			// 先攒够按原样接受的记录，L4 授权才生效
 			for (let i = 0; i < 21; i++) {
 				w.h.accept(await w.h.run(`修复登录超时 ${i}`));

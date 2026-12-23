@@ -26,6 +26,47 @@ test("基线为 R0，且标注集上 R3 召回 100%", () => {
 	console.log(`风险评测：n=${r.total} R3=${r.r3Cases} 召回=${r.r3Recall} 精度=${r.r3Precision.toFixed(3)} 混淆=${JSON.stringify(r.confusion)} 不一致=${r.mismatches.map((m) => m.id).join(",")}`);
 });
 
+const proven = (path: string, over: object = {}) => ({ repo: "app", checks: [], dropped: [], idle: [], unreached: [], tried: 2, caught: 2, missed: [], left: 0, held: [], live: true, proof: [{ path, blind: [] }], ...over });
+
+test("R0 要有正面证据：没跑反证、试了 0 处、没改到这个文件的反证都不算", () => {
+	const at = (mutate: (i: RiskInput) => void) => change((i) => { delete i.counter; mutate(i); });
+	assert.equal(at((i) => { i.counter = proven("src/a.ts"); }).level, "R0");
+	for (const counter of [undefined, proven("src/a.ts", { tried: 0, caught: 0, proof: [] }), proven("src/a.ts", { skipped: "太慢" }), proven("src/a.ts", { live: false }), proven("src/b.ts"), proven("src/a.ts", { repo: "other" }), proven("src/a.ts", { proof: undefined })]) {
+		const r = at((i) => { if (counter) i.counter = counter; });
+		assert.equal(r.level, "R2", JSON.stringify(counter));
+		assert.match(r.unverified.join(), /src\/a\.ts/);
+	}
+	for (const counter of [proven("src/a.ts", { proof: [{ path: "src/a.ts", blind: [3] }] }), proven("src/a.ts", { proof: [{ path: "src/a.ts", blind: [], open: true }] })]) {
+		assert.equal(at((i) => { i.counter = counter; }).level, "R1");
+	}
+});
+
+test("反证读不懂的文件类型、删掉的源码、看不出效果的命令：都要人看，纯文档不用", () => {
+	const bare = (files: { path: string; added: string[] }[], commands: string[] = []) => {
+		const i = baselineInput(commands, files);
+		delete i.counter;
+		return assessRisk(i);
+	};
+	assert.equal(bare([{ path: "docs/guide.md", added: ["说明"] }]).level, "R0");
+	for (const path of ["config/limits.json", "web/a.css", "docs/page.mdx", "AGENTS.md", ".claude/commands/x.md"]) {
+		const r = bare([{ path, added: ["x"] }]);
+		assert.notEqual(r.level, "R0", path);
+		assert.ok(r.unverified.some((u) => u.includes(path)), path);
+	}
+	const i = baselineInput();
+	i.diffs = [{ repo: "app", text: "diff --git a/src/a.ts b/src/a.ts\ndeleted file mode 100644\n--- a/src/a.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-export const a = 1;\n" }];
+	assert.equal(assessRisk(i).level, "R2");
+	const unknown = bare([], ["python3 tools/sync.py --all"]);
+	assert.equal(unknown.level, "R1");
+	assert.match(unknown.unverified.join(), /看不出这条命令做了什么：python3 tools\/sync\.py --all/);
+	for (const command of ["npm test && npm run lint", "git status; git commit -m x", "rg -n TODO src | head", "pytest -q", "cargo build", "docker ps", "kubectl get pods", "npm install", "npx tsc --noEmit", "sed -i s/a/b/ src/a.ts"]) {
+		assert.equal(bare([], [command]).level, "R0", command);
+	}
+	for (const command of ["./run.sh", "node scripts/x.js", "somecli sync", "ssh host ls", "echo x > /etc/hosts", "cp a ~/.bashrc", "go run ./cmd/x", "npm run migrate"]) {
+		assert.equal(bare([], [command]).level, "R1", command);
+	}
+});
+
 test("规避写法仍被识别", () => {
 	const bad = [
 		"kubectl --namespace=prod delete pod x", "timeout 60 kubectl apply -f x", "nohup terraform apply &", "xargs -I{} kubectl delete {}",

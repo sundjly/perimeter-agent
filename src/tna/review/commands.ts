@@ -16,6 +16,8 @@ interface Segment {
 	argv: string[];
 	piped: boolean;
 	redirected: boolean;
+	/** 输出重定向到的文件 */
+	outs: string[];
 }
 interface Heredoc { body: string; owners: string[] }
 interface Parsed { segments: Segment[]; nested: string[]; heredocs: Heredoc[] }
@@ -77,7 +79,7 @@ function closingParen(s: string, from: number): number {
 	return s.length;
 }
 
-function parseShell(source: string): Parsed {
+export function parseShell(source: string): Parsed {
 	const s = source.replace(/\\\r?\n/g, "").replace(/\$\{IFS\}|\$IFS\b/g, " ");
 	const segments: Segment[] = [];
 	const nested: string[] = [];
@@ -87,15 +89,23 @@ function parseShell(source: string): Parsed {
 	let argv: string[] = [];
 	let word: string | undefined;
 	let redirected = false;
+	let outs: string[] = [];
+	let into = false;
 	const add = (t: string) => { word = (word ?? "") + t; };
 	const endWord = () => {
-		if (word !== undefined) argv.push(word);
+		if (word !== undefined) {
+			argv.push(word);
+			if (into && !/^\d+$/.test(word)) outs.push(word);
+			into = false;
+		}
 		word = undefined;
 	};
 	const endSegment = (piped: boolean) => {
 		endWord();
-		if (argv.length > 0) segments.push({ argv, piped, redirected });
+		if (argv.length > 0 || outs.length > 0) segments.push({ argv, piped, redirected, outs });
 		argv = [];
+		outs = [];
+		into = false;
 		redirected = false;
 	};
 	/** 命令替换：内容另行分析，原文留在当前词里。返回结束下标 */
@@ -152,7 +162,7 @@ function parseShell(source: string): Parsed {
 		} else if (c === ">" || c === "<") {
 			if (word !== undefined && /^\d+$/.test(word)) word = undefined;
 			endWord();
-			if (c === ">") redirected = true;
+			if (c === ">") redirected = into = true;
 			while (s[i + 1] === c || s[i + 1] === "&") i++;
 		} else if (c === "|") {
 			const or = s[i + 1] === "|";
@@ -169,9 +179,9 @@ function parseShell(source: string): Parsed {
 	return { segments, nested, heredocs };
 }
 
-const base = (w: string): string => w.slice(w.lastIndexOf("/") + 1).toLowerCase();
+export const base = (w: string): string => w.slice(w.lastIndexOf("/") + 1).toLowerCase();
 
-function headIndex(argv: string[]): number {
+export function headIndex(argv: string[]): number {
 	let i = 0;
 	let wrapped = false;
 	for (; i < argv.length - 1; i++) {
@@ -188,7 +198,7 @@ function headIndex(argv: string[]): number {
 }
 
 /** 第一个位置参数（跳过开关及常见带值开关的值） */
-function positionals(args: string[]): string[] {
+export function positionals(args: string[]): string[] {
 	const valued = /^(-n|--namespace|--context|--kubeconfig|--cluster|--user|-C|-c|--profile|--region|--project|--prefix|--filter|-w|--workspace|--cwd|--dir|-H|--host)$/;
 	const out: string[] = [];
 	for (let i = 0; i < args.length; i++) {

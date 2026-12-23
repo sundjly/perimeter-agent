@@ -23,7 +23,7 @@ const SHOTS = process.env.TNA_SHOTS;
 
 const twoSteps: Script = async (run) => {
 	const file = `src/list/${run.spec.taskId}.ts`;
-	run.write(file, "export const ok = true;");
+	run.write(file, "export const over = (n: number) => n > 1;");
 	return run.complete({ changeGroups: [{ intent: "先写失败用例", summary: "用真实请求复现", files: [file] }, { intent: "再改查询条件", summary: "条件下推到查询里", files: [file] }] });
 };
 const agentsMd = "# 约定\n\n- 提交前必须先运行类型检查\n- 数据库迁移只追加、不修改旧文件\n- 接口的错误码一律取自统一枚举\n";
@@ -38,6 +38,8 @@ describe("TNA 界面：项目知识、记忆治理与校准", { skip: chromium ?
 		browser = await chromium.launch();
 		h = harness({ readRepo: async () => ({ rev: "c".repeat(40), files: [{ path: "AGENTS.md", text: agentsMd }], skipped: [{ path: "docs/big.md", reason: "文件太大" }] }) });
 		h.clock.at = Date.now();
+		// 技能只从低风险任务里蒸馏：改动要有检查盯着
+		h.executor.proven();
 		h.executor.script = twoSteps;
 		await h.app.start();
 		server = createTnaServer({ app: h.app, db: h.db, auth: { mode: "demo", token: "tok", tenantId: "t1" }, tenants, webRoot: join(import.meta.dirname, "../web/tna") });

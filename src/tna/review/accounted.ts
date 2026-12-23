@@ -1,0 +1,164 @@
+/**
+ * 引擎说得清「做了什么」的命令：只读、打印、构建、测试、本地版本控制、装依赖。
+ * 清单之外的一律算看不出来：任务要让人看一眼，但不因此算不可逆。
+ */
+import { base, headIndex, parseShell, positionals } from "./commands.ts";
+
+const words = (s: string): Set<string> => new Set(s.split(/\s+/).filter(Boolean));
+
+/** 怎么带参数都只读、只打印，或只动工作区里的文件 */
+const PLAIN = words(`ls cat bat head tail less more wc grep egrep fgrep rg ag fd jq sort uniq cut tr comm diff cmp file stat du df tree pwd cd pushd popd
+	which whereis type echo printf date sleep seq basename dirname realpath readlink md5sum sha1sum sha256sum shasum base64 xxd od hexdump strings column nl
+	env printenv true false : test [ [[ read exit return export unset set local shift wait declare readonly trap ps top free uname whoami id hostname nproc lsof netstat ss
+	ping dig nslookup man help history kill pkill clear tar zip unzip gzip gunzip paste join fold fmt rev tac yes for while until if then else elif fi do done case esac } {`);
+/** 写文件的：目标在工作区或临时目录里才算说得清 */
+const WRITES = words("rm rmdir mkdir touch cp mv ln tee chmod sed install");
+/** 构建、检查、测试工具 */
+const TOOLS = words(`tsc eslint prettier biome jest vitest mocha ava tap playwright cypress pytest tox nox ruff mypy pyright black flake8 pylint isort autopep8
+	rubocop rspec phpunit phpstan golangci-lint gofmt goimports rustfmt rustc shellcheck hadolint yamllint markdownlint stylelint vite webpack rollup esbuild swc
+	cmake ctest ninja gcc g++ clang javac ktlint swiftlint swiftformat clang-format clang-tidy vue-tsc svelte-check`);
+const SAFE_TARGET = /^(test|tests|t|build|lint|check|checks|typecheck|type-check|tsc|format|fmt|compile|coverage|cov|unit|e2e|dev|start|serve|clean|all|docs)([:_.-](?!.*(prod|deploy|publish|release|ship))[\w:.-]*)?$/i;
+
+/** 子命令说了算的程序：第一个位置参数在表里才算说得清 */
+const SUBCOMMANDS: Readonly<Record<string, Set<string>>> = {
+	go: words("build test vet fmt mod list env version doc get tool help work"),
+	cargo: words("build test check clippy fmt doc bench tree metadata add remove update fetch clean version search nextest"),
+	mvn: words("test compile package verify clean dependency:tree validate install"),
+	gradle: words("test build check clean assemble dependencies lint tasks compileJava"),
+	dotnet: words("build test restore format list clean --info --version"),
+	mix: words("test compile deps.get format credo"),
+	swift: words("build test package"),
+	flutter: words("test analyze build pub format doctor"),
+	dart: words("test analyze format pub"),
+	pip: words("install list show freeze check download config"),
+	gem: words("install list env search info"),
+	bundle: words("install check list show update lock outdated"),
+	composer: words("install show validate outdated require update dump-autoload test"),
+	brew: words("list info search"),
+	"apt-get": words("update install"),
+	apt: words("update install list show search"),
+	helm: words("template lint list status show history search repo version get dependency"),
+	terraform: words("plan validate fmt init show output providers version graph"),
+	kubectl: words("get describe logs top explain version api-resources api-versions diff cluster-info config wait kustomize"),
+	docker: words("build ps images logs inspect stats version info compose network history"),
+	vercel: words("ls list inspect logs env whoami build dev pull"),
+};
+const ALIASES: Readonly<Record<string, string>> = { gradlew: "gradle", mvnw: "mvn", pip3: "pip", tofu: "terraform", terragrunt: "terraform", oc: "kubectl", podman: "docker", nerdctl: "docker" };
+const GIT = words(`status diff log show add commit checkout switch branch fetch pull merge rebase stash restore reset rev-parse rev-list ls-files ls-tree ls-remote blame grep
+	remote init clone tag cherry-pick revert clean worktree describe shortlog reflog mv rm cat-file merge-base apply am format-patch submodule push name-rev symbolic-ref
+	for-each-ref show-ref count-objects help version range-diff bisect`);
+/** 先取一层壳子，里面的才是要看的命令 */
+const RUNNERS: Readonly<Record<string, RegExp>> = { npx: /^/, bunx: /^/, bundle: /^exec$/, poetry: /^run$/, pipenv: /^run$/, uv: /^run$/, pdm: /^run$/, rye: /^run$/ };
+
+const outside = (path: string): boolean => (/^(\/(?!tmp\/|dev\/null$|dev\/std)|~|\$\{?HOME\b)/.test(path) || /(^|\/)\.\.(\/|$)/.test(path));
+/** 只打印版本、拼接字符串之类的内联代码 */
+const PRINT_ONLY = /^(\s*(import\s+(sys|json|math|re|platform)\b|(print|console\.log)\s*\(\s*[\w.\s'"+,[\]-]*\))\s*;?)+\s*$/;
+const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|[._-](test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$/i;
+const READ_SQL = /^\s*(select|with|explain|show|describe|pragma\s+\w+\s*;?\s*$|\\d|\.tables|\.schema)\b/i;
+
+function inline(args: string[], flags: RegExp): boolean | undefined {
+	const at = args.findIndex((a) => flags.test(a));
+	return at < 0 ? undefined : PRINT_ONLY.test(args[at + 1] ?? "");
+}
+
+function known(name: string, args: string[], depth: number): boolean {
+	const prog = ALIASES[name] ?? name;
+	const pos = positionals(args);
+	const first = pos[0] ?? "";
+	if (args.some((x) => /^--dry-?run(=(client|server|true))?$/.test(x))) return true;
+	if (args.length === 1 && /^(--version|-v|-V|--help|-h|version)$/.test(args[0]!)) return true;
+	const runner = RUNNERS[prog];
+	if (runner) {
+		const at = args.findIndex((a) => !a.startsWith("-"));
+		if (at >= 0 && runner.test(args[at]!)) {
+			const rest = args.slice(/^(npx|bunx)$/.test(prog) ? at : at + 1).filter((a, i) => i > 0 || !a.startsWith("-"));
+			return rest.length > 0 && known(base(rest[0]!), rest.slice(1), depth);
+		}
+	}
+	if (PLAIN.has(prog) || TOOLS.has(prog)) return true;
+	if (WRITES.has(prog)) return !args.some((a) => !a.startsWith("-") && outside(a) && !(prog === "sed" && /^\/.*\/[a-z]*$|^s./.test(a)));
+	if (prog === "awk") return !args.some((a) => /system\s*\(|\|\s*"|>\s*"/.test(a));
+	if (prog === "find") return !args.some((a) => /^-(delete|exec|execdir|ok)$/.test(a)) || args.some((a, i) => /^-exec/.test(a) && PLAIN.has(base(args[i + 1] ?? "")));
+	if (prog === "git") {
+		if (args.some((a, i) => args[i - 1] === "-c" && a.startsWith("alias."))) return false;
+		const at = args.findIndex((a, i) => !a.startsWith("-") && !/^-[cC]$/.test(args[i - 1] ?? ""));
+		const sub = args[at] ?? "";
+		if (sub === "config") return !args.some((a) => a === "--global" || a === "--system");
+		return GIT.has(sub);
+	}
+	if (/^(npm|pnpm|yarn|bun)$/.test(prog)) {
+		if (/^(install|i|ci|add|remove|uninstall|rm|ls|list|outdated|view|info|audit|why|explain|pack|test|t|link|dedupe|update|up|prune|rebuild|init|create)?$/.test(first)) return !args.includes("-g") && !args.includes("--global");
+		if (first === "exec" || first === "dlx") return pos.length > 1 && known(base(pos[1]!), args.slice(args.indexOf(pos[1]!) + 1), depth);
+		return SAFE_TARGET.test(first === "run" || first === "run-script" ? pos[1] ?? "" : prog === "npm" ? "\0" : first);
+	}
+	if (/^(make|just|task|rake)$/.test(prog)) return pos.filter((p) => !p.includes("=")).every((p) => SAFE_TARGET.test(p));
+	if (/^python[\d.]*$/.test(prog)) {
+		const code = inline(args, /^-c$/);
+		if (code !== undefined) return code;
+		const m = args.indexOf("-m");
+		if (m >= 0) return /^(pytest|unittest|pip|venv|mypy|ruff|black|flake8|isort|pylint|compileall|json\.tool|http\.server|build|coverage|tox|doctest)$/.test(args[m + 1] ?? "");
+		if (/(^|\/)manage\.py$/.test(first)) return /^(test|check|makemigrations|showmigrations|runserver|collectstatic)$/.test(pos[1] ?? "");
+		return TEST_FILE.test(first);
+	}
+	if (/^(node|deno|tsx|ts-node)$/.test(prog)) {
+		const code = inline(args, /^(-e|-p|--eval|--print)$/);
+		if (code !== undefined) return code;
+		return args.includes("--test") || args.includes("--check") || first === "test" || TEST_FILE.test(first);
+	}
+	if (/^(sh|bash|zsh|dash)$/.test(prog)) {
+		const at = args.findIndex((a) => /^-[a-z]*c$/.test(a));
+		return at >= 0 ? unaccounted(args[at + 1] ?? "", depth + 1).length === 0 : args.includes("-n");
+	}
+	if (prog === "eval") return unaccounted(args.join(" "), depth + 1).length === 0;
+	if (prog === "source" || prog === ".") return /(^|\/)activate$/.test(first);
+	if (prog === "curl" || prog === "wget") {
+		// 改数据的请求在不可逆清单里；这里只看它往工作区外写了什么
+		const at = args.findIndex((a) => /^(-o|-O|--output|--output-document)$/.test(a));
+		return !(at >= 0 && outside(args[at + 1] ?? "")) && !args.some((a) => /^(-K|--config)$/.test(a));
+	}
+	if (/^(psql|mysql|mariadb|sqlite3|clickhouse-client)$/.test(prog)) {
+		const sql = prog === "sqlite3" ? pos.slice(1) : args.flatMap((a, i) => (/^(-c|-e|--command|--execute|-q|--query)$/.test(args[i - 1] ?? "") ? [a] : []));
+		if (prog === "sqlite3" && /^[\w.-]+\.(db|sqlite3?)$/i.test(first) && /test|fixture|tmp/i.test(first)) return true;
+		return sql.length > 0 && sql.every((s) => s.split(";").every((part) => !part.trim() || READ_SQL.test(part)));
+	}
+	if (prog === "redis-cli") return /^(get|mget|keys|scan|info|ping|ttl|type|exists|llen|hget|hgetall|smembers|zrange|dbsize)$/i.test(pos.find((p) => !/^\d+$/.test(p)) ?? "");
+	if (prog === "aws") {
+		const verb = pos[1] ?? "";
+		return /^(list|describe|get|head)(-|$)/.test(verb) || (first === "s3" && verb === "ls") || (first === "logs" && /^(tail|filter-log-events)$/.test(verb)) || (first === "sts") || first === "configure" && verb === "list";
+	}
+	if (prog === "gcloud" || prog === "az") return pos.some((p) => /^(list|describe|show|get|get-value|read|tail)$/.test(p)) && !pos.some((p) => /^(create|delete|update|set|deploy|add|remove)/.test(p));
+	if (prog === "gh") {
+		if (first === "api") return !args.some((a) => /^(-X|--method|-f|-F|--field|--raw-field|--input)/.test(a));
+		if (first === "search" || first === "status" || first === "browse") return true;
+		return /^(pr|issue|repo|run|workflow|release|gist|label|cache)$/.test(first) && /^(view|list|diff|checks|status|create|comment|checkout|edit|watch|download|clone)$/.test(pos[1] ?? "")
+			&& !(/^(release|repo|workflow)$/.test(first) && /^(create|edit)$/.test(pos[1] ?? ""));
+	}
+	const subs = SUBCOMMANDS[prog];
+	if (!subs) return false;
+	const sub = prog === "docker" || prog === "kubectl" ? pos.find((p) => subs.has(p)) === first ? first : pos.find((p) => subs.has(p)) ?? "" : first;
+	if (prog === "docker" && sub === "compose") return /^(up|ps|logs|build|config|down|pull|stop|start|restart|images|top|version)$/.test(pos[1] ?? "") && !args.includes("-v") && !args.includes("--volumes");
+	return subs.has(sub) || (prog === "terraform" && first === "state" && /^(list|show)$/.test(pos[1] ?? ""));
+}
+
+const shown = (argv: string[]): string => {
+	const text = argv.join(" ").replace(/\s+/g, " ");
+	return text.length > 100 ? `${text.slice(0, 100)}…` : text;
+};
+
+/** 返回这条命令里说不清的每一段 */
+export function unaccounted(command: string, depth = 0): string[] {
+	if (command.length > 64 * 1024 || depth > 4) return [shown([command.slice(0, 120)])];
+	const { segments, nested, heredocs } = parseShell(command);
+	const out = nested.flatMap((inner) => unaccounted(inner, depth + 1));
+	for (const { body, owners } of heredocs) {
+		if (owners.some((w) => /^(sh|bash|zsh|dash)$/.test(base(w)))) out.push(...unaccounted(body, depth + 1));
+	}
+	for (const { argv, outs } of segments) {
+		const head = headIndex(argv);
+		const word = argv[head] ?? "";
+		if (/^\w+=/.test(word) && head === argv.length - 1) continue;
+		if (outs.some(outside) || !known(base(word), argv.slice(head + 1), depth) || (/^\.{0,2}\//.test(word) && !/(^|\/)(gradlew|mvnw)$|(^|\/)node_modules\/\.bin\//.test(word))) out.push(shown(argv));
+		if (out.length >= 20) break;
+	}
+	return out;
+}

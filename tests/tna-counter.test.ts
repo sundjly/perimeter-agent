@@ -122,7 +122,8 @@ test("测试写得松：点出具体哪一行没人看守，值得让 agent 先�
 	assert.ok(fixable(c));
 	assert.deepEqual(counterGaps(c), ["故意改坏也没有检查发现：src/cart.js 第 6、7 行"]);
 	assert.match(counterFeedback(c), /src\/cart\.js:6 {2}「if \(total\(items\) >= 100\) return 0;」改成「/);
-	assert.equal(risk(c).level, "R1");
+	// 改坏的处处都没被发现：这处改动等于没有检查盯着
+	assert.equal(risk(c).level, "R2");
 });
 
 test("测试没有断言到新行为、新测试文件没被跑到、源码根本没有测试", async () => {

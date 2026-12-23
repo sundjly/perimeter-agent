@@ -28,9 +28,11 @@ describe("学习类接口", () => {
 
 	before(async () => {
 		h = harness({ readRepo: async () => ({ rev: "a".repeat(40), files, skipped: [] }) });
+		// 技能只从低风险任务里蒸馏：改动要有检查盯着
+		h.executor.proven();
 		h.executor.script = async (run) => {
 			const file = `src/${run.spec.taskId}.ts`;
-			run.write(file, "1");
+			run.write(file, "export const over = (n: number) => n > 1;");
 			return run.complete({ changeGroups: [{ intent: "先写失败用例", summary: "SECRET 复现", files: [file] }, { intent: "再改条件", summary: "下推", files: [file] }] });
 		};
 		await h.app.start();

@@ -90,6 +90,11 @@ export const SERVER_REVIEW_EN = {
 	"性能变差：{0}（{1}%，容差 {2}%）": "Performance got worse: {0} ({1}%, tolerance {2}%)", "性能变差：{0}{1}": "Performance got worse: {0}{1}", "{0} 项性能变差": "{0} performance {0|regression|regressions}",
 	"怎么自己验证": "How to check it yourself", "采集证据": "Collect evidence", "不是受支持的浏览器推送地址": "That isn't a supported browser push address", "推送密钥格式不对": "The push keys aren't valid",
 	"分解过的需求没有自己的工作区，请打开具体的子任务": "A requirement split into subtasks has no workspace of its own. Open the subtask instead.",
+	// 正面证据与看不出效果的命令
+	"反证验证不了这类改动：{0}": "Breaking the code can't test this kind of change: {0}", "删掉的代码没有检查能证明没人在用：{0}": "No check can show the deleted code is unused: {0}",
+	"没有检查实际跑到过这处改动：{0}": "No check actually exercises this change: {0}", "这处改动有的行改坏了没被发现，或没来得及试：{0}": "Some lines here could be broken unnoticed, or weren't tried: {0}",
+	"这些行改坏不了，没有被检查证明过：{0} 第 {1} 行": "These lines can't be broken on purpose, so no check has proven them: {0}, lines {1}",
+	"看不出这条命令做了什么：{0}": "Couldn't tell what this does: {0}", "还有 {0} 条命令看不出做了什么": "Couldn't tell what {0} more {0|command does|commands do}",
 	// 反证里跳过、删文件的说法
 	"测试被跳过了：{0} 第 {1} 行": "Tests were skipped: {0}, lines {1}", "测试文件被删掉了（{0} 条断言）：{1}": "Test file deleted ({0} {0|assertion|assertions}): {1}",
 };

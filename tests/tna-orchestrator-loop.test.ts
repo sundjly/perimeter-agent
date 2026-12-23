@@ -426,6 +426,7 @@ it("要求修改带意见返工，三次同类意见形成提议进收件箱", a
 
 /** 造出足以让单元得到 R0 的历史与授权 */
 function trusted(h: Harness, sampleRate: number): void {
+	h.executor.proven();
 	for (let i = 0; i < 20; i++) h.db.run("INSERT INTO tna_orch_outcomes (tenant_id,task_type,repo,task_id,outcome) VALUES ('t1','bug-fix','site',?,'accepted_as_is')", `old${i}`);
 	h.db.run("INSERT INTO tna_orch_extensions (tenant_id,repo,ext) VALUES ('t1','site','ts')");
 	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate });
@@ -439,6 +440,21 @@ it("R0 且授权 L4：策略验收并交付；交付后抽检失败即降级", a
 	assert.equal(h.deliverer.pushes.length, 1);
 	h.app.spotCheck(alice, id, false, "漏了边界");
 	assert.equal(h.app.autonomy.listGrants(alice)[0]!.status, "downgraded");
+});
+
+it("没有测试的新定时任务：攒够记录、授权 L4 也不自动验收", async (h) => {
+	trusted(h, 0);
+	// 检查照样通过，但改坏新代码没有任何检查发现
+	h.executor.script = async (run) => {
+		run.write("src/cron/nightly.ts", "cron.schedule(\"0 3 * * *\", () => db.orders.purge(30));");
+		return run.complete({});
+	};
+	h.executor.forkWith(() => true);
+	const id = await h.run("清理订单", {}, { autonomy: "L4" });
+	const risk = h.task(id).risk!;
+	assert.equal(h.task(id).state, "in_review");
+	assert.ok(risk.level === "R2" || risk.level === "R3", risk.level);
+	assert.match(risk.unverified.join("\n"), /src\/cron\/nightly\.ts/);
 });
 
 it("抽中的留给人审，人接受记为抽检通过；没有授权时 L4 请求被压到 L3", async (h) => {

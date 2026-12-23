@@ -48,6 +48,11 @@ export interface CounterInfo {
 	idle: string[];
 	/** 整份弄坏了检查照样过的源码文件 */
 	unreached: string[];
+	/**
+	 * 改坏了至少一处、确实有检查发现的源码文件。open = 还有改坏没被发现或没来得及试的；blind 是改坏不了、因而没被证明过的行。
+	 * 「这处改动有检查盯着」只认它：没有这一项（旧结果、没跑成）就是没有证明
+	 */
+	proof?: { path: string; blind: number[]; open?: true }[];
 	/** 故意改坏了几处、被发现几处 */
 	tried: number;
 	caught: number;
@@ -74,7 +79,7 @@ export type CounterStep = { kind: "first" | "old" | "fresh" } | { kind: "broke";
 
 const PYTHON = /\.py$/i;
 const RUBY = /\.rb$/i;
-const isCode = (path: string): boolean => C_LIKE.test(path) || PYTHON.test(path) || RUBY.test(path);
+export const isCode = (path: string): boolean => C_LIKE.test(path) || PYTHON.test(path) || RUBY.test(path);
 export { maskCode };
 
 const SWAPS: [RegExp, string][] = [
@@ -134,6 +139,23 @@ export function breakLine(line: string, masked: string, path: string): string[] 
 	const call = js ? /^(\s*)((?:await\s+)?[\w$][\w$.]*\(.*\);)\s*$/.exec(masked) : PYTHON.test(path) ? /^(\s*)(\w[\w.]*\(.*\))\s*$/.exec(masked) : null;
 	if (call && balanced(call[2]!) && !sideCall(call[2]!)) out.push(call[1]! + (js ? ";" : "pass"));
 	return [...new Set(out)].filter((s) => s !== line);
+}
+
+/** 只有括号、导入、类型、函数与类的开头、日志的行：改坏不了，也不欠一个证明 */
+const STRUCTURAL = /^[\s{}()[\];,]*$|^\s*(?:import\b|from\s+\S+\s+import\b|export\s+(?:\*|\{)|package\b|use\s|using\s|#include\b|interface\b|(?:export\s+)?type\b|@\w+|(?:\}\s*)?(?:else|try|finally)\s*[{:]?\s*$|\}\s*catch\b[^;]*\{\s*$|(?:console|logger?|logging)\.\w+\()|^\s*(?:(?:export|default|public|private|protected|static|async|pub)\s+)*(?:function|class|def|func|fn)\b(?:(?!=>)[^=;])*[{:]\s*$/;
+const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*|#)/;
+
+/** 改坏不了却在做事的行：没法证明有检查盯着它。整段只删不加、删得比加得多的也算 */
+function blindLines(file: DiffFile, after: string): number[] {
+	const lines = after.split("\n");
+	const masked = maskCode(after, file.newPath!).split("\n");
+	const does = (text: string, code: string) => text.trim() !== "" && !COMMENT_LINE.test(text) && !STRUCTURAL.test(code);
+	return file.hunks.flatMap((h) => {
+		const added = h.lines.filter((l) => l.kind === "add");
+		const gone = h.lines.filter((l) => l.kind === "del" && does(l.text, l.text)).length;
+		const blind = added.map((l) => l.newLine).filter((n) => does(lines[n - 1] ?? "", masked[n - 1] ?? "") && breakLine(lines[n - 1]!, masked[n - 1]!, file.newPath!).length === 0);
+		return gone > added.filter((l) => does(l.text, l.text)).length ? [...blind, h.newStart] : blind;
+	});
 }
 
 export interface Mutant extends Missed { text: string }
@@ -376,7 +398,7 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		if (result === "fail") out.live = true;
 		return result;
 	};
-	const queues: { path: string; mutants: Mutant[]; reached: boolean }[] = [];
+	const queues: { path: string; mutants: Mutant[]; reached: boolean; caught: boolean; blind: number[]; open: boolean }[] = [];
 	for (const f of source) {
 		if (f.newPath === null || !isCode(f.newPath)) continue;
 		const text = await fork.read(f.newPath);
@@ -385,7 +407,7 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		const mutants = fork.sandboxed || all.length === 0 ? all : mutantsOf(f, text, hazardLines(text, f.newPath));
 		const some = mutants.length < all.length;
 		if (mutants.length > 0) {
-			queues.push({ path: f.newPath, mutants, reached: false });
+			queues.push({ path: f.newPath, mutants, reached: false, caught: false, blind: blindLines(f, text), open: some });
 			if (some) out.held.push(f.newPath);
 		} else if (some) {
 			// 一处都不能改，至少看看有没有检查碰到它
@@ -401,6 +423,7 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 			// 一行已经露馅了，再换个法子改坏它没有新消息；整份都没跑到的，逐行试也没有
 			if (!m || seen.has(`${m.path}:${m.line}`) || out.unreached.includes(m.path)) continue;
 			if (!time() || out.missed.length >= MAX_MISSED) {
+				q.open = true;
 				out.left++;
 				continue;
 			}
@@ -414,8 +437,12 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 			q.reached = true;
 			out.tried++;
 			input.onStep?.({ kind: "broke", path: m.path, line: m.line, caught });
-			if (caught) out.caught++;
+			if (caught) {
+				q.caught = true;
+				out.caught++;
+			}
 			else {
+				q.open = true;
 				seen.add(`${m.path}:${m.line}`);
 				out.missed.push({ path: m.path, line: m.line, from: m.from, to: m.to });
 			}
@@ -428,6 +455,7 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		if (await ruin(path) === "pass") out.idle.push(path);
 	}
 	if (out.caught > 0) out.live = true;
+	out.proof = queues.filter((q) => q.caught).map(({ path, blind, open }) => ({ path, blind, ...(open ? { open: true as const } : {}) }));
 	out.held = out.held.filter((p) => !out.unreached.includes(p));
 	out.missed.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
 	return out;
