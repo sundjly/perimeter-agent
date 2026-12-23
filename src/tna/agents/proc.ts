@@ -58,6 +58,9 @@ export function commandEnv(): NodeJS.ProcessEnv {
 	return out;
 }
 
+/** 人在自己的仓库里手动跑测试时用：他平时跑得过的，这里也要跑得过；只滤掉凭据 */
+export const testEnv = (): NodeJS.ProcessEnv => ({ CI: "1", ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !SECRET.test(k) && !NESTED.test(k))) });
+
 export function killGroup(pid: number, signal: NodeJS.Signals): void {
 	try {
 		process.kill(-pid, signal);
@@ -142,10 +145,10 @@ export const TIMEOUT_CODE = 124;
 const OUTPUT_CAP = 8 * 1024 * 1024;
 
 /** 在工作区跑一条人确认过的命令；超时整组杀掉。失败不抛错，看退出码 */
-export function runShell(command: string, cwd: string, timeoutMs: number, options: { box?: Box | undefined; signal?: AbortSignal } = {}): Promise<{ code: number; stdout: string; stderr: string }> {
+export function runShell(command: string, cwd: string, timeoutMs: number, options: { box?: Box | undefined; signal?: AbortSignal; env?: NodeJS.ProcessEnv } = {}): Promise<{ code: number; stdout: string; stderr: string }> {
 	const { box, signal } = options;
 	return new Promise((done) => {
-		const start = box ? box.launch("sh", ["-c", command], { cwd, env: { CI: "1", [AGENT_MARK]: "1" } }) : { command: "/bin/sh", args: ["-c", command], env: commandEnv() };
+		const start = box ? box.launch("sh", ["-c", command], { cwd, env: { CI: "1", [AGENT_MARK]: "1" } }) : { command: "/bin/sh", args: ["-c", command], env: options.env ?? commandEnv() };
 		const child = spawn(start.command, start.args, { cwd, env: start.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 		let stdout = "";
 		let stderr = "";

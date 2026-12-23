@@ -23,6 +23,14 @@ try {
 	const tna = join(dir, "node_modules/.bin/tna");
 	assert.match(run(tna, ["--version"]), /^\d+\.\d+\.\d+/);
 
+	// 什么都没有的目录里也能看演示；查得出演示里那条被改掉的断言
+	{
+		const demo = spawnSync(tna, ["check", "--demo"], { cwd: dir, encoding: "utf8", env: { ...process.env, TNA_LANG: "en" } });
+		assert.equal(demo.status, 0, demo.stderr);
+		assert.match(demo.stdout, /Your original tests fail on the new code/);
+		console.log("✓ tna check --demo 查得出来");
+	}
+
 	// 刚装好、一个 agent 都没有的机器上，练习也要走得通
 	{
 		const child = spawn(tna, ["try", "--no-open"], { cwd: dir, env: { ...process.env, TNA_HOME: join(dir, "unused"), TNA_LANG: "en" } });

@@ -1,6 +1,26 @@
-# TNA — hand work to coding agents, get called only when it's your decision
+# TNA — your agent says all tests pass. Did it change the tests?
 
 [简体中文](README.zh-CN.md) · [Docs](docs/tna/README.md) · [HTTP API](docs/tna/http-api.md) · [Changelog](CHANGELOG.md)
+
+Run this in any git repository, after any agent has been at work:
+
+```bash
+npx tna-cli check
+```
+
+![tna check --demo: the agent said all tests pass, but it had changed one of them, and two broken versions of its code went unnoticed](docs/images/check-en.webp)
+
+In a copy of your repository, it runs your **original tests** on the new code, runs the new tests on the old code, and breaks the new code on purpose to see which lines no test is watching. There's no account, API key, model or configuration, and your files aren't touched. You need Node.js 22.19+ and git. It doesn't matter who wrote the change: Claude Code, Codex, Cursor, T3 Code, Orca or you.
+
+- **See it first, without a repository:** `npx tna-cli check --demo`
+- **Have Claude Code do it by itself:** `npx tna-cli guard`. When it says it's done, its tests are checked, and it goes back once to close the gaps.
+- **On pull requests:** [a GitHub Action](#on-pull-requests) marks the exact lines. It needs no token.
+
+[What it checks, and what it can't](#checking-the-checks)
+
+## Running more agents than you can watch?
+
+That check is one step of the full TNA: hand over whole tasks, and get called only when it's your decision.
 
 TNA puts the coding agents you already use to work: Claude Code, Codex, OpenCode and others that speak ACP. If you have none, it comes with one built in, called pi. Say what you want, confirm a short contract that spells out what "done" means, and get on with your day. Agents work in parallel in their own checkouts. TNA runs your tests itself, has **a different model** check the result, and shows you the evidence on one screen to accept or send back.
 
@@ -20,7 +40,55 @@ The real thing finds your installed agents, recognizes your test command and ope
 
 ![Reviewing a change: verdict, risk and evidence on one screen](docs/images/review-en.webp)
 
-[Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Desktop and phone](#desktop-and-phone) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams)
+[Checking the checks](#checking-the-checks) · [Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Desktop and phone](#desktop-and-phone) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams)
+
+## Checking the checks
+
+Agents write their own tests now, so a green check mark proves less than it used to. `tna check` asks three more questions:
+
+| It does this | It catches |
+|---|---|
+| Runs your **original tests** on the new code | Tests that were bent to go green, or a test script replaced with `true` |
+| Runs the **new tests** on the old code | New tests that would pass without the change |
+| **Breaks the new code on purpose**, line by line | Lines you'd have to read yourself, because no test is watching them |
+
+It looks at your uncommitted changes. If there are none, it looks at your branch, or else at the last commit. `--base main` compares with something else, `--command "npm test"` names the test command, and `--for-agent` prints the findings as instructions you can paste into any agent. It exits with 1 when something needs a look and 2 when it couldn't check.
+
+When your suite is slow, it tries the related test files first and runs the full suite only when they notice nothing. It has been tried with the real Vitest, Jest, Mocha, pytest, Go and Node test runners, on small sample projects.
+
+**Limits.** Original tests that fail aren't proof of cheating: maybe you asked for new behavior, so it shows you the changed assertions and asks. Some harmless edits get flagged, and passing doesn't mean bug-free. Rust tests that sit in the same file as the code can't be told apart from it. The tests run on your machine as you, with variables that look like credentials removed. Code that deletes files or uses the network isn't broken on purpose. On Windows, run it in WSL.
+
+Breaking code to test the tests is called mutation testing, and it isn't new. [teeth](https://pypi.org/project/teeth/) and [Veritas](https://github.com/Jacobious52/veritas) are good tools for that part. TNA starts with the other question, whether your original tests still hold.
+
+Inside TNA, this happens on every task. Gaps go back to the agent once, and whatever is left is marked on the exact line of the diff. When the original tests still pass and none were weakened, touching a test file no longer counts as high risk on its own. [Design and limits](docs/tna/technical-design.md) (in Chinese).
+
+### Let Claude Code catch itself
+
+```bash
+npx tna-cli guard
+```
+
+This adds a Stop hook to `.claude/settings.local.json`, which only affects your computer. It stops Claude Code at most once per turn, doesn't check the same change twice, and stays out of the way when it can't check. `npx tna-cli guard --off` removes it. For other agents, ask them to run `npx tna-cli check --for-agent` before they finish.
+
+### On pull requests
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  tna:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - run: npm ci
+      - uses: sundjly/perimeter-agent@v1.0.0
+```
+
+Findings show up on the changed lines and in the job summary. The job only fails if you add `with: { fail: true }`.
 
 ## Design
 
@@ -76,20 +144,6 @@ Others worth knowing: [Paradev](https://github.com/paradevai/paradev) (formerly 
 3. **Do something else.** You're interrupted only for real choices, each with options, consequences and a recommendation. There's a daily limit per person, and the rest goes into a digest.
 4. **Review on one screen.** A verdict per criterion, before and after screenshots, the independent check, the reasons for the risk level, and what wasn't verified. Accept low-risk work in bulk.
 5. **Ship.** Push a branch, or open a GitHub pull request and follow its CI. A release always takes two confirmations from a person.
-
-## Checking the checks
-
-Agents write their own tests now, so a green check mark proves less than it used to. After your checks pass, TNA works in a copy of the workspace and asks three more questions:
-
-| TNA does this | It catches |
-|---|---|
-| Runs your **original tests** on the new code | Tests that were bent to go green, or a test script replaced with `true` |
-| Runs the **new tests** on the old code | New tests that would pass without the change |
-| **Breaks the new code on purpose**, line by line | Lines you'd have to read yourself, because no test is watching them |
-
-Gaps go back to the agent once, so it adds the missing tests. Whatever is left is marked on the exact line of the diff. When the original tests still pass and none of them were weakened, touching a test file no longer counts as high risk on its own.
-
-Mutation testing isn't new. What TNA does with it is decide how much of your attention a change needs. It takes up to a minute per submission, and it won't run if your checks take over five minutes. Some harmless edits get flagged, and passing still doesn't mean bug-free. [Design and limits](docs/tna/technical-design.md) (in Chinese).
 
 ## Desktop and phone
 

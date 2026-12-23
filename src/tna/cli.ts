@@ -440,12 +440,85 @@ async function invoke(command: Command, call: Call & { globals: Globals; given: 
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
-const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean" }>> = {
+const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = {
 	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
+	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" } }, guard: { off: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
 };
+
+/** 退出码：0 没有问题，1 有要回头看的，2 没有查成 */
+async function runCheck(dir: string, globals: Globals): Promise<number> {
+	const { check, CheckProblem, demoRepo, forAgent, found, progress, publish, render } = await import("./cli/check.ts");
+	const { onStop, readSeen, remember } = await import("./cli/guard.ts");
+	if (globals.hook === true) {
+		let input: object;
+		try {
+			input = JSON.parse(readInput("-")) as object;
+		} catch {
+			input = {};
+		}
+		const answer = await onStop(input ?? {});
+		if (answer) console.log(JSON.stringify(answer));
+		return 0;
+	}
+	const seconds = globals.seconds === undefined ? undefined : Number(globals.seconds);
+	if (seconds !== undefined && !(seconds > 0 && seconds <= 480)) throw new UsageError("--seconds 要在 1 到 480 之间");
+	const demo = globals.demo === true ? demoRepo() : undefined;
+	const root = demo ? undefined : gitRoot(dir);
+	const stop = new AbortController();
+	const bar = progress(process.stderr);
+	// 副本要收拾干净再走
+	const quit = () => stop.abort();
+	process.once("SIGINT", quit).once("SIGTERM", quit);
+	try {
+		if (demo) console.log(ts("\n  你让 agent「加上礼品包装费」。它说：「做完了，测试全部通过。」\n"));
+		const report = await check(demo?.dir ?? dir, {
+			onStep: bar.step, signal: stop.signal, ...(seconds === undefined ? {} : { seconds }), ...(globals.base === undefined ? {} : { base: String(globals.base) }),
+			...(demo ? { commands: ["node --test"] } : globals.command === undefined ? {} : { commands: String(globals.command).split("\n") }),
+		});
+		bar.end();
+		if (root) remember(root, { ...readSeen(root), tree: report.tree, report });
+		console.log(globals.json ? JSON.stringify(report, null, 2) : globals["for-agent"] === true ? forAgent(report) : render(report, demo ? undefined : invokedAs()));
+		if (demo) {
+			say(`  在你自己的仓库里运行：${invokedAs()} check`);
+			say(`  让 Claude Code 每次说做完时自己先查：${invokedAs()} guard`);
+			return 0;
+		}
+		if (!globals.json) publish(report);
+		return found(report) ? 1 : report.result?.skipped !== undefined ? 2 : 0;
+	} catch (err) {
+		bar.end();
+		if (stop.signal.aborted) throw new Stop("已停止", 130);
+		throw err instanceof CheckProblem ? new Stop(err.message, 2) : err;
+	} finally {
+		process.off("SIGINT", quit).off("SIGTERM", quit);
+		demo?.remove();
+	}
+}
+/** 教人再敲一遍时，要是他敲得出来的那个 */
+const invokedAs = (): string => (import.meta.dirname.replaceAll("\\", "/").includes("/_npx/") ? "npx tna-cli" : "tna");
+
+async function runGuard(off: boolean): Promise<number> {
+	const { hookCommand, install } = await import("./cli/guard.ts");
+	const { CheckProblem } = await import("./cli/check.ts");
+	const root = gitRoot(process.cwd());
+	if (!root) throw new Stop("请在一个 git 仓库的目录里运行");
+	try {
+		const command = off ? undefined : hookCommand(version());
+		const path = install(root, command);
+		if (off) return say(`已卸掉：${path}`), 0;
+		say(`已装好：${path}`);
+		say("以后 Claude Code 在这个仓库里说做完时，会先查一遍测试，有漏洞就让它自己补一轮，最多拦一次。");
+		const { PolicyEngine } = await import("../policy/engine.ts");
+		if (!detectProject(root, PolicyEngine.fromYaml(readFileSync(join(ROOT, "config/policy.yaml"), "utf8"))).checks.some((c) => c.id === "test")) say("注意：没有认出这个仓库的测试命令，在 package.json 的 scripts.test 或 Makefile 的 test 里写上才查得成");
+		say("不想要了：tna guard --off");
+		return 0;
+	} catch (err) {
+		throw err instanceof CheckProblem ? new Stop(err.message, 2) : err;
+	}
+}
 
 async function runLocal(command: Command, params: Record<string, string>, globals: Globals): Promise<number> {
 	const port = globals.port === undefined ? DEFAULT_PORT : Number(globals.port);
@@ -458,6 +531,8 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			await runMcp(env).catch((err) => { throw err instanceof McpSetupError ? new Stop(err.message, 2) : err; });
 			return 0;
 		}
+		case "check": return await runCheck(resolve(params.dir ?? "."), globals);
+		case "guard": return await runGuard(globals.off === true);
 		case "verify-export": return (await import("./cli/verify-export.ts")).verifyExportFile(params.file!, say);
 		case "relay serve": {
 			const { serveRelay } = await import("./relay/cli.ts");
@@ -558,7 +633,7 @@ export async function main(argv: string[]): Promise<number> {
 		const call = parseCall(command, [...rest, ...(at < 0 ? [] : argv.slice(at))], { ...LOCAL_FLAGS[command.name], ...EXTRA[command.name] });
 		if (call.globals.help) return help(command.name.split(" "));
 		// 验收、授权是人的事。agent 有别的路子绕过这里，真正挡住它的是策略与沙箱；这里防的是它顺手一试
-		if (env[AGENT_MARK] && command.name !== "help") throw new Stop("这是 TNA 正在运行的 agent，不能反过来操作 TNA");
+		if (env[AGENT_MARK] && command.name !== "help" && call.globals.hook !== true) throw new Stop("这是 TNA 正在运行的 agent，不能反过来操作 TNA");
 		for (const arg of command.args) if (arg.required && !command.route && call.params[arg.field] === undefined) throw new UsageError(`用法：${usage(command)}`);
 		if (command.route || HANDLERS[command.name]) {
 			// 先查参数再连服务：写错了命令不该顺手启动一个后台程序

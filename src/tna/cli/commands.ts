@@ -172,6 +172,8 @@ const GROUPS: Row[] = [
 const LOCAL: Row[] = [
 	["start [dir]", "", "启动并打开浏览器；直接运行 tna 也一样", "Start and open the browser; same as plain tna"],
 	["try", "", "先练一遍：示例仓库、照剧本走的 agent，不用登录也不用装别的，关掉就删", "Practice run: a sample repository and a scripted agent. Nothing to install or sign in to, and nothing is kept"],
+	["check [dir]", "", "查一查「测试通过」靠不靠得住：agent 有没有改测试凑绿，哪些行没人看守。不启动服务、不用配置，只在副本里跑；--base 和哪一版比，--command 测试命令，--seconds 花多久，--for-agent 输出给 agent 的话，--demo 看一个例子", "See whether passing tests mean anything: were tests bent to go green, and which lines is no test watching? No server or setup, and it only runs in a copy. --base to compare with, --command for the test command, --seconds to spend, --for-agent for text to hand to an agent, --demo for an example"],
+	["guard", "", "装成 Claude Code 的收工钩子：它说做完时先查一遍，有漏洞就让它自己补一轮；--off 卸掉", "Run that check whenever Claude Code says it is done, and send it back once if it finds gaps; --off removes it"],
 	["up [dir]", "", "在后台启动", "Start in the background"],
 	["stop", "", "停止后台的 TNA；没做完的任务下次启动会接着做", "Stop the background TNA; unfinished tasks resume next time"],
 	["restart", "", "重启后台的 TNA，让改过的配置生效", "Restart the background TNA to pick up configuration changes"],

@@ -49,7 +49,7 @@ function copy(from: string, to: string, signal: AbortSignal): Promise<void> {
 	});
 }
 
-export async function openFork(workspace: string, signal: AbortSignal, openBox?: (dir: string, name: string) => Promise<Box | undefined>): Promise<Fork> {
+export async function openFork(workspace: string, signal: AbortSignal, openBox?: (dir: string, name: string) => Promise<Box | undefined>, env?: NodeJS.ProcessEnv): Promise<Fork> {
 	if (!lstatSync(workspace).isDirectory()) throw new Error("工作区目录不存在");
 	const parent = mkdtempSync(join(realpathSync(tmpdir()), `${PREFIX}${process.pid}-`));
 	const remove = () => rmSync(parent, { recursive: true, force: true, maxRetries: 3 });
@@ -119,7 +119,7 @@ export async function openFork(workspace: string, signal: AbortSignal, openBox?:
 			}
 		},
 		exec: async (command, timeoutMs): Promise<ExecResult> => {
-			const r = await runShell(command, root, timeoutMs, { box, signal });
+			const r = await runShell(command, root, timeoutMs, { box, signal, ...(env ? { env } : {}) });
 			return { ...r, timedOut: r.code === TIMEOUT_CODE };
 		},
 		close: async () => {

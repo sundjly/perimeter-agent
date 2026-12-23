@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { openFork } from "../src/tna/agents/fork.ts";
 import { breakLine, counterCheck, counterGaps, fixable, maskCode, revert, vouches } from "../src/tna/evidence/counter.ts";
+import { narrow, siblings } from "../src/tna/evidence/quick.ts";
 import { counterFeedback } from "../src/tna/orchestrator/prompt.ts";
 import { criteriaCommandFiles } from "../src/tna/orchestrator/verification.ts";
 import { parseDiff } from "../src/tna/review/diff.ts";
@@ -234,4 +235,46 @@ test("副本：软链接出不去，执行位还在，用完不留东西", async
 	assert.deepEqual(mine(), []);
 	assert.equal(readFileSync(join(outside, "secret.js"), "utf8"), "keep");
 	assert.equal(existsSync(join(outside, "new")), false);
+});
+
+test("收窄命令：认得出的才收窄，拼起来的、看不懂的一律不猜", async () => {
+	const files = (scripts: Record<string, string>, ...more: string[]) => async (p: string) => (p.endsWith("package.json") ? JSON.stringify({ scripts }) : more.includes(p) ? "" : null);
+	const to = (command: string, script: string | undefined, tests = ["test/a.test.js"], sources: string[] = [], ...more: string[]) => narrow(command, tests, sources, files(script === undefined ? {} : { test: script }, ...more));
+	assert.equal(await to("npm test", "vitest run"), "npm test -- test/a.test.js");
+	assert.equal(await to("yarn test", "jest --ci"), "yarn test test/a.test.js");
+	assert.equal(await to("npm test", 'node --import tsx --test --test-reporter=spec "tests/**/*.test.ts"'), "node --import tsx --test --test-reporter=spec test/a.test.js");
+	assert.equal(await to("python3 -m pytest", undefined, ["tests/it's.py"]), "python3 -m pytest 'tests/it'\\''s.py'");
+	assert.equal(await to("go test ./...", undefined, ["fee/fee_test.go"], ["fee/fee.go", "main.go"]), "go test ./fee ./");
+	assert.equal(await to("cd 'packages/x y' && npm test", "vitest run", ["packages/x y/a.test.ts", "other/b.test.ts"]), "cd 'packages/x y' && npm test -- a.test.ts");
+	assert.equal(await to("npm test", "jest", [], ["src/deep/fee.js"], "test/deep/fee.test.js"), "npm test -- test/deep/fee.test.js", "改了源码没改测试：按名字找到它的测试");
+	for (const [command, script] of [["npm test", "tsc && jest"], ["npm test", "node run-tests.js"], ["make test", undefined], ["npm test", undefined], ["jest; rm -rf x", undefined]] as const) assert.equal(await to(command, script), undefined, `${command} ${script}`);
+	assert.equal(await to("npm test", "jest", []), undefined);
+	assert.ok(siblings("lib/user/fee.py").includes("tests/test_fee.py"));
+});
+test("全套很慢：先跑相关的那几个，没抓到才跑全套；结论和只跑全套时一样", async () => {
+	const slow = 'import test from "node:test"; test("慢", async () => { await new Promise((r) => setTimeout(r, 1800)); });\n';
+	const base = { ...BASE, "test/slow.test.js": slow };
+	const change = { "src/cart.js": CART + SHIPPING, "test/cart.test.js": T("total, shipping", 'test("合计", () => assert.equal(total([{ price: 10, qty: 2 }]), 20));', 'test("运费", () => { assert.equal(shipping([{ price: 1, qty: 1 }]), 8); assert.equal(shipping([{ price: 200, qty: 1 }]), 0); });') };
+	const { dir, diff } = repo(change, base);
+	const { signal } = new AbortController();
+	const fork = await openFork(dir, signal);
+	const ran: string[] = [];
+	try {
+		const c = await counterCheck({
+			files: parseDiff(diff), commands: ["npm test"], fork: { ...fork, exec: (command, ms) => { ran.push(command); return fork.exec(command, ms); } }, signal, budgetMs: 60_000, commandMs: 30_000,
+			isCheck: (p) => classifyFile(p) === "test", isTest: (p) => classifyFile(p) === "test", isInert: () => false,
+		});
+		assert.deepEqual([c.old, c.fresh, c.missed.map((m) => m.to)], ["pass", "fail", ["if (total(items) > 100) return 0;"]]);
+		assert.equal(c.caught, 2);
+		const full = ran.filter((r) => r === "npm test").length;
+		// 全套只在这些时候跑：开头一遍、旧测试一遍、没抓到的那一处
+		assert.equal(full, 3, ran.join("\n"));
+	} finally {
+		await fork.close();
+	}
+});
+test("Go 的比较也算断言", async () => {
+	const go = (n: number) => `package fee\n\nfunc TestFee(t *testing.T) {\n\tif Fee(100) != ${n} {\n\t\tt.Fatal("x")\n\t}\n}\n`;
+	const c = await check({ "fee_test.go": go(8) }, { base: { "fee_test.go": go(0) }, command: "true # go test" });
+	assert.deepEqual(c.dropped.map((m) => [m.line, m.from, m.to]), [[4, "if Fee(100) != 0 {", "if Fee(100) != 8 {"]]);
 });

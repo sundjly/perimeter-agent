@@ -5,10 +5,11 @@
  *   2. 改动后的检查，跑改动前的代码，会不会挂？会，说明新测试真的认得出这次改动。
  *   3. 把新代码故意改坏一处，有没有检查发现？没有的那几行，才是人真正要看的。
  *
- * 只动副本，任务工作区一个字节都不碰。所有命令都是人在契约里确认过的那几条。
+ * 只动副本，任务工作区一个字节都不碰。跑的都是人在契约里确认过的那几条命令，或者把它们收窄到相关的测试文件。
  */
 import type { ExecResult } from "../orchestrator/ports.ts";
 import type { DiffFile } from "../review/diff.ts";
+import { narrow } from "./quick.ts";
 
 /** 工作区的一份副本 */
 export interface Fork {
@@ -22,13 +23,14 @@ export interface Fork {
 	close(): Promise<void>;
 }
 
-export interface Missed { path: string; line: number; from: string; to: string }
+/** now：删掉的旧断言现在对应新文件的哪一行 */
+export interface Missed { path: string; line: number; from: string; to: string; now?: number }
 
 export interface CounterInfo {
 	repo: string;
 	/** 这次动过的检查文件：测试、测试配置、写着检查命令的清单 */
 	checks: string[];
-	/** 改动前的检查跑改动后的代码 */
+	/** 改动前的检查跑改动后的代码。改动前的检查跑改动前的代码本来就不过时没有这一项：说明不了什么 */
 	old?: "pass" | "fail";
 	/** 改动后的检查跑改动前的代码；pass 说明新测试认不出这次改动 */
 	fresh?: "pass" | "fail";
@@ -46,11 +48,18 @@ export interface CounterInfo {
 	left: number;
 	/** 会删东西、起进程、连外网的源码，没有沙箱时不故意改坏 */
 	held: string[];
+	/** 检查完整跑一遍要多久 */
+	onceMs?: number;
 	/** 副本里的检查确实在跑副本里的代码 */
 	live: boolean;
 	/** 没做成的原因；有它时其余结论都不作数 */
 	skipped?: string;
+	/** 现在通不过的检查，改动前是通过的 */
+	regressed?: true;
 }
+
+/** 做到哪一步了；给等着看结果的人 */
+export type CounterStep = { kind: "first" | "old" | "fresh" } | { kind: "broke"; path: string; line: number; caught: boolean };
 
 const C_LIKE = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|java|kt|go|rs|c|cc|cpp|h|hpp|cs|swift|scala|php|dart)$/i;
 const PYTHON = /\.py$/i;
@@ -204,21 +213,64 @@ export interface CounterInput {
 	commandMs: number;
 	signal: AbortSignal;
 	now?: () => number;
+	onStep?: (step: CounterStep) => void;
 }
 
 const ASSERTION = /\b(assert\w*|expect|should|must)\b|\b(test|it|describe|context|scenario)(\.\w+)*\s*\(|\bdef test_|\bfunc Test|@Test\b|\b(EXPECT|ASSERT)_\w+/;
-/** 挪到别处的不算；改写过的一律算——改得对不对，机器说不准 */
+/** Go 的测试没有断言函数，靠 if 比较 */
+const asserts = (path: string, text: string): boolean => ASSERTION.test(text) || (path.endsWith("_test.go") && /^if\b.*[!=]=/.test(text));
+/** 两行有多像：开头与结尾相同的部分占多少 */
+function alike(a: string, b: string): number {
+	const short = Math.min(a.length, b.length);
+	let head = 0;
+	while (head < short && a[head] === b[head]) head++;
+	let tail = 0;
+	while (tail < short - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+	return (head + tail) / Math.max(a.length, b.length, 1);
+}
+
+/** 挪到别处的不算；改写过的一律算——改得对不对，机器说不准。to 是换上去的那一行，看不出换成了哪行就空着 */
 function droppedAssertions(files: DiffFile[]): Missed[] {
-	const lines = files.flatMap((f) => f.hunks.flatMap((h) => {
+	const kept = new Set(files.flatMap((f) => f.hunks.flatMap((h) => h.lines.filter((l) => l.kind === "add").map((l) => l.text.trim()))));
+	return files.flatMap((f) => f.hunks.flatMap((h) => {
+		const out: Missed[] = [];
 		let old = h.oldStart;
-		return h.lines.map((l) => ({ kind: l.kind, text: l.text, file: f, old: l.kind === "add" ? 0 : old++ }));
+		let now = h.newStart;
+		let gone: Missed[] = [];
+		let come: { text: string; line: number }[] = [];
+		const settle = () => {
+			for (const g of gone) {
+				if (!asserts(g.path, g.from) || kept.has(g.from) || /^(import|from|export|\/\/|#|\*)|\brequire\(/.test(g.from)) continue;
+				const best = come.map((c) => ({ ...c, score: alike(g.from, c.text) })).sort((x, y) => y.score - x.score)[0];
+				if (best && best.score >= 0.6) {
+					g.to = best.text;
+					g.now = best.line;
+					come = come.filter((c) => c.line !== best.line);
+				}
+				out.push(g);
+			}
+			gone = [];
+			come = [];
+		};
+		for (const l of h.lines) {
+			if (l.kind === "add") come.push({ text: l.text.trim(), line: now++ });
+			else if (l.kind === "del") {
+				if (come.length) settle();
+				gone.push({ path: (f.newPath ?? f.oldPath)!, line: old++, from: l.text.trim(), to: "", ...(f.newPath === null ? {} : { now: Math.max(1, now) }) });
+			} else {
+				settle();
+				old++;
+				now++;
+			}
+		}
+		settle();
+		return out;
 	}));
-	const kept = new Set(lines.filter((l) => l.kind === "add").map((l) => l.text.trim()));
-	return lines.filter((l) => l.kind === "del" && ASSERTION.test(l.text) && !kept.has(l.text.trim()) && !/^\s*(import|from|export|\/\/|#|\*)|\brequire\(/.test(l.text))
-		.map((l) => ({ path: (l.file.newPath ?? l.file.oldPath)!, line: l.old, from: l.text.trim(), to: "" }));
 }
 
 const MAX_MISSED = 20;
+/** 全套不到这么久，就不值得去猜哪些测试相关 */
+const SLOW_MS = 1500;
 /** 哪种语言都解析不了 */
 const GARBAGE = ")]}>> tna <<{[(\n";
 
@@ -231,8 +283,8 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 	const out: Omit<CounterInfo, "repo"> = { checks: [...new Set(checks.flatMap(touched))], dropped: [], idle: [], unreached: [], tried: 0, caught: 0, missed: [], left: 0, held: [], live: false };
 	const skip = (why: string) => ({ ...out, skipped: why });
 
-	const run = async (timeoutMs: number): Promise<"pass" | "fail"> => {
-		for (const command of input.commands) {
+	const run = async (timeoutMs: number, commands = input.commands): Promise<"pass" | "fail"> => {
+		for (const command of commands) {
 			signal.throwIfAborted();
 			const r = await fork.exec(command, timeoutMs);
 			signal.throwIfAborted();
@@ -241,7 +293,7 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		return "pass";
 	};
 	/** 换上一批内容跑一次，再原样放回 */
-	const withFiles = async (changes: Map<string, string | null>, timeoutMs: number) => {
+	const withFiles = async (changes: Map<string, string | null>, timeoutMs: number, look = () => run(timeoutMs)) => {
 		const original = new Map<string, string | null>();
 		for (const path of changes.keys()) {
 			const text = await fork.read(path);
@@ -251,7 +303,7 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		}
 		try {
 			for (const [path, text] of changes) await fork.write(path, text);
-			return await run(timeoutMs);
+			return await look();
 		} finally {
 			for (const [path, text] of original) await fork.write(path, text);
 		}
@@ -267,83 +319,121 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 	};
 
 	let started = now();
+	input.onStep?.({ kind: "first" });
 	const first = await run(input.commandMs);
-	if (first === "fail") return skip("同样的检查在副本里原样跑就没通过");
+	if (first === "fail") {
+		const before = await undo(input.files);
+		return { ...skip("同样的检查在副本里原样跑就没通过"), ...(before && await withFiles(before, input.commandMs) === "pass" ? { regressed: true } : {}) };
+	}
 	const once = now() - started;
+	out.onceMs = once;
 	const limit = Math.min(input.commandMs, Math.max(once * 3, 10_000));
+	const testFiles = checks.filter((f) => f.newPath !== null && input.isTest(f.newPath)).map((f) => f.newPath!);
+	/** 只跑相关测试的命令，先验过再用 */
+	let quick: string[] | undefined;
+	let quickMs = 0;
+	if (once >= SLOW_MS && source.length > 0) {
+		const sources = source.flatMap((f) => (f.newPath === null ? [] : [f.newPath]));
+		const guess = await Promise.all(input.commands.map((c) => narrow(c, testFiles, sources, (p) => fork.read(p))));
+		const usable = [...new Set(guess.filter((c): c is string => c !== undefined && !input.commands.includes(c)))];
+		if (usable.length > 0) {
+			started = now();
+			const ok = await run(limit, usable) === "pass";
+			quickMs = now() - started;
+			if (ok && quickMs < once * 0.7) quick = usable;
+			else quickMs = 0;
+		}
+	}
+	/** 相关的那几个先跑：挂了就不用再跑全套 */
+	const look = async () => (quick && await run(limit, quick) === "fail" ? "fail" as const : run(limit));
 
 	if (checks.length > 0) {
 		const before = await undo(checks);
 		if (!before) return skip("有的检查文件倒不回改动前的样子");
+		input.onStep?.({ kind: "old" });
 		out.old = await withFiles(before, input.commandMs);
+		if (out.old === "fail") {
+			// 对照：改动前就通不过（或者一条测试都没有）的检查，在新代码上通不过也怪不到这次改动
+			const all = await undo(input.files);
+			if (!all || await withFiles(all, input.commandMs) === "fail") delete out.old;
+		}
 		out.dropped = droppedAssertions(checks.filter((f) => touched(f).some(input.isTest))).slice(0, MAX_MISSED);
 	}
-	const tests = checks.filter((f) => f.newPath !== null && input.isTest(f.newPath));
-	if (tests.length > 0 && source.length > 0) {
+	if (testFiles.length > 0 && source.length > 0) {
 		const before = await undo(source);
 		if (before) {
-			out.fresh = await withFiles(before, limit);
+			input.onStep?.({ kind: "fresh" });
+			out.fresh = await withFiles(before, limit, look);
 			if (out.fresh === "fail") out.live = true;
 		}
 	}
 
 	started = now();
-	const time = () => now() - started + once <= input.budgetMs;
-	const ruin = async (path: string) => {
+	const time = () => now() - started + quickMs + once <= input.budgetMs;
+	const ruin = async (path: string, how?: typeof look) => {
 		const text = await fork.read(path);
 		if (text === undefined || text === null) return undefined;
-		const result = await withFiles(new Map([[path, GARBAGE + text]]), limit);
+		const result = await withFiles(new Map([[path, GARBAGE + text]]), limit, how);
 		if (result === "fail") out.live = true;
 		return result;
 	};
-	for (const f of tests) {
-		if (!isCode(f.newPath!) || !/[._-](test|spec)\.|(^|\/)test_[^/]+\.py$/i.test(f.newPath!)) continue;
-		if (!time()) break;
-		if (await ruin(f.newPath!) === "pass") out.idle.push(f.newPath!);
-	}
-
-	const queues: Mutant[][] = [];
+	const queues: { path: string; mutants: Mutant[]; reached: boolean }[] = [];
 	for (const f of source) {
 		if (f.newPath === null || !isCode(f.newPath)) continue;
 		const text = await fork.read(f.newPath);
 		if (text === undefined || text === null) continue;
 		const mutants = mutantsOf(f, text);
 		if (mutants.length === 0) continue;
-		if (!time()) {
-			out.left += mutants.length;
-			continue;
-		}
-		if (await ruin(f.newPath) === "pass") out.unreached.push(f.newPath);
-		else if (!fork.sandboxed && HAZARD.test(text)) out.held.push(f.newPath);
-		else queues.push(mutants);
+		if (!fork.sandboxed && HAZARD.test(text)) {
+			// 不能故意改坏，至少看看有没有检查碰到它
+			if (!time()) out.left += mutants.length;
+			else if (await ruin(f.newPath, look) === "pass") out.unreached.push(f.newPath);
+			else out.held.push(f.newPath);
+		} else queues.push({ path: f.newPath, mutants, reached: false });
 	}
 	const seen = new Set<string>();
-	for (let i = 0; queues.some((q) => i < q.length); i++) {
+	for (let i = 0; queues.some((q) => i < q.mutants.length); i++) {
 		for (const q of queues) {
-			const m = q[i];
-			// 一行已经露馅了，再换个法子改坏它没有新消息
-			if (!m || seen.has(`${m.path}:${m.line}`)) continue;
+			const m = q.mutants[i];
+			// 一行已经露馅了，再换个法子改坏它没有新消息；整份都没跑到的，逐行试也没有
+			if (!m || seen.has(`${m.path}:${m.line}`) || out.unreached.includes(m.path)) continue;
 			if (!time() || out.missed.length >= MAX_MISSED) {
 				out.left++;
 				continue;
 			}
+			const caught = await withFiles(new Map([[m.path, m.text]]), limit, look) === "fail";
+			if (!caught && !q.reached) {
+				if (await ruin(q.path, look) === "pass") {
+					out.unreached.push(q.path);
+					continue;
+				}
+			}
+			q.reached = true;
 			out.tried++;
-			if (await withFiles(new Map([[m.path, m.text]]), limit) === "fail") out.caught++;
+			input.onStep?.({ kind: "broke", path: m.path, line: m.line, caught });
+			if (caught) out.caught++;
 			else {
 				seen.add(`${m.path}:${m.line}`);
 				out.missed.push({ path: m.path, line: m.line, from: m.from, to: m.to });
 			}
 		}
 	}
+	// 只动了一份测试、它又认得出这次改动：一定跑到了
+	for (const path of testFiles.length === 1 && out.fresh === "fail" ? [] : testFiles) {
+		if (!isCode(path) || !/[._-](test|spec)\.|(^|\/)test_[^/]+\.py$/i.test(path)) continue;
+		if (!time()) break;
+		if (await ruin(path) === "pass") out.idle.push(path);
+	}
 	if (out.caught > 0) out.live = true;
 	out.missed.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
 	return out;
 }
 
+type Finding = Omit<CounterInfo, "repo">;
 /** 这份结果能不能证明：动过的测试没有让检查变松 */
-export const vouches = (c: CounterInfo | undefined): boolean => c !== undefined && c.skipped === undefined && c.old === "pass" && c.live && c.dropped.length === 0;
+export const vouches = (c: Finding | undefined): boolean => c !== undefined && c.skipped === undefined && c.old === "pass" && c.live && c.dropped.length === 0;
 /** 还能过却被动了的旧断言 */
-export const loosened = (c: CounterInfo): Missed[] => (c.old === "pass" ? c.dropped : []);
+export const loosened = (c: Finding): Missed[] => (c.old === "pass" ? c.dropped : []);
 const every = (c: CounterInfo): boolean => c.tried > 0 && c.caught === c.tried && c.left === 0 && c.unreached.length === 0;
 /** 值得让 agent 自己先补一轮的缺口。整份没跑到的只告诉人：给没有测试习惯的仓库硬补一套，是没人要的改动 */
 export const fixable = (c: CounterInfo): boolean => c.skipped === undefined && (c.missed.length > 0 || c.idle.length > 0 || loosened(c).length > 0);

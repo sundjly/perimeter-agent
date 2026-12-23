@@ -133,7 +133,7 @@ function counterLines(card: ReviewCard): string[] {
 			...(c.fresh ? [`  ${c.fresh === "fail" ? green("✓") : yellow("!")} ${ts(c.fresh === "fail" ? "新测试放到旧代码上会失败，认得出这次改动" : "新测试放到旧代码上也能通过，看不出它测到了什么")}`] : []),
 			...(c.tried ? [`  ${c.missed.length ? yellow("!") : green("✓")} ${ts(`把新代码故意改坏 ${c.tried} 处，检查发现了 ${c.caught} 处`)}`] : []),
 			...c.missed.map((m) => `    ${clean(m.path)}:${m.line}  ${dim("-")} ${clean(m.from)}  ${dim("+")} ${clean(m.to)}`),
-			...c.dropped.map((m) => `    ${clean(m.path)}  ${dim("-")} ${clean(m.from)}`),
+			...c.dropped.map((m) => `    ${clean(m.path)}  ${dim("-")} ${clean(m.from)}${m.to ? `  ${dim("+")} ${clean(m.to)}` : ""}`),
 		];
 	});
 }

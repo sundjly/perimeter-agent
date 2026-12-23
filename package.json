@@ -2,7 +2,7 @@
   "name": "tna-cli",
   "version": "1.0.0",
   "type": "module",
-  "description": "Delegate tasks to the coding agents you already use, then review evidence instead of transcripts. Policy, approvals and audit apply to every agent.",
+  "description": "Your coding agent says all tests pass. Did it change the tests? Check any repository with one command, or hand over whole tasks to Claude Code, Codex and others and review the evidence.",
   "keywords": [
     "coding-agent",
     "claude-code",
@@ -11,6 +11,8 @@
     "agent-client-protocol",
     "orchestration",
     "code-review",
+    "testing",
+    "mutation-testing",
     "self-hosted"
   ],
   "license": "Apache-2.0",
