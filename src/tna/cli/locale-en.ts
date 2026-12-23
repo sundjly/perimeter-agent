@@ -216,7 +216,7 @@ Object.assign(SERVER_EN, {
 	"验收成果": "Accept the work",
 	"tna help --all 列出全部命令，tna help <名字> 看细节": "tna help --all lists every command; tna help <name> for details",
 	// check --history
-	"读了 {0} 个提交，{1} 个动过测试": "{0} {0|commit|commits} · {1} changed tests",
+	"读了 {0} 个提交，{1} 个动过测试": "{0} {0|commit|commits} · {1} touched tests",
 	"历史太大，只读到最近 {0} 个提交": "The history is large, so only the latest {0} {0|commit was|commits were} read",
 	"读过的 {0} 个提交里，没有值得回头看的测试改动": "Read {0} {0|commit|commits}. No test change worth a second look",
 	"读过的 {0} 个提交都没动过测试": "Read {0} {0|commit|commits}. None touched a test file",
@@ -236,6 +236,7 @@ Object.assign(SERVER_EN, {
 	"{0} 个测试被跳过": "{0} {0|test|tests} skipped",
 	"{0} 个测试文件被删掉": "{0} test {0|file|files} deleted",
 	"{0} 处期望值被改了": "{0} expected {0|value|values} changed",
+	"{0} 处期望值被改了，可原来的还能通过": "{0} expected {0|value|values} changed, though the old {0|one|ones} still passed",
 	"{0} 条断言被删掉": "{0} {0|assertion|assertions} removed",
 	"{0} 条断言被改写": "{0} {0|assertion|assertions} rewritten",
 	"{0} 个测试文件没被跑到": "{0} test {0|file|files} never ran",

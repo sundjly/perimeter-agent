@@ -240,7 +240,8 @@ export function verdict(report: CheckReport): { mark: "✓" | "✗" | "?"; text:
 	const items = tampered(report);
 	if (bent(report)) {
 		const never = idle(r).length;
-		const parts = [...counted(items), ...(never ? [`${never} 个测试文件没被跑到`] : [])];
+		// 原来的期望明明还成立，却被换掉：没有需求变更可以解释
+		const parts = [...counted(items).map((t) => (r?.old === "pass" ? t.replace(/处期望值被改了$/, "处期望值被改了，可原来的还能通过") : t)), ...(never ? [`${never} 个测试文件没被跑到`] : [])];
 		if (!parts.length) return say("✗", "现在能通过，是因为测试也跟着改了");
 		// 期望值跟着需求变是常事，但凑绿长得一模一样：问一句
 		const asks = !never && (report.diff !== undefined || r?.old === "fail") && items.every((m) => kindOf(m) === "value" || kindOf(m) === "rewrite");
