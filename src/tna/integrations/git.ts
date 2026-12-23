@@ -29,12 +29,15 @@ function credentials(target: GitHubTarget): Record<string, string> {
 }
 
 /** 只给出能帮人定位的一句话；git 的原始输出可能带着地址与服务端回显 */
-function explain(stderr: string): string {
-	if (/Authentication failed|could not read Username|401|403/i.test(stderr)) return "令牌无效或没有推送权限";
-	if (/not found|404/i.test(stderr)) return "找不到仓库，或令牌看不到它";
-	if (/protected branch|GH006|GH013|rule violations/i.test(stderr)) return "被分支保护或仓库规则拦下";
-	if (/workflow.*scope|without `workflow`/i.test(stderr)) return "改动了 .github/workflows，令牌还需要 workflow 权限";
-	if (/shallow/i.test(stderr)) return "本机仓库是浅克隆，历史不全";
+export function explain(stderr: string): string {
+	// 端口、仓库名里碰巧有 403 不算数：去掉地址，状态码只认 git 报状态的写法
+	const said = stderr.replace(/https?:\/\/[^\s'"]+/g, "");
+	const status = /(?:returned error:|\bHTTP)\s*(\d{3})\b/i.exec(said)?.[1];
+	if (/Authentication failed|could not read Username/i.test(said) || status === "401" || status === "403") return "令牌无效或没有推送权限";
+	if (/not found/i.test(said) || status === "404") return "找不到仓库，或令牌看不到它";
+	if (/protected branch|GH006|GH013|rule violations/i.test(said)) return "被分支保护或仓库规则拦下";
+	if (/workflow.*scope|without `workflow`/i.test(said)) return "改动了 .github/workflows，令牌还需要 workflow 权限";
+	if (/shallow/i.test(said)) return "本机仓库是浅克隆，历史不全";
 	return "网络不通或对方拒绝";
 }
 

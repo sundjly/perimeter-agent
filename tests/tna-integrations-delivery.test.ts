@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import type { IntegrationsConfig, ReleaseConfig } from "../src/tna/integrations/config.ts";
+import { explain } from "../src/tna/integrations/git.ts";
 import { Integrations } from "../src/tna/integrations/service.ts";
 import { startDeliveries } from "../src/tna/orchestrator/acceptance.ts";
 import { FakeGitHub, git, SourceDeliverer, TOKEN } from "./fixtures/tna-fake-hosts.ts";
@@ -12,6 +13,18 @@ import { alice, as, harness, type Harness, type HarnessOptions } from "./fixture
 
 const MIN = 60_000;
 const release = (over: Partial<ReleaseConfig> = {}): ReleaseConfig => ({ label: "正式环境", command: "true", checks: [], env: {}, timeoutMs: 10_000, ...over });
+
+test("推送失败的原因只看状态，不看地址：端口、仓库名里碰巧有 403 也不会说成令牌无效", () => {
+	const at = "http://127.0.0.1:40321/acme/error-401.git";
+	for (const [stderr, want] of [
+		[`fatal: repository '${at}/' not found`, /找不到仓库/],
+		[`fatal: unable to access '${at}/': Failed to connect to 127.0.0.1 port 40321 after 0 ms: Couldn't connect to server`, /网络不通/],
+		[`fatal: unable to access '${at}/': The requested URL returned error: 403`, /令牌无效/],
+		["error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403", /令牌无效/],
+		[`fatal: Authentication failed for '${at}/'`, /令牌无效/],
+		[`fatal: unable to access 'https://x/not-found.git/': The requested URL returned error: 500`, /网络不通/],
+	] as const) assert.match(explain(stderr), want, stderr);
+});
 
 describe("GitHub 交付与发布", () => {
 	let h: Harness;
