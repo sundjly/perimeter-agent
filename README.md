@@ -80,7 +80,7 @@ Inside TNA, this happens on every task. Gaps go back to the agent once, and what
 npx tna-cli guard
 ```
 
-This adds a Stop hook to `.claude/settings.local.json`, which only affects your computer. When tests were bent, Claude Code goes back once to restore them or explain why. Lines no test is watching are only shown to you, unless you install it with `--strict`. It never stops the same turn twice or checks the same change twice. `npx tna-cli guard --off` removes it. For other agents, ask them to run `npx tna-cli check --for-agent` before they finish.
+This adds a Stop hook and a prompt hook to `.claude/settings.local.json`, which only affects your computer. The prompt hook keeps your last 200 prompts in this repository's `.git`, so that a turn sent back can quote what you asked for; `guard --no-prompts` leaves it out. `npx tna-cli check --stats` shows how many turns needed nothing from you. When tests were bent, Claude Code goes back once to restore them or explain why. Lines no test is watching are only shown to you, unless you install it with `--strict`. It never stops the same turn twice or checks the same change twice. `npx tna-cli guard --off` removes it. For other agents, ask them to run `npx tna-cli check --for-agent` before they finish.
 
 ### On pull requests
 

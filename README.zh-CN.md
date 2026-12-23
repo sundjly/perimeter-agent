@@ -80,7 +80,7 @@ npx tna-cli try
 npx tna-cli guard
 ```
 
-这会在 `.claude/settings.local.json` 里加一个收工钩子，只影响你这台电脑。测试被动了手脚，Claude Code 会回去一次，恢复它们或者说清为什么。没有测试看着的行只告诉你，不拦；想连这些也拦，安装时加 `--strict`。同一轮最多拦一次，同一份改动不重复查。`npx tna-cli guard --off` 卸掉。用别的 agent，就让它收工前运行 `npx tna-cli check --for-agent`。
+这会在 `.claude/settings.local.json` 里加一个收工钩子和一个提问钩子，只影响你这台电脑。提问钩子把最近 200 句话记在本仓库的 `.git` 里，退回去时好引用你要的是什么；`guard --no-prompts` 不装它。`npx tna-cli check --stats` 看有几轮不用你管。测试被动了手脚，Claude Code 会回去一次，恢复它们或者说清为什么。没有测试看着的行只告诉你，不拦；想连这些也拦，安装时加 `--strict`。同一轮最多拦一次，同一份改动不重复查。`npx tna-cli guard --off` 卸掉。用别的 agent，就让它收工前运行 `npx tna-cli check --for-agent`。
 
 ### 用在 PR 上
 

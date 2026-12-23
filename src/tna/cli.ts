@@ -455,25 +455,46 @@ const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; m
 	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
-	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" } }, help: { all: { type: "boolean" } },
+	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, "no-prompts": { type: "boolean" } }, help: { all: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
 };
 
 /** 退出码：0 没有问题，1 有要回头看的，2 没有查成 */
 async function runCheck(dir: string, globals: Globals): Promise<number> {
-	const { bent, check, CheckProblem, demoRepo, forAgent, invokedAs, progress, publish, render, unwatched } = await import("./cli/check.ts");
-	const { onStop, readSeen, remember } = await import("./cli/guard.ts");
 	if (globals.hook === true) {
-		let input: object;
+		let input: Record<string, unknown>;
 		try {
-			input = JSON.parse(readInput("-")) as object;
+			input = (JSON.parse(readInput("-")) ?? {}) as Record<string, unknown>;
 		} catch {
 			input = {};
 		}
-		const answer = await onStop(input ?? {}, env, globals.strict === true);
+		// 提问钩子：不加载查测试的那一套，什么都不打印
+		if (input.hook_event_name === "UserPromptSubmit") {
+			try {
+				(await import("./cli/ledger.ts")).onPrompt(input, env);
+			} catch {
+				// 记不下来不能挡住人提问
+			}
+			return 0;
+		}
+		const { onStop } = await import("./cli/guard.ts");
+		const answer = await onStop(input, env, globals.strict === true);
 		if (answer) console.log(JSON.stringify(answer));
 		return 0;
 	}
+	if (globals.stats === true) {
+		const days = globals.days === undefined ? 30 : Number(globals.days);
+		if (!(Number.isInteger(days) && days > 0 && days <= 3650)) throw new UsageError("--days 要是 1 到 3650 之间的整数");
+		const root = gitRoot(dir);
+		if (!root) throw new Stop("请在一个 git 仓库的目录里运行", 2);
+		const { renderStats, stats } = await import("./cli/ledger.ts");
+		const { invokedAs } = await import("./cli/check.ts");
+		const found = stats(root, days);
+		console.log(globals.json ? JSON.stringify(found, null, 2) : renderStats(found, invokedAs()));
+		return 0;
+	}
+	const { bent, check, CheckProblem, demoRepo, forAgent, invokedAs, progress, publish, render, unwatched } = await import("./cli/check.ts");
+	const { readSeen, remember } = await import("./cli/guard.ts");
 	const seconds = globals.seconds === undefined ? undefined : Number(globals.seconds);
 	if (seconds !== undefined && !(seconds > 0 && seconds <= 480)) throw new UsageError("--seconds 要在 1 到 480 之间");
 	if (globals.history === true) {
@@ -500,7 +521,8 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 			...(demo ? { commands: ["node --test"] } : globals.command === undefined ? {} : { commands: String(globals.command).split("\n") }),
 		});
 		bar.end();
-		if (root) remember(root, { ...readSeen(root), tree: report.tree, report });
+		const was = root ? readSeen(root) : {};
+		if (root) remember(root, { ...was, tree: report.tree, report, manual: was.tree !== report.tree || was.manual === true });
 		console.log(globals.json ? JSON.stringify(report, null, 2) : globals["for-agent"] === true ? forAgent(report) : render(report, demo ? undefined : invokedAs()));
 		if (demo) {
 			say(`  在你自己的仓库里运行：${invokedAs()} check`);
@@ -519,18 +541,21 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 		demo?.remove();
 	}
 }
-async function runGuard(off: boolean, strict: boolean): Promise<number> {
+async function runGuard(off: boolean, strict: boolean, prompts: boolean): Promise<number> {
 	const { hookCommand, install } = await import("./cli/guard.ts");
 	const { CheckProblem, hasTests, invokedAs } = await import("./cli/check.ts");
 	const root = gitRoot(process.cwd());
 	if (!root) throw new Stop("请在一个 git 仓库的目录里运行");
 	try {
 		const command = off ? undefined : `${hookCommand(version())}${strict ? " --strict" : ""}`;
-		const path = install(root, command);
+		const path = install(root, command, prompts);
+		const forgot = (off || !prompts) && (await import("./cli/ledger.ts")).forgetPrompts(root);
+		if (forgot) say("已删掉之前记下的话（.git/tna/asked.jsonl）");
 		if (off) return say(`已卸掉：${path}`), 0;
 		say(`已装好：${path}`);
 		say(strict ? "以后 Claude Code 在这个仓库里说做完时，会先查一遍测试：动过手脚或有行没人盯着，就让它自己补一轮，最多拦一次。" : "以后 Claude Code 在这个仓库里说做完时，会先查一遍测试：动过手脚就让它自己补一轮，最多拦一次；只是没人盯着的行告诉你，不拦。");
 		if (!hasTests(root)) say("注意：没有认出这个仓库的测试命令，在 package.json 的 scripts.test 或 Makefile 的 test 里写上才查得成");
+		say(prompts ? `你交代的话只记在本仓库的 .git 里（最近 200 条，不提交、不上传）；不想记：${invokedAs()} guard --no-prompts` : "不记你交代的话");
 		say(`不想要了：${invokedAs()} guard --off`);
 		return 0;
 	} catch (err) {
@@ -550,7 +575,7 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			return 0;
 		}
 		case "check": return await runCheck(resolve(params.dir ?? "."), globals);
-		case "guard": return await runGuard(globals.off === true, globals.strict === true);
+		case "guard": return await runGuard(globals.off === true, globals.strict === true, globals["no-prompts"] !== true);
 		case "verify-export": return (await import("./cli/verify-export.ts")).verifyExportFile(params.file!, say);
 		case "relay serve": {
 			const { serveRelay } = await import("./relay/cli.ts");

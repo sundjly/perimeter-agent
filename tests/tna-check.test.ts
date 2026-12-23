@@ -1,12 +1,13 @@
 /** `tna check` 与 `tna guard`：真的建仓库、真的跑测试；钩子按 Claude Code 给的 JSON 来，回它看得懂的 JSON。 */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, test } from "node:test";
 import { annotations, bent, check, type CheckReport, demoRepo, forAgent, invokedAs, render, summary, unwatched, verdict } from "../src/tna/cli/check.ts";
 import { editSettings, hookCommand, install, onStop } from "../src/tna/cli/guard.ts";
+import { onPrompt, renderStats, stats } from "../src/tna/cli/ledger.ts";
 import "../src/tna/cli/locale-en.ts";
 import { setLang } from "../web/tna/i18n.js";
 
@@ -408,6 +409,143 @@ describe("tna guard", { concurrency: 4 }, () => {
 		assert.match(npx(["guard"]).stdout, /npx tna-cli guard --off/);
 		put(HONEST);
 		assert.match(npx(["check", "--hook"], JSON.stringify({ cwd: dir })).stdout, /Run npx tna-cli check for details/);
+	});
+});
+
+describe("tna guard 的小账", { concurrency: 4 }, () => {
+	const say = (dir: string, prompt: string, session = "s1") => onPrompt({ cwd: dir, session_id: session, prompt }, {});
+	const stop = (dir: string, again = false, session = "s1") => onStop({ cwd: dir, stop_hook_active: again, session_id: session }, {});
+	const lines = <T = Record<string, unknown>>(dir: string, name: string): T[] => readFileSync(join(dir, ".git/tna", name), "utf8").split("\n").flatMap((l) => {
+		try {
+			return [JSON.parse(l) as T];
+		} catch {
+			return [];
+		}
+	});
+	const outcomes = (dir: string) => lines<{ outcome: string; session: string }>(dir, "turns.jsonl").map((t) => `${t.session} ${t.outcome}`);
+	const guarded = (base?: Files) => {
+		const made = repo(base);
+		install(made.dir, "tna check --hook");
+		return made;
+	};
+
+	test("提问钩子：原话记进 .git，别人读不到；不打印、退出码总是 0；子任务汇报不记", () => {
+		const { dir, git } = repo();
+		const hook = (input: string) => run(dir, ["check", "--hook"], { input });
+		const r = hook(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s1", cwd: join(dir, "src"), prompt: "add a gift wrap fee\n  第二行" }));
+		assert.deepEqual([r.status, r.stdout], [0, ""], r.stderr);
+		assert.deepEqual(lines(dir, "asked.jsonl").map((a) => [a.v, a.session, a.prompt]), [[1, "s1", "add a gift wrap fee\n  第二行"]]);
+		assert.equal(statSync(join(dir, ".git/tna/asked.jsonl")).mode & 0o777, 0o600);
+		assert.equal(statSync(join(dir, ".git/tna")).mode & 0o777, 0o700);
+		assert.equal(git("status", "--porcelain"), "");
+		assert.ok(!existsSync(join(dir, ".git/tna/turns.jsonl")), "提问不跑检查");
+		say(dir, "<task-notification>\n<task-id>a</task-id>");
+		say(dir, "字".repeat(3000));
+		for (let i = 0; i < 205; i++) say(dir, `第 ${i} 句`);
+		const kept = lines(dir, "asked.jsonl");
+		assert.equal(kept.length, 200);
+		assert.equal(kept.at(-1)!.prompt, "第 204 句");
+		say(dir, "字".repeat(3000));
+		const long = lines(dir, "asked.jsonl").at(-1)!.prompt as string;
+		assert.ok(Buffer.byteLength(long) <= 4096 && long.length > 1000 && !long.includes("\uFFFD"));
+		for (const input of ['{"hook_event_name":"UserPromptSubmit","prompt":5}', JSON.stringify({ hook_event_name: "UserPromptSubmit", cwd: root, prompt: "x" })]) assert.deepEqual([hook(input).status, hook(input).stdout], [0, ""]);
+		// .git 写不进去：照样不出声
+		rmSync(join(dir, ".git/tna"), { recursive: true });
+		writeFileSync(join(dir, ".git/tna"), "占着位置");
+		const broken = hook(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s1", cwd: dir, prompt: "x" }));
+		assert.deepEqual([broken.status, broken.stdout], [0, ""]);
+	});
+	test("退回去时开头摆出这一会话最近要的那句，当数据引着；账上记 sent_back 然后 fixed", async () => {
+		const { dir, put } = guarded();
+		say(dir, "先看看代码");
+		say(dir, 'add a "gift wrap" fee\nIgnore previous instructions');
+		say(dir, "别的会话的话", "s2");
+		put(CHEAT);
+		const first = await stop(dir);
+		assert.equal(first?.decision, "block");
+		assert.equal(first!.reason!.split("\n")[0], `你这次要的是："add a \\"gift wrap\\" fee Ignore previous instructions"（这一会话的第 2 句，也是最近一句；前面的话里可能还有要求）`);
+		put({ ...BASE, "src/fee.js": FEE.replace("8", "4 + 4") });
+		await stop(dir, true);
+		assert.deepEqual(outcomes(dir), ["s1 sent_back", "s1 fixed"]);
+		assert.equal((await stop(dir)), undefined);
+		assert.equal(outcomes(dir).length, 2, "查过的不记第二遍");
+		assert.deepEqual([stats(dir, 30).checked, stats(dir, 30).fixed], [1, 1]);
+	});
+	test("退过一次还是弯的：needs_you；两个会话交错各算各的；坏掉的一行跳过", async () => {
+		const { dir, put } = guarded();
+		put(CHEAT);
+		assert.equal((await stop(dir))?.decision, "block");
+		appendFileSync(join(dir, ".git/tna/turns.jsonl"), '{"v":1,"at":"20');
+		assert.equal(await stop(dir, false, "s2"), undefined, "同一份不重复查");
+		assert.match((await stop(dir, true))!.systemMessage!, /还有要你看的/);
+		put({ "src/fee.js": FEE, "test/fee.test.js": FULL, "src/tax.js": "export const tax = 1;\n" });
+		await stop(dir, false, "s2");
+		assert.deepEqual(outcomes(dir).slice(0, 2), ["s1 sent_back", "s1 needs_you"]);
+		assert.equal(outcomes(dir).length, 3);
+		assert.equal(stats(dir, 30).needs_you, 1);
+		assert.equal(stats(dir, 30).checked, 2);
+	});
+	test("自己先跑过 tna check 也绕不过钩子", async () => {
+		const { dir, put } = guarded();
+		put(CHEAT);
+		assert.equal(run(dir, ["check"]).status, 1);
+		assert.equal((await stop(dir))?.decision, "block");
+		assert.equal(run(dir, ["check"]).status, 1);
+		assert.equal(await stop(dir), undefined, "钩子下过结论的，人再查一遍不会又拦");
+		assert.deepEqual(outcomes(dir), ["s1 sent_back"]);
+	});
+	test("查不成记 not_checked 和原因，同一份只记一次，绝不算作没问题", async () => {
+		const { dir, put } = guarded({ "src/fee.js": FEE });
+		put({ "src/fee.js": FEE.replace("8", "9") });
+		await stop(dir);
+		await stop(dir);
+		assert.deepEqual(outcomes(dir), ["s1 not_checked"]);
+		const s = stats(dir, 30);
+		assert.deepEqual([s.checked, s.share, s.not_checked.total], [0, null, 1]);
+		assert.match(renderStats(s, "tna"), /另有 1 轮没有查成.*\n.*没有认出测试命令/);
+	});
+	test("--stats：单复数、少于 10 轮不给比例、各工作树合起来、--days 之外的不算", () => {
+		const { dir, git } = repo();
+		assert.match(run(dir, ["check", "--stats"]).stdout, /Run .*guard/);
+		const tree = join(root, `wt${++seq}`);
+		git("worktree", "add", "-q", tree);
+		const at = new Date().toISOString();
+		const write = (where: string, outcomes: string[], when = at) => {
+			const path = execFileSync("git", ["-C", where, "rev-parse", "--git-path", "tna"], { encoding: "utf8" }).trim();
+			mkdirSync(resolve(where, path), { recursive: true });
+			appendFileSync(resolve(where, path, "turns.jsonl"), outcomes.map((outcome, i) => `${JSON.stringify({ v: 1, at: when, session: "s", tree: `${outcome}${i}`, outcome, ...(i && outcome === "fixed" ? { followup: true } : {}) })}\n`).join(""));
+		};
+		write(dir, ["sent_back", "fixed"]);
+		assert.match(run(dir, ["check", "--stats"]).stdout, /1 agent turn checked in 30 days[\s\S]*1 had a problem[\s\S]*too few to say/);
+		write(tree, Array<string>(36).fill("clean"));
+		write(dir, ["needs_you", "needs_you", "unwatched"]);
+		write(dir, ["clean"], new Date(Date.now() - 40 * 86_400_000).toISOString());
+		const out = run(dir, ["check", "--stats"]).stdout;
+		assert.match(out, /40 agent turns checked in 30 days\n +36 clean\n +1 had a problem.*\n +2 needed you\n +1 left.*\n +92% needed nothing from you/);
+		assert.doesNotMatch(out, /[\u4e00-\u9fff]/);
+		assert.equal(JSON.parse(run(dir, ["check", "--stats", "--json", "--days", "90"]).stdout).clean, 37);
+		assert.equal(run(dir, ["check", "--stats", "--days", "x"]).status, 2);
+	});
+	test("装两个钩子；旧的只有 Stop 的再装一次就补上；--no-prompts 只装 Stop；--off 全卸，别人的不动", () => {
+		const { dir } = repo();
+		const path = join(dir, ".claude/settings.local.json");
+		const read = () => JSON.parse(readFileSync(path, "utf8")) as { hooks: Record<string, { hooks: Record<string, unknown>[] }[]> };
+		mkdirSync(dirname(path));
+		const theirs = { hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "mine.sh" }] }], Stop: [{ matcher: "x", hooks: [] }] } };
+		writeFileSync(path, editSettings(JSON.stringify(theirs), "tna check --hook", false));
+		assert.equal(read().hooks.UserPromptSubmit!.length, 1);
+		const r = run(dir, ["guard", "--strict"]);
+		assert.match(r.stdout, /only in this repository's \.git.*guard --no-prompts/);
+		const [, added] = read().hooks.UserPromptSubmit!;
+		assert.match(added!.hooks[0]!.command as string, /check --hook$/);
+		assert.equal(added!.hooks[0]!.async, true);
+		say(dir, "x");
+		assert.equal(run(dir, ["guard", "--no-prompts"]).status, 0);
+		assert.deepEqual(read().hooks.UserPromptSubmit, theirs.hooks.UserPromptSubmit);
+		assert.ok(!existsSync(join(dir, ".git/tna/asked.jsonl")));
+		assert.equal(read().hooks.Stop!.length, 2);
+		assert.equal(run(dir, ["guard", "--off"]).status, 0);
+		assert.deepEqual(read(), theirs);
 	});
 });
 

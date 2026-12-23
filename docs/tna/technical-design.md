@@ -230,6 +230,11 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 - 标题下第一行是一句结论（`✓`、`✗`、`?`）。旧测试不通过、且动过的断言只是换了期望值或写法时用 `?` 问一句是不是人要的，退出码仍是 1：凑绿和需求变更长得一模一样。跳过、删文件、删断言一律 `✗`。改动前没有能对照的结果时（本来就红），跳过与整份删除照样算动了手脚。
 - 跑不成时不留死胡同：认不出测试命令，或测试本来就通不过，仍用 `evidence/bent.ts` 只从改动里挑出被动过的测试，并写明没有跑过。有跳过、删文件、换值、删断言时退出码 1，否则 2。`guard` 对跳过、删文件、删断言拦一次，只换了值的只告诉人。
 - 退出码：0 没有动手脚，1 动了手脚（`--strict` 下含没人盯着的），2 没有查成。在 GitHub Actions 里自动输出行内标注（动了手脚是 warning，没人盯着是 notice）与以结论开头的摘要，不需要令牌；仓库内容按工作流命令的规则转义。
+- `guard` 另装一个 `UserPromptSubmit` 钩子（同一条 `check --hook`，按 `hook_event_name` 分流，`async`，不打印、退出码总是 0）。原话写进 `$(git rev-parse --git-path tna)/asked.jsonl`（`{v:1,at,session,prompt}`，目录 0700、文件 0600，最近 200 条，单条截到 4 KB）。子任务汇报、别的会话发来的话不记，TNA 自己派的 agent 不记。`--no-prompts` 不装它；`--no-prompts` 与 `--off` 会删掉已记的话。只有 Stop 钩子的旧安装照常工作，再运行一次 `guard` 补上。
+- 退回给 agent 时，开头引用同一 `session_id` 最近一句话（压成一行、最多 160 字、按 JSON 字符串加引号）；改了期望值且这一会话不止一句时注明它只是最近一句。
+- 每次收工查过改动就往 `turns.jsonl` 追加一行 `{v:1,at,session,tree,outcome,reason?,followup?}`。`outcome`：`clean`、`sent_back`、`fixed`（退回后的下一次收工没有问题）、`needs_you`（退过一次仍有问题，或只问人不拦的期望值改动）、`unwatched`、`not_checked`（带原因）。`followup` 表示它是同一会话上一条 `sent_back` 的下文，两条算一轮。同一棵树不记第二次；坏行跳过；写不进去就不记。
+- 有人（或 agent 自己）先运行过 `check`，钩子不重跑，但仍按那份结果下结论，动了手脚照样退一次。
+- `check --stats [--days 30] [--json]` 合并本仓库各工作树的账。「不用人做任何事」只算 `clean` 与 `fixed`，向下取整；`unwatched`、没有下文的 `sent_back` 算进分母；`not_checked` 单列、不进分母；少于 10 轮不给比例。
 - `guard` 写的是 `.claude/settings.local.json` 里的 Stop 钩子，用 `decision: "block"` 把问题交回去。`stop_hook_active` 为真时不再拦，只告诉人还剩什么；查过的内容按树对象记在 `.git/tna-check.json`，没再改就不重查。只有未推送的新提交才算这一轮的，拉下来的不算。查不成从不拦。`guard --off` 之后文件里什么都不剩、又没进 git 的，一并删掉。
 - 提示里教人敲的命令与安装方式一致：npx 运行的说 `npx tna-cli …`。
 - 与任务里的反证不同：旧检查不通过时也会退给 agent 一次，要求它恢复测试或逐条说明为什么期望变了，因为这时没有契约和人工审阅兜底。

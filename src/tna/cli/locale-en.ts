@@ -271,4 +271,17 @@ Object.assign(SERVER_EN, {
 	// 反证里跳过、删文件的说法
 	"有 {0} 处还能通过的旧测试被跳过、删掉或改写了": "{0} old {0|test that still passes was|tests that still pass were} skipped, removed or changed",
 	"测试文件删掉了（{0} 条断言）": "test file deleted ({0} {0|assertion|assertions})",
+	// 收工钩子记下的话与统计
+	"你这次要的是：": "You asked for: ",
+	"（这一会话的第 {0} 句，也是最近一句；前面的话里可能还有要求）": " (the latest of {0} {0|message|messages} this session; an earlier one may have asked for this)",
+	"你交代的话只记在本仓库的 .git 里（最近 200 条，不提交、不上传）；不想记：{0} guard --no-prompts": "Your prompts are stored only in this repository's .git (the last 200, never committed or uploaded). To turn that off: {0} guard --no-prompts",
+	"不记你交代的话": "Your prompts are not recorded", "已删掉之前记下的话（.git/tna/asked.jsonl）": "Deleted the prompts recorded earlier (.git/tna/asked.jsonl)",
+	"--days 要是 1 到 3650 之间的整数": "--days must be a whole number from 1 to 3650",
+	"最近 {0} 天没有记录。运行 {1} guard，之后 Claude Code 每次改完代码收工都会记一笔": "Nothing recorded in the last {0} {0|day|days}. Run {1} guard, and each time Claude Code finishes after changing code it is recorded",
+	"最近 {0} 天查了 agent 的 {1} 轮改动": "{1} agent {1|turn|turns} checked in {0} {0|day|days}",
+	"没有发现问题": "clean", "被退回去后自己改好了，没用你管": "had a problem, got sent back and fixed it without you", "要你来看": "needed you",
+	"有没人盯着的地方，只告诉了你": "left something no test watches (you were told)", "退回去了，还没有下文": "sent back, no result yet",
+	"轮数太少，还说不出比例": "too few to say", "{0}% 不用你做任何事": "{0}% needed nothing from you",
+	"另有 {0} 轮没有查成，不算在上面": "{0} more {0|turn|turns} could not be checked (not counted above)",
+	"没有可查的改动": "nothing left to compare", "测试没有通过": "the tests were already failing",
 });
