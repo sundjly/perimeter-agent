@@ -7,6 +7,11 @@
 - `tna guard` 多装一个提问钩子，把你交代的话记在本仓库的 `.git` 里；退回 agent 时先引用那句话。`--no-prompts` 不记。旧安装再运行一次 `tna guard` 即可。
 - `tna check --stats`：最近查了几轮、几轮不用你管、几轮没查成。
 - 修：agent 自己先运行过 `tna check`，收工钩子就放行动过手脚的改动。
+- 记忆装载改为分层：放得下就全装；放不下时相关的装全文，其余每条一行目录，agent 用 `memory_expand` 打开。出厂策略 `route-2`；切换过自定义装载策略的租户和项目仍按旧版走，在策略页填 `fullShare` 才启用。
+- 清单里分开显示「展开读过」「agent 说用到了」「没看到用过的迹象」；不再因为没被引用而降权，改进清理队列。
+- agent 自己会读的 `CLAUDE.md` / `AGENTS.md` 内容不重复装；来源文件改过的标出可能过时。
+- 冷启动导入增加 `.cursorrules`、`.cursor/rules/*.mdc`、`GEMINI.md`（`.github/copilot-instructions.md` 原来就读）。
+- 记忆查询按词、不限顺序。
 
 ## 1.0.0
 

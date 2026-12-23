@@ -75,7 +75,7 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 | `GET /tasks?project=&state=a,b&parent=&kind=&limit=&before=` | — | `{ tasks: TaskSummary[], next?: string }` |
 | `GET /tasks/:id` | — | `{ task: Task, summary: TaskSummary, draftHash?: string, progress?: AggregateProgress, rollup?: { activeMs, costUsd, interruptsUsed, decisions }, children: TaskSummary[] }`（`rollup`：有子任务时，父子合计；`draftHash`：当前契约草案的标识） |
 | `GET /tasks/:id/events?from=` | — | `{ events: TaskEvent[] }` |
-| `GET /tasks/:id/brief` | — | `{ brief: TaskBrief, markdown: string }` |
+| `GET /tasks/:id/brief` | — | `{ brief: TaskBrief, markdown: string }`（`brief.context`：最近一次运行装了全文、只列标题、agent 自己读的条数） |
 | `GET /tasks/:id/artifacts/:artifactId` | — | `text/plain`，强制 `nosniff`、`Content-Disposition: attachment`；正文超过 1 MiB（截图 8 MiB）时截断并带 `X-Truncated: 1`；父任务路径也能取到可见的直接子任务的产物，同号不同内容返回 409 |
 | `GET /tasks/:id/evidence/:evidenceId` | — | 同上；截图为 `image/png` |
 | `POST /tasks/:id/confirm` | `ConfirmRequest` | `{ task }` |
@@ -184,6 +184,10 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
 | `POST /manifests/:id/remove` | `{ memoryId }` | `{ rerun: boolean }` |
 | `POST /manifests/:id/pin` | `{ memoryId, on: boolean }` | `{ memory }` |
 | `GET /manifests/:id/why/:memoryId` | — | `{ included, cause?, detail }` |
+
+`q` 按词查：顺序不限，命中多、词稀有的排前面，一个词都没对上的不返回。
+
+清单条目的 `form`：`full`、`summary_with_pointer`、`index`（上下文里只有一行标题）、`native`（没装，agent 自己从仓库文件读，`tokens=0`）。`opened`＝本次运行里展开或查出来读过；`usage.cited`＝agent 在报告里说用到了；`outdated`＝来源文件里已经没有这句话；`scores` 是打分明细。清理队列的 `reason`：`often_removed`、`source_changed`、`no_sign_of_use`、`long_unused`。指标 `memory_cite_rate` 的分母是装了全文、被展开或被引用的条目（目录行与 `native` 不算），分子是 agent 自称引用的。
 
 `MemoryView = MemoryEntry & { canDecide: boolean }`。`rerun=true` 表示这条记忆影响过当前结果，任务已带着修正后的上下文重跑。经 `/confirm` 或 `POST /memories` 同主题新写取代旧条目时同样重跑（响应不带 `rerun`）。任务层记忆只有能操作该任务的人能生效、确认、置顶、标过期，其他人写入或纠正只成为提议。
 
@@ -390,7 +394,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `POST /projects/:id/calibration/start` | `{ verifier, humans }` | `{ started }` |
 
 - `/import/` 下的请求体上限 2 MB；历史需求只提炼常见验收标准与术语，原文不入库。
-- `change` 只写要改的参数：`tokenBudget`、`minScore`、`recencyHalfLifeDays`、`fullFormMaxTokens`、`usagePenalty`、`weights`。会让标注样本装进不该装的记忆的参数不能切换。
+- `change` 只写要改的参数：`tokenBudget`、`minScore`、`recencyHalfLifeDays`、`fullFormMaxTokens`、`usagePenalty`（只对没有 `fullShare` 的旧版策略）、`fullShare`、`weights`。比现行参数让标注样本装进更多不该装的记忆的，不能切换。
 - 埋点混在本人的 `GET /inbox` 里，形状与真任务相同，走同一组 `/tasks/:id…` 接口。作出决定（`accept`、`request-changes`、`reject`，含 `/batch/accept` 的单条结果）时，响应多一个 `calibration` 字段，说明这是埋点、缺陷是什么、有没有发现。对埋点做其他写操作会让它作废，不计入结果。其他人访问同一编号得到 404。
 
 ## 14. 手机与桌面设备
