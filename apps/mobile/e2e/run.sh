@@ -13,6 +13,14 @@ trap 'stand down "$dir" || true' EXIT
 if [ "$platform" = android ]; then
 	# 刚开机时系统桌面常常卡住，「没有响应」的对话框会盖住整个屏幕。不弹它；TNA 自己卡住时会被直接结束，后面的断言照样失败
 	adb shell settings put global hide_error_dialogs 1
+	# 这个设置不关已经弹出来的：开机时就卡住的那个程序要结束掉，对话框才跟着消失
+	for _ in $(seq 20); do
+		stuck=$(adb shell dumpsys window windows | grep -oE 'Application Not Responding: [A-Za-z0-9_.]+' | sort -u | sed 's/.*: //' | grep -vx io.github.sundjly.tna || true)
+		[ -n "$stuck" ] || break
+		echo "没有响应，结束它：$stuck"
+		for app in $stuck; do adb shell am force-stop "$app"; done
+		sleep 3
+	done
 	adb install -r "$package"
 	for port in $(stand ports "$dir"); do adb reverse "tcp:$port" "tcp:$port"; done
 else
