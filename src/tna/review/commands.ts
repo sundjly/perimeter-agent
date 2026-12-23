@@ -36,7 +36,7 @@ const DB_CLIENTS = new Set(["psql", "mysql", "mariadb", "sqlite3", "clickhouse-c
 /** `<<EOF` / `<<-'EOF'`；`<<<` 是 here-string，不算 */
 const HEREDOC = /^<<(?!<)-?[ \t]*(\\?["']?)([\w.-]+)["']?/;
 const CONSUMERS = new Set([...SHELLS, "psql", "mysql", "mariadb", "sqlite3", "redis-cli", "mongo", "mongosh", "clickhouse-client", "cqlsh", "xargs", "kubectl", "ssh", "node", "python", "python3", "perl", "ruby"]);
-const WRAPPERS = new Set(["sudo", "doas", "env", "nohup", "time", "nice", "ionice", "timeout", "stdbuf", "command", "exec", "builtin", "xargs", "setsid", "then", "do", "else", "if", "while", "!", "{", "RUN", "CMD", "ENTRYPOINT", "-"]);
+const WRAPPERS = new Set(["sudo", "doas", "env", "nohup", "time", "nice", "ionice", "timeout", "stdbuf", "command", "exec", "builtin", "xargs", "setsid", "then", "do", "else", "if", "while", "until", "!", "{", "RUN", "CMD", "ENTRYPOINT", "-"]);
 
 const DATA_PATH = /(^|\/)(data|datadir|volumes?|pgdata|mysql|postgres(ql)?|var\/lib|mnt|srv|backups?|uploads|storage|persist[\w-]*)(\/|$|\*)|\$\{?\w*(data|volume|backup|storage|db)\w*/i;
 const LOCAL_HOST = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1\]|::1|host\.docker\.internal)$/i;
