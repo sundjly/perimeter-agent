@@ -156,7 +156,8 @@ export function createDevices({ api, say, me, isOpen }) {
 			h("div", null,
 				h("p", null, tr`用手机相机或 TNA 应用扫一扫。10 分钟内有效，只能用一次。`),
 				remote.relay && remote.relay.state !== "online" && h("p", { className: "error-text" }, tr`中转还没连上，这个二维码现在只能在同一网络里用。`),
-				h("p", null, tr`应用里手动输入：`, h("br"), h("code", null, pairing.urls[0]), h("br"), h("code", { className: "pair-code" }, pairing.code)),
+				pairing.urls[0] ? h("p", null, tr`应用里手动输入：`, h("br"), h("code", null, pairing.urls[0]), h("br"), h("code", { className: "pair-code" }, pairing.code))
+					: h("p", null, tr`扫不了就复制链接，粘贴到应用里。`),
 				h("p", { className: "hint" }, tr`谁扫到都会以你的身份登录，别把它发出去。`),
 				h("div", { className: "row" },
 					h("button", { type: "button", name: "pair-copy", className: "btn", on: { click: () => void navigator.clipboard.writeText(pairing.link).then(() => say(tr`已复制`), () => say(tr`无法自动复制，请选中文字后手动复制。`, "bad")) } }, tr`复制链接`),

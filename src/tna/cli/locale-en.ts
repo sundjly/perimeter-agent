@@ -14,6 +14,7 @@ Object.assign(SERVER_EN, {
 	"这台电脑会自己接着连它：新地址要过一两分钟才生效。用 tna remote 查看，连上后运行 tna device pair 配对手机。": "This computer will keep trying: a new address takes a minute or two to work. Check with tna remote, then run tna device pair.",
 	"先运行 tna remote set network 打开手机访问，再配对": "Run tna remote set network to turn on phone access, then pair",
 	"用手机相机或 TNA 应用扫一扫。10 分钟内有效，只能用一次。": "Scan it with your phone's camera or the TNA app. It works once and expires in 10 minutes.",
+	"扫不了就把这条链接粘贴到应用里：{0}": "If you can't scan it, paste this link into the app: {0}",
 	"应用里手动输入：{0}  配对码 {1}": "Or type this in the app: {0}  code {1}",
 	"谁扫到都会以你的身份登录，别把它发出去。": "Anyone who scans it signs in as you, so don't share it.",
 	"{0} 要的是 JSON": "{0} must be JSON",

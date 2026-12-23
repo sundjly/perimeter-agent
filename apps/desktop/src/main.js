@@ -5,12 +5,14 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, screen, session, shell, Tray } from "electron";
 import { autostart, setAutostart } from "./autostart.js";
 import { installCli } from "./cli-shim.js";
 import { keys, locale, setLocale, t } from "./i18n.js";
-import { createNavigation, pairUrl, parseOpen, parseTarget, preferred } from "./links.js";
+import { Bridge, findPath } from "./bridge.js";
+import { createNavigation, isTunnel, pairUrl, parseOpen, parseTarget, preferred, shown } from "./links.js";
 import { LocalServer, nativeRunner, wslRunner } from "./local.js";
 import { openSettings, visibleBounds } from "./settings.js";
 import { loginEnv } from "./shell-env.js";
@@ -44,6 +46,27 @@ let awake;
 const pendingLinks = [];
 /** 服务器 id → ServerWindow */
 const windows = new Map();
+/** 服务器 id → Bridge：经加密隧道连的那些 */
+const bridges = new Map();
+
+/** 隧道代码和网页用的是同一份 */
+async function tunnelFetch() {
+	const { createTunnelFetch, webSuite } = await import(pathToFileURL(join(serverDir, "web/tna/tunnel.js")).href);
+	return createTunnelFetch({ suite: webSuite(), WebSocket });
+}
+/** 打开这台服务器的本机转发，并记住端口 */
+async function bridge(server) {
+	if (!server.urls || bridges.has(server.id)) return;
+	const opened = new Bridge(server.urls, await tunnelFetch());
+	bridges.set(server.id, opened);
+	const port = await opened.listen(Number(new URL(server.url).port));
+	remember(server, { url: `http://127.0.0.1:${port}` });
+}
+function remember(server, patch) {
+	Object.assign(server, patch);
+	const servers = settings.get("servers");
+	settings.set({ servers: servers.some((s) => s.id === server.id) ? servers.map((s) => (s.id === server.id ? { ...s, ...patch } : s)) : [...servers, server] });
+}
 
 const asset = (name) => nativeImage.createFromPath(join(ROOT, "../assets", name));
 const message = (win, options) => (win && win.isVisible() ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
@@ -73,6 +96,7 @@ class ServerWindow {
 	#timer;
 	#hash = "";
 	#crashedAt = 0;
+	#learned = false;
 
 	constructor(server) {
 		this.server = server;
@@ -192,7 +216,10 @@ class ServerWindow {
 	async connect() {
 		const hash = this.#hash;
 		this.#hash = "";
-		if (this.server.id !== LOCAL) return this.load(`${this.server.url}/tna/${hash}`);
+		if (this.server.id !== LOCAL) {
+			await bridge(this.server);
+			return this.load(`${this.server.url}/tna/${hash}`);
+		}
 		await this.screen({ screen: "busy", title: t("正在启动 TNA…") });
 		await this.opening(() => local.start());
 		if (hash) this.#later(hash);
@@ -228,7 +255,7 @@ class ServerWindow {
 	#unreachable(reason) {
 		const base = this.#base;
 		this.tell({ type: "waiting", count: 0, working: 0 });
-		void this.screen({ screen: "error", title: t("连不上 {0}", this.server.id === LOCAL ? "TNA" : this.server.name), detail: `${base ?? ""} ${reason}` });
+		void this.screen({ screen: "error", title: t("连不上 {0}", this.server.id === LOCAL ? "TNA" : this.server.name), detail: this.server.urls ? this.server.urls.map(shown).join("\n") : `${base ?? ""} ${reason}` });
 		// 笔记本合盖、换网都会断；隔一会儿自己再试，不用人来点
 		const probe = async () => {
 			if (this.win.isDestroyed() || this.view.screen !== "error") return;
@@ -237,6 +264,18 @@ class ServerWindow {
 			this.#timer = setTimeout(probe, RETRY_MS);
 		};
 		this.#timer = setTimeout(probe, RETRY_MS);
+	}
+
+	/** 电脑换了网段、装了中转：趁连着时把新地址记下来 */
+	async #learn() {
+		if (!this.server.urls || this.#learned) return;
+		this.#learned = true;
+		const res = await this.win.webContents.session.fetch(`${this.server.url}/api/v1/remote`).catch(() => undefined);
+		if (!res?.ok) return void (this.#learned = false);
+		const urls = (await res.json()).addresses?.filter(isTunnel) ?? [];
+		if (urls.length === 0) return;
+		remember(this.server, { urls });
+		bridges.get(this.server.id)?.update(urls);
 	}
 
 	retry() {
@@ -249,6 +288,7 @@ class ServerWindow {
 			this.waiting = Number.isSafeInteger(note.count) && note.count > 0 ? note.count : 0;
 			this.working = Number.isSafeInteger(note.working) && note.working > 0 ? note.working : 0;
 			refresh();
+			void this.#learn();
 		} else if (note.type === "show") this.show();
 		else if (note.type === "signed-out" && this.server.id === LOCAL) void this.opening(() => local.start());
 	}
@@ -290,16 +330,23 @@ async function connectTo(input, report) {
 		return report({ message: t("公网地址必须是 https") });
 	}
 	if (!target) return report({ message: t("这不是有效的地址或配对链接") });
-	const reachable = await Promise.all(preferred(target.urls).map(async (url) => ({ url, up: await fetch(`${url}/auth/config`, { signal: AbortSignal.timeout(6_000) }).then((r) => r.ok, () => false) })));
+	const tunnels = target.urls.filter(isTunnel);
+	const reachable = await Promise.all(preferred(target.urls.filter((u) => !isTunnel(u))).map(async (url) => ({ url, up: await fetch(`${url}/auth/config`, { signal: AbortSignal.timeout(6_000) }).then((r) => r.ok, () => false) })));
 	const url = reachable.find((r) => r.up)?.url;
-	if (!url) return report({ message: t("连不上 {0}", target.name ?? new URL(target.urls[0]).host), detail: target.urls.join("\n") });
-	const servers = settings.get("servers").filter((s) => s.id !== LOCAL);
-	const known = servers.find((s) => s.url === url);
-	const server = known ?? { id: randomUUID(), url, name: target.name ?? new URL(url).hostname };
-	if (!known) settings.set({ servers: [...servers, server] });
+	// 有自己的 https 地址就直接开；不然走加密隧道
+	const path = url ?? (tunnels.length ? await findPath(tunnels, await tunnelFetch()) : undefined);
+	if (!path) return report({ message: t("连不上 {0}", target.name ?? new URL(shown(target.urls[0])).host), detail: target.urls.map(shown).join("\n") });
+	const key = path.split("#")[1];
+	const known = settings.get("servers").find((s) => (url ? s.url === url : s.urls?.some((u) => u.endsWith(`#${key}`))));
+	const server = known ?? { id: randomUUID(), url: url ?? "http://127.0.0.1:0", name: target.name ?? new URL(shown(path)).hostname };
+	if (!url) {
+		remember(server, { urls: tunnels });
+		await bridge(server);
+		bridges.get(server.id).update(tunnels);
+	} else if (!known) remember(server, {});
 	const opened = windows.get(server.id) ?? new ServerWindow(server);
 	opened.show();
-	await opened.load(target.code ? pairUrl(url, target) : `${url}/tna/`);
+	await opened.load(target.code ? pairUrl(server.url, target) : `${server.url}/tna/`);
 	if (connectWindow && !connectWindow.isDestroyed()) connectWindow.destroy();
 	rebuildMenus();
 }
@@ -343,6 +390,8 @@ async function forget(server) {
 	if (response !== 0) return;
 	windows.get(server.id)?.win.destroy();
 	await session.fromPartition(`persist:server-${server.id}`).clearStorageData();
+	bridges.get(server.id)?.close();
+	bridges.delete(server.id);
 	settings.set({ servers: settings.get("servers").filter((s) => s.id !== server.id), ...(settings.get("last") === server.id ? { last: LOCAL } : {}) });
 	refresh();
 	if (![...windows.values()].some((w) => w.win.isVisible())) serverWindow(LOCAL).show();
@@ -606,7 +655,7 @@ void app.whenReady().then(async () => {
 	if (state?.configured || settings.get("servers").length === 0) serverWindow(LOCAL);
 	if (!hidden && pendingLinks.length === 0) current().show();
 	for (const link of pendingLinks.splice(0)) openLink(link);
-	powerMonitor.on("resume", () => { for (const w of windows.values()) w.retry(); });
+	powerMonitor.on("resume", () => { for (const b of bridges.values()) b.reset(); for (const w of windows.values()) w.retry(); });
 	powerMonitor.on("shutdown", () => { shuttingDown = true; app.quit(); });
 	updater.watch();
 }).catch((err) => {

@@ -89,6 +89,8 @@ const shot = async (page, name) => shots && page.screenshot({ path: join(shots, 
 const windowsNow = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => ({ title: w.getTitle(), visible: w.isVisible(), url: w.webContents.getURL() })));
 
 let remote;
+let relay;
+let secondOrigin;
 try {
 	step("打开应用");
 	const first = await open();
@@ -149,10 +151,16 @@ try {
 		remote = spawn(process.execPath, [join(here, "scripts/smoke-server.js"), String(port), dir], { stdio: "inherit" });
 		await until("第二台启动", () => fetch(`http://127.0.0.1:${port}/auth/config`).then((r) => r.ok, () => false));
 	}
-	// 只借这个设置拿到配对码；连还是走回环
-	if (POSIX) tna(other, "remote", "set", "proxy", "--url", "https://tna.example.test");
-	const { code } = POSIX ? JSON.parse(tna(other, "device", "pair", "--yes", "--json")) : JSON.parse(readFileSync(join(dir, "pairing.json"), "utf8"));
-	const link = `http://127.0.0.1:${port}/pair#c=${code}&n=studio`;
+	// 不在一个网络里的样子：第二台只连着中转，不开放端口
+	if (POSIX) {
+		const at = await freePort();
+		relay = spawn(process.execPath, [cli, "relay", "serve", "--port", String(at)], { cwd: dir, env: environment(other), stdio: "ignore" });
+		await until("中转启动", () => fetch(`http://127.0.0.1:${at}/healthz`).then((r) => r.ok, () => false));
+		tna(other, "remote", "relay", `http://127.0.0.1:${at}`);
+		tna(other, "remote", "set", "relay");
+	}
+	const { link: issued } = POSIX ? JSON.parse(tna(other, "device", "pair", "--yes", "--json")) : JSON.parse(readFileSync(join(dir, "pairing.json"), "utf8"));
+	const link = issued.replace(/&n=[^&]*/, "&n=studio");
 	const opened = app.waitForEvent("window", { predicate: async (p) => { await p.waitForURL(/\/pair/, { timeout: 30_000 }).catch(() => {}); return p.url().includes("/pair"); }, timeout: 40_000 });
 	if (POSIX) {
 		const [small] = await Promise.all([app.waitForEvent("window"), app.evaluate(({ Menu }) => {
@@ -176,6 +184,8 @@ try {
 	await second.locator("#side").waitFor();
 	const me = await second.evaluate(() => fetch("/api/v1/me").then((r) => r.json()));
 	assert.ok(me.device, "以设备身份登录");
+	secondOrigin = new URL(second.url()).origin;
+	assert.notEqual(secondOrigin, `http://127.0.0.1:${port}`, "走的是本机转发，不是直接连");
 	assert.ok((await windowsNow()).some((w) => w.title === "studio — TNA"));
 	await shot(second, "5-second");
 
@@ -199,7 +209,7 @@ try {
 
 	step("再打开：记得连过哪里，不用重新配对");
 	await open();
-	const again = await until("第二台的窗口", async () => (await Promise.all(app.windows().map(async (w) => (w.url().startsWith(`http://127.0.0.1:${port}`) && await w.locator("#side").count() ? w : undefined)))).find(Boolean));
+	const again = await until("第二台的窗口", async () => (await Promise.all(app.windows().map(async (w) => (w.url().startsWith(secondOrigin) && await w.locator("#side").count() ? w : undefined)))).find(Boolean));
 	assert.ok((await again.evaluate(() => fetch("/api/v1/me").then((r) => r.json()))).device);
 	if (POSIX) {
 		await until("本机也自己启动了", () => existsSync(join(mine, "run.json")));
@@ -220,6 +230,7 @@ try {
 } finally {
 	app?.process().kill();
 	remote?.kill();
+	relay?.kill();
 	await new Promise((r) => setTimeout(r, 1000));
 	rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 }

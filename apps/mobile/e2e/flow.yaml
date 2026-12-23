@@ -68,7 +68,11 @@ appId: io.github.sundjly.tna
 - takeScreenshot: 7-settings
 - tapOn: { id: "tab-tasks" }
 - tapOn: ".*Fix the login page on Safari.*"
+# 网页里固定在底部的按钮先出来；验收标准在小屏上要往下滚才看得到
 - extendedWaitUntil:
-    visible: "Acceptance criteria.*"
+    visible: "Confirm and start"
     timeout: 60000
 - takeScreenshot: 8-web
+- scrollUntilVisible:
+    element: "Acceptance criteria.*"
+    timeout: 30000

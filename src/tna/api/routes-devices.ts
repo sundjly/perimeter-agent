@@ -52,10 +52,11 @@ export function deviceRoutes(app: TnaAppPort, devices: Devices, remote: RemoteAc
 			notFromDevice(r);
 			const status = remote.status();
 			const { mode, error } = status;
-			const urls = status.routes.map((x) => x.url);
-			if (urls.length === 0) throw new TnaError("invalid_transition", error ? `手机访问没有开起来：${error}` : mode === "off" ? "先打开手机访问，再配对" : "这台电脑没有连着局域网或 Tailscale，手机连不过来；连上网络再配对");
+			if (status.routes.length === 0) throw new TnaError("invalid_transition", error ? `手机访问没有开起来：${error}` : mode === "off" ? "先打开手机访问，再配对" : "这台电脑没有连着局域网或 Tailscale，手机连不过来；连上网络再配对");
 			const { code, expiresAt } = devices.offer(r.ctx);
 			const name = machineName();
+			// 手输得动的只有直连地址；中转要带钥匙，得扫码或粘贴整条链接
+			const urls = status.routes.filter((x) => x.kind !== "relay").map((x) => x.url);
 			return { code, expiresAt, link: pairingLink(status, code, name), urls, name };
 		}),
 		route("POST", "/devices/:id/revoke", {}, (r) => {

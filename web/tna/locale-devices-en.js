@@ -13,7 +13,7 @@ export const UI_DEVICES_EN = {
 	"中转还没连上，这个二维码现在只能在同一网络里用。": "The relay isn't connected yet, so this QR code only works on the same network for now.",
 	"有自己的 https 地址（反向代理或 tailscale serve），把它转到本机的 {0} 端口，再填在这里。": "If you have your own https address (a reverse proxy or tailscale serve), forward it to port {0} on this computer and enter it here.",
 	"只走这个地址，不对局域网开放": "Use only this address, not the local network",
-	"配对二维码": "Pairing QR code", "用手机相机或 TNA 应用扫一扫。10 分钟内有效，只能用一次。": "Scan it with your phone's camera or the TNA app. It works once and expires in 10 minutes.", "应用里手动输入：": "Or type this in the app: ",
+	"配对二维码": "Pairing QR code", "用手机相机或 TNA 应用扫一扫。10 分钟内有效，只能用一次。": "Scan it with your phone's camera or the TNA app. It works once and expires in 10 minutes.", "扫不了就复制链接，粘贴到应用里。": "Can't scan it? Copy the link and paste it into the app.", "应用里手动输入：": "Or type this in the app: ",
 	"谁扫到都会以你的身份登录，别把它发出去。": "Anyone who scans it signs in as you, so don't share it.", "复制链接": "Copy link", "配对手机": "Pair a phone", "已配对 {0}": "Paired {0}", "二维码过期了，再点一次重新生成。": "The QR code expired. Create a new one.",
 	"已移除 {0}，它不能再连上来了": "Removed {0}. It can no longer connect", "移除": "Remove", "就是这台": "this device", "最近使用 {0}": "last used {0}", "推送已开": "push on", "手机访问没有开起来：": "Phone access didn't start: ", "这台电脑现在没有连上任何网络。": "This computer isn't connected to any network.",
 	"连接": "Connect", 	"配对这台设备": "Pair this device", "连接到 {0}": "Connect to {0}", "连接到 TNA": "Connect to TNA", "在 TNA 应用里打开": "Open in the TNA app", "配对码（电脑上「设置 → 手机与设备」里）": "Pairing code (on your computer, under Settings → Phones and devices)", "这台设备叫什么": "Name this device", "在浏览器里使用": "Use in this browser",

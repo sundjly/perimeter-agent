@@ -361,7 +361,8 @@ async function pairDevice(c: Context): Promise<number | void> {
 	if (raw(c, out)) return;
 	console.log(`\n${qrText(out.link)}\n`);
 	say("用手机相机或 TNA 应用扫一扫。10 分钟内有效，只能用一次。");
-	say(`应用里手动输入：${out.urls[0]}  配对码 ${out.code}`);
+	if (out.urls[0]) say(`应用里手动输入：${out.urls[0]}  配对码 ${out.code}`);
+	else say(`扫不了就把这条链接粘贴到应用里：${out.link}`);
 	console.log(dim(ts("谁扫到都会以你的身份登录，别把它发出去。")));
 }
 

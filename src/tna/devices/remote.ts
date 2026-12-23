@@ -106,7 +106,11 @@ export class RemoteAccess {
 		const url = input.url?.trim() ? httpsOrigin(input.url, "公开地址必须是 https，且只到域名为止") : undefined;
 		if (input.mode === "proxy" && !url) throw new TnaError("invalid_input", "走反向代理时要填它的 https 地址");
 		if (input.mode === "relay" && !this.#settings.relay) throw new TnaError("invalid_input", "还没有设置中转的地址");
-		return this.#change({ ...this.#settings, mode: input.mode, url });
+		const status = await this.#change({ ...this.#settings, mode: input.mode, url });
+		if (input.mode !== "relay") return status;
+		// 只剩中转这一条路：连上了再说好了
+		await this.#relay?.settled(RELAY_WAIT_MS);
+		return this.status();
 	}
 
 	/** 换中转地址；不给地址就是不用中转。顺带把访问打开：填中转就是为了从外面连 */

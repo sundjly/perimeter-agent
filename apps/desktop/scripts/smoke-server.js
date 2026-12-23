@@ -23,7 +23,10 @@ const post = async (path, body) => {
 	if (!res.ok) throw new Error(`${path} → ${res.status} ${await res.text()}`);
 	return res.json();
 };
-// 只借这个设置拿到配对码；连还是走回环
-await post("/remote", { mode: "proxy", url: "https://tna.example.test" });
+const { createRelay } = await load("relay/server.js");
+const relay = createRelay({ webRoot: join(server, "../../relay/public") });
+await new Promise((done) => relay.listen(0, "127.0.0.1", done));
+await post("/remote/relay", { url: `http://127.0.0.1:${relay.address().port}` });
+await post("/remote", { mode: "relay" });
 writeFileSync(join(dir, "pairing.json"), JSON.stringify(await post("/devices/pairings", {})));
 console.log(`第二台：${runtime.url}`);

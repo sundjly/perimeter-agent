@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createNavigation, pairUrl, parseOpen, parseTarget, preferred, privateHost } from "../src/links.js";
+import { createNavigation, isRelay, isTunnel, pairUrl, parseOpen, parseTarget, preferred, privateHost, shown, tidy } from "../src/links.js";
 
 test("只有自己网络里的地址算内网", () => {
 	for (const host of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.9", "100.64.0.1", "169.254.1.1", "::1", "[fd7a::1]", "[fe80::1]", "mac.local", "studio", "mac.tail1234.ts.net"]) assert.ok(privateHost(host), host);
@@ -13,6 +13,21 @@ test("认得二维码链接、深链和光写的地址", () => {
 	assert.deepEqual(parseTarget(" tna.example.com "), { urls: ["https://tna.example.com"] });
 	assert.deepEqual(parseTarget("192.168.1.9:8789"), { urls: ["http://192.168.1.9:8789"] });
 	assert.deepEqual(parseTarget("https://tna.example.com/tna/#/inbox"), { urls: ["https://tna.example.com"] });
+});
+
+test("带钥匙的链接：内网地址换成加密的走法，中转排最后；钥匙不给人看", () => {
+	const k = "A".repeat(43);
+	const relay = `relay:https://r.example.com#${k}`;
+	const { urls } = parseTarget(`https://r.example.com/pair#c=ABCDE-FGHJK&k=${k}&r=&u=http%3A%2F%2F192.168.1.9%3A8789&u=https%3A%2F%2Ftna.example.com&n=studio`);
+	assert.deepEqual(urls, [`e2e:http://192.168.1.9:8789#${k}`, "https://tna.example.com", relay]);
+	assert.deepEqual(preferred(urls), ["https://tna.example.com", urls[0], relay]);
+	assert.deepEqual(parseTarget(`http://192.168.1.9:8789/pair#c=ABCDE-FGHJK&k=${k}&r=https%3A%2F%2Fr.example.com`).urls, [urls[0], relay]);
+	assert.deepEqual(parseTarget(`tna://pair?${new URLSearchParams([["url", urls[0]], ["url", relay], ["code", "ABCDE-FGHJK"]])}`).urls, [urls[0], relay]);
+	assert.deepEqual([isTunnel(relay), isRelay(relay), isRelay(urls[0]), isTunnel("relay:https://r.example.com#short"), isTunnel(`relay:https://r.example.com/x#${k}`)], [true, true, false, false, false]);
+	assert.deepEqual([shown(relay), shown("https://a.com")], ["https://r.example.com", "https://a.com"]);
+	assert.deepEqual(tidy(["http://192.168.1.9:8789", urls[0], urls[0], "https://a.com"]), [urls[0], "https://a.com"]);
+	// 中转带来的钥匙不合法就当没有
+	assert.deepEqual(parseTarget("https://r.example.com/pair#c=ABCDE-FGHJK&k=bad&r=").urls, ["https://r.example.com"]);
 });
 
 test("看不懂的不认，公网明文拒绝", () => {
