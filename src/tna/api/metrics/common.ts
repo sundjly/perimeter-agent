@@ -12,6 +12,8 @@ export interface MetricItem {
 	numerator: number;
 	denominator: number;
 	note?: string;
+	/** 还不能给数时缺什么；界面写「尚未校准」，不写 0 */
+	pending?: string;
 }
 
 /** 按团队与规模档分别报告，不跨团队平均（PRD §3.4） */

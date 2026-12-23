@@ -2,9 +2,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TnaError } from "../src/tna/db.ts";
+import { computeMetrics } from "../src/tna/api/metrics.ts";
 import { buildCard, groupBatch } from "../src/tna/review/card.ts";
 import { checkConstraints } from "../src/tna/review/constraints.ts";
-import type { Task, VerifierReport } from "../src/tna/types.ts";
+import type { Task, TaskEvent, VerifierReport } from "../src/tna/types.ts";
 import { parseConstraint } from "../web/tna/constraints.js";
 import { alice, as, harness, type Harness, type HarnessOptions } from "./fixtures/tna-fakes.ts";
 
@@ -140,4 +141,31 @@ test("批量：没证明或没通过的子任务一定点名", () => {
 	const kids = ["a", "b", "c"].map((id) => child(id, [["接入验证码", "登录前校验", ["src/login.js"]]]));
 	for (const [i, k] of kids.entries()) k.contract = { criteria: [{ id: "c1", text: "测试通过", check: "machine", status: i === 2 ? "fail" : "pass", evidenceRefs: [] }] } as unknown as Task["contract"];
 	assert.deepEqual(groupBatch(kids).perTaskDiffs, { a: [], b: [], c: ["这件没通过：测试通过"] });
+});
+
+it("注意力只认服务端看到的打开到决定：虚报被截断，没打开过记为没有记录", async (h) => {
+	const id = await h.run();
+	const { card } = h.app.card(alice, id);
+	h.clock.at += 20_000;
+	for (let i = 0; i < 20; i++) h.app.recordAttention(alice, id, "review", 86_400_000);
+	h.app.accept(alice, id, { expectedVersion: h.task(id).version, inspected: card.mustInspect, attentionMs: 86_400_000 });
+	assert.equal(h.task(id).attentionMs, 20_000);
+	const other = await h.run("第二个");
+	const before = h.task(other).version;
+	h.app.accept(alice, other, { expectedVersion: before, inspected: ["criteria", "unverified", "risk", "notes", "changes", "verifier"], attentionMs: 60_000 });
+	assert.equal(h.task(other).attentionMs, 0);
+	const accepted = h.app.store.events(alice, other).find((e) => e.body.type === "task.accepted")!.body;
+	assert.equal(accepted.type === "task.accepted" && accepted.unviewed, true);
+});
+
+test("没有锁定基线或记录不够时不给 VOAH；快得读不完的审阅不算达标", () => {
+	const out = computeMetrics({
+		tasks: [{ id: "a", kind: "task", risk: { level: "R1" }, relations: { children: [] }, enteredAt: {} } as unknown as Task],
+		events: [{ taskId: "a", at: 1, actor: { kind: "human", id: "u" }, body: { type: "attention.recorded", actor: "u", surface: "review", ms: 500 } } as unknown as TaskEvent],
+		manifests: [], now: 2,
+	});
+	const by = Object.fromEntries(out.items.map((i) => [i.id, i]));
+	assert.deepEqual([by.voah!.value, by.voah!.pending], [null, "还没有锁定的基线"]);
+	assert.equal(by.review_ms_R1!.value, null);
+	assert.match(by.review_ms_R1!.note!, /1 件不到 5 秒/);
 });

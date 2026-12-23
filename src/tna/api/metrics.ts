@@ -7,9 +7,12 @@ import type { ContextManifest, RiskLevel, Task, TaskEvent } from "../types.ts";
 import { median, type MetricItem, ratio, treeOf } from "./metrics/common.ts";
 import { GOALS } from "./metrics/goals.ts";
 import { signalItems, type Signals } from "./metrics/signals.ts";
+import { MIN_PLAUSIBLE_MS } from "../review/pace.ts";
 import { cycleItem, type Groups, groupRows, observe, type Observed, valueItems } from "./metrics/value.ts";
 
 export type { GroupRow, MetricItem } from "./metrics/common.ts";
+
+const MIN_MEASURED = 5;
 
 export interface Metrics {
 	items: MetricItem[];
@@ -32,6 +35,8 @@ export interface MetricsInput {
 	/** 项目 → 现行（已锁定）基线 */
 	baselines?: ReadonlyMap<string, Baseline>;
 	signals?: Signals;
+	/** 给 VOAH 与倍数之前至少要有几个期满且有查看记录的需求 */
+	minMeasured?: number;
 }
 
 export function computeMetrics(input: MetricsInput): Metrics {
@@ -50,7 +55,9 @@ export function computeMetrics(input: MetricsInput): Metrics {
 	const requirements = tasks.filter((t) => t.kind === "requirement").map((t) => observe(t, byId, eventsOf, input.now)).filter((r): r is Observed => r !== undefined && inRange(r.at));
 	const attention = new Map<string, number>();
 	for (const e of ranged) if (e.body.type === "attention.recorded") attention.set(e.taskId, (attention.get(e.taskId) ?? 0) + e.body.ms);
-	const value = { tasks, byId, requirements, attention, baselines: input.baselines ?? new Map<string, Baseline>() };
+	const unviewed = new Set(events.filter((e) => e.body.type === "task.accepted" && e.body.unviewed).map((e) => e.taskId));
+	const measured = (r: Observed): boolean => !unviewed.has(r.task.id) && r.tree.some((t) => (attention.get(t.id) ?? 0) > 0);
+	const value = { tasks, byId, requirements, attention, baselines: input.baselines ?? new Map<string, Baseline>(), measured, minMeasured: input.minMeasured ?? MIN_MEASURED };
 	const items: MetricItem[] = valueItems(value);
 
 	const reviewed = accepted.filter((t) => t.submissions > 0);
@@ -70,10 +77,20 @@ export function computeMetrics(input: MetricsInput): Metrics {
 	}
 	const targets: Partial<Record<RiskLevel, string>> = { R1: "≤ 30 秒", R2: "≤ 5 分钟" };
 	for (const level of ["R0", "R1", "R2", "R3"] as const) {
-		const samples = [...reviewMs].filter(([id]) => byId.get(id)?.risk?.level === level).map(([, ms]) => ms);
+		const all = [...reviewMs].filter(([id]) => byId.get(id)?.risk?.level === level).map(([, ms]) => ms);
+		// 快得读不完的不算达标样本，单独数出来
+		const samples = all.filter((ms) => ms >= MIN_PLAUSIBLE_MS);
+		const quick = all.length - samples.length;
 		const target = targets[level];
-		items.push(median(`review_ms_${level}`, `审阅时间（${level}）`, samples, { ...(target ? { target } : {}), note: "按任务累计界面记录的审阅时长" }));
+		items.push(median(`review_ms_${level}`, `审阅时间（${level}）`, samples, { ...(target ? { target } : {}), note: quick ? `按任务累计界面记录的审阅时长。另有 ${quick} 件不到 5 秒就决定了，不计入` : "按任务累计界面记录的审阅时长" }));
 	}
+
+	const byHand = ranged.filter((e) => e.body.type === "task.accepted" && e.actor.kind === "human" && byId.get(e.taskId)?.relations.parent === undefined);
+	const seen = byHand.filter((e) => !unviewed.has(e.taskId)).length;
+	items.push(ratio("attention_coverage", "验收时记到查看时间的占比", seen, byHand.length, "ratio", { note: `${byHand.length} 次人工验收里 ${seen} 次记到了；其余是没有记录（没查看就接受），不按 0 秒算` }));
+
+	const blockers = ranged.filter((e) => e.body.type === "evidence.attached" && e.body.evidence.kind === "verifier" && e.body.evidence.ok === false).length;
+	items.push(ratio("verifier_false_alarm_rate", "验证器阻断意见被判误报的占比", ranged.filter((e) => e.body.type === "finding.dismissed").length, blockers, "ratio", { note: "人看过后标为误报的条数 / 验证器提出的阻断意见条数" }));
 
 	const ran = new Set(ranged.filter((e) => e.body.type === "run.started").map((e) => e.taskId));
 	items.push(ratio("interrupts_per_task", "每任务打断次数", ranged.filter((e) => e.body.type === "decision.requested").length, ran.size, "count", { note: "决策请求数 / 有过运行的任务数" }));

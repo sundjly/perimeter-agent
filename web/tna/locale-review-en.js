@@ -1,6 +1,8 @@
 /** 证据包与审阅体验的英文，并入 locale-en.js；写法见那里的说明。 */
 
 export const UI_REVIEW_EN = {
+	"尚未校准": "Not calibrated yet",
+	"尚未校准：{0}": "Not calibrated yet: {0}",
 	"核对了 {0} 条约束": "Checked {0} {0|constraint|constraints}",
 	"把一条验证意见标为误报：{0}": "Marked a verifier finding as a false alarm: {0}",
 	"越过 {0} 条约束": "{0} {0|constraint|constraints} broken",
@@ -90,6 +92,14 @@ export const UI_REVIEW_EN = {
 };
 
 export const SERVER_REVIEW_EN = {
+	"按任务累计界面记录的审阅时长。另有 {0} 件不到 5 秒就决定了，不计入": "Recorded review time per task. {0} decided in under 5 seconds are left out",
+	"验收时记到查看时间的占比": "Accepts with recorded viewing time",
+	"{0} 次人工验收里 {1} 次记到了；其余是没有记录（没查看就接受），不按 0 秒算": "Recorded for {1} of {0} manual accepts; the rest are not recorded (accepted without viewing), not counted as 0 seconds",
+	"验证器阻断意见被判误报的占比": "Verifier false alarms",
+	"人看过后标为误报的条数 / 验证器提出的阻断意见条数": "Findings a person marked wrong / blocker findings raised by the verifier",
+	"只计上线满 14 天、期内无逃逸缺陷且记到了查看时间的需求。{0}；注意力只含本系统记录到的时间（含花在未验收任务上的，不含观察中需求的），不含会议等": "Counts only requirements 14 days past release with no escaped defect and recorded viewing time. {0}; attention is only what this system recorded (including on tasks not accepted, excluding requirements still observed), not meetings",
+	"还没有锁定的基线": "there is no locked baseline yet",
+	"期满且有查看记录的需求只有 {0} 个，至少要 {1} 个": "only {0} finished requirements have recorded viewing time; at least {1} are needed",
 	"先别接受：独立验证未通过": "Don't accept yet: independent verification failed",
 	"没有取到完整的改动": "the full change could not be read",
 	"驳回验证意见只能本人在界面或命令行做": "Only you, in the app or the CLI, can dismiss a verifier finding",

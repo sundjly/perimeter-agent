@@ -58,7 +58,8 @@ describe("指标（手算对照）", () => {
 	// 观察期满之后再算：VOAH 只计满 14 天无逃逸缺陷的需求
 	const NOW = 30 * 86_400_000;
 	const run = (extra: Partial<Parameters<typeof computeMetrics>[0]> = {}) => {
-		const out = computeMetrics({ tasks, events, manifests, now: NOW, to: 50_000_000, ...extra });
+		const baselines = new Map([["p", { rows: [] }]]) as unknown as Parameters<typeof computeMetrics>[0]["baselines"];
+		const out = computeMetrics({ tasks, events, manifests, now: NOW, to: 50_000_000, baselines, minMeasured: 1, ...extra });
 		return { generatedAt: out.generatedAt, by: Object.fromEntries(out.items.map((i) => [i.id, i])) as Record<string, MetricItem>, items: out.items };
 	};
 	const triple = (i: MetricItem) => [i.numerator, i.denominator, i.value];

@@ -52,7 +52,7 @@ export function formatUsd(n) {
 }
 
 export function formatMetric(item) {
-	if (item.value === null || item.value === undefined) return tr`暂无数据`;
+	if (item.value === null || item.value === undefined) return item.pending ? tr`尚未校准` : tr`暂无数据`;
 	const v = item.value;
 	if (item.unit === "ratio") return `${(v * 100).toFixed(1)}%`;
 	if (item.unit === "ms") return v < 1000 ? tr`${Math.round(v)} 毫秒` : v < 60_000 ? tr`${(v / 1000).toFixed(1)} 秒` : formatDuration(v);

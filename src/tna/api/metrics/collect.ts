@@ -100,7 +100,7 @@ export function measure(app: TnaAppPort, deps: MetricsDeps, ctx: Ctx, base: Base
 	});
 }
 
-export interface Trend { from: number; to: number; series: { id: string; label: string; unit: MetricItem["unit"]; target?: string; goal?: MetricItem["goal"]; points: { from: number; to: number; value: number | null; numerator: number; denominator: number }[] }[] }
+export interface Trend { from: number; to: number; series: { id: string; label: string; unit: MetricItem["unit"]; target?: string; goal?: MetricItem["goal"]; pending?: string; points: { from: number; to: number; value: number | null; numerator: number; denominator: number }[] }[] }
 
 /** 从现在往回数整周 */
 export function trend(app: TnaAppPort, deps: MetricsDeps, ctx: Ctx, base: Base, weeks: number, now: number): Trend {
@@ -111,7 +111,7 @@ export function trend(app: TnaAppPort, deps: MetricsDeps, ctx: Ctx, base: Base, 
 		series: TREND_IDS.flatMap((id) => {
 			const head = results.at(-1)!.items.get(id);
 			return head ? [{
-				id, label: head.label, unit: head.unit, ...(head.target ? { target: head.target } : {}), ...(head.goal ? { goal: head.goal } : {}),
+				id, label: head.label, unit: head.unit, ...(head.target ? { target: head.target } : {}), ...(head.goal ? { goal: head.goal } : {}), ...(head.pending ? { pending: head.pending } : {}),
 				points: results.map(({ b, items }) => ({ ...b, value: items.get(id)!.value, numerator: items.get(id)!.numerator, denominator: items.get(id)!.denominator })),
 			}] : [];
 		}),

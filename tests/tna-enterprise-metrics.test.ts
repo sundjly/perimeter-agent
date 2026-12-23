@@ -104,12 +104,12 @@ describe("14 天观察期与按组报告", () => {
 		attention("old", DAY, HOUR), attention("fresh", DAY, 5 * HOUR), attention("broken", DAY, HOUR), attention("chore", DAY, HOUR), attention("other", DAY, HOUR),
 		event("broken", 6 * DAY, defect, "human"), event("late", 20 * DAY, defect, "human"),
 	];
-	const out = computeMetrics({ tasks, events, manifests: [], now, baselines: new Map([["p", baseline]]) });
+	const out = computeMetrics({ tasks, events, manifests: [], now, baselines: new Map([["p", baseline]]), minMeasured: 1 });
 
 	test("VOAH 只计期满无缺陷的；观察中的单列，花在它身上的注意力也不进分母", () => {
 		const items = byId(out.items);
-		// old 3 + late 1 + other 1 点；注意力 old、broken、chore、other 各 1 小时
-		assert.deepEqual(triple(items.voah!), [5, 4, 1.25]);
+		// old 3 + other 1 点；late 一点查看记录都没有，不当 0 小时算进去。注意力 old、broken、chore、other 各 1 小时
+		assert.deepEqual(triple(items.voah!), [4, 4, 1]);
 		assert.deepEqual(triple(items.observing_share!), [1, 5, 0.2]);
 		assert.match(items.voah!.note!, /1 个需求没有上线记录/);
 	});
@@ -117,9 +117,9 @@ describe("14 天观察期与按组报告", () => {
 	test("按项目与规模档给倍数，不跨团队平均；没有基线的项目是空而不是假数字", () => {
 		const pick = (project: string, size: string | null) => out.groups.voah.find((r) => r.project === project && r.size === size)!;
 		const all = pick("p", null);
-		assert.deepEqual([all.numerator, all.denominator], [4, 3]);
+		assert.deepEqual([all.numerator, all.denominator], [3, 3]);
 		assert.equal(all.baseline!.value, 0.1);
-		assert.ok(Math.abs(all.multiple! - (4 / 3) / 0.1) < 1e-9);
+		assert.ok(Math.abs(all.multiple! - 1 / 0.1) < 1e-9);
 		// M 档：old 3 点，注意力 old + broken
 		assert.deepEqual([pick("p", "M").numerator, pick("p", "M").denominator, Math.round(pick("p", "M").multiple!)], [3, 2, 15]);
 		assert.deepEqual([pick("q", null).baseline, pick("q", null).multiple], [null, null]);

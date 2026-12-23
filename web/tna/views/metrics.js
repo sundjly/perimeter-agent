@@ -12,8 +12,8 @@ const SIZE_NAMES = labels({ S: "小（S）", M: "中（M）", L: "大（L）" })
 /** 没列进来的归到「其他」：服务端先加了新指标，这里也不会漏显示 */
 const GROUPS = [
 	[() => tr`价值与速度`, ["voah", "observing_share", "cycle_ms", "cost_per_outcome_usd", "cost_vs_human", "active_tasks", "size_mismatch_rate"]],
-	[() => tr`质量与验证`, ["r3_missed", "escaped_defect_rate", "first_pass_rate", "verifier_detection_rate", "human_detection_rate"]],
-	[() => tr`人的注意力`, ["interrupts_per_day", "interrupts_per_task", "contract_confirm_ms", "review_ms_R0", "review_ms_R1", "review_ms_R2", "review_ms_R3", "auto_accept_share", "unattended_rate"]],
+	[() => tr`质量与验证`, ["r3_missed", "escaped_defect_rate", "first_pass_rate", "verifier_detection_rate", "verifier_false_alarm_rate", "human_detection_rate"]],
+	[() => tr`人的注意力`, ["interrupts_per_day", "interrupts_per_task", "attention_coverage", "contract_confirm_ms", "review_ms_R0", "review_ms_R1", "review_ms_R2", "review_ms_R3", "auto_accept_share", "unattended_rate"]],
 	[() => tr`归属、上下文与记忆`, ["attribution_accuracy", "context_rework_per_task", "context_rework_share", "memory_cite_rate", "repeated_explanations", "recurrence_rate"]],
 	[() => tr`采用`, ["first_week_usable", "retention_12w"]],
 ];
@@ -36,7 +36,7 @@ function trendCard(ctx, series, now) {
 	const label = ts(series.label);
 	return h("figure", { className: "panel-card chart trend", data: { id: series.id } },
 		h("figcaption", null, h("span", { className: "stat-name" }, label),
-			h("strong", { className: latest ? "" : "nodata" }, latest ? as(latest.value) : tr`暂无数据`),
+			h("strong", { className: latest ? "" : "nodata" }, latest ? as(latest.value) : series.pending ? tr`尚未校准` : tr`暂无数据`),
 			latest && verdict({ ...series, value: latest.value })),
 		known.length === 0 ? null : [
 			h("div", { className: "plot", role: "img", ariaLabel: tr`${label}，${points.length} 周里 ${known.length} 周有数据，最近一次 ${as(latest.value)}` },
@@ -86,7 +86,7 @@ function itemTable(title, items) {
 	return section(title, h("div", { className: "table-wrap" }, h("table", { className: "metrics" },
 		h("thead", null, h("tr", null, [tr`指标`, tr`当前`, tr`目标`, tr`样本`].map((t) => h("th", { scope: "col" }, t)))),
 		h("tbody", null, items.map((m) => h("tr", { data: { id: m.id } },
-			h("th", { scope: "row" }, ts(m.label), m.note && h("span", { className: "hint block-hint" }, ts(m.note))),
+			h("th", { scope: "row" }, ts(m.label), m.pending && h("span", { className: "hint block-hint" }, tr`尚未校准：${ts(m.pending)}`), m.note && h("span", { className: "hint block-hint" }, ts(m.note))),
 			h("td", { className: m.value === null ? "nodata" : "num" }, formatMetric(m)),
 			h("td", null, ts(m.target) ?? "—", verdict(m)),
 			h("td", { className: "num" }, formatSample(m))))))));
