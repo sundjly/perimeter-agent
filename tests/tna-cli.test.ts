@@ -84,7 +84,7 @@ describe("本机模式", () => {
 		assert.deepEqual([ambient.pi!.source, ambient.pi!.ambient, chosen.pi!.source, chosen.pi!.ambient], ["OPENAI_API_KEY", true, "tna key", false]);
 
 		const alone = start("pi-only", [chosen]).load();
-		assert.equal(alone.executorModel, "pi/openrouter/anthropic/claude-sonnet-5.5");
+		assert.equal(alone.executorModel, "pi/openrouter/anthropic/claude-sonnet-5.6");
 		assert.deepEqual(alone.models.verifier.different, [{ agent: "pi", model: "openrouter/openai/gpt-6-sol" }]);
 		assert.deepEqual(start("pi-claude", [agent("claude"), chosen]).load().models.verifier.different, [{ agent: "pi", model: "openrouter/openai/gpt-6-sol" }], "专门存的密钥拿来复核");
 		assert.deepEqual(start("pi-ambient", [agent("claude"), ambient]).load().models.verifier.different, [{ agent: "claude", model: "opus" }]);
@@ -95,7 +95,7 @@ describe("本机模式", () => {
 		assert.equal(addPiModels(late.home, chosen.pi!.tuning), true);
 		const added = late.load().agents!.list[1]!;
 		assert.equal(added.model, "openai/gpt-6-sol", "原来默认的模型不动");
-		assert.ok(added.models!.includes("openrouter/anthropic/claude-sonnet-5.5"));
+		assert.ok(added.models!.includes("openrouter/anthropic/claude-sonnet-5.6"));
 		saveKey(keys, "openrouter", undefined);
 		assert.equal(await findPi(keys, {}), undefined);
 	});

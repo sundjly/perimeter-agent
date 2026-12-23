@@ -88,6 +88,7 @@ function taskText({ task, progress, children }: TaskReply): string {
 	const lines = [`${bold(clean(task.title))}  ${dim(task.id)}`, `${stateLabel(task.state)} · ${clean(task.project)} · ${formatUsd(task.usage.costUsd)}`];
 	if (task.intent.goal !== task.title) lines.push("", clean(task.intent.goal));
 	if (task.waitingOn) lines.push("", `${yellow("!")} ${text(task.waitingOn.reason)}`);
+	if (task.state === "failed" && task.failure) lines.push("", `${red("✗")} ${text(task.failure.reason)}`);
 	for (const r of openDecisions(task)) lines.push("", decisionText(task, r));
 	if (task.state === "clarifying" && task.draft) lines.push(contractText(task));
 	if (task.plan.length && task.state !== "clarifying") lines.push(heading("计划"), ...task.plan.map((s) => `  ${s.status === "done" ? green("✓") : s.status === "active" ? cyan("▸") : " "} ${text(s.text)}`));

@@ -13,7 +13,8 @@
 ### 用自己电脑上的 agent
 
 - `npx tna-cli`：找到装好的 agent、登记当前仓库、认出测试命令、打开浏览器，不需要 API key。`tna doctor --probe` 检查每个 agent 是否真的能用。
-- 支持 Claude Code、Codex、OpenCode，以及其他支持 ACP 的 agent。每个任务可以指定由谁做，中途也能换人，契约、进度和打回意见都带过去。
+- 一个 agent 都没装也能用：自带 pi。`tna key openrouter` 存一把 API 密钥，或者开着 Ollama / LM Studio；写和复核自动用两个不同的模型。桌面应用的欢迎页里可以直接填。
+- 支持 Claude Code、Codex、OpenCode，以及其他支持 ACP 的 agent；Perimeter 网关也在同一个列表里。每个任务可以指定由谁做，中途也能换人，契约、进度和打回意见都带过去。
 - `tna sandbox on`：每个任务的 agent 放进自己的 Docker Sandboxes 微型虚拟机，验收命令另开一个；账本、策略、审计与凭证留在本机。
 - 一份策略管所有 agent：每次工具调用先裁决再执行，敏感改动停下来等人批，全部写进哈希链审计。
 - 每个任务在独立检出里进行；接受之前不推任何东西。

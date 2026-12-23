@@ -599,7 +599,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 				...(p ? { prices: p } : {}),
 			};
 			if (kind === "pi") {
-				if (!agent.model) fail(n.at("model"), "缺失：写成「服务商/模型」，如 openrouter/anthropic/claude-sonnet-5.5");
+				if (!agent.model) fail(n.at("model"), "缺失：写成「服务商/模型」，如 openrouter/anthropic/claude-sonnet-5.6");
 				if (agent.baseUrl) url(n, "baseUrl", ["http:", "https:"]);
 			}
 			n.done();

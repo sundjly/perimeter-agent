@@ -35,7 +35,8 @@ auth:
   #     jwks: https://idp.example.internal/jwks
   #     endSession: https://idp.example.internal/logout
 
-# 不部署网关，直接用这台机器上装好并登录过的编码 agent。与 gateway 二选一，此时 models 可以整段省略。
+# 直接用这台机器上装好并登录过的编码 agent，或自带的 pi。只写 agents 时 models 可以整段省略。
+# 也可以和下面的 gateway 一起写：网关成为列表里 id 为 gateway 的一个 agent，两边的 workspaceRoot 要相同。
 # 在自己电脑上用不必手写：在仓库目录里运行 npx tna-cli 会生成一份。
 # agents:
 #   default: claude
@@ -45,6 +46,8 @@ auth:
 #     - { id: claude, kind: claude, model: opus, planModel: opus, models: [opus, sonnet] }
 #     - { id: codex, kind: codex }
 #     - { id: opencode, kind: acp, command: opencode, args: [acp] }   # 任何支持 ACP 的 agent
+#     - { id: pi, kind: pi, model: openrouter/anthropic/claude-sonnet-5.6 }   # 自带的，密钥用 tna key 存，或设 OPENROUTER_API_KEY
+#     - { id: ours, kind: pi, model: qwen3-coder, baseUrl: "http://10.0.0.5:8000/v1", keyEnv: OUR_KEY }   # 任何 OpenAI 兼容接口
 
 gateway:
   url: http://127.0.0.1:8787

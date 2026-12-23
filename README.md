@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Docs](docs/tna/README.md) · [HTTP API](docs/tna/http-api.md) · [Changelog](CHANGELOG.md)
 
-TNA puts the coding agents you already use to work: Claude Code, Codex, OpenCode and others that speak ACP. Say what you want, confirm a short contract that spells out what "done" means, and get on with your day. Agents work in parallel in their own checkouts. TNA runs your tests itself, has **a different model** check the result, and shows you the evidence on one screen to accept or send back.
+TNA puts the coding agents you already use to work: Claude Code, Codex, OpenCode and others that speak ACP. If you have none, it comes with one built in, called pi. Say what you want, confirm a short contract that spells out what "done" means, and get on with your day. Agents work in parallel in their own checkouts. TNA runs your tests itself, has **a different model** check the result, and shows you the evidence on one screen to accept or send back.
 
 ```bash
 npx tna-cli
@@ -16,7 +16,7 @@ npx tna-cli try
 
 ![tna try: the agent's work passes its tests, a second model finds a bug, you send it back, and accept the fix](docs/images/try-en.webp)
 
-The real thing finds your installed agents, recognizes your test command and opens the browser. You need Node.js 22.19+, git and one signed-in agent, but no API key and no Docker. If you'd rather skip the terminal, install the [desktop app](#desktop-and-phone), which includes its own runtime. TNA sends no usage data. Your code goes only to the model providers your agents already use. Prefer the terminal? [Everything works there too](#from-the-terminal).
+The real thing finds your installed agents, recognizes your test command and opens the browser. You need Node.js 22.19+ and git, but no Docker. With a signed-in agent you don't need an API key. Without one, give the [built-in pi](#no-agent-installed) a key, or start Ollama. If you'd rather skip the terminal, install the [desktop app](#desktop-and-phone), which includes its own runtime. TNA sends no usage data. Your code goes only to the model providers your agents already use, or the one you pick for pi. Prefer the terminal? [Everything works there too](#from-the-terminal).
 
 ![Reviewing a change: verdict, risk and evidence on one screen](docs/images/review-en.webp)
 
@@ -54,7 +54,7 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 | Command line | Every feature, checked by a test | [Threads and workflows](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#host-scripts-t3-thread) | [Broad, and agents can use it too](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/overview.mdx) |
 | Apps | Desktop, web, iOS, Android; the phone apps aren't in the stores yet | Desktop, web, iOS, Android | Desktop, iOS, Android, and a browser client for a paired server |
 | How the phone reaches your computer | Directly when it can, otherwise through an [end-to-end encrypted relay](docs/tna/relay.md) you deploy with one command. No TNA account. Tailscale or your own domain work too | Local network, Tailscale, or [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) with an account | Local network, Tailscale, or [Orca Relay](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) with an account |
-| Agents | 3 tested end to end, others through ACP | 9 or more built in, others through ACP | Any agent that runs in a terminal |
+| Agents | pi built in, 3 more tested end to end, others through ACP | 9 or more built in, others through ACP | Any agent that runs in a terminal |
 | Company use | Self-hosted server with SSO, tenants and audit export | [Managed policy per machine](https://github.com/pingdotgg/t3code/blob/main/docs/user/managed-policy.md) | [Managed configuration with SSO](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/managed-configuration.mdx) |
 | Usage data | None sent | [Minimal by default](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md), can be turned off | [Optional](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/telemetry.mdx), can be turned off |
 | Where agents run | Your computer, or one server for a team | [Any machine you connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) | [Your computer, SSH hosts, servers or cloud VMs](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) |
@@ -143,15 +143,29 @@ It's off by default so that trying TNA takes one command. The integration follow
 | Claude Code | Official CLI with a hook before every tool call | `/login` inside `claude` |
 | Codex | Per-action approval over the app-server protocol | `codex login` |
 | OpenCode | ACP | `opencode auth login` |
+| pi (built in, nothing to install) | Bundled engine, policy check before every tool call | `tna key openrouter`, or run Ollama / LM Studio |
 | Gemini CLI, Goose and other ACP agents | ACP | Their own sign-in |
+| Perimeter gateway (team servers, optional) | Gateway protocol | Set up by an admin |
 
-With two or more installed, a different one does the verification by default. Claude Code, Codex and OpenCode have been run for real through drafting, execution, checks, independent verification and review. Gemini CLI and Goose are implemented from the protocol and haven't been tested with the real programs.
+They all sit in one list and share the same policy, audit log, memory and acceptance checks. You can move a task from Claude Code to pi halfway, have both do it and compare, or let one write and the other verify.
+
+With two or more installed, a different one does the verification by default. Claude Code, Codex and OpenCode with the real programs, and pi with real models on OpenRouter, have been run through drafting, execution, checks, independent verification and review. pi's other providers and Ollama have been tested against a simulated service, not one by one. Gemini CLI and Goose are implemented from the protocol and haven't been tested with the real programs.
 
 ```bash
 npx tna-cli doctor --probe
 ```
 
 This checks that each agent works by asking it a real question.
+
+### No agent installed?
+
+TNA comes with [pi](https://github.com/earendil-works/pi). Save one model API key and you can start. Writing and verification automatically use two different models:
+
+```bash
+npx tna-cli key openrouter
+```
+
+`anthropic`, `openai`, `google`, `deepseek`, `moonshotai`, `zai` and `xai` work too. If Ollama or LM Studio is running, TNA finds it. That needs no key, and your code never leaves your computer. TNA tries a key with a real question before saving it. The key stays on this computer, readable only by you. It isn't passed to the commands an agent runs, and the policy stops agents from reading it. In the desktop app, you can enter it on the welcome page. The provider bills you by usage, and TNA enforces each task's budget. Local models have no price, so their cost shows as 0.
 
 ## For teams
 

@@ -1,6 +1,6 @@
 /**
  * pi 用哪个模型、凭什么登录。只在 pi 的宿主进程里加载：它会拉起各家模型的目录与 SDK。
- * 模型写成「服务商/模型」，如 openrouter/anthropic/claude-sonnet-5.5、ollama/qwen3-coder。
+ * 模型写成「服务商/模型」，如 openrouter/anthropic/claude-sonnet-5.6、ollama/qwen3-coder。
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -80,7 +80,7 @@ export async function openModel(options: PiModelOptions): Promise<{ models: Mode
 	}
 	const at = options.model.indexOf("/");
 	const [provider, id] = [options.model.slice(0, at), options.model.slice(at + 1)];
-	if (at < 1 || !id) throw new Error(`模型要写成「服务商/模型」，如 openrouter/anthropic/claude-sonnet-5.5：${options.model}`);
+	if (at < 1 || !id) throw new Error(`模型要写成「服务商/模型」，如 openrouter/anthropic/claude-sonnet-5.6：${options.model}`);
 	if (Object.hasOwn(LOCAL_SERVERS, provider)) return { models, model: server(models, provider, id, localBase(provider, env), undefined, options.prices) };
 	// Bedrock 的 SDK 太大，没有带上
 	const found = builtinProviders().find((p) => p.id === provider && p.id !== "amazon-bedrock");
@@ -95,6 +95,10 @@ export async function openModel(options: PiModelOptions): Promise<{ models: Mode
 	const model = models.getModel(provider, id);
 	if (model) return use(model);
 	const listed = models.getModels(provider);
+	// 比这一版 TNA 新的型号：接口、报价、上下文照同系列最新的一个，否则费用记成 0，任务预算就拦不住它
+	const family = (name: string) => name.replace(/\d+(?:[.-]\d+)*/g, "#");
+	const kin = listed.filter((m) => family(m.id) === family(id)).sort((a, b) => b.id.localeCompare(a.id, "en", { numeric: true }))[0];
+	if (kin) return use({ ...kin, id, name: id });
 	const sample = listed[0];
 	// 同一服务商只有一种接口时，新型号照着已有的调就行
 	if (sample && listed.every((m) => m.api === sample.api && m.baseUrl === sample.baseUrl)) {

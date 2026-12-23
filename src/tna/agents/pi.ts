@@ -32,7 +32,7 @@ const definite = (env: NodeJS.ProcessEnv): Record<string, string> => Object.from
 export async function runPi(context: AgentRunContext): Promise<AgentResult> {
 	const { agent, oneShot, conversation, box } = context;
 	const chosen = context.model ?? agent.model;
-	if (!chosen) return { kind: "failed", reason: "pi 没有配置模型：在配置里给它写上 model，如 openrouter/anthropic/claude-sonnet-5.5" };
+	if (!chosen) return { kind: "failed", reason: "pi 没有配置模型：在配置里给它写上 model，如 openrouter/anthropic/claude-sonnet-5.6" };
 	const id = conversation?.id ?? randomUUID();
 	const session = join(context.sessionDir, `${id}.sqlite`);
 	if (conversation && !existsSync(session)) return { kind: "failed", reason: "找不到之前的会话", resumeLost: true };

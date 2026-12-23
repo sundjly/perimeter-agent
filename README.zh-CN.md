@@ -2,7 +2,7 @@
 
 [English](README.md) · [使用与部署](docs/tna/README.md) · [HTTP 接口](docs/tna/http-api.md) · [更新日志](CHANGELOG.md)
 
-用你电脑上已经登录好的 Claude Code、Codex、OpenCode（以及其他支持 ACP 的 agent）干活。你说要什么，确认一张写明「怎样算做完」的契约，然后去忙别的。它们在各自的检出里并行推进；TNA 亲自跑你的测试，再让**另一个模型**复核；最后你在一屏里看证据，接受或打回。
+用你电脑上已经登录好的 Claude Code、Codex、OpenCode（以及其他支持 ACP 的 agent）干活；一个都没装，就用自带的 pi。你说要什么，确认一张写明「怎样算做完」的契约，然后去忙别的。它们在各自的检出里并行推进；TNA 亲自跑你的测试，再让**另一个模型**复核；最后你在一屏里看证据，接受或打回。
 
 ```bash
 npx tna-cli
@@ -16,7 +16,7 @@ npx tna-cli try
 
 ![tna try：测试通过了，另一个模型查出问题，一键打回，修好后再接受](docs/images/try-zh.webp)
 
-正式用时，它会自动找到装好的 agent、认出测试命令、打开浏览器。需要 Node.js 22.19+、git 和一个已登录的 agent，不需要 API key，也不需要 Docker。不想用终端就装[桌面应用](#桌面和手机应用)，自带运行时。TNA 不收集使用数据，你的代码只会发给这些 agent 本来就在用的模型服务商。习惯用终端的话，[所有功能都有命令](#只用命令行)。
+正式用时，它会自动找到装好的 agent、认出测试命令、打开浏览器。需要 Node.js 22.19+ 和 git，不需要 Docker。有已登录的 agent 就不需要 API key；一个 agent 都没有，给[自带的 pi](#没装-agent-也能用) 一把密钥，或开着 Ollama。不想用终端就装[桌面应用](#桌面和手机应用)，自带运行时。TNA 不收集使用数据，你的代码只会发给这些 agent 本来就在用、或你给 pi 选的模型服务商。习惯用终端的话，[所有功能都有命令](#只用命令行)。
 
 ![审阅一个改动：结论、风险、证据在同一屏](docs/images/review-zh.webp)
 
@@ -35,7 +35,7 @@ npx tna-cli try
 
 ## 和 T3 Code、Orca 的对比
 
-[T3 Code](https://github.com/pingdotgg/t3code) 和 [Orca](https://github.com/stablyai/orca) 都很强，都是 MIT 开源，用的人也都比 TNA 多得多。它们给你一个更好的地方**和 agent 一起干活**；TNA 给你一套办法**把活交出去、再验收回来**。三者用的都是你已经登录好的 agent。
+[T3 Code](https://github.com/pingdotgg/t3code) 和 [Orca](https://github.com/stablyai/orca) 都很强，都是 MIT 开源，用的人也都比 TNA 多得多。它们给你一个更好的地方**和 agent 一起干活**；TNA 给你一套办法**把活交出去、再验收回来**。三者用的都是你已经登录好的 agent；TNA 另外自带一个，什么都没装也能开工。
 
 | | TNA | T3 Code | Orca |
 |---|---|---|---|
@@ -54,7 +54,7 @@ npx tna-cli try
 | 命令行 | 覆盖每个功能，由测试保证 | [线程与工作流](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#host-scripts-t3-thread) | [覆盖很广，agent 也能用](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/overview.mdx) |
 | 应用 | 桌面、网页、iOS、Android；手机应用还没上架商店 | 桌面、网页、iOS、Android | 桌面、iOS、Android，配对服务器后可用浏览器 |
 | 手机怎么连回电脑 | 能直连就直连，不能就走[端到端加密的中转](docs/tna/relay.md)，一条命令部署到你自己名下，不用注册 TNA 账号；也可以用 Tailscale 或自己的域名 | 局域网、Tailscale，或登录账号走 [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) | 局域网、Tailscale，或登录账号走 [Orca Relay](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) |
-| 支持的 agent | 3 个完整实测，其余走 ACP | 内置 9 个以上，其余走 ACP | 任何能在终端里跑的 agent |
+| 支持的 agent | 自带 pi，另有 3 个完整实测，其余走 ACP | 内置 9 个以上，其余走 ACP | 任何能在终端里跑的 agent |
 | 公司使用 | 私有部署的服务端：单点登录、多租户、审计导出 | [按机器下发的管理策略](https://github.com/pingdotgg/t3code/blob/main/docs/user/managed-policy.md) | [统一下发的配置，支持单点登录](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/managed-configuration.mdx) |
 | 使用数据 | 不发送 | [默认发送最少量](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md)，可关 | [可选](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/telemetry.mdx)，可关 |
 | agent 在哪里跑 | 你的电脑，或给团队用的一台服务器 | [任何连得上的机器](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) | [你的电脑、SSH 主机、服务器或云虚拟机](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) |
@@ -143,15 +143,29 @@ tna sandbox on
 | Claude Code | 官方命令行 + 工具调用前的钩子 | `claude` 里输入 `/login` |
 | Codex | app-server 协议的逐项审批 | `codex login` |
 | OpenCode | ACP | `opencode auth login` |
+| pi（自带，不用装） | 内置引擎，每次工具调用先过策略 | `tna key openrouter`，或开着 Ollama / LM Studio |
 | Gemini CLI、Goose 与其他 ACP agent | ACP | 各自的登录方式 |
+| Perimeter 网关（团队部署，可选） | 网关协议 | 由管理员配置 |
 
-装了两个以上时，默认由另一个来复核。Claude Code、Codex、OpenCode 用真实程序跑通过「起草 → 执行 → 系统检查 → 独立复核 → 待审阅」；Gemini CLI 与 Goose 只按协议实现，没有实测。
+它们都在同一个列表里，守同一份策略，进同一份审计，用同一套记忆与验收。同一个任务可以从 Claude Code 换到 pi，也可以各做一份来比；一个写、另一个复核。
+
+装了两个以上时，默认由另一个来复核。Claude Code、Codex、OpenCode 用真实程序，pi 用 OpenRouter 上的真实模型，都跑通过「起草 → 执行 → 系统检查 → 独立复核 → 待审阅」；pi 的其他服务商与 Ollama 用模拟服务测过，没有逐家实测。Gemini CLI 与 Goose 只按协议实现，没有实测。
 
 ```bash
 npx tna-cli doctor --probe
 ```
 
 检查每个 agent 是否能用，会真的各问一句话。
+
+### 没装 agent 也能用
+
+TNA 自带 [pi](https://github.com/earendil-works/pi)。存一把模型的 API 密钥就能开工，写和复核自动用两个不同的模型：
+
+```bash
+npx tna-cli key openrouter
+```
+
+也可以用 `anthropic`、`openai`、`google`、`deepseek`、`moonshotai`、`zai`、`xai`。开着 Ollama 或 LM Studio 时会自动认出来，不要密钥，代码不离开你的电脑。密钥存之前会真的用它问一句，只存在本机、只有你能读；不会传给 agent 执行的命令，策略也不许 agent 去读。桌面应用的欢迎页里可以直接填。费用由服务商按量收，每个任务的预算由 TNA 卡住；本地模型没有报价，费用记为 0。
 
 ## 给团队用
 

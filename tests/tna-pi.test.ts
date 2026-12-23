@@ -178,6 +178,9 @@ describe("自带的 pi", () => {
 		const { model: fresh } = await openModel({ model: "deepseek/deepseek-v99", secrets: { DEEPSEEK_API_KEY: "k" } });
 		assert.deepEqual([fresh.id, fresh.provider], ["deepseek-v99", "deepseek"]);
 		assert.ok(fresh.maxTokens <= 32_000);
+		const { model: newer } = await openModel({ model: "openrouter/anthropic/claude-sonnet-5.99", secrets: { OPENROUTER_API_KEY: "k" } });
+		assert.equal(newer.id, "anthropic/claude-sonnet-5.99");
+		assert.ok(newer.cost.input > 0 && newer.cost.output > 0, "报价照同系列的，预算才拦得住");
 	});
 });
 

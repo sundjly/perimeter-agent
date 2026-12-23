@@ -30,8 +30,8 @@ export interface KeyProvider { id: string; name: string; env: string[]; tuning: 
 
 /** 顺序即优先级：一把密钥能用多家模型的排在前面 */
 export const KEY_PROVIDERS: readonly KeyProvider[] = [
-	{ id: "openrouter", name: "OpenRouter", env: ["OPENROUTER_API_KEY"], tuning: { model: "anthropic/claude-sonnet-5.5", fastModel: "anthropic/claude-haiku-5.5", models: ["anthropic/claude-opus-5.5", "openai/gpt-6-sol", "google/gemini-3.8-flash", "moonshotai/kimi-k3"], verifier: "openai/gpt-6-sol" } },
-	{ id: "anthropic", name: "Anthropic", env: ["ANTHROPIC_API_KEY"], tuning: { model: "claude-sonnet-5-5", fastModel: "claude-haiku-5-5", models: ["claude-opus-5-5"], verifier: "claude-opus-5-5" } },
+	{ id: "openrouter", name: "OpenRouter", env: ["OPENROUTER_API_KEY"], tuning: { model: "anthropic/claude-sonnet-5.6", fastModel: "anthropic/claude-haiku-5.5", models: ["anthropic/claude-opus-5.6", "openai/gpt-6-sol", "google/gemini-3.8-flash", "moonshotai/kimi-k3"], verifier: "openai/gpt-6-sol" } },
+	{ id: "anthropic", name: "Anthropic", env: ["ANTHROPIC_API_KEY"], tuning: { model: "claude-sonnet-5-6", fastModel: "claude-haiku-5-5", models: ["claude-opus-5-6"], verifier: "claude-opus-5-6" } },
 	{ id: "openai", name: "OpenAI", env: ["OPENAI_API_KEY"], tuning: { model: "gpt-6-sol", fastModel: "gpt-6-luna", models: ["gpt-6-astra"], verifier: "gpt-6-astra" } },
 	{ id: "google", name: "Google Gemini", env: ["GEMINI_API_KEY"], tuning: { model: "gemini-3.8-flash", fastModel: "gemini-3.5-flash-lite", models: ["gemini-3.1-pro-preview"], verifier: "gemini-3.1-pro-preview" } },
 	{ id: "deepseek", name: "DeepSeek", env: ["DEEPSEEK_API_KEY"], tuning: { model: "deepseek-v4-pro", fastModel: "deepseek-flash", verifier: "deepseek-flash" } },

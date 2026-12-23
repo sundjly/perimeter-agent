@@ -346,11 +346,11 @@ export const SERVER_EN = {
 	// 本机 agent
 	"没有得到回答": "No answer came back",
 	"环境变量 {0} 是空的": "The environment variable {0} is empty",
-	"模型要写成「服务商/模型」，如 openrouter/anthropic/claude-sonnet-5.5：{0}": "Write the model as provider/model, such as openrouter/anthropic/claude-sonnet-5.5: {0}",
+	"模型要写成「服务商/模型」，如 openrouter/anthropic/claude-sonnet-5.6：{0}": "Write the model as provider/model, such as openrouter/anthropic/claude-sonnet-5.6: {0}",
 	"不认识的模型服务商：{0}": "Unknown model provider: {0}",
 	"没有 {0} 的密钥：运行 tna key {1}，或设好它的环境变量": "There's no API key for {0}. Run tna key {1}, or set its environment variable",
 	"{0} 没有这个模型：{1}": "{0} doesn't have this model: {1}",
-	"pi 没有配置模型：在配置里给它写上 model，如 openrouter/anthropic/claude-sonnet-5.5": "pi has no model. Set model in the config, such as openrouter/anthropic/claude-sonnet-5.5",
+	"pi 没有配置模型：在配置里给它写上 model，如 openrouter/anthropic/claude-sonnet-5.6": "pi has no model. Set model in the config, such as openrouter/anthropic/claude-sonnet-5.6",
 	"pi 报错：{0}": "pi reported an error: {0}",
 	"pi 启动失败：{0}": "pi didn't start: {0}",
 	"pi 意外退出（{0}）{1}": "pi exited unexpectedly ({0}) {1}",

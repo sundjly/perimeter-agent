@@ -1,17 +1,17 @@
 # TNA（任务原生 agent 系统）
 
-人按任务委派、确认验收契约、回答决策、审阅结果；agent 在后台执行。TNA 是控制面：任务状态、记忆、审阅与调度在这里，代码由本机的编码 agent（Claude Code、Codex、OpenCode 等）或本仓库的 Perimeter 网关执行。设计见 [technical-design.md](technical-design.md)，接口见 [http-api.md](http-api.md)，桌面与手机应用见 [apps.md](apps.md)。
+人按任务委派、确认验收契约、回答决策、审阅结果；agent 在后台执行。TNA 是控制面：任务状态、记忆、审阅与调度在这里，代码由一个列表里的 agent 执行：本机装好的 Claude Code、Codex、OpenCode 等，自带的 pi，以及可选的 Perimeter 网关。设计见 [technical-design.md](technical-design.md)，接口见 [http-api.md](http-api.md)，桌面与手机应用见 [apps.md](apps.md)。
 
 ## 用本机的编码 agent
 
 在 git 仓库里运行 `npx tna-cli`（装好后命令是 `tna`）。第一次会找出已登录的 agent、认出测试命令，在 `~/.tna` 生成配置，再打开带登录信息的地址。登录后换成 30 天的会话 cookie，刷新不用重新登录。
 
-团队部署也可以这样执行：配置里写 `agents`，不写 `gateway`。
+没装任何 agent 时用自带的 pi，见[下文](#自带的-pi)。团队部署也可以这样执行：配置里写 `agents`；同时写 `gateway`，网关就成为列表里 id 为 `gateway` 的一个 agent，见[与网关一起用](#与网关一起用)。
 
 | 键 | 说明 |
 |---|---|
 | `agents.default` / `workspaceRoot` | 缺省用哪个 agent；每个任务每个仓库在这里有一份独立检出 |
-| `agents.list[]` | `id`、`kind`（`claude` / `codex` / `acp`）、`command`、`args`、`model`、`fastModel`（起草与归属）、`planModel`、`models`（界面上可选的）、`env`、`passEnv`、`prices` |
+| `agents.list[]` | `id`、`kind`（`claude` / `codex` / `acp` / `pi`）、`command`、`args`、`model`、`fastModel`（起草与归属）、`planModel`、`models`（界面上可选的）、`env`、`passEnv`、`prices` |
 | `agents.approvalTimeoutMs` / `stallTimeoutMs` | 等人批的上限（缺省 24 小时）；多久没动静就停掉（缺省 15 分钟） |
 | `agents.sandbox` | `sbx`：agent 与验收命令都放进 Docker Sandboxes，见下文；缺省 `none`。没有官方模板的 agent 要在 `agents.list[].kit` 写明用哪个 |
 | `agents.web` / `auditFile` / `stateDir` | 是否允许上网，缺省否；哈希链审计文件；会话状态目录 |
@@ -21,6 +21,26 @@
 - 委派时可选 agent 与模型；做到一半也能换，新的 agent 从现有改动、契约与反馈接着做。
 - 独立验证缺省用别的 agent；只装了 Claude Code 时用它的另一个模型（缺省 opus）。`models.verifier.different` 可改。执行与验证是同一个模型时，高风险任务的独立验证记为不可用，风险等级随之提高。
 - 有的 agent 不报花费（Codex、部分 ACP），费用按 0 记，美元预算也就不起作用；给它配 `prices` 后按用量折算。时间预算始终有效。
+
+### 自带的 pi
+
+本仓库最早的执行端就是基于 [pi](https://github.com/earendil-works/pi) 做的。现在它是列表里的一个普通 agent，与 Claude Code、Codex 走同一条路：同一套策略、审批、审计、记忆、独立检出、换手、比稿与沙箱。引擎随安装包带着，不增加安装时的依赖。
+
+```bash
+tna key openrouter
+```
+
+- **密钥。** 可用 `openrouter`、`anthropic`、`openai`、`google`、`deepseek`、`moonshotai`、`zai`、`xai`。粘贴时不显示；存之前真的问模型一句，问不通就不存。放在数据库旁边的 `keys.json`（权限 600），`tna key` 看现状，`tna key <服务商> --remove` 删掉；脚本里用 `--token -` 从标准输入给。没存过时也认 `OPENROUTER_API_KEY` 这类环境变量，但那样 pi 排在已登录的 agent 后面，免得不知不觉按量计费。
+- **本机模型。** 开着 Ollama 或 LM Studio 会自动认出来，不要密钥。
+- **模型怎么写。** 「服务商/模型」，如 `openrouter/anthropic/claude-sonnet-5.6`、`ollama/qwen3-coder`。别的 OpenAI 兼容接口给 `baseUrl` 与 `keyEnv`，这时 `model` 就是那边的模型名。比这一版 TNA 更新的型号照样能用，报价先按同系列的算。Amazon Bedrock 没有带上。
+- **密钥碰不到命令。** 它经标准输入交给 pi 的进程，不进环境变量，agent 执行的命令读不到；策略也拒绝 agent 读写 `keys.json` 和 Claude Code、Codex、OpenCode 的登录文件。本机模式下命令仍以你的身份运行，要彻底隔开就开沙箱：pi 的进程和密钥留在本机，只有命令进沙箱。
+- **费用。** 每次模型调用都记账，到任务预算就停。本机模型和自定义接口没有报价，费用记为 0，可以配 `prices`。
+
+实测过的是 OpenRouter 上的几个模型；其余服务商与本机模型用模拟服务测过，没有逐家实测。
+
+### 与网关一起用
+
+`agents` 与 `gateway` 都写上，网关就和本机的 agent 并列：交办时可以选它，做到一半可以换进换出，也能参加比稿。工作区由 TNA 准备并共用，所以 `gateway.workspaceRoot` 必须与 `agents.workspaceRoot` 相同。它改的东西收尾时同样按策略复查，越界的还原。网关的运行没有 TNA 的记忆工具，自主等级 L1 改为先批计划再动手。只写 `gateway` 的旧配置不用改。
 
 ### 用 Docker Sandboxes 隔离
 
@@ -206,7 +226,7 @@ tna verify-export tna-export-2026-01-31.ndjson
 | `previews` | 活预览的 `max`（同时几个）与 `idleMinutes` |
 | `push` | 手机推送：`subject`（mailto 或 https）、`privateKeyEnv`、`includeTitle`。私钥用 `tna push-key` 生成；换密钥后各设备要重新打开开关 |
 | `auth` | `mode: demo`（`tokenEnv`、`tenant`，只允许回环地址）或 `mode: production`（`issuer`、`audience`、`jwksUrl`、`groupsClaim`、`groupTenants`，可选 `oidc`：`clientId`、`clientSecretEnv`、`redirectUri`、`scopes`、`sessionHours`、`endpoints`） |
-| `gateway` | `url`、`workspaceRoot`、`backend: local`、`serviceActor`、`credentials`、`stallTimeoutMs`、`prices` 等 |
+| `gateway` | 可与 `agents` 同时写。`name`、`model`、`url`、`workspaceRoot`、`backend: local`、`serviceActor`、`credentials`、`stallTimeoutMs`、`prices` 等 |
 | `models.executor.model` | 执行模型名 |
 | `models.drafter` / `attribution` | 可省；`baseUrl`、`tokenEnv`、`model`、`prices`、`stream`、`timeoutMs` |
 | `models.verifier.different` | 必填，模型必须与执行模型不同；`same` 可省 |

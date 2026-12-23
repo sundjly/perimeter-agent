@@ -540,8 +540,8 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 
 		await signIn();
 		await page.context().clearCookies();
-		// 直接改地址而不是点导航：后台请求可能先一步收到 401，导航栏随之消失
-		await page.evaluate(() => (location.hash = "#/memory"));
+		// 直接改地址而不是点导航：后台请求可能先一步收到 401，导航栏随之消失，页面也可能正好在重载
+		await page.evaluate(() => (location.hash = "#/memory")).catch((err: unknown) => assert.match(String(err), /navigation/));
 		await page.locator("#login-error", { hasText: "登录已失效" }).waitFor();
 		assert.deepEqual(s.problems, []);
 		await s.close();
