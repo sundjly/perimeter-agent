@@ -195,6 +195,7 @@ export function launchRun(core: Core, tenantId: string, taskId: string): void {
 			readOnly: run.purpose === "plan", stepApproval: task.contract?.autonomy === "L1",
 			...(task.contract ? { maxCostUsd: Math.max(0, task.contract.budget.costUsd - task.usage.costUsd) } : {}),
 		};
+		driver.clock = { base: task.usage.activeMs, ms: 0, at: core.now(), charged: 0 };
 		const trace = new RunTrace(core.trace, task, run, executor.label);
 		let handle;
 		try {
@@ -243,7 +244,9 @@ function hooksFor(core: Core, driver: Driver, trace: RunTrace): RunHooks {
 			core.tx(() => {
 				const task = core.store.get(core.sys(tenantId), taskId);
 				if (task.state === "accepted" || task.state === "cancelled") return;
-				const next = core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "usage.recorded", usage: delta, runId });
+				const overlap = Math.min(driver.clock?.charged ?? 0, delta.activeMs);
+				if (overlap) driver.clock!.charged -= overlap;
+				const next = core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "usage.recorded", usage: overlap ? { ...delta, activeMs: delta.activeMs - overlap } : delta, runId });
 				if (!current(core, driver)) return;
 				const exceeded = spendExceeded(core, next);
 				if (exceeded.length > 0) stopForBudget(core, driver, exceeded);
@@ -272,6 +275,27 @@ function stopForBudget(core: Core, driver: Driver, exceeded: BudgetDimension[]):
 		s.nextReason = "resumed";
 	});
 	core.settings.db.afterCommit(() => core.abort(tenantId, taskId));
+}
+
+/** 执行端只在有用量时才报时长：agent 不出声也要能超时。口径同执行端，等人批复的时间不算 */
+export function sweepRunTime(core: Core): void {
+	const now = core.now();
+	for (const driver of core.drivers.values()) {
+		const { clock, tenantId, taskId, runId } = driver;
+		if (!clock || driver.dead) continue;
+		if (!driver.parked) clock.ms += Math.max(0, now - clock.at);
+		clock.at = now;
+		core.tx(() => {
+			const task = current(core, driver);
+			const limit = task?.contract?.budget.timeMin;
+			const spent = clock.base + clock.ms;
+			if (!task || task.state !== "running" || limit === undefined || spent / 60_000 < limit || spent <= task.usage.activeMs) return;
+			const silent = spent - task.usage.activeMs;
+			const next = core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "usage.recorded", usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, activeMs: silent }, runId });
+			clock.charged += silent;
+			stopForBudget(core, driver, spendExceeded(core, next));
+		});
+	}
 }
 
 function settleApproval(core: Core, driver: Driver, approvalId: string, settled: 0 | 1): void {

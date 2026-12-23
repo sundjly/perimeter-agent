@@ -23,7 +23,7 @@ import { anchorText, evidenceConfig } from "./evidence.ts";
 import { Learning } from "./learning.ts";
 import * as messages from "./messages.ts";
 import { rerunAffected, restartRun } from "./rerun.ts";
-import { askDecision, deliverApprovals, needsPlan, repoOf, resolveSkipped, sameMessages } from "./run-loop.ts";
+import { askDecision, deliverApprovals, needsPlan, repoOf, resolveSkipped, sameMessages, sweepRunTime } from "./run-loop.ts";
 import { pump } from "./scheduler.ts";
 import { type TnaAppOptions, withDefaults } from "./settings.ts";
 import { createChildren, narrow, planSubtasks, reopenParent } from "./subtasks.ts";
@@ -138,6 +138,11 @@ export class TnaApp implements TnaCommands {
 			console.error("[tna] 决策超时结算失败", err);
 		}
 		messages.expireAsks(core);
+		try {
+			sweepRunTime(core);
+		} catch (err) {
+			console.error("[tna] 运行时长检查失败", err);
+		}
 		startDeliveries(core);
 		this.learning.sweep();
 		core.kick();

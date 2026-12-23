@@ -792,3 +792,41 @@ it("回滚授权把进行中任务压回默认上限；降到 L1 重开成逐步
 	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L0", sampleRate: 1 });
 	assert.equal(h.task(failed).contract!.autonomy, "L0");
 });
+
+it("agent 一声不吭也按时长预算停下；等人批复的时间不算", async (h) => {
+	let report = () => {};
+	h.executor.script = async (run) => {
+		report = () => run.hooks.onUsage({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, activeMs: 3_600_000 });
+		await run.onAbort;
+		// 被中止时执行端补报整段时长：同一段不能记两次
+		report();
+		return { kind: "aborted" };
+	};
+	const id = await h.delegate();
+	h.confirm(id, { budget: { timeMin: 30, costUsd: 5, interrupts: 5 } });
+	await h.until(() => h.executor.starts.length === 1);
+	const tick = () => new Promise((r) => setTimeout(r, 30));
+	h.clock.at += 60_000;
+	await tick();
+	assert.equal(h.task(id).state, "running");
+	h.clock.at += 3_540_000;
+	await h.until(() => h.task(id).state === "waiting", "超时停下");
+	await h.idle();
+	assert.equal(h.openRequest(id).kind, "budget");
+	assert.equal(h.task(id).usage.activeMs, 3_600_000);
+	assert.equal([...h.executor.runs.values()][0]!.run.aborted, true);
+});
+
+it("停在步骤审批上的时间不计入时长预算", async (h) => {
+	h.executor.script = async (run) => {
+		await run.waitApproval("a1");
+		return run.complete();
+	};
+	const id = await h.delegate();
+	h.confirm(id, { budget: { timeMin: 1, costUsd: 5, interrupts: 5 } });
+	await h.until(() => h.task(id).state === "waiting");
+	h.clock.at += 3_600_000;
+	await new Promise((r) => setTimeout(r, 30));
+	assert.equal(h.openRequest(id).kind, "step_approval");
+	assert.equal(h.task(id).usage.activeMs, 0);
+});

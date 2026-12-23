@@ -123,6 +123,8 @@ export interface Driver {
 	release: () => void;
 	done?: Promise<void>;
 	progressAt: number;
+	/** 本次运行的计时：base = 开跑时已记的活跃时长，ms = 之后没在等人的时间，charged = 巡检代记、执行端还会再报一次的部分 */
+	clock?: { base: number; ms: number; at: number; charged: number };
 	/** 当前这一步没有任何副作用（等模型）：放弃时不必等它结束 */
 	discardable?: boolean;
 	/** 正在送往执行端的审批答复 */
