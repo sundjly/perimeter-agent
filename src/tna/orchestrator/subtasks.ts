@@ -160,14 +160,14 @@ export function aggregate(core: Core, tenantId: string, parentId: string): void 
 }
 
 /** 子任务离开 in_review 时父任务的聚合结论随之作废，被取消时接着它做的也要换起点；actor 是引起这件事的人 */
-export function reopenParent(core: Core, actor: Actor, child: Task, corrected?: string[]): void {
+export function reopenParent(core: Core, actor: Actor, child: Task, corrected?: { memoryIds: string[] } | { utteranceId: string }): void {
 	const parentId = child.relations.parent;
 	if (!parentId) return;
 	restack(core, child);
 	const parent = core.store.get(core.sys(child.tenantId), parentId);
 	if (parent.state !== "in_review") return;
-	const summary = clip(`子任务「${child.title}」${corrected ? `因记忆纠正（${corrected.join("、")}）重跑` : "有变化"}，需要重新聚合`, 500);
-	core.append(child.tenantId, actor, parentId, corrected ? { type: "rerun.requested", summary, memoryIds: corrected } : { type: "changes.requested", summary, commentIds: [] });
+	const summary = clip(`子任务「${child.title}」${!corrected ? "有变化" : "memoryIds" in corrected ? `因记忆纠正（${corrected.memoryIds.join("、")}）重跑` : "因撤销归错的话重跑"}，需要重新聚合`, 500);
+	core.append(child.tenantId, actor, parentId, corrected ? { type: "rerun.requested", summary, memoryIds: [], ...corrected } : { type: "changes.requested", summary, commentIds: [] });
 	core.update(child.tenantId, parentId, (s) => {
 		s.nextReason = corrected ? "context_corrected" : "changes";
 		s.reworked = true;

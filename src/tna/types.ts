@@ -462,7 +462,7 @@ export type TaskEventBody =
 	| { type: "comment.added"; comment: ReviewComment }
 	| { type: "comment.withdrawn"; commentId: string }
 	/** 记忆被纠正引起的自动重跑：算返工指标，但不是人提的修改意见 */
-	| { type: "rerun.requested"; summary: string; memoryIds: string[] }
+	| { type: "rerun.requested"; summary: string; memoryIds: string[]; /** 不是记忆纠正，而是撤销了归错的这句话 */ utteranceId?: string }
 	/** 同一仓库里排在前面的子任务内容变了，本任务要换到它的新成果上重做 */
 	| { type: "upstream.changed"; taskId: string; title: string }
 	| { type: "changes.requested"; summary: string; commentIds: string[]; cause?: ReviewComment["cause"] }

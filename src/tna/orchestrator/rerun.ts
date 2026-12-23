@@ -1,6 +1,6 @@
-/** 上下文被纠正后的重跑（技术方案 §5.3）。 */
-import type { Actor, Task } from "../types.ts";
-import { type Core, humanExecuted, isParent } from "./context.ts";
+/** 上下文被纠正后的重跑（技术方案 §5.3）与撤销归属后的撤回。 */
+import type { Actor, Task, TaskEventBody } from "../types.ts";
+import { clip, type Core, humanExecuted, isParent } from "./context.ts";
 import { reopenParent } from "./subtasks.ts";
 
 /** 丢弃正在进行的运行（如有），下一次调度用新的 runId 与上下文重开 */
@@ -55,11 +55,59 @@ export function rerunAffected(core: Core, actor: Actor, tenantId: string, memory
 					// 不是原样接受的：打断自动验收授权所需的连续记录
 					s.reworked = true;
 				});
-				reopenParent(core, actor, task, memoryIds);
+				reopenParent(core, actor, task, { memoryIds });
 				break;
 			default: continue;
 		}
 		rerun = true;
 	}
 	return rerun;
+}
+
+/** 这段话（或由它记下的评论）进过某次运行的提示词吗：进过，工作区里就可能有照它做的东西 */
+export function consumed(core: Core, task: Task, ids: (string | undefined)[]): boolean {
+	const s = core.state(task.tenantId, task.id);
+	const used = new Set([...s.consumed ?? [], ...s.seen ?? [], ...s.activeRun?.messageIds ?? []]);
+	return ids.some((id) => id !== undefined && used.has(id));
+}
+
+/** 归错的话已经被照做：任务回到执行中把那部分拿掉，在那之前旧提交不能验收。须在事务内调用 */
+export function retract(core: Core, actor: Actor, task: Task, utteranceId: string, text: string): void {
+	const { tenantId, id } = task;
+	const ctx = core.sys(tenantId);
+	core.update(tenantId, id, (s) => {
+		(s.retracted ??= []).push(text);
+		delete s.repair;
+		delete s.held;
+	});
+	const summary = `撤销了归错到本任务的话，需要拿掉只因它做的改动：${clip(text, 300)}`;
+	// 照着这句话提出的问题与计划不能再拿给人批
+	const stale = task.decisionRequests.filter((r) => r.status === "open" && (r.kind === "choice" || r.kind === "plan_approval"));
+	if (stale.length) {
+		const left = task.decisionRequests.some((r) => r.status === "open" && !stale.includes(r));
+		core.append(tenantId, ctx.actor, id,
+			...stale.map((r): TaskEventBody => ({ type: "decision.resolved", requestId: r.id, option: r.recommended, by: ctx.actor, status: "withdrawn" })),
+			...(left ? [] : [{ type: "waiting.left", to: "running", reason: summary } as const]));
+	}
+	const human = humanExecuted(task);
+	switch (task.state) {
+		case "verifying":
+			if (human) return;
+			core.append(tenantId, ctx.actor, id, { type: "self_check.failed", reason: summary });
+			core.update(tenantId, id, (s) => { delete s.submission; });
+			restartRun(core, tenantId, id, "context_corrected");
+			break;
+		case "in_review":
+			core.append(tenantId, actor, id, { type: "rerun.requested", summary, memoryIds: [], utteranceId });
+			core.update(tenantId, id, (s) => {
+				s.nextReason = "context_corrected";
+				s.reworked = true;
+			});
+			reopenParent(core, actor, task, { utteranceId });
+			break;
+		default:
+			// 人在做：没有运行可重开，把要拿掉什么写在任务上
+			if (human) core.append(tenantId, actor, id, { type: "comment.added", comment: { id: core.newId("cmt"), at: core.now(), by: actor.id, text: summary, status: "open" } });
+			else restartRun(core, tenantId, id, "context_corrected");
+	}
 }

@@ -60,6 +60,8 @@ export interface MessageResult {
 	taskId?: string;
 	options?: { taskId: string; title: string; confidence: number; reason: string }[];
 	reason: string;
+	/** 仅撤销：这句话可以一步另建任务（reassign newTask） */
+	canRecreate?: true;
 }
 
 export interface ConfirmInput {

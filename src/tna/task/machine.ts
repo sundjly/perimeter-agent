@@ -269,7 +269,7 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(text(b.summary) && Array.isArray(b.commentIds), "要求修改需要说明");
 		need(b.commentIds.every((id) => t.comments.some((c) => c.id === id && c.status !== "withdrawn")), "引用了不存在或已撤回的评论");
 	},
-	"rerun.requested": (_t, b) => need(text(b.summary) && Array.isArray(b.memoryIds) && b.memoryIds.length > 0, "重跑需要说明是哪条记忆"),
+	"rerun.requested": (_t, b) => need(text(b.summary) && Array.isArray(b.memoryIds) && (b.memoryIds.length > 0 || text(b.utteranceId)), "重跑需要说明是哪条记忆或哪句话"),
 	"upstream.changed": (t, b) => need(t.relations.parent !== undefined && text(b.taskId) && text(b.title), "需要说明是哪个子任务变了"),
 	"review.confirmed": (_t, b, actor) => need(b.by === actor.id, "只能以本人身份确认", "forbidden"),
 	"task.accepted": (t, b, actor, opts) => {

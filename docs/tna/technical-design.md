@@ -70,7 +70,7 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 | `self_check.failed` | verifying | running | |
 | `review.ready` | verifying | in_review | 必须已有 risk |
 | `changes.requested` | in_review | changes_requested | 人提出 |
-| `rerun.requested` | in_review | changes_requested | 记忆纠正引起的自动重跑，带记忆 id；算上下文返工，不算一次通过 |
+| `rerun.requested` | in_review | changes_requested | 记忆纠正（带记忆 id）或撤销归错的话（带 `utteranceId`）引起的重跑；算上下文返工，不算一次通过 |
 | `upstream.changed` | in_review | changes_requested | 同仓库里排在前面的子任务变了；仅系统，带子任务 id 与标题 |
 | `task.accepted` | in_review | accepted | human；或 policy，且风险恰为 R0、autonomy 为 L4、带 policyId。R3 需要两次确认（`review.confirmed`），其中第二次来自人 |
 | `task.taken_over` | clarifying 至 changes_requested 的任一状态 | running | executor 变为 `human:<id>`，自动运行停止 |
@@ -152,6 +152,8 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 ### 5.3 纠错
 
 剔除（本任务）、置顶（任务类型）、纠正（新版本加取代）、标过期（可指替代条目）、为什么没带上。经确认或同主题新写取代旧条目同样算纠正。前四个写入后，若任务正在运行或待审阅且该条目在当前清单里，编排器以 `context_corrected` 原因重跑：被引用过的条目触发重跑，从未被引用的只影响下一次。
+
+撤销或改归属一条话时（`POST /messages/:id/undo`、`reassign`）：它进过某次运行的提示词（含由它记下、随返工带进去的评论），任务就回到执行中，下一次提示词要求拿掉只因它做的改动与计划步骤，直到有一次提交为止；in_review 写 `rerun.requested`（父任务重新聚合），verifying 写 `self_check.failed`，它引出的待决问题与计划审批撤回。accepted、cancelled 不动。只凭这句话建的任务照旧整个取消；建任务的那句话不在撤回之列。撤销的回应带 `canRecreate` 时，可以直接 `reassign {newTask:true}` 另建任务。
 
 彻底删除（erase）抹掉全部版本、清单里的副本和装载过它的提示词；运行仍要读回的提示词在运行结束后删。任务事件、agent 产物与执行端会话记录里出现过的文字不在删除范围内。
 

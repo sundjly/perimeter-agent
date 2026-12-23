@@ -423,6 +423,13 @@ async function pairDevice(c: Context): Promise<number | void> {
 	console.log(dim(ts("谁扫到都会以你的身份登录，别把它发出去。")));
 }
 
-export const HANDLERS: Record<string, Handler> = { "device pair": pairDevice, delegate, inbox, tasks, show, confirm, decide, review, accept, diff, watch, wait, "release confirm": releaseConfirm, "task events": events };
+const undo: Handler = async (c) => {
+	const out = await c.client.json("POST", `/messages/${encodeURIComponent(c.call.params.id!)}/undo`) as { messageId: string; reason: string; canRecreate?: true };
+	if (raw(c, out)) return;
+	say(out.reason);
+	if (out.canRecreate) console.log(`  ${ts("另建新任务")}  ${cyan(`tna message reassign ${out.messageId} --new-task`)}`);
+};
+
+export const HANDLERS: Record<string, Handler> = { "message undo": undo, "device pair": pairDevice, delegate, inbox, tasks, show, confirm, decide, review, accept, diff, watch, wait, "release confirm": releaseConfirm, "task events": events };
 /** 命令自己加的旗标 */
 export const EXTRA: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = { confirm: { step: { type: "string", multiple: true }, assign: { type: "string", multiple: true } }, wait: { timeout: { type: "string" } } };

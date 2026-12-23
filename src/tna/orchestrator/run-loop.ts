@@ -93,6 +93,7 @@ function actionableComments(core: Core, task: Task, state: OrchState) {
 
 function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason, purpose: ActiveRun["purpose"], sections: RunPromptInput["sections"], answers: DecisionRequest[], base: Base | undefined): string {
 	const feedback = [
+		...(state.retracted ?? []).map((text) => `下面这段话当初归错了任务，已经撤销。把工作区和计划里只因它而做的改动拿掉；任务目标、验收标准和其他补充说明要求的保持不变：${text}`),
 		state.feedback,
 		...actionableComments(core, task, state).map((c) => `评论（${c.by}）：${c.text}${anchorText(c.anchor)}`),
 		...attachedMessages(core, task).map((m) => m.ofParent
@@ -169,7 +170,11 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 			messageIds: repair?.messageIds ?? attachedMessages(core, task).map((m) => m.id),
 			answered: repair?.answered ?? answers.map((a) => a.id),
 		};
-		core.update(tenantId, id, (s) => { s.activeRun = run; });
+		const given = [...run.messageIds, ...actionableComments(core, task, state).map((c) => c.id)];
+		core.update(tenantId, id, (s) => {
+			s.activeRun = run;
+			s.consumed = [...new Set([...s.consumed ?? [], ...given])];
+		});
 		return run;
 	});
 }
@@ -623,6 +628,7 @@ function submit(core: Core, task: Task, run: ActiveRun, report: AgentReport, dif
 	});
 	core.update(tenantId, id, (s) => {
 		s.seen = run.messageIds;
+		delete s.retracted;
 		s.submission = {
 			seq: ++s.seq, runId: run.runId, repo: run.repo, manual: false, unverified, executor: run.executor?.label ?? core.executorOf(task).label,
 			...(diff ? { artifactId: refs[0]!, tree: diff.tree, files: diff.files } : {}),

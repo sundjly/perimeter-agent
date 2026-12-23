@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TnaError, type TnaErrorCode } from "../src/tna/db.ts";
-import { alice, as, harness, type FakeRun, type Harness, type HarnessOptions } from "./fixtures/tna-fakes.ts";
+import { alice, as, harness, latch, type FakeRun, type Harness, type HarnessOptions } from "./fixtures/tna-fakes.ts";
 
 const code = (expected: TnaErrorCode) => (err: unknown) => err instanceof TnaError && err.code === expected;
 
@@ -318,4 +318,107 @@ it("改过的归属作为例子交给下一次判断", async (h) => {
 	assert.deepEqual(seen!.corrections, [{ message: "金额那里再改改", routedAs: "attach: 修复登录超时", shouldBe: "attach: 结算页金额不刷新" }]);
 	assert.equal(seen!.last, b);
 	assert.ok(seen!.recent[b]!.includes("金额那里再改改"));
+});
+
+const attachTo = (h: Harness, id: string, text: string) => {
+	h.route = async () => ({ action: "attach", taskId: id, reason: "r" });
+	return h.app.postMessage(alice, { text, project: "web" });
+};
+
+it("撤销审阅中任务已经用过的补充：退回执行去掉只因它做的改动，原提交不能验收", async (h) => {
+	const id = await h.delegate("修复结算超时");
+	const wrong = await attachTo(h, id, "结算按钮改成紫色");
+	h.confirm(id);
+	await h.idle();
+	const before = h.app.card(alice, id);
+	const gate = latch();
+	const inner = h.executor.script;
+	h.executor.script = async (run) => {
+		await gate.opened;
+		return inner(run);
+	};
+	const undone = await h.app.undoMessage(alice, wrong.messageId);
+	await h.until(() => h.executor.specs.length === 2);
+	assert.equal(h.task(id).state, "running");
+	const prompt = h.executor.specs[1]!.prompt;
+	assert.match(prompt, /归错.*已经撤销[\s\S]*结算按钮改成紫色/);
+	assert.ok(!prompt.includes("补充说明：结算按钮"));
+	assert.throws(() => h.app.accept(alice, id, { expectedVersion: before.version, inspected: before.card.mustInspect, attentionMs: 1000 }), code("conflict"));
+	assert.equal(undone.canRecreate, true);
+	gate.open();
+	await h.idle();
+	assert.equal(h.task(id).state, "in_review");
+	h.accept(id);
+	// 一步另建任务，走改归属的同一条路
+	const moved = await h.app.reassignMessage(alice, wrong.messageId, { newTask: true });
+	assert.equal(moved.action, "created");
+	assert.equal(h.task(moved.taskId!).intent.goal, "结算按钮改成紫色");
+	await assert.rejects(h.app.reassignMessage(alice, wrong.messageId, { newTask: true }), code("conflict"));
+});
+
+it("撤销评审中记下、返工时用过的评论同样撤掉改动；返工前撤销也不让它照做", async (h) => {
+	const id = await h.run("修复结算超时");
+	const comment = await attachTo(h, id, "顺手把按钮改成紫色");
+	const task = h.task(id);
+	h.app.requestChanges(alice, id, { expectedVersion: task.version, summary: "照评论改", commentIds: [task.comments[0]!.id] });
+	await h.idle();
+	assert.match(h.executor.specs[1]!.prompt, /顺手把按钮改成紫色/);
+	await h.app.undoMessage(alice, comment.messageId);
+	await h.idle();
+	assert.equal(h.executor.specs.length, 3);
+	assert.match(h.executor.specs[2]!.prompt, /归错.*已经撤销[\s\S]*顺手把按钮改成紫色/);
+	assert.equal(h.task(id).state, "in_review");
+});
+
+it("撤销在运行之间、失败之后也不丢撤回指令；只记成评论还没用过的只撤评论", async (h) => {
+	const id = await h.delegate("修复结算超时");
+	const wrong = await attachTo(h, id, "按钮改成紫色");
+	const inner = h.executor.script;
+	h.executor.script = async () => ({ kind: "failed", reason: "崩了" });
+	h.confirm(id);
+	await h.idle();
+	assert.equal(h.task(id).state, "failed");
+	h.executor.script = inner;
+	await h.app.undoMessage(alice, wrong.messageId);
+	h.app.retry(alice, id, "再来");
+	await h.idle();
+	assert.match(h.executor.specs.at(-1)!.prompt, /归错.*已经撤销[\s\S]*按钮改成紫色/);
+	const runs = h.executor.specs.length;
+	const later = await attachTo(h, id, "再加个动画");
+	const undone = await h.app.undoMessage(alice, later.messageId);
+	await h.idle();
+	assert.equal(h.task(id).state, "in_review");
+	assert.equal(h.executor.specs.length, runs);
+	assert.equal(undone.canRecreate, true);
+});
+
+it("已验收任务撤销不动历史", async (h) => {
+	const id = await h.delegate("修复结算超时");
+	const extra = await attachTo(h, id, "按钮改成紫色");
+	h.confirm(id);
+	await h.idle();
+	h.accept(id);
+	await h.idle();
+	const version = h.task(id).version;
+	await h.app.undoMessage(alice, extra.messageId);
+	await h.idle();
+	assert.equal(h.task(id).version, version);
+});
+
+it("撤销分发给子任务的补充：用过它的子任务退回，父任务重新聚合", async (h) => {
+	const id = await h.delegate("跨仓库改动", { project: "multi" });
+	h.route = async () => ({ action: "attach", taskId: id, reason: "r" });
+	const wrong = await h.app.postMessage(alice, { text: "按钮改成紫色", project: "multi" });
+	h.confirm(id);
+	await h.idle();
+	assert.equal(h.task(id).state, "in_review");
+	const runs = h.executor.specs.length;
+	await h.app.undoMessage(alice, wrong.messageId);
+	assert.notEqual(h.task(id).state, "in_review");
+	await h.idle();
+	assert.equal(h.task(id).state, "in_review");
+	const again = h.executor.specs.slice(runs);
+	assert.equal(again.length, h.task(id).relations.children.length);
+	for (const spec of again) assert.match(spec.prompt, /归错.*已经撤销/);
+	assert.ok(h.types(id).includes("rerun.requested"));
 });

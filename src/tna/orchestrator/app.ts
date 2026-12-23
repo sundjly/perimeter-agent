@@ -340,6 +340,8 @@ export class TnaApp implements TnaCommands {
 					s.sessionEpoch = (s.sessionEpoch ?? 0) + 1;
 					delete s.baseTree;
 					delete s.moved;
+					delete s.consumed;
+					delete s.retracted;
 					s.replayHistory = true;
 					notes.push(`${s.poisoned ? "上一次运行发给模型的内容被拒绝" : "原来的会话或工作区无法恢复"}。工作区已重置，之前的改动都丢失了，请从头做。`);
 					delete s.poisoned;
@@ -672,6 +674,8 @@ export class TnaApp implements TnaCommands {
 				if (parent) core.store.append(plain, target.id, [changes(own(target))]);
 				core.update(plain.tenantId, target.id, (s) => {
 					s.nextReason = "changes";
+					// 评论原文进了返工意见，撤销归属时要当作已经用过
+					s.consumed = [...new Set([...s.consumed ?? [], ...own(target)])];
 					// 记在父任务上的评论，子任务自己的评论里没有，位置得在这里带上
 					s.feedback = [summary, ...standing.map((c) => (own(target).includes(c.id) ? c.text : c.text + anchorText(c.anchor)))].join("\n");
 					if (input.commentIds) s.ignoredComments = target.comments.filter((c) => c.status === "open" && !commentIds.includes(c.id)).map((c) => c.id);

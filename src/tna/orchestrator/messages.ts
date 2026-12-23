@@ -9,7 +9,7 @@ import type { MessageInput, MessageResult, ProjectConfig, TriggerInput } from ".
 import { clip, type Core, errorText, humanExecuted, isParent } from "./context.ts";
 import { childrenOf, liveChildren } from "./acceptance.ts";
 import { attachedMessages, sameMessages } from "./run-loop.ts";
-import { restartRun } from "./rerun.ts";
+import { consumed, retract } from "./rerun.ts";
 import type { DraftRequest, Meter, RouteResult } from "./settings.ts";
 import { reopenParent } from "./subtasks.ts";
 
@@ -378,6 +378,8 @@ export function cancelTask(core: Core, ctx: Ctx, task: Task, reason: string): vo
 	core.update(task.tenantId, task.id, (s) => { delete s.activeRun; });
 }
 
+const isOwnTask = (record: MessageRecord): boolean => record.createdTaskId !== undefined && record.createdTaskId === record.taskId;
+
 /** 解除消息与任务的关系；为它新建的任务一并取消 */
 function detach(core: Core, ctx: Ctx, messageId: string, record: MessageRecord): void {
 	if (record.taskId) {
@@ -394,15 +396,16 @@ function detach(core: Core, ctx: Ctx, messageId: string, record: MessageRecord):
 			const targets: Placement[] = [...placed, ...childrenOf(core, primary).filter((c) => !placed.some((p) => p.taskId === c.id)).map((c) => ({ taskId: c.id }))];
 			for (const { taskId, commentId } of targets) {
 				const task = core.store.get(ctx, taskId);
+				// 任务已结束的留作历史
+				if (terminal(task)) continue;
 				if (commentId) {
-					// 已经处理过的、任务已结束的评论留作历史
-					if (!terminal(task) && task.comments.some((c) => c.id === commentId && c.status === "open")) core.store.append(ctx, taskId, [{ type: "comment.withdrawn", commentId }]);
-				} else if (!terminal(task) && task.intent.utteranceRefs.includes(messageId)) {
+					if (task.comments.some((c) => c.id === commentId && c.status === "open")) core.store.append(ctx, taskId, [{ type: "comment.withdrawn", commentId }]);
+				} else if (task.intent.utteranceRefs.includes(messageId)) {
 					core.store.append(ctx, taskId, [{ type: "utterance.detached", utteranceId: messageId }]);
-					// 正在跑的运行拿着这段话
-					if (core.state(ctx.tenantId, taskId).activeRun?.messageIds.includes(messageId)) restartRun(core, ctx.tenantId, taskId, "context_corrected");
 					if (task.state === "clarifying") redraftAfterCommit(core, task);
-				}
+				} else continue;
+				// 建任务的那句话是任务自己的要求，不能撤回
+				if (record.createdTaskId !== primary.id && !isParent(task) && consumed(core, task, [messageId, commentId])) retract(core, ctx.actor, core.store.get(ctx, taskId), messageId, record.text);
 			}
 		}
 	}
@@ -415,7 +418,11 @@ export function undoMessage(core: Core, ctx: Ctx, messageId: string): MessageRes
 		if (record.action === "undone") throw new TnaError("conflict", "已经撤销过了");
 		detach(core, plain, messageId, record);
 		save(core, plain, messageId, { ...record, action: "undone", corrected: true });
-		return { messageId, action: "undone", ...(record.taskId ? { taskId: record.taskId } : {}), reason: "已撤销" } satisfies MessageResult;
+		// 撤掉的只是归属：话里的要求如果不是某个任务本身，别让它悄悄丢了
+		const loose = !isOwnTask(record);
+		return {
+			messageId, action: "undone", ...(record.taskId ? { taskId: record.taskId } : {}), reason: "已撤销", ...(loose ? { canRecreate: true as const } : {}),
+		} satisfies MessageResult;
 	});
 }
 
@@ -430,7 +437,8 @@ export async function reassignMessage(core: Core, ctx: Ctx, messageId: string, t
 function reassign(core: Core, ctx: Ctx, messageId: string, to: Destination): { result: MessageResult; created: string | undefined } {
 	return core.once(ctx, "reassignMessage", { messageId, to }, (plain) => {
 		const record = load(core, plain, messageId);
-		if (record.action === "undone") throw new TnaError("conflict", "消息已经撤销");
+		// 撤销后唯一还能做的：把这句话另建成任务
+		if (record.action === "undone" && ("taskId" in to || isOwnTask(record))) throw new TnaError("conflict", "消息已经撤销");
 		const projects = requireSpeaker(core, plain);
 		let created: string | undefined;
 		if ("taskId" in to) {
@@ -442,8 +450,10 @@ function reassign(core: Core, ctx: Ctx, messageId: string, to: Destination): { r
 			save(core, plain, messageId, { ...record, action: "attached", taskId: target.id, placed, corrected: true });
 			return { result: { messageId, action: "attached", taskId: target.id, reason: `已改归属；${effect}` } satisfies MessageResult, created };
 		}
-		if (record.createdTaskId !== undefined && record.createdTaskId === record.taskId) throw new TnaError("conflict", "这条消息已经是独立任务");
-		detach(core, plain, messageId, record);
+		if (record.action !== "undone") {
+			if (isOwnTask(record)) throw new TnaError("conflict", "这条消息已经是独立任务");
+			detach(core, plain, messageId, record);
+		}
 		// 聊天消息可能没带项目：用调用方给的，否则用这个人最近一个任务的项目
 		const project = to.project ?? record.project ?? record.pending?.project
 			?? core.store.list(core.sys(plain.tenantId)).filter((t) => t.ownership.delegator === plain.actor.id && projects.some((p) => p.id === t.project))

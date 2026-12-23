@@ -455,7 +455,7 @@ const EVENTS = {
 	"comment.withdrawn": () => tr`撤回了一条评论`,
 	"changes.requested": (b) => tr`要求修改：${b.summary}`,
 	// 摘要里带着记忆 id，时间线上只说发生了什么
-	"rerun.requested": () => tr`记忆已纠正，自动重跑`,
+	"rerun.requested": (b) => (b.utteranceId ? tr`撤销了归错的话，退回重做` : tr`记忆已纠正，自动重跑`),
 	"upstream.changed": (b) => tr`前一个子任务「${b.title}」变了，换到它的新成果上重做`,
 	"review.confirmed": (b) => tr`${b.by} 完成一次确认`,
 	"task.accepted": (b) => (b.policyId ? tr`按自动验收策略验收` : tr`验收通过`),

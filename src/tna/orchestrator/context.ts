@@ -95,6 +95,10 @@ export interface OrchState {
 	sessionEpoch?: number;
 	/** 已经带进过提示词的决策请求 */
 	answered: string[];
+	/** 进过提示词的补充消息与评论；工作区重置时清空 */
+	consumed?: string[];
+	/** 撤销归属后还要从成果里拿掉的话，下一次提交后清空 */
+	retracted?: string[];
 	/** 当前提交对应的运行带过的补充消息 */
 	seen?: string[];
 	/** 当前契约草案考虑过的补充消息 */

@@ -54,8 +54,11 @@ MessageResult = {
   task?: TaskSummary,                 // attached / created
   options?: { taskId: string, title: string, confidence: number, reason: string }[],  // ask
   reason: string,                     // 一句话：为什么这样归
+  canRecreate?: true,                 // 仅 undo：可直接 reassign { newTask: true } 另建任务
 }
 ```
+
+撤销或改归属时，照这句话做过事的任务会回到执行中把那部分拿掉（已验收、已取消的不动）。撤销后的消息只能再 `reassign { newTask: true }`。
 
 `taskId` 给定时直接归入，不做判断。`action=ask` 时前端让人在 `options` 与「新任务」之间选，再调 `reassign`。
 
