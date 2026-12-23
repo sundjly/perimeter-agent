@@ -47,7 +47,7 @@ jobs:
         with:
           name: package
           path: |
-            perimeter-agent-*.tgz
+            tna-cli-*.tgz
             notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -78,7 +78,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         # 1.1.0-beta.1 这样的预发布版不占用 latest
-        run: npm publish ./perimeter-agent-*.tgz --tag "$(case "$TAG" in *-*) echo next ;; *) echo latest ;; esac)"
+        run: npm publish ./tna-cli-*.tgz --tag "$(case "$TAG" in *-*) echo next ;; *) echo latest ;; esac)"
 
   image:
     needs: build
@@ -109,7 +109,7 @@ jobs:
           file: deploy/tna.Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          tags: ghcr.io/${{ github.repository_owner }}/tna:${{ github.ref_name }}
 
   github:
     needs: [npm, image]
@@ -126,4 +126,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
-        run: gh release create "$TAG" perimeter-agent-*.tgz --repo "$REPO" --title "$TAG" --notes-file notes.md --verify-tag $(case "$TAG" in *-*) echo --prerelease ;; esac)
+        run: gh release create "$TAG" tna-cli-*.tgz --repo "$REPO" --title "$TAG" --notes-file notes.md --verify-tag $(case "$TAG" in *-*) echo --prerelease ;; esac)

@@ -114,7 +114,7 @@ export async function runCodex(context: AgentRunContext): Promise<AgentResult> {
 	});
 
 	const drive = async (): Promise<void> => {
-		await peer.call("initialize", { clientInfo: { name: "perimeter_tna", title: "Perimeter TNA", version: "1.0.0" }, capabilities: null }, CALL_TIMEOUT_MS);
+		await peer.call("initialize", { clientInfo: { name: "tna", title: "TNA", version: "1.0.0" }, capabilities: null }, CALL_TIMEOUT_MS);
 		peer.notify("initialized");
 		const config: Record<string, unknown> = {
 			"shell_environment_policy.ignore_default_excludes": false,

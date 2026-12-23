@@ -8,8 +8,9 @@
 
 ### 用自己电脑上的 agent
 
-- `npx perimeter-agent`：找到装好的 agent、登记当前仓库、认出测试命令、打开浏览器，不需要 API key。`tna doctor --probe` 检查每个 agent 是否真的能用。
+- `npx tna-cli`：找到装好的 agent、登记当前仓库、认出测试命令、打开浏览器，不需要 API key。`tna doctor --probe` 检查每个 agent 是否真的能用。
 - 支持 Claude Code、Codex、OpenCode，以及其他支持 ACP 的 agent。每个任务可以指定由谁做，中途也能换人，契约、进度和打回意见都带过去。
+- `tna sandbox on`：每个任务的 agent 放进自己的 Docker Sandboxes 微型虚拟机，验收命令另开一个；账本、策略、审计与凭证留在本机。
 - 一份策略管所有 agent：每次工具调用先裁决再执行，敏感改动停下来等人批，全部写进哈希链审计。
 - 每个任务在独立检出里进行；接受之前不推任何东西。
 
@@ -19,6 +20,12 @@
 - 自动判断一句话说的是新任务还是接着某个旧任务，判错一步撤销。
 - GitHub 与 Linear 的 issue、失败的流水线、Alertmanager 与 Sentry 告警可以自己建任务。
 - 跨仓库的需求拆成子任务，按依赖并行，聚合成一次审阅。
+
+### 命令行
+
+- 所有功能都有 `tna` 命令，从委派到验收不用打开浏览器；`--json` 给脚本用，后台进程自动启动。
+- `tna login` 连团队的服务端，在浏览器里确认；CI 用访问令牌。
+- `tna accept` 逐块过必看的内容；agent 不能反过来调用 `tna`。
 
 ### 审阅
 
@@ -42,11 +49,11 @@
 
 - OIDC 单点登录、多租户、个人与服务访问令牌、MCP 服务端、出站 webhook、整租户导出与校验。
 - 个人打断上限、免打扰与摘要时间、浏览器推送；中英文界面，可装成应用。
-- 容器镜像 `ghcr.io/sundjly/perimeter-agent`。
+- 容器镜像 `ghcr.io/sundjly/tna`。
 
 ### 已知限制
 
-- 本机模式下 agent 以当前用户运行，策略不是沙箱。
+- 缺省不开沙箱：agent 以当前用户运行，策略不是沙箱。Docker Sandboxes 的接入用模拟程序测过，没有在真实的 `sbx` 上跑过。
 - 单进程、单个 SQLite 库，不支持水平扩展。
 - 代码托管只支持 GitHub。GitHub、Linear、Sentry、Alertmanager 与企业登录只对本机假服务端测过，没有用真实账号跑过。
 - Gemini CLI 与 Goose 按 ACP 协议实现，没有用真实程序测过。

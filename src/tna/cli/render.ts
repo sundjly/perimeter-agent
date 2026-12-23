@@ -46,6 +46,8 @@ export function table(rows: string[][]): string {
 
 export const shortId = (id: string): string => (/^task_[0-9a-f]{20}$/.test(id) ? id.slice(5, 13) : id);
 
+/** 内部用的字段，人用不上；--json 里都在 */
+const PLUMBING = new Set(["tenantId", "version"]);
 type Json = null | string | number | boolean | Json[] | { [key: string]: Json };
 const scalar = (v: Json): v is null | string | number | boolean => v === null || typeof v !== "object";
 const isTime = (key: string, v: Json): v is number => typeof v === "number" && v > 1e12 && v < 1e13 && /(?:^|[a-z])(?:at|since|from|to|until|updated|created|expires)$|At$/i.test(key);
@@ -63,11 +65,17 @@ export function generic(value: Json, indent = ""): string {
 		if (!value.length) return indent + dim(ts("（没有）"));
 		if (value.every(scalar)) return value.map((v) => `${indent}- ${oneLine(show("", v))}`).join("\n");
 		const items = value.filter((v): v is { [key: string]: Json } => v !== null && typeof v === "object" && !Array.isArray(v));
-		const keys = [...new Set(items.flatMap((v) => Object.keys(v).filter((k) => scalar(v[k]!) || (Array.isArray(v[k]) && (v[k] as Json[]).every(scalar)))))].slice(0, 7);
-		const rows = items.map((v) => keys.map((k) => (Array.isArray(v[k]) ? (v[k] as Json[]).join(",") : show(k, v[k] ?? null))));
+		const cell = (v: { [key: string]: Json }, k: string): string => (Array.isArray(v[k]) ? (v[k] as Json[]).join(",") : show(k, v[k] ?? null));
+		const all = [...new Set(items.flatMap((v) => Object.keys(v).filter((k) => !PLUMBING.has(k) && (scalar(v[k]!) || (Array.isArray(v[k]) && (v[k] as Json[]).every(scalar))))))];
+		// 每一行都一样的列不占地方；最长的一列放最后，那里不截断
+		const telling = all.filter((k) => k === "id" || items.length === 1 || new Set(items.map((v) => cell(v, k))).size > 1).slice(0, 7);
+		const size = (k: string): number => Math.max(...items.map((v) => width(cell(v, k))));
+		const longest = telling.reduce((a, b) => (size(b) > size(a) ? b : a), telling[0] ?? "");
+		const keys = [...telling.filter((k) => k !== longest), longest];
+		const rows = items.map((v) => keys.map((k) => cell(v, k)));
 		return table([keys, ...rows]).split("\n").map((line, i) => indent + (i ? line : dim(line))).join("\n");
 	}
-	const entries = Object.entries(value);
+	const entries = Object.entries(value).filter(([key, v]) => !PLUMBING.has(key) && v !== null && !(typeof v === "object" && Object.keys(v).length === 0));
 	if (!entries.length) return indent + dim(ts("（没有）"));
 	return entries.map(([key, v]) => {
 		if (scalar(v)) {

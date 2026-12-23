@@ -51,8 +51,8 @@ jobs:
       # 像用户那样装进空目录再跑一遍
       - run: node scripts/package-smoke.ts dist
       # 发布流水线用同一份 Dockerfile，坏了要在合并前知道
-      - run: docker build -q -t perimeter-agent:ci -f deploy/tna.Dockerfile dist
-      - run: docker run --rm perimeter-agent:ci --version
+      - run: docker build -q -t tna:ci -f deploy/tna.Dockerfile dist
+      - run: docker run --rm tna:ci --version
 
   test:
     name: test (${{ matrix.shard }}/6)

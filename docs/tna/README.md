@@ -4,7 +4,7 @@
 
 ## 用本机的编码 agent
 
-在 git 仓库里运行 `npx perimeter-agent`（装好后命令是 `tna`）。第一次会找出已登录的 agent、认出测试命令，在 `~/.tna` 生成配置，再打开带登录信息的地址。登录后换成 30 天的会话 cookie，刷新不用重新登录。
+在 git 仓库里运行 `npx tna-cli`（装好后命令是 `tna`）。第一次会找出已登录的 agent、认出测试命令，在 `~/.tna` 生成配置，再打开带登录信息的地址。登录后换成 30 天的会话 cookie，刷新不用重新登录。
 
 团队部署也可以这样执行：配置里写 `agents`，不写 `gateway`。
 
@@ -13,13 +13,47 @@
 | `agents.default` / `workspaceRoot` | 缺省用哪个 agent；每个任务每个仓库在这里有一份独立检出 |
 | `agents.list[]` | `id`、`kind`（`claude` / `codex` / `acp`）、`command`、`args`、`model`、`fastModel`（起草与归属）、`planModel`、`models`（界面上可选的）、`env`、`passEnv`、`prices` |
 | `agents.approvalTimeoutMs` / `stallTimeoutMs` | 等人批的上限（缺省 24 小时）；多久没动静就停掉（缺省 15 分钟） |
+| `agents.sandbox` | `sbx`：agent 与验收命令都放进 Docker Sandboxes，见下文；缺省 `none`。没有官方模板的 agent 要在 `agents.list[].kit` 写明用哪个 |
 | `agents.web` / `auditFile` / `stateDir` | 是否允许上网，缺省否；哈希链审计文件；会话状态目录 |
 | `projects[].executor` | 项目缺省的 `{ agent, model }` |
 
-- 每次工具调用都先过 `config/policy.yaml`，要人批的进收件箱。**这是决策层，不是沙箱**：agent 以启动 TNA 的用户身份运行，不可信的代码请放进容器或虚拟机。
+- 每次工具调用都先过 `config/policy.yaml`，要人批的进收件箱。**这是决策层，不是沙箱**：agent 以启动 TNA 的用户身份运行，不可信的代码请开启下一节的沙箱。
 - 委派时可选 agent 与模型；做到一半也能换，新的 agent 从现有改动、契约与反馈接着做。
 - 独立验证缺省用别的 agent；只装了 Claude Code 时用它的另一个模型（缺省 opus）。`models.verifier.different` 可改。执行与验证是同一个模型时，高风险任务的独立验证记为不可用，风险等级随之提高。
 - 有的 agent 不报花费（Codex、部分 ACP），费用按 0 记，美元预算也就不起作用；给它配 `prices` 后按用量折算。时间预算始终有效。
+
+### 用 Docker Sandboxes 隔离
+
+```bash
+tna sandbox on
+```
+
+先装好 [`sbx`](https://docs.docker.com/sandboxes)（0.48 以上）并 `sbx login`，再用 `sbx secret set anthropic`（Codex 是 `sbx secret set openai --oauth`）把 agent 的登录交给它保管：沙箱读不到本机的 `~/.claude` 等登录信息。用 Claude 订阅而不是 API key 的，按 Docker 的说明要在 `sbx run claude` 里 `/login`；之后别的沙箱能不能沿用这次登录，我们没有验证过，稳妥的是给一个 API key。`tna doctor` 检查 `sbx` 装没装、版本够不够、能不能用；`--probe` 问的是本机的 agent，查不到沙箱里的登录。
+
+| 在沙箱里 | 留在本机 |
+|---|---|
+| agent 与它执行的命令；这个任务的检出 | 任务账本、契约、策略裁决、审批、审计日志、推送用的凭证 |
+| 验收命令、预览、性能对比：另开的沙箱，agent 碰不到 | 独立验证的结论与风险评估 |
+
+- **为什么是 `sbx`，不是直接 `docker run`。** 普通容器与宿主共用内核；agent 还要能自己构建镜像时，就得把 `docker.sock` 交出去，等于交出整台机器。`sbx` 给每个沙箱一个独立内核的微型虚拟机和自己的 Docker，凭证由宿主代理注入、沙箱里拿不到，出网按域名放行。这些自己用 `docker run` 拼，都要另写另维护。普通 Docker 仍用来部署团队服务端（`deploy/tna.Dockerfile`）。
+- 每个任务的沙箱在任务结束后删除。策略仍然逐条裁决：沙箱管「能碰到什么」，策略管「该不该做」。
+- 支持 macOS 14+（Apple 芯片）、Windows 11、带 KVM 的 Linux。多数云主机没有嵌套虚拟化，服务端部署前先跑 `tna doctor`。
+- 按 Docker 的公开文档实现，用模拟的 `sbx` 测过，**没有在真实的 `sbx` 上跑过**。
+
+## 命令行
+
+界面能做的，命令行都能做：`tna help` 列出全部，`tna help <命令>` 看参数。参数由接口的结构生成，每条接口都有命令由测试保证。
+
+```bash
+tna delegate "给登录接口加上限流"
+```
+
+- **启动。** 需要服务而它没在运行时，自动在后台启动。`tna up` / `stop` / `restart` / `status` / `logs` 管这个后台进程；停掉不丢任务，下次接着做。
+- **编号。** 任务编号写前几位就行，`tna tasks` 里显示的那 8 位可以直接用。
+- **脚本。** `--json` 输出接口原样的 JSON，`--out <文件>` 写进文件（权限 600），长文字用 `--<字段>-file <路径>`，`-` 表示标准输入；整个请求体也可以用 `--data '{…}'` 给。成功返回 0，被拒绝或出错返回 1，参数不对返回 2。`tna wait` 等到任务需要你或结束，失败和取消返回 1。
+- **验收。** 在终端里 `tna accept` 逐块带你看必看的内容；脚本里必须用 `--inspected` 逐个点名，没有一键跳过。不可逆的任务照样要确认两次。
+- **连团队的服务端。** `tna login https://tna.example.internal` 在浏览器里确认，命令行拿到的是同一份会话，浏览器退出它也失效。CI 里设 `TNA_URL` 与 `TNA_ACCESS_TOKEN`，能做什么由令牌的权限决定。
+- **agent 不能用。** 策略拒绝 agent 执行 `tna`，命令行自己也拒绝在 agent 的进程里运行：验收和授权只能由人来做。这两道拦的是顺手调用；要防刻意绕过，请开启沙箱。
 
 ## 运行演示
 

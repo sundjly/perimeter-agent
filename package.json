@@ -1,5 +1,5 @@
 {
-  "name": "perimeter-agent",
+  "name": "tna-cli",
   "version": "1.0.0",
   "type": "module",
   "description": "Delegate tasks to the coding agents you already use, then review evidence instead of transcripts. Policy, approvals and audit apply to every agent.",
@@ -21,7 +21,6 @@
   },
   "bugs": "https://github.com/sundjly/perimeter-agent/issues",
   "bin": {
-    "perimeter-agent": "src/tna/cli.ts",
     "tna": "src/tna/cli.ts"
   },
   "engines": {

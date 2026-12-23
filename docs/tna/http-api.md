@@ -30,6 +30,8 @@
 | `GET /projects` | — | `{ projects: ProjectView[] }` |
 | `POST /session` | 无请求体；须带 Bearer 凭证且 Origin 命中 | `{}` 并下发会话 cookie |
 | `DELETE /session` | — | `{ logoutUrl? }` 并清除 cookie。给了 `logoutUrl` 就把浏览器带过去，退掉公司账号那边的会话 |
+| `POST /session/cli` | `{ challenge }`（verifier 的 SHA-256，base64url） | `{ code }`，60 秒内有效、只能用一次。只有浏览器会话能调，给 `tna login` 用 |
+| `POST /auth/cli`（不在 `/api/v1` 下） | `{ code, verifier }` | `{ session }`：与浏览器同一份会话，浏览器退出它也失效。带 `Origin` 的请求一律 403 |
 | `GET /auth/config`（不在 `/api/v1` 下） | — | `{ oidc: boolean }`，不用登录 |
 | `GET /auth/oidc/login?return=#/…` | — | 303 到公司登录页（Authorization Code + PKCE S256）。`return` 只接受本站的界面路由，别的一律回首页 |
 | `GET /auth/oidc/callback` | 由 IdP 跳回 | 303 回界面；失败时地址带 `?login=denied\|expired\|failed\|unavailable\|no_tenant` |

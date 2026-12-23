@@ -132,7 +132,7 @@ export async function runAcp(context: AgentRunContext): Promise<AgentResult> {
 
 	const drive = async (): Promise<void> => {
 		const { agentCapabilities: can } = await peer.call("initialize", {
-			protocolVersion: 1, clientInfo: { name: "perimeter-tna", version: "1.0.0" },
+			protocolVersion: 1, clientInfo: { name: "tna", version: "1.0.0" },
 			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
 		}, CALL_TIMEOUT_MS);
 		const mcpServers = context.mcp && can?.mcpCapabilities?.http
