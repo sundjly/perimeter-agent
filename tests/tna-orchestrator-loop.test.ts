@@ -1,3 +1,4 @@
+import { draftContract } from "../src/tna/orchestrator/drafter.ts";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { TnaError, type TnaErrorCode } from "../src/tna/db.ts";
@@ -893,4 +894,22 @@ it("需求的简报并进子任务的内容，超出一页时报出略去多少�
 	assert.match(page, /另有 4\d 项/);
 	assert.ok(page.length < 6000, String(page.length));
 	assert.equal(h.app.tasks.brief(alice, id, () => false).uncertainties.length, 0);
+});
+
+it("确认过的授权让起草的契约直接要 L4，写明凭哪个授权、谁确认；项目上限仍压得住", async (h) => {
+	h.draft = (r) => draftContract(r);
+	const before = await h.delegate("修复 a");
+	assert.notEqual(h.task(before).draft!.contract.autonomy, "L4");
+	trusted(h, 0);
+	const id = await h.delegate("修复 b");
+	const { autonomy, grants } = h.task(id).draft!.contract;
+	assert.equal(autonomy, "L4");
+	assert.deepEqual(grants!.map((g) => [g.repo, g.confirmedBy]), [["site", "olivia"]]);
+	// 没有模型时起草会带一条人判据，留着它风险到不了 R0
+	h.confirm(id, { criteria: h.task(id).draft!.contract.criteria.filter((c) => c.check === "machine").map(({ id: cid, text, check }) => ({ id: cid, text, check })) });
+	await h.idle();
+	assert.deepEqual([h.task(id).state, h.task(id).contract!.grants?.[0]?.confirmedBy], ["accepted", "olivia"]);
+	h.app.autonomy.rollback(as("olivia"), { by: "all", reason: "收回" });
+	const after = await h.delegate("修复 c");
+	assert.notEqual(h.task(after).draft!.contract.autonomy, "L4");
 });

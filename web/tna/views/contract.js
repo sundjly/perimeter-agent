@@ -1,7 +1,7 @@
 /** 契约确认：先看待澄清的问题，再看验收标准，一个主按钮确认。 */
 import { h } from "../dom.js";
 import { tr, ts } from "../i18n.js";
-import { addSubtask, agentOptions, AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, orderOptions, rebaseContract, restoreSubtask, rivalOptions, splitTask, stateLabel } from "../model.js";
+import { addSubtask, agentOptions, AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, formatTime, orderOptions, rebaseContract, restoreSubtask, rivalOptions, splitTask, stateLabel } from "../model.js";
 import { button, empty, field, heading, input, section, select, tag } from "../ui.js";
 
 const openedAt = new Map();
@@ -187,6 +187,7 @@ function renderForm(ctx, task) {
 				ctx.render();
 			}, { key: "sub:split" })),
 		section(tr`预算和自主程度`,
+			(draft.contract.grants ?? []).map((g) => h("p", { className: "hint" }, tr`${g.repo}：${g.confirmedBy} 于 ${formatTime(g.confirmedAt)} 授权这类任务自动验收。改动有检查盯着、风险为 R0 才会自动通过。`)),
 			h("div", { className: "grid-fields" },
 				budgetInput("timeMin", tr`时长（分钟）`), budgetInput("costUsd", tr`费用（美元）`), budgetInput("interrupts", tr`最多打断次数`),
 				field(tr`自主程度`, h("select", {

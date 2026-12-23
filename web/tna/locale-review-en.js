@@ -62,6 +62,7 @@ export const UI_REVIEW_EN = {
 	"有 {0} 处还能通过的旧测试被跳过、删掉或改写了": "{0} old {0|test that still passes was|tests that still pass were} skipped, removed or changed",
 	"旧测试": "Old test", "测试文件删掉了（{0} 条断言）": "test file deleted ({0} {0|assertion|assertions})", "跳过了测试": "test skipped",
 	"- {0}：恢复被删掉的测试文件（原有 {1} 条断言）": "- {0}: restore the deleted test file ({1} {1|assertion|assertions})", "- {0}：取消跳过「{1}」": "- {0}: stop skipping “{1}”",
+	"{0}：{1} 于 {2} 授权这类任务自动验收。改动有检查盯着、风险为 R0 才会自动通过。": "{0}: {1} authorized auto-accept for this kind of task on {2}. It only passes on its own when checks guard the change and the risk is R0.",
 };
 
 export const SERVER_REVIEW_EN = {

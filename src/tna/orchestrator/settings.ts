@@ -5,7 +5,7 @@ import type { PolicyContext, Verdict } from "../../policy/engine.ts";
 import type { ActionDescriptor } from "../../protocol/types.ts";
 import { TnaError, type TnaDb } from "../db.ts";
 import type { EvidenceCollector } from "../evidence/ports.ts";
-import type { AutonomyLevel, Budget, Contract, ContractDraft, Criterion, RiskLevel, Task, VerifierReport, Usage } from "../types.ts";
+import type { AutonomyLevel, Budget, Contract, ContractDraft, Criterion, RiskLevel, Task, VerifierReport, Usage, GrantRef } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { ContractTemplate } from "./drafter.ts";
 import type { Deliverer, Executor } from "./ports.ts";
@@ -13,6 +13,8 @@ import type { ReadRepo } from "./repo-scan.ts";
 
 export interface DraftRequest {
 	goal: string;
+	/** 这类任务上有效的 L4 授权 */
+	grants?: GrantRef[];
 	background?: string;
 	project: {
 		id: string;

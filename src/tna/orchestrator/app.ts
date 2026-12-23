@@ -291,10 +291,12 @@ export class TnaApp implements TnaCommands {
 			const { scope, criteria } = narrow(draft.scope, edited, input.subtasks?.length ? input.subtasks : draft.subtasks, input.criteria !== undefined, new Set(draft.contract.criteria.map((c) => c.id)));
 			const budget: Budget = input.budget ?? draft.contract.budget;
 			const repos = writableRepos(scope);
+			const autonomy = this.#cappedAutonomy(plain, task, repos.length ? repos : [repoOf(core, { ...task, scope })], input.autonomy ?? draft.contract.autonomy);
 			const contract = {
 				criteria, budget,
 				constraints: input.constraints?.map((c) => text(c, "约束", 500)) ?? draft.contract.constraints,
-				autonomy: this.#cappedAutonomy(plain, task, repos.length ? repos : [repoOf(core, { ...task, scope })], input.autonomy ?? draft.contract.autonomy),
+				autonomy,
+				...(autonomy === "L4" ? { grants: core.autonomy.l4Grants(plain, task.taskType, repos) } : {}),
 				...(input.executor ? { executor: this.#executor(input.executor) } : {}),
 			};
 			// 草案分解引用的判据可能被人删掉了，planSubtasks 之后按现存判据取

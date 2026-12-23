@@ -77,7 +77,11 @@ export interface Contract {
 	autonomy: AutonomyLevel;
 	/** 由哪个 agent 执行；缺省 = 部署默认 */
 	executor?: ExecutorChoice;
+	/** L4 凭的是哪几个授权、谁确认的 */
+	grants?: GrantRef[];
 }
+
+export interface GrantRef { repo: string; grantId: string; confirmedBy: string; confirmedAt: number }
 
 export interface ExecutorChoice {
 	agent: string;

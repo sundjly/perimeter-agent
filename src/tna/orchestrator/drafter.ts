@@ -2,7 +2,7 @@
  * 契约起草。模型只提措辞与取舍；命令、范围、预算上限、自主级别上限都来自项目配置。
  * 没有模型或模型输出不可用时给确定性模板，系统降级而不停摆。
  */
-import type { AutonomyLevel, Budget, ContractDraft, Criterion, RequirementSize, Scope, SubtaskPlan, Task } from "../types.ts";
+import type { AutonomyLevel, Budget, ContractDraft, Criterion, RequirementSize, Scope, SubtaskPlan, Task, GrantRef } from "../types.ts";
 import { ModelError, parseJsonObject } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
 import { neutralizeUserText } from "./prompt.ts";
@@ -36,6 +36,7 @@ export interface ContractTemplate {
 
 export interface DraftInput {
 	goal: string;
+	grants?: GrantRef[];
 	background?: string;
 	project: ProjectInfo;
 	taskType: string;
@@ -294,9 +295,12 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 		costUsd: clamp(proposed?.budget.costUsd, limit.costUsd),
 		interrupts: Math.floor(clamp(proposed?.budget.interrupts, limit.interrupts)),
 	};
-	// 模型只能把自主级别往下调
-	let autonomy = minLevel(template?.autonomy ?? project.defaults.autonomy, project.defaults.maxAutonomy);
-	if (proposed?.autonomy && proposed.autonomy !== "L0") autonomy = minLevel(autonomy, proposed.autonomy);
+	// 人确认过的 L4 授权盖过项目的缺省级别，盖不过项目上限和模板里写低的级别
+	const grants = repos.flatMap((r) => input.grants?.find((g) => g.repo === r.id) ?? []);
+	const granted = grants.length === repos.length && !(template?.autonomy && template.autonomy < "L3");
+	// 模型只能把自主级别往下调；它最高只会说 L3，对有授权的单元说 L3 不算下调
+	let autonomy = minLevel(granted ? "L4" : template?.autonomy ?? project.defaults.autonomy, project.defaults.maxAutonomy);
+	if (proposed?.autonomy && proposed.autonomy !== "L0" && !(granted && proposed.autonomy >= "L3")) autonomy = minLevel(autonomy, proposed.autonomy);
 	if (isHighRiskGoal(text)) {
 		autonomy = minLevel(autonomy, "L2");
 		openQuestions.push("目标涉及高风险操作，执行前需要人看一眼范围与计划");
@@ -336,7 +340,7 @@ export async function draftContract(input: DraftInput): Promise<ContractDraft> {
 	}
 
 	return {
-		contract: { criteria, constraints: [...new Set(constraints)], budget, autonomy },
+		contract: { criteria, constraints: [...new Set(constraints)], budget, autonomy, ...(autonomy === "L4" ? { grants } : {}) },
 		scope,
 		...(input.kind === "requirement" ? { suggestedSize: proposed?.size ?? (repos.length > 1 ? "L" : "M") } : {}),
 		subtasks,
