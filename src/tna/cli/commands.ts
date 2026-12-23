@@ -174,6 +174,7 @@ const LOCAL: Row[] = [
 	["stop", "", "停止后台的 TNA；没做完的任务下次启动会接着做", "Stop the background TNA; unfinished tasks resume next time"],
 	["restart", "", "重启后台的 TNA，让改过的配置生效", "Restart the background TNA to pick up configuration changes"],
 	["status", "", "在不在运行、连的是哪里", "Whether it is running and where you are connected"],
+	["link", "", "打印带登录信息的本机地址；等于密码，别发给别人", "Print this computer's sign-in link; treat it like a password"],
 	["logs", "", "后台日志；--lines 指定行数", "Background log; --lines to choose how many"],
 	["add [dir]", "", "只登记仓库，不启动", "Register a repository without starting"],
 	["sandbox [mode]", "", "agent 隔离：on、off 或查看现状（Docker Sandboxes）", "Agent isolation: on, off, or show the current state (Docker Sandboxes)"],

@@ -112,6 +112,9 @@ function untilSignal(runtime: TnaRuntime): void {
 	process.on("SIGINT", stop);
 }
 
+/** 令牌放在 # 后面：浏览器不会把它发给服务器，也就不会进访问日志 */
+const signInLink = (url: string, token: string): string => `${url}/#login=${token}&actor=${encodeURIComponent(localActor())}`;
+
 async function start(home: Home, dir: string | undefined, port: number, open: boolean): Promise<void> {
 	const before = existsSync(home.config) ? readFileSync(home.config, "utf8") : undefined;
 	const background = env[BACKGROUND] !== undefined;
@@ -119,8 +122,7 @@ async function start(home: Home, dir: string | undefined, port: number, open: bo
 	if (!background) await register(home, dir, port);
 	const config = await loadConfig(home);
 	const token = localToken(home);
-	// 令牌放在 # 后面：浏览器不会把它发给服务器，也就不会进访问日志
-	const link = (url: string) => `${url}/#login=${token}&actor=${encodeURIComponent(localActor())}`;
+	const link = (url: string) => signInLink(url, token);
 	const known = `http://${config.listen.host}:${config.listen.port}`;
 	if (config.listen.port && await alreadyRunning(known, token)) {
 		say(`TNA 已经在运行：${known}`);
@@ -272,7 +274,9 @@ async function status(home: Home, json: boolean): Promise<number> {
 	const target = targetOf(home, env, () => running(home)?.url ?? "");
 	const run = running(home);
 	const up = target.where !== "local" || run !== undefined;
-	const info = { where: target.where, url: target.url || undefined, running: up, ...(target.where === "local" ? { pid: run?.pid, version: run?.version, home: home.dir } : {}) };
+	const info = { where: target.where, url: target.url || undefined, running: up, ...(target.where === "local" ? { pid: run?.pid, version: run?.version, home: home.dir } : {}),
+		// 登录了团队服务器时，桌面应用仍要知道本机这份的情况
+		local: { running: run !== undefined, url: run?.url, version: run?.version, configured: existsSync(home.config) } };
 	if (json) console.log(JSON.stringify(info, null, 2));
 	else if (target.where === "local") {
 		say(run ? `在运行：${run.url}（进程 ${run.pid}，${run.version}）` : "没有在运行：tna up 在后台启动");
@@ -408,6 +412,11 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			return say(`TNA 在运行：${await bringUp(home)}`), 0;
 		case "stop": return (await halt(home)) ? (say("已停止"), 0) : (say("没有在后台运行"), 0);
 		case "restart": return await halt(home), say(`TNA 在运行：${await bringUp(home)}`), 0;
+		case "link": {
+			const run = running(home);
+			if (!run) throw new Stop("没有在运行：tna up 在后台启动");
+			return console.log(signInLink(run.url, localToken(home))), 0;
+		}
 		case "status": return status(home, globals.json);
 		case "logs": {
 			const count = Number(globals.lines ?? 50);

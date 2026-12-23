@@ -38,9 +38,9 @@ export function deviceRoutes(app: TnaAppPort, devices: Devices, remote: RemoteAc
 		}),
 		route("POST", "/devices/pairings", {}, (r) => {
 			notFromDevice(r);
-			const { routes, error } = remote.status();
+			const { mode, routes, error } = remote.status();
 			const urls = routes.map((x) => x.url);
-			if (urls.length === 0) throw new TnaError("invalid_transition", error ? `手机访问没有开起来：${error}` : "先打开手机访问，再配对");
+			if (urls.length === 0) throw new TnaError("invalid_transition", error ? `手机访问没有开起来：${error}` : mode === "off" ? "先打开手机访问，再配对" : "这台电脑没有连着局域网或 Tailscale，手机连不过来；连上网络再配对");
 			const { code, expiresAt } = devices.offer(r.ctx);
 			const name = machineName();
 			return { code, expiresAt, link: pairingLink(urls, code, name), urls, name };

@@ -384,7 +384,7 @@ const side = createSide(ctx, {
 		setTitle();
 		// 装成独立窗口时，数字显示在程序坞或任务栏图标上
 		navigator.setAppBadge?.(n).catch(() => {});
-		tellHost({ type: "waiting", count: n });
+		tellHost({ type: "waiting", count: n, working: side.rows().working.length });
 	},
 	onItems: (items) => reminders.update(items),
 });

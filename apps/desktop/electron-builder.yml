@@ -1,0 +1,36 @@
+appId: io.github.sundjly.tna
+productName: TNA
+copyright: Apache-2.0
+directories: { buildResources: assets, output: out }
+files: [src, assets, package.json, "!**/*.map"]
+# 服务端不进 asar：终端里的 tna 命令和 WSL 都要能直接读到它。electron-builder 会略过顶层 node_modules，所以单列一条
+extraResources:
+  - { from: build/server, to: server }
+  - { from: build/server/node_modules, to: server/node_modules }
+artifactName: "TNA-${version}-${os}-${arch}.${ext}"
+protocols: [{ name: TNA, schemes: [tna] }]
+publish: { provider: github, owner: sundjly, repo: perimeter-agent, releaseType: draft }
+electronFuses:
+  # 自带运行时就靠它：本机服务由应用自己的 Node 跑
+  runAsNode: true
+  enableNodeOptionsEnvironmentVariable: false
+  onlyLoadAppFromAsar: true
+mac:
+  category: public.app-category.developer-tools
+  icon: assets/icon.png
+  target: [{ target: dmg, arch: [arm64, x64] }, { target: zip, arch: [arm64, x64] }]
+  # 没有证书时由流水线改成临时签名，见 .github/workflows/apps.yml
+  hardenedRuntime: true
+  extendInfo:
+    NSLocalNetworkUsageDescription: TNA connects to the TNA servers you add on your own network.
+win:
+  icon: assets/icon.png
+  target: [{ target: nsis, arch: [x64, arm64] }]
+nsis: { oneClick: true, perMachine: false, deleteAppDataOnUninstall: false }
+linux:
+  icon: assets/icon.png
+  category: Development
+  executableName: tna-desktop
+  maintainer: TNA contributors <sundjly@users.noreply.github.com>
+  synopsis: Hand work to your coding agents and review the evidence
+  target: [{ target: AppImage, arch: [x64, arm64] }, { target: deb, arch: [x64, arm64] }]

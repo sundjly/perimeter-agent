@@ -400,7 +400,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 
 登录之前的三个地址，不在 `/api/v1` 下：
 
-- `POST /auth/device`：`{ code, name, platform: "ios"\|"android"\|"macos"\|"windows"\|"linux"\|"web" }` → `{ device, credential, server: { id, name, urls } }`。`platform: "web"` 不返回凭证，改为下发 HttpOnly cookie。一分钟内猜错 20 次后全部拒绝一分钟。
+- `POST /auth/device`：`{ code, name, platform: "ios"\|"android"\|"macos"\|"windows"\|"linux"\|"web" }` → `{ device, credential, server: { id, name, urls } }`。只有 `ios`、`android` 返回 `credential`，其余下发 HttpOnly cookie（一直在用就自动续期）。一分钟内猜错 20 次后全部拒绝一分钟。
 - `GET /auth/hello?device=…&nonce=…` → `{ server, proof }`，`proof = base64url(HMAC-SHA256(SHA-256(credential), "tna-hello\0" + device + "\0" + nonce))`。局域网地址会换主人，设备换到一个地址时先核对它，对上了才发凭证。
 - `GET /auth/web`：见上。
 

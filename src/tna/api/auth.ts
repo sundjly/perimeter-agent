@@ -46,6 +46,8 @@ export const SESSION_COOKIE = "__Host-perimeter_session";
 export const sessionCookie = (id: string, maxAgeSec: number): string => `${SESSION_COOKIE}=${id}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=Strict`;
 /** 本机模式登录一次管多久 */
 const LOCAL_LOGIN_MS = 30 * 86_400_000;
+/** 这两种由手机应用自己保管凭证；其余（浏览器、桌面应用的窗口）只有 cookie */
+export const NATIVE: ReadonlySet<string> = new Set(["ios", "android"]);
 const DEVICE_COOKIE_SEC = 30 * 86_400;
 const CLI_GRANT_MS = 60_000;
 const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i;
@@ -170,7 +172,7 @@ export class Gate {
 		const devices = this.#devices!;
 		return {
 			ctx: { tenantId, actor: { kind: "human", id: device.owner } }, via: "device", device, expiresAt: Math.min(device.expiresAt, session?.expiresAt ?? Infinity),
-			...(session ? { sid: session.sid, csrfToken: devices.csrf(device.id, session.sid) } : {}),
+			...(session ? { sid: session.sid, csrfToken: devices.csrf(device.id) } : {}),
 			stillValid: () => devices.usable(device.id),
 		};
 	}
@@ -326,7 +328,7 @@ export class Gate {
 		if (caller.sid === undefined) throw new HttpError(404, "not_found", "对象不存在或无权查看");
 		if (caller.device) {
 			// 手机浏览器退出就是不再信任它；应用里嵌的网页退出只清页面，应用自己的配对另外解除
-			if (caller.device.platform === "web") this.#devices!.revoke(caller.ctx, caller.device.id);
+			if (!NATIVE.has(caller.device.platform)) this.#devices!.revoke(caller.ctx, caller.device.id);
 			return `${this.#deviceCookie}=; Path=/api/; Max-Age=0; HttpOnly; SameSite=Strict`;
 		}
 		if (this.config.mode === "demo") return `${this.#localCookie}=; Path=/api/; Max-Age=0; HttpOnly; SameSite=Strict`;

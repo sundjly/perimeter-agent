@@ -1,0 +1,89 @@
+name: Apps
+
+# 桌面应用在三个系统上真的打包、真的打开走一遍；发布流程用同一套，只多了签名
+on:
+  pull_request:
+    paths: [apps/**, src/tna/**, web/tna/**, scripts/build-package.ts, package.json, package-lock.json, .github/workflows/apps.yml]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release: { type: boolean, default: false }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: "22.24"
+
+jobs:
+  desktop:
+    name: desktop (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-15, app: apps/desktop/out/mac-arm64/TNA.app/Contents/MacOS/TNA }
+          - { name: Windows, os: windows-2025, app: apps/desktop/out/win-unpacked/TNA.exe }
+          - { name: Linux, os: ubuntu-24.04, app: /opt/TNA/tna-desktop }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/desktop/package-lock.json
+      - run: npm ci
+      - run: node scripts/pi-env-patch.ts apply
+      - run: npm ci
+        working-directory: apps/desktop
+      - run: npm test
+        working-directory: apps/desktop
+      - name: Build installers
+        working-directory: apps/desktop
+        env:
+          # 只有发布时才拿得到证书；没配证书就出临时签名的构建，仍然能用，只是首次打开要多点一步
+          CSC_LINK: ${{ inputs.release && (runner.os == 'macOS' && secrets.MAC_CSC_LINK || runner.os == 'Windows' && secrets.WIN_CSC_LINK) || '' }}
+          CSC_KEY_PASSWORD: ${{ inputs.release && (runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD) || '' }}
+          APPLE_ID: ${{ inputs.release && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.release && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ inputs.release && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          args=()
+          # 空字符串会被当成一张坏证书
+          if [ -z "$CSC_LINK" ]; then
+            unset CSC_LINK CSC_KEY_PASSWORD
+            if [ "$RUNNER_OS" = macOS ]; then args+=(-c.mac.identity=- -c.mac.hardenedRuntime=false); fi
+          fi
+          if [ -z "$APPLE_ID" ]; then unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; args+=(-c.mac.notarize=false); fi
+          npm run dist -- "${args[@]}"
+      - name: Install the .deb
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q xvfb ./apps/desktop/out/TNA-*-linux-amd64.deb
+      - name: Open it and use it
+        run: $(command -v xvfb-run >/dev/null && echo xvfb-run -a) node apps/desktop/scripts/smoke.js "${{ matrix.app }}" --shots shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-desktop-${{ matrix.name }}
+          path: shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.name }}
+          path: |
+            apps/desktop/out/TNA-*
+            apps/desktop/out/latest*.yml
+          if-no-files-found: error
+          compression-level: 0

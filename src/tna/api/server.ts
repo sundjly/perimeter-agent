@@ -11,7 +11,7 @@ import type { TnaAppPort } from "./app-port.ts";
 import { isPrivate, machineName, remoteHostOk } from "../devices/network.ts";
 import { RemoteAccess } from "../devices/remote.ts";
 import { Devices, PLATFORMS } from "../devices/store.ts";
-import { type AuthConfig, type Caller, type Channel, Gate, sessionCookie } from "./auth.ts";
+import { type AuthConfig, type Caller, type Channel, Gate, NATIVE, sessionCookie } from "./auth.ts";
 import { type HookSource, Scheduler, type ScheduleTrigger, Webhooks } from "./hooks.ts";
 import { AdminAudit } from "../enterprise/audit.ts";
 import { Enterprise, type EnterpriseOptions } from "../enterprise/index.ts";
@@ -220,6 +220,8 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 
 	async function api(req: IncomingMessage, res: ServerResponse, url: URL, label: { route: string }, channel: Channel): Promise<void> {
 		const caller = await gate.authenticate(req, req.method !== "GET" && req.method !== "HEAD", channel);
+		// 网页会话一直在用就一直续，不用每 30 天重新扫码
+		if (caller.device && caller.sid !== undefined && url.pathname === `${API_PREFIX}/me`) res.setHeader("set-cookie", gate.deviceCookie(caller.device.id, secure()));
 		const out = await invoke(req, caller, {
 			method: req.method!, path: url.pathname.slice(API_PREFIX.length), search: url.searchParams, key: req.headers["idempotency-key"],
 			body: async (route) => {
@@ -292,7 +294,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 			requireJsonType(req);
 			const { device, credential } = devices.redeem(PAIR(parseJson(await readBody(req)), ""));
 			// 浏览器里不留凭证，只给页面读不到的 cookie
-			if (device.platform === "web") return sendJson(res, 200, { device, server: identity() }, { "set-cookie": gate.deviceCookie(device.id, secure()) });
+			if (!NATIVE.has(device.platform)) return sendJson(res, 200, { device, server: identity() }, { "set-cookie": gate.deviceCookie(device.id, secure()) });
 			return sendJson(res, 200, { device, credential, server: identity() });
 		}
 		// 别的网站不能把人带进来登录成另一个身份；应用打开内嵌网页时没有来源页

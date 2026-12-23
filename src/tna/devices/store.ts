@@ -197,9 +197,9 @@ CREATE TABLE IF NOT EXISTS tna_device_meta (name TEXT PRIMARY KEY, value TEXT NO
 		return `${body}.${this.#mac(id, `tna-web\0${body}`)!.toString("base64url")}`;
 	}
 
-	/** 与 session 配套的 CSRF 令牌；重启后不变，开着的页面不用刷新 */
-	csrf(id: string, session: string): string {
-		return (this.#mac(id, `tna-csrf\0${session}`) ?? randomBytes(32)).toString("base64url");
+	/** 与网页会话配套的 CSRF 令牌；会话续期、服务重启都不变，开着的页面不用刷新 */
+	csrf(id: string): string {
+		return (this.#mac(id, "tna-csrf") ?? randomBytes(32)).toString("base64url");
 	}
 
 	openSession(session: string): { tenantId: string; device: Device; expiresAt: number } | undefined {

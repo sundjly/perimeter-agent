@@ -76,7 +76,7 @@ function settings(context: AgentRunContext): object {
 				hooks: [{
 					type: "command",
 					// Claude Code 只把退出码 2 当成拦下：钩子自己起不来（比如没有 node）也必须算拦下
-					command: `${[context.box ? "node" : process.execPath, script, file].map(quote).join(" ")} || exit 2`,
+					command: `${!context.box && process.env.ELECTRON_RUN_AS_NODE ? "ELECTRON_RUN_AS_NODE=1 " : ""}${[context.box ? "node" : process.execPath, script, file].map(quote).join(" ")} || exit 2`,
 					// 钩子超时会被当成没意见，必须比审批时限长
 					timeout: Math.ceil(context.approvalTimeoutMs / 1000) + 3600,
 				}],

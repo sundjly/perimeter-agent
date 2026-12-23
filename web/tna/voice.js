@@ -5,10 +5,12 @@
  */
 import { h, icon } from "./dom.js";
 import { currentLang, tr } from "./i18n.js";
+import { hostKind } from "./native.js";
 import { button } from "./ui.js";
 
 const state = { agreed: false, asking: false, session: undefined };
-const Api = () => (window.isSecureContext ? window.SpeechRecognition ?? window.webkitSpeechRecognition : undefined);
+// 应用外壳里有这个对象却没有识别服务，点了只会失败；那里用系统自带的听写
+const Api = () => (window.isSecureContext && !hostKind ? window.SpeechRecognition ?? window.webkitSpeechRecognition : undefined);
 
 export function stopVoice() {
 	const session = state.session;
