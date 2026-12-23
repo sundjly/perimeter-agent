@@ -311,6 +311,24 @@ const asked: Parameters<ReturnType<typeof judge>>[0][] = [];
 const write = (h: Harness, content: string) => h.app.writeMemory(owner, { namespace: "project:web", layer: "project", content, source: { kind: "human_stated", ref: "doc:x@1", author: "olivia" } });
 
 describe("字面看不出的矛盾交给模型看一眼", () => {
+	test("一个词都不重样的也送得到；范围很大时只给一批", async (h) => {
+		asked.length = 0;
+		const a = write(h, "包管理器统一用 pnpm").memory.id;
+		for (let i = 0; i < 80; i++) write(h, `第 ${i} 号模块由 ${i} 组负责`);
+		await h.app.idle();
+		asked.length = 0;
+		write(h, "装依赖走 yarn");
+		await h.app.idle();
+		assert.equal(asked[0]!.others.length, 60);
+		h.app.staleMemory(owner, a);
+		const b = write(h, "包管理器统一用 npm").memory.id;
+		await h.app.idle();
+		asked.length = 0;
+		write(h, "依赖安装走 yarn 命令");
+		await h.app.idle();
+		assert.ok(asked[0]!.others.some((o) => o.id === b));
+	}, { judge: judge(asked) });
+
 	test("只提醒不取代；负责人选一条；清单里看得到", async (h) => {
 		asked.length = 0;
 		const a = write(h, "包管理器用 pnpm").memory.id;

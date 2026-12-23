@@ -72,7 +72,8 @@ export interface ExpandResult {
 
 /** 矛盾比对与交给模型看的条数上限：范围再大，一次写入的开销也不跟着长 */
 const CONFLICT_CANDIDATES = 50;
-const JUDGED_CANDIDATES = 6;
+const JUDGED_CANDIDATES = 60;
+const JUDGED_CHARS = 24_000;
 
 const saidBy = (e: MemoryEntry, actorId: string): boolean => e.source.kind === "human_stated" && e.source.author === actorId;
 
@@ -225,9 +226,18 @@ export class MemoryService {
 			hits.push(other.id);
 			this.#noticeConflict(ctx.tenantId, entry, other, CONTRADICTION_TEXT[why]);
 		}
-		// 字面看不出来的（换了个工具、换了种语言）交给模型看最相近的几条
+		// 字面看不出来的（换了个工具、换了种语言）交给模型。两句话可能一个词都不重样，
+		// 所以放得下就把整个范围给它看，放不下才先挑字面相近的，余下的位置给最近写的
 		if (this.#judge) {
-			const others = this.store.similar(ctx, entry.namespace, entry.content, 1, JUDGED_CANDIDATES + hits.length).filter((o) => comparable(entry, o) && !hits.includes(o.id)).slice(0, JUDGED_CANDIDATES);
+			const others: MemoryEntry[] = [];
+			const seen = new Set(hits);
+			let chars = 0;
+			for (const o of [...this.store.similar(ctx, entry.namespace, entry.content, 1, JUDGED_CANDIDATES), ...this.store.recent(ctx, entry.namespace, JUDGED_CANDIDATES + 1)]) {
+				if (seen.has(o.id) || !comparable(entry, o)) continue;
+				seen.add(o.id);
+				if (others.length === JUDGED_CANDIDATES || (chars += o.content.length) > JUDGED_CHARS) break;
+				others.push(o);
+			}
 			if (others.length) this.#db.afterCommit(() => this.#judge!(entry, others));
 		}
 		return hits;

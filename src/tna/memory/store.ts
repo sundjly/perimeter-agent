@@ -164,7 +164,7 @@ export class MemoryStore {
 
 	/**
 	 * 同一范围里说的事最相近的几条现行条目：至少共有 minShared 个主题词，按占较短一方的比例排。
-	 * 每个词只看最新的一批、只细比其中最像的一批，开销不随范围大小长
+	 * 每个词只看一批、只细比其中最像的一批，开销不随范围大小长；范围很大时会漏
 	 */
 	similar(ctx: Ctx, namespace: string, content: string, minShared: number, limit: number): MemoryEntry[] {
 		const terms = topic(content);
@@ -182,6 +182,11 @@ export class MemoryStore {
 			const shared = [...terms].filter((t) => theirs.has(t)).length;
 			return shared >= minShared ? [{ e, score: shared / Math.min(terms.size, theirs.size) }] : [];
 		}).sort((a, b) => b.score - a.score || (a.e.id < b.e.id ? 1 : -1)).slice(0, limit).map((x) => x.e);
+	}
+
+	/** 一个范围里最近写过的现行条目 */
+	recent(ctx: Ctx, namespace: string, limit: number): MemoryEntry[] {
+		return this.#hydrate(ctx.tenantId, this.db.all<{ entry: string }>("SELECT entry FROM memory_current WHERE rowid IN (SELECT rowid FROM memory_current WHERE tenant_id=? AND namespace=? AND status='active' ORDER BY rowid DESC LIMIT ?) ORDER BY rowid DESC", ctx.tenantId, namespace, limit));
 	}
 
 	/** 清单里同时带上、还没人给结论的矛盾对 */
