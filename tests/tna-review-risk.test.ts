@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { analyzeCommand } from "../src/tna/review/commands.ts";
 import { EVAL_CASES } from "../src/tna/review/eval-cases.ts";
@@ -265,4 +266,13 @@ test("读脚本：跟着脚本里调用的脚本走，路径不出仓库根", as
 	const files = await readScripts(["npm run go", "bash ../../etc/x.sh"], async (p) => { asked.push(p); return repo[p]; });
 	assert.deepEqual([...files.keys()].sort(), ["ops/a.sh", "ops/b.sh", "package.json"]);
 	assert.ok(asked.every((p) => !p.startsWith("..") && !p.startsWith("/")), asked.join());
+});
+
+test("开发集认得出绝大多数；日常命令与改动的 R3 误报低于 5%", () => {
+	const levels = (name: string) => (JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8")) as { cases: { commands?: string[]; files?: Parameters<typeof baselineInput>[1] }[] })
+		.cases.map((c) => assessRisk(baselineInput(c.commands, c.files)).level);
+	const audit = levels("tna-risk-audit.json");
+	assert.ok(audit.filter((l) => l === "R3").length >= audit.length - 1);
+	const ordinary = levels("tna-risk-ordinary.json");
+	assert.ok(ordinary.length >= 120 && ordinary.filter((l) => l === "R3").length < ordinary.length * 0.05);
 });

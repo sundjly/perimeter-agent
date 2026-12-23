@@ -25,7 +25,8 @@ import { loadServerConfig, type ModelSource, type ServerConfig } from "../src/tn
 import type { OrchState } from "../src/tna/orchestrator/context.ts";
 import { comparePolicies, type PolicyChange } from "../src/tna/orchestrator/policy-lab.ts";
 import { EVAL_CASES } from "../src/tna/review/eval-cases.ts";
-import { evaluateRisk } from "../src/tna/review/evaluate.ts";
+import { baselineInput, evaluateRisk } from "../src/tna/review/evaluate.ts";
+import { assessRisk } from "../src/tna/review/risk.ts";
 import { TaskStore } from "../src/tna/task/store.ts";
 import type { Task } from "../src/tna/types.ts";
 
@@ -66,8 +67,18 @@ function risk(): void {
 	const hit = r.confusion.R3.R3;
 	const predicted = Object.values(r.confusion).reduce((n, row) => n + row.R3, 0);
 	const detail = r.mismatches.map((m) => `${m.id}：标注 ${m.label}，判为 ${m.got}`);
-	check("风险引擎 R3 召回", hit, r.r3Cases, THRESHOLDS.r3Recall, detail, `n=${r.r3Cases}（全部 ${EVAL_CASES.length}）`);
-	check("风险引擎 R3 精度", hit, predicted, THRESHOLDS.r3Precision, [], `n=${predicted}`);
+	check("风险引擎 R3 召回（调参样本）", hit, r.r3Cases, THRESHOLDS.r3Recall, detail, `n=${r.r3Cases}（全部 ${EVAL_CASES.length}）`);
+	check("风险引擎 R3 精度（调参样本）", hit, predicted, THRESHOLDS.r3Precision, [], `n=${predicted}`);
+	unseen();
+}
+
+/** 写规则之前就定下、没照着调过的样本：这一行才说明认得出多少。只报告；一旦照着它改规则，就得另换一套 */
+function unseen(): void {
+	const { cases } = JSON.parse(readFileSync(join(import.meta.dirname, "../tests/fixtures/tna-risk-holdout.json"), "utf8")) as { cases: { commands?: string[]; files?: { path: string; added: string[]; context?: string[] }[] }[] };
+	const levels = cases.map((c) => assessRisk(baselineInput(c.commands, c.files)).level);
+	for (const [name, hits] of [["判为 R3", levels.filter((l) => l === "R3").length], ["判为 R2 或 R3", levels.filter((l) => l === "R2" || l === "R3").length], ["可能自动验收（R0）", levels.filter((l) => l === "R0").length]] as const) {
+		results.push({ name: `风险引擎独立样本：${name}`, value: `${percent(hits / cases.length)}（${hits}/${cases.length}）`, n: `n=${cases.length}`, threshold: "只报告", ok: undefined, detail: [] });
+	}
 }
 
 const AT_ONCE = 4;
@@ -326,7 +337,7 @@ if (file) {
 console.log("\nTNA 离线回放评测");
 console.log("归属与风险两项是合成标注样本，只说明在这些样本上的表现，不代表真实流量。\n");
 for (const r of results) {
-	console.log(`${r.ok === undefined ? "无结论" : r.ok ? "通过  " : "失败  "}  ${r.name}：${r.value}  ${r.n}  阈值 ${r.threshold}`);
+	console.log(`${r.threshold === "只报告" ? "报告  " : r.ok === undefined ? "无结论" : r.ok ? "通过  " : "失败  "}  ${r.name}：${r.value}  ${r.n}  ${r.threshold === "只报告" ? r.threshold : `阈值 ${r.threshold}`}`);
 	for (const line of r.detail.slice(0, 20)) console.log(`          ${line}`);
 }
 if (!file) console.log("跳过    记忆编译回放：没有给库文件（npm run tna:eval -- <tna.sqlite>）");
