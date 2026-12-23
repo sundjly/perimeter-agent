@@ -1,6 +1,6 @@
 import { hashOf, TnaDb, TnaError } from "../db.ts";
 import type {
-	ArtifactRef, BallHolder, Budget, Criterion, Ctx, Decision, Task, TaskEventBody, TaskState,
+	ArtifactRef, BallHolder, Budget, Criterion, Ctx, Decision, RiskLevel, Task, TaskEventBody, TaskState, VerifierReport,
 } from "../types.ts";
 import { recordedActor } from "../types.ts";
 import { EffectLedger } from "./effects.ts";
@@ -27,7 +27,21 @@ export interface TaskBrief {
 	waiting?: string;
 	decisions: Decision[];
 	openQuestions: string[];
+	/** 谁、做什么 */
 	nextStep: string;
+	/** 改动、自述、风险与验证来自上一次提交，之后任务又动过 */
+	stale?: true;
+	risk?: { level: RiskLevel; reasons: string[] };
+	verifier?: { conclusion: VerifierReport["conclusion"]; findings: string[] };
+	unverified: string[];
+	uncertainties: string[];
+	tradeoffs: string[];
+	rejected: string[];
+	changes: { intent: string; summary: string; files: number }[];
+	/** 返工与失败，最近的在前 */
+	setbacks: string[];
+	/** 成果在哪：仓库、分支、合并请求 */
+	where: string[];
 	criteria: { text: string; status: Criterion["status"] }[];
 	checkpoint?: string;
 	artifacts: Pick<ArtifactRef, "kind" | "title" | "uri">[];
@@ -38,19 +52,62 @@ const LABELS: Record<BudgetDimension, string> = { time: "时长", cost: "费用"
 /** 终态：不再等任何上游 */
 const settled = (t: Task): boolean => t.state === "accepted" || t.state === "cancelled";
 
-const NEXT_STEP: Record<TaskState, string> = {
-	draft: "起草契约",
-	clarifying: "等待确认契约",
-	ready: "等待调度执行",
-	running: "执行中",
-	waiting: "等待解除阻塞",
-	verifying: "自检与验证",
-	in_review: "等待审阅",
-	changes_requested: "按意见返工",
-	accepted: "已验收，无后续动作",
-	failed: "等待人决定重试或取消",
-	cancelled: "已取消",
-};
+const CONCLUSIONS: Record<VerifierReport["conclusion"], string> = { pass: "通过", fail: "不通过", mixed: "有疑点", unavailable: "没能验证" };
+const SEVERITY = { blocker: 0, warn: 1, info: 2 } as const;
+
+/** 下一步一定说清谁做什么 */
+function nextStep(t: Task, pending: string[]): string {
+	const { id } = t;
+	const { delegator, reviewers, executor } = t.ownership;
+	const owners = (reviewers.length ? reviewers : [delegator]).join("、");
+	const person = executor.startsWith("human:") ? executor.slice(6) : undefined;
+	const step = (t.plan.find((p) => p.status === "active") ?? t.plan.find((p) => p.status === "pending"))?.text;
+	const open = t.decisionRequests.find((r) => r.status === "open");
+	const manualOnly = `${delegator}：自主等级是 L0，agent 不执行；接管（tna task takeover ${id}）或调高等级`;
+	switch (t.state) {
+		case "draft": return "系统：起草契约，暂时不用人做什么";
+		case "clarifying": return `${delegator}：确认或修改契约（tna confirm ${id}）`;
+		case "waiting":
+			if (open) return `${[...new Set([delegator, ...reviewers])].join("、")}：回答「${open.question}」（推荐：${open.options[open.recommended]!.label}）`;
+			if (t.waitingOn?.kind === "dependency") return `系统：等依赖完成（${pending.join("、")}）`;
+			return t.contract?.autonomy === "L0" ? manualOnly : `${delegator}：处理「${t.waitingOn?.reason}」`;
+		case "ready": case "running": case "changes_requested":
+			if (person) return `${person}：做完后提交（tna task submit ${id} …）`;
+			if (t.contract?.autonomy === "L0") return manualOnly;
+			if (t.state === "ready") return pending.length ? `系统：等依赖完成（${pending.join("、")}）` : "系统：排队等执行，暂时不用人做什么";
+			return `${executor}：${t.state === "running" ? "执行中" : "按意见返工"}${step ? `（${step}）` : ""}，暂时不用人做什么`;
+		case "verifying": return "系统：自检与独立验证中，暂时不用人做什么";
+		case "in_review":
+			if (t.relations.parent !== undefined) return `${owners}：在父任务 ${t.relations.parent} 上一起审阅`;
+			if (t.risk?.level !== "R3") return `${owners}：审阅，接受或要求修改（tna review ${id}）`;
+			return t.reviewConfirmations?.length ? `${owners}：第二次确认并接受（${t.reviewConfirmations.join("、")} 已确认，tna review ${id}）` : `${owners}：审阅并确认，R3 需要两次确认（tna review ${id}）`;
+		case "failed": return `${delegator}：决定重试（tna task retry ${id} 原因）或取消`;
+		case "accepted": return "无：已验收";
+		case "cancelled": return "无：已取消";
+	}
+}
+
+function setback(body: TaskEventBody): string | undefined {
+	switch (body.type) {
+		case "changes.requested": return `要求修改：${body.summary}`;
+		case "rerun.requested": return `退回重跑：${body.summary}`;
+		case "upstream.changed": return `前一个子任务变了：${body.title}`;
+		case "self_check.failed": return `自检未通过：${body.reason}`;
+		case "task.failed": return `运行失败：${body.reason}`;
+		default: return undefined;
+	}
+}
+
+function whereabouts(t: Task): string[] {
+	const writable = [...new Set((t.scope?.resources ?? []).filter((r) => r.access === "write" && r.kind !== "service").map((r) => r.id.split(":")[0]!))];
+	return writable.flatMap((repo) => {
+		const delivered = t.delivery.findLast((d) => d.repo === repo);
+		const pr = t.pullRequests?.find((p) => p.repo === repo);
+		if (delivered) return [`仓库 ${repo}：已推到分支 ${delivered.branch}（${delivered.commit.slice(0, 12)}）`, ...(pr ? [`合并请求 ${pr.url}（${pr.state}）`] : [])];
+		if (t.state === "accepted") return [`仓库 ${repo}：已验收，还没有推送记录`];
+		return t.runs || t.submissions ? [`仓库 ${repo}：改动在任务工作区，验收前不推送（tna task workspace ${t.id}）`] : [`仓库 ${repo}：还没有改动`];
+	});
+}
 
 /** 回到哪：执行过（或已由人接管）就接着做，否则重新排队 */
 const leaveWaiting = (t: Task, reason: string): TaskEventBody => ({
@@ -203,25 +260,55 @@ export class TaskService {
 		return result;
 	}
 
-	brief(ctx: Ctx, id: string): TaskBrief {
+	/** visible：调用方看得见哪些子任务；看不见的不并进父任务的简报 */
+	brief(ctx: Ctx, id: string, visible: (taskId: string) => boolean = () => true): TaskBrief {
 		const t = this.store.get(ctx, id);
+		// 需求自己不干活：改动、自述、返工都在子任务身上
+		const children = this.#children(ctx, id).filter((c) => c.state !== "cancelled" && visible(c.id));
+		const all = [t, ...children];
+		const from = <T>(pick: (x: Task) => T[], tag: (x: Task, item: T) => T): T[] => all.flatMap((x) => pick(x).map((item) => (x === t ? item : tag(x, item))));
+		const lines = (pick: (x: Task) => string[]): string[] => [...new Set(from(pick, (x, item) => `${x.title}：${item}`))];
 		const open = t.decisionRequests.filter((r) => r.status === "open");
-		const step = t.plan.find((p) => p.status === "active") ?? t.plan.find((p) => p.status === "pending");
-		const working = t.state === "running" || t.state === "changes_requested" || t.state === "ready";
 		const checkpoint = t.checkpoints.at(-1)?.summary;
+		const behind = ["draft", "clarifying", "ready", "waiting", "verifying", "in_review", "accepted"].includes(t.state) ? undefined : true;
+		const stuck = children.filter((c) => c.state !== "in_review" && c.state !== "accepted");
+		let next = nextStep(t, this.store.pendingDependencies(ctx, t));
+		if (stuck.length && (t.state === "ready" || t.state === "running" || t.state === "changes_requested")) {
+			const first = stuck.find((c) => c.state === "waiting" || c.state === "failed") ?? stuck[0]!;
+			next = `子任务「${first.title}」→ ${nextStep(first, this.store.pendingDependencies(ctx, first))}`;
+			if (stuck.length > 1) next += `（另有 ${stuck.length - 1} 个子任务未就绪）`;
+		}
+		const report = t.verifier ?? children.find((c) => c.verifier && c.verifier.conclusion !== "pass")?.verifier ?? children.find((c) => c.verifier)?.verifier;
+		const findings = from((x) => (x.verifier?.findings ?? []).map((f) => ({ ...f })), (x, f) => ({ ...f, text: `${x.title}：${f.text}` }));
+		const events = all.flatMap((x) => this.store.events(ctx, x.id).flatMap((e) => {
+			const text = setback(e.body);
+			return text === undefined ? [] : [{ gseq: e.gseq, text: x === t ? text : `${x.title}：${text}` }];
+		}));
 		return {
 			taskId: t.id, title: t.title, goal: t.intent.goal, state: t.state, ball: t.ball,
 			...(t.waitingOn ? { waiting: t.waitingOn.reason } : {}),
-			decisions: t.decisions,
+			decisions: from((x) => x.decisions, (x, d) => ({ ...d, question: `${x.title}：${d.question}` })),
 			openQuestions: [
 				...open.map((r) => `${r.question}（选项：${r.options.map((o) => o.label).join(" / ")}）`),
 				...(t.contractConfirmed ? [] : t.draft?.openQuestions ?? []),
-				...t.comments.filter((c) => c.status === "open").map((c) => c.text),
+				...lines((x) => [...(x === t ? [] : x.decisionRequests.filter((r) => r.status === "open").map((r) => r.question)), ...x.comments.filter((c) => c.status === "open").map((c) => c.text)]),
 			],
-			nextStep: working && step ? `${NEXT_STEP[t.state]}：${step.text}` : NEXT_STEP[t.state],
+			nextStep: next,
+			...(behind && t.submissions > 0 ? { stale: true as const } : {}),
+			...(t.risk ? { risk: { level: t.risk.level, reasons: t.risk.reasons } } : {}),
+			...(report ? { verifier: { conclusion: report.conclusion, findings: findings.sort((a, b) => SEVERITY[a.severity] - SEVERITY[b.severity]).map((f) => f.text) } } : {}),
+			unverified: [...new Set([...(t.risk?.unverified ?? []), ...lines((x) => (x === t ? [] : x.risk?.unverified ?? [])), ...lines((x) => (x.staleUpstream ?? []).map((title) => `基于旧版：${title}`))])],
+			uncertainties: lines((x) => x.agentNotes.uncertainties),
+			tradeoffs: lines((x) => x.agentNotes.tradeoffs),
+			rejected: lines((x) => x.agentNotes.rejectedOptions),
+			// 没说明的改动最该先看，其余按涉及文件多少
+			changes: from((x) => x.changeGroups.map((g) => ({ intent: g.intent, summary: g.summary, files: g.files.length })), (x, g) => ({ ...g, intent: `${x.title}：${g.intent}` }))
+				.sort((a, b) => Number(b.intent.endsWith("未说明的改动")) - Number(a.intent.endsWith("未说明的改动")) || b.files - a.files),
+			setbacks: [...new Set(events.sort((a, b) => b.gseq - a.gseq).map((e) => e.text))],
+			where: lines(whereabouts),
 			criteria: (t.contract?.criteria ?? []).map((c) => ({ text: c.text, status: c.status })),
 			...(checkpoint === undefined ? {} : { checkpoint }),
-			artifacts: t.artifacts.filter((a) => a.kind !== "diff" || a.runId === t.submissionRunId).map((a) => ({ kind: a.kind, title: a.title, ...(a.uri === undefined ? {} : { uri: a.uri }) })),
+			artifacts: all.flatMap((x) => x.artifacts.filter((a) => a.kind !== "diff" || a.runId === x.submissionRunId)).map((a) => ({ kind: a.kind, title: a.title, ...(a.uri === undefined ? {} : { uri: a.uri }) })),
 		};
 	}
 
@@ -292,28 +379,50 @@ const clip = (s: string, max = 160): string => {
 	return line.length > max ? `${line.slice(0, max)}…` : line;
 };
 
-function section(title: string, items: string[], keep: "head" | "tail" = "head"): string[] {
-	const MAX = 6;
-	if (items.length === 0) return [];
-	const shown = keep === "head" ? items.slice(0, MAX) : items.slice(-MAX);
-	const more = items.length > MAX ? [`- 另有 ${items.length - MAX} 项`] : [];
-	return ["", `## ${title}`, ...shown.map((i) => `- ${clip(i)}`), ...more];
-}
+const BRIEF_CHARS = 3600;
+const STATUS_ORDER: Record<Criterion["status"], number> = { fail: 0, needs_judgment: 1, pending: 2, pass: 3 };
 
-/** 大约一页以内的 markdown：长文本截断，长列表只留几项 */
+/** 大约一页的 markdown：按重要性排，超出的项只报数量 */
 export function renderBrief(b: TaskBrief): string {
+	let room = BRIEF_CHARS;
+	const section = (title: string, items: string[], max: number, keep: "head" | "tail" = "head"): string[] => {
+		const shown: string[] = [];
+		for (const item of keep === "head" ? items : items.toReversed()) {
+			const line = clip(item);
+			if (shown.length === max || (shown.length > 0 && line.length > room)) break;
+			shown.push(line);
+			room -= line.length;
+		}
+		if (shown.length === 0) return [];
+		if (keep === "tail") shown.reverse();
+		const more = items.length - shown.length;
+		return ["", `## ${title}`, ...shown.map((i) => `- ${i}`), ...(more ? [`- 另有 ${more} 项`] : [])];
+	};
+	const judged = [
+		...(b.risk ? [`风险 ${b.risk.level}`, ...b.risk.reasons.filter((r) => !(b.verifier && r.startsWith("独立验证")))] : []),
+		...(b.verifier ? [`独立验证：${CONCLUSIONS[b.verifier.conclusion]}`, ...b.verifier.findings] : []),
+	];
 	return [
 		`# ${clip(b.title, 80)}`,
 		"",
-		`目标：${clip(b.goal, 400)}`,
+		`下一步：${clip(b.nextStep, 300)}`,
 		`状态：${b.state}，球在 ${b.ball}${b.waiting === undefined ? "" : `（${clip(b.waiting)}）`}`,
-		`下一步：${clip(b.nextStep)}`,
-		...section("待回答", b.openQuestions),
-		...section("判据", b.criteria.map((c) => `[${c.status}] ${c.text}`)),
-		...section("已做决定", b.decisions.map((d) => `${d.question} → ${d.choice}${d.rationale ? `（${d.rationale}）` : ""}`), "tail"),
+		`目标：${clip(b.goal, 400)}`,
+		...(b.stale ? ["注意：下面的改动与结论来自上一次提交"] : []),
+		...section("待回答", b.openQuestions, 5),
+		...section("风险与验证", judged, 6),
+		...section("没验证到的", b.unverified, 5),
+		...section("在哪", b.where, 4),
+		...section("agent 拿不准的", b.uncertainties, 5),
+		...section("返工与失败过", b.setbacks, 4),
+		...section("改了什么", b.changes.map((c) => `${c.intent}：${c.summary}（${c.files} 个文件）`), 5),
+		...section("判据", b.criteria.toSorted((x, y) => STATUS_ORDER[x.status] - STATUS_ORDER[y.status]).map((c) => `[${c.status}] ${c.text}`), 6),
+		...section("取舍", b.tradeoffs, 3),
+		...section("放弃的方案", b.rejected, 3),
+		...section("已做决定", b.decisions.map((d) => `${d.question} → ${d.choice}${d.rationale ? `（${d.rationale}）` : ""}`), 6, "tail"),
 		...(b.checkpoint === undefined ? [] : ["", "## 最近进展", clip(b.checkpoint, 600)]),
 		...(b.context === undefined ? [] : ["", `上下文：全文 ${b.context.full} 条，只列标题 ${b.context.index} 条，agent 自己读 ${b.context.native} 条`]),
-		...section("产物", b.artifacts.map((a) => `${a.kind}: ${a.title}${a.uri === undefined ? "" : ` ${a.uri}`}`), "tail"),
+		...section("产物", b.artifacts.map((a) => `${a.kind}: ${a.title}${a.uri === undefined ? "" : ` ${a.uri}`}`), 4, "tail"),
 		"",
 	].join("\n");
 }

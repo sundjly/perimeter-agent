@@ -430,6 +430,12 @@ const undo: Handler = async (c) => {
 	if (out.canRecreate) console.log(`  ${ts("另建新任务")}  ${cyan(`tna message reassign ${out.messageId} --new-task`)}`);
 };
 
-export const HANDLERS: Record<string, Handler> = { "message undo": undo, "device pair": pairDevice, delegate, inbox, tasks, show, confirm, decide, review, accept, diff, watch, wait, "release confirm": releaseConfirm, "task events": events };
+const brief: Handler = async (c) => {
+	const out = await c.client.json("GET", taskPath(c.call.params.id!, "/brief")) as { markdown: string };
+	if (raw(c, out)) return;
+	console.log(out.markdown.split("\n").map(text).join("\n"));
+};
+
+export const HANDLERS: Record<string, Handler> = { "task brief": brief, "message undo": undo, "device pair": pairDevice, delegate, inbox, tasks, show, confirm, decide, review, accept, diff, watch, wait, "release confirm": releaseConfirm, "task events": events };
 /** 命令自己加的旗标 */
 export const EXTRA: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = { confirm: { step: { type: "string", multiple: true }, assign: { type: "string", multiple: true } }, wait: { timeout: { type: "string" } } };

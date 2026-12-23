@@ -194,7 +194,7 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 		}),
 		route("GET", "/tasks/:id/brief", {}, (r) => {
 			const task = r.view.task(r.params.id!);
-			const brief = app.tasks.brief(r.ctx, task.id);
+			const brief = app.tasks.brief(r.ctx, task.id, (id) => r.view.canRead(id));
 			const waiting = r.view.publicTask(task).waitingOn?.reason;
 			const latest = task.manifests.at(-1);
 			// 只数条数，任务看得见就够了

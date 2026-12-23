@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { TnaError, type TnaErrorCode } from "../src/tna/db.ts";
 import { createTna } from "../src/tna/orchestrator/wiring.ts";
+import { renderBrief } from "../src/tna/task/service.ts";
 import { alice, as, hang, harness, latch, type HarnessOptions, type Harness } from "./fixtures/tna-fakes.ts";
 
 const code = (expected: TnaErrorCode) => (err: unknown) => err instanceof TnaError && err.code === expected;
@@ -829,4 +830,39 @@ it("停在步骤审批上的时间不计入时长预算", async (h) => {
 	await new Promise((r) => setTimeout(r, 30));
 	assert.equal(h.openRequest(id).kind, "step_approval");
 	assert.equal(h.task(id).usage.activeMs, 0);
+});
+
+it("简报让人不读记录就能接手：下一步是谁做什么，自述、改动、验证、返工与位置都在一页里", async (h) => {
+	h.executor.script = async (run) => {
+		run.write("src/a.ts", "a");
+		return run.complete({
+			changeGroups: [{ intent: "修超时", summary: "放宽到三秒", files: ["src/a.ts"] }],
+			tradeoffs: ["用固定超时换简单"], rejectedOptions: ["自适应超时"], uncertainties: ["高峰期没测过"],
+		});
+	};
+	h.verifyResult = () => ({ conclusion: "mixed", findings: [{ severity: "warn", text: "没有覆盖重试路径" }] });
+	const id = await h.run();
+	h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "超时要可配置" });
+	await h.idle();
+	const brief = h.app.tasks.brief(alice, id);
+	assert.equal(brief.nextStep, `alice：审阅，接受或要求修改（tna review ${id}）`);
+	const page = renderBrief(brief);
+	for (const part of ["高峰期没测过", "用固定超时换简单", "自适应超时", "修超时：放宽到三秒（1 个文件）", "独立验证：有疑点", "没有覆盖重试路径", "风险 R", "超时要可配置", "仓库 site：改动在任务工作区"]) assert.ok(page.includes(part), part);
+	h.accept(id);
+	await h.idle();
+	assert.match(renderBrief(h.app.tasks.brief(alice, id)), new RegExp(`已推到分支 tna/${id}`));
+});
+
+it("需求的简报并进子任务的内容，超出一页时报出略去多少；看不见的子任务不并进来", async (h) => {
+	h.executor.script = async (run) => {
+		run.write(`src/${run.spec.repo}.ts`, "x");
+		return run.complete({ uncertainties: Array.from({ length: 15 }, (_, i) => `${run.spec.repo} 不确定 ${i} ${"长".repeat(200)}`) });
+	};
+	const id = await h.run("跨仓库改动", { project: "multi" });
+	const brief = h.app.tasks.brief(alice, id);
+	const page = renderBrief(brief);
+	assert.equal(brief.uncertainties.length, 45);
+	assert.match(page, /另有 4\d 项/);
+	assert.ok(page.length < 6000, String(page.length));
+	assert.equal(h.app.tasks.brief(alice, id, () => false).uncertainties.length, 0);
 });
