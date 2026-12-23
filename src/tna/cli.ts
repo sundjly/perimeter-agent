@@ -17,8 +17,8 @@ import { ApiError, checkUrl, Client, forgetRemote, saveRemote, targetOf } from "
 import { AUTOMATIC, type Command, commands, daily, findCommand, grouped, inGroup, local } from "./cli/commands.ts";
 import { announce, BACKGROUND, halt, launch, logTail, running } from "./cli/daemon.ts";
 import { EXTRA, HANDLERS } from "./cli/daily.ts";
-import { addAgents, addPiModels, addProject, createConfig, DEFAULT_PORT, type Home, localActor, localToken, openHome, projectAt, setSandbox, TOKEN_ENV } from "./cli/home.ts";
-import { detectProject, gitRoot, hasCommits } from "./cli/project.ts";
+import { addAgents, addPiModels, addPreview, addProject, createConfig, DEFAULT_PORT, type Home, localActor, localToken, needsPreview, openHome, projectAt, setSandbox, TOKEN_ENV } from "./cli/home.ts";
+import { detectPreview, detectProject, gitRoot, hasCommits } from "./cli/project.ts";
 import { bold, cyan, dim, generic, green, red, table, yellow } from "./cli/render.ts";
 import type { TnaRuntime } from "./main.ts";
 import type { ServerConfig } from "./server-config.ts";
@@ -57,8 +57,20 @@ function noAgentHelp(found: DetectedAgent[]): string {
 	return ["没有找到能用的编码 agent。选一种，再运行一次 tna：", "  tna key openrouter    用自带的 pi：存一把 API 密钥就行，也可以用 anthropic、openai、google 等", "  开着 Ollama 或 LM Studio    pi 直接用本机的模型，不要密钥", `  装好并登录其中一个：${KNOWN_AGENTS.map((a) => a.name).join("、")}`, ...lines, "想先看看它是怎么回事：npx tna-cli try"].map((l) => ts(l)).join("\n");
 }
 
+/** 界面改动要能看到前后画面。命令是猜的：给人看过、点了头才写进配置，这里不运行它 */
+async function proposePreview(home: Home, root: string, allowed: (command: string) => boolean): Promise<void> {
+	const preview = needsPreview(home, root) ? detectPreview(root, allowed) : undefined;
+	if (!preview) return;
+	say(`认出了可以预览界面的命令：${preview.command}`);
+	const { interactive, yes } = await import("./cli/daily.ts");
+	if (!interactive()) return say("没有配置预览：在终端里运行 tna add 确认后写入配置");
+	if (!await yes("配好后，界面改动会在任务的工作区里运行它并截取改动前后的画面。写进配置？")) return say("没有配置预览；界面改动会记为未验证");
+	addPreview(home, root, preview);
+	say(`已写入预览配置：${home.config}`);
+}
+
 /** 登记目录里的仓库；返回配置是否新建或改动 */
-async function register(home: Home, dir: string | undefined, port: number): Promise<void> {
+async function register(home: Home, dir: string | undefined, port: number, askPreview = false): Promise<void> {
 	const root = gitRoot(resolve(dir ?? "."));
 	if (dir !== undefined && !root) throw new Stop(`不是 git 仓库：${resolve(dir)}`);
 	const fresh = !existsSync(home.config);
@@ -68,7 +80,11 @@ async function register(home: Home, dir: string | undefined, port: number): Prom
 	}
 	if (!hasCommits(root)) throw new Stop("这个仓库还没有任何提交；先提交一次，agent 才有起点");
 	const { PolicyEngine } = await import("../policy/engine.ts");
-	const project = detectProject(root, PolicyEngine.fromYaml(readFileSync(join(ROOT, "config/policy.yaml"), "utf8")));
+	const policy = PolicyEngine.fromYaml(readFileSync(join(ROOT, "config/policy.yaml"), "utf8"));
+	const project = detectProject(root, policy);
+	const propose = async () => {
+		if (askPreview) await proposePreview(home, root, (command) => policy.evaluate({ tool: "bash", command }, { repo: project.name, team: "local" }).decision === "allow");
+	};
 	if (fresh) {
 		const found = await detectAgents(home.keys);
 		const agents = found.filter(usable);
@@ -78,10 +94,11 @@ async function register(home: Home, dir: string | undefined, port: number): Prom
 		say(`可用的 agent：${agents.map((a) => a.name).join("、")}`);
 		const pi = agents.find((a) => a.pi)?.pi;
 		if (pi) say(pi.ambient && agents.length > 1 ? `pi 用的是环境变量 ${pi.source}，按量计费：你选它时才会用到` : `pi 用的是 ${pi.provider}（${pi.source}）`);
-	} else if (!addProject(home, project)) return;
+	} else if (!addProject(home, project)) return propose();
 	say(`已登记仓库：${project.name}`);
 	say(project.checks.length ? `自动验收命令：${project.checks.map((c) => c.command).join("、")}` : "没有认出测试命令：机器判据需要你在配置的 checks 里补上");
 	if (project.setup) say(`每个任务的新工作区会先运行：${project.setup}`);
+	await propose();
 }
 
 function openBrowser(url: string): void {
@@ -686,7 +703,7 @@ async function runLocal(command: Command, params: Record<string, string>, global
 	switch (command.name) {
 		case "start": return await start(home, params.dir, port, globals.open !== false), 0;
 		case "add":
-			await register(home, params.dir ?? ".", port);
+			await register(home, params.dir ?? ".", port, true);
 			if (running(home)) say("运行 tna restart 后生效");
 			return 0;
 		case "up":

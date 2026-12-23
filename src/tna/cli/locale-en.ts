@@ -2,6 +2,11 @@
 import { SERVER_EN } from "../../../web/tna/locale-en.js";
 
 Object.assign(SERVER_EN, {
+	"认出了可以预览界面的命令：{0}": "Found a command that can preview the UI: {0}",
+	"没有配置预览：在终端里运行 tna add 确认后写入配置": "No preview configured. Run tna add in a terminal and confirm to write it to the config",
+	"配好后，界面改动会在任务的工作区里运行它并截取改动前后的画面。写进配置？": "With it, UI changes run it in the task workspace and capture before and after screenshots. Write it to the config?",
+	"没有配置预览；界面改动会记为未验证": "No preview configured; UI changes will be listed as unverified",
+	"已写入预览配置：{0}": "Wrote the preview config: {0}",
 	"见第 {0} 条验收标准": "see criterion {0}",
 	"不可逆：{0}": "Irreversible: {0}",
 	"敏感位置：{0}": "Sensitive areas: {0}",

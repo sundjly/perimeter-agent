@@ -25,7 +25,7 @@ type Handler = (c: Context) => Promise<number | void>;
 
 /** 界面词典里没有的说法，走服务端词典 */
 const say = (text = ""): void => console.log(ts(text));
-const interactive = (): boolean => !!process.stdin.isTTY && !!process.stdout.isTTY;
+export const interactive = (): boolean => !!process.stdin.isTTY && !!process.stdout.isTTY;
 const taskPath = (id: string, rest = ""): string => `/tasks/${encodeURIComponent(id)}${rest}`;
 const text = (value: string): string => clean(ts(value));
 const list = (items: string[], mark = "-"): string => items.map((i) => `  ${mark} ${text(i)}`).join("\n");
@@ -39,7 +39,7 @@ async function ask(question: string): Promise<string> {
 		rl.close();
 	}
 }
-const yes = async (question: string): Promise<boolean> => /^(?:y|yes|是|好)$/i.test(await ask(`${ts(question)} [y/N]`));
+export const yes = async (question: string): Promise<boolean> => /^(?:y|yes|是|好)$/i.test(await ask(`${ts(question)} [y/N]`));
 
 const raw = ({ call }: Context, value: unknown): boolean => {
 	if (call.globals.json) console.log(JSON.stringify(value, null, 2));

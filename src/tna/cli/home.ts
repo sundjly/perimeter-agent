@@ -7,7 +7,7 @@ import { type Document, isMap, isSeq, parseDocument, stringify } from "yaml";
 import { ts } from "../../../web/tna/i18n.js";
 import type { Tuning } from "../agents/pi-keys.ts";
 import type { DetectedAgent } from "../agents/detect.ts";
-import type { DetectedProject } from "./project.ts";
+import type { DetectedPreview, DetectedProject } from "./project.ts";
 
 export const TOKEN_ENV = "TNA_LOCAL_TOKEN";
 export const DEFAULT_PORT = 8788;
@@ -133,6 +133,29 @@ export function addProject(home: Home, project: DetectedProject): boolean {
 	projects.add(doc.createNode(projectNode(project, id)));
 	save(home, doc.toString());
 	return true;
+}
+
+/** 这个仓库在配置里的节点；没登记就是 undefined */
+function repoNode(home: Home, doc: Document, source: string) {
+	const projects = doc.getIn(["tenants", 0, "projects"]);
+	for (const p of isSeq(projects) ? projects.items : []) {
+		const repos = isMap(p) ? p.get("repos") : undefined;
+		for (const r of isSeq(repos) ? repos.items : []) {
+			if (isMap(r) && typeof r.get("source") === "string" && resolve(home.dir, String(r.get("source"))) === source) return r;
+		}
+	}
+	return undefined;
+}
+
+export function needsPreview(home: Home, source: string): boolean {
+	const repo = repoNode(home, readDoc(home), source);
+	return repo !== undefined && !repo.has("preview");
+}
+
+export function addPreview(home: Home, source: string, preview: DetectedPreview): void {
+	const doc = readDoc(home);
+	repoNode(home, doc, source)?.set("preview", doc.createNode(preview));
+	save(home, doc.toString());
 }
 
 /** 后来才装的 agent 也加进配置；人删掉的不会再加回来：只在 `tna doctor --fix` 时调用 */

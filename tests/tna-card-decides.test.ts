@@ -1,8 +1,12 @@
 /** 审阅卡一次定案：阻断意见推翻标准、误报可驳回、约束真的核对、批量按相似归组。 */
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { TnaError } from "../src/tna/db.ts";
 import { computeMetrics } from "../src/tna/api/metrics.ts";
+import { detectPreview } from "../src/tna/cli/project.ts";
 import { buildCard, groupBatch } from "../src/tna/review/card.ts";
 import { checkConstraints } from "../src/tna/review/constraints.ts";
 import type { Task, TaskEvent, VerifierReport } from "../src/tna/types.ts";
@@ -168,4 +172,34 @@ test("没有锁定基线或记录不够时不给 VOAH；快得读不完的审阅
 	assert.deepEqual([by.voah!.value, by.voah!.pending], [null, "还没有锁定的基线"]);
 	assert.equal(by.review_ms_R1!.value, null);
 	assert.match(by.review_ms_R1!.note!, /1 件不到 5 秒/);
+});
+
+it("界面改动没配预览：记为未验证、至少 R2，并说清怎么配", async (h) => {
+	h.executor.script = async (run) => {
+		run.write("src/app.css", "body { color: red; }\n");
+		return run.complete({});
+	};
+	const { card } = h.app.card(alice, await h.run("换个颜色"));
+	assert.equal(card.risk, "R2");
+	assert.equal(card.unverified.filter((u) => /截图/.test(u)).length, 1, JSON.stringify(card.unverified));
+	assert.match(card.unverified.join(), /tna add/);
+});
+
+test("认得出常见的开发服务器和静态页面，认不出不猜", () => {
+	const root = mkdtempSync(join(tmpdir(), "tna-preview-"));
+	const at = (name: string, files: Record<string, string>) => {
+		mkdirSync(join(root, name));
+		for (const [file, body] of Object.entries(files)) writeFileSync(join(root, name, file), body);
+		return detectPreview(join(root, name), () => true)?.command;
+	};
+	try {
+		assert.equal(at("vite", { "package.json": '{"scripts":{"dev":"vite"}}' }), "npm run dev -- --port {port} --host {host}");
+		assert.equal(at("next", { "package.json": '{"scripts":{"dev":"next dev --turbo"}}', "pnpm-lock.yaml": "" }), "pnpm run dev -p {port} -H {host}");
+		assert.equal(at("static", { "index.html": "<p>hi</p>" }), "python3 -m http.server {port} --bind {host}");
+		assert.equal(at("custom", { "package.json": '{"scripts":{"dev":"node server.js"}}' }), undefined);
+		assert.equal(at("none", { "a.py": "" }), undefined);
+		assert.equal(detectPreview(join(root, "vite"), () => false), undefined);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

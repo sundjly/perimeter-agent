@@ -167,6 +167,32 @@ function otherProjects(dir: string): string[] {
 	return out;
 }
 
+export interface DetectedPreview { command: string; url: string; paths: string[] }
+
+/** 端口与地址要能指给它，才能在任务的工作区里另起一份；认不出参数写法的开发服务器就不猜 */
+const SERVERS: [RegExp, string][] = [[/^next\b/, "-p {port} -H {host}"], [/^(?:vite|astro dev|nuxt dev|nuxi dev)(?=\s|$)/, "--port {port} --host {host}"]];
+
+/** 只给出建议；要不要写进配置由人决定，这里什么都不运行 */
+export function detectPreview(source: string, allowed: (command: string) => boolean): DetectedPreview | undefined {
+	const propose = (command: string): DetectedPreview | undefined => (allowed(command) ? { command, url: "http://127.0.0.1:{port}", paths: ["/"] } : undefined);
+	let pkg: Package | undefined;
+	try {
+		pkg = JSON.parse(read(join(source, "package.json"))) as Package;
+	} catch { /* 没有 package.json 就看静态页面 */ }
+	if (!pkg) return existsSync(join(source, "index.html")) ? propose("python3 -m http.server {port} --bind {host}") : undefined;
+	const [, manager] = upward(source).map((at) => LOCKS.find(([file]) => existsSync(join(at, file)))).find(Boolean) ?? [undefined, "npm"];
+	for (const name of ["dev", "start"]) {
+		const script = pkg.scripts?.[name];
+		if (typeof script !== "string") continue;
+		// create-react-app 认环境变量里的 PORT 和 HOST
+		if (/^react-scripts start\b/.test(script)) return propose(`${manager} run ${name}`);
+		const flags = SERVERS.find(([re]) => re.test(script))?.[1];
+		// 只有 npm 需要 `--` 才把参数传给脚本
+		if (flags) return propose(`${manager} run ${name} ${manager === "npm" ? "-- " : ""}${flags}`);
+	}
+	return undefined;
+}
+
 export function detectProject(source: string, policy: PolicyEngine): DetectedProject {
 	const has = (file: string) => existsSync(join(source, file));
 	const name = basename(source);
