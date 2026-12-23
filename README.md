@@ -2,35 +2,62 @@
 
 [简体中文](README.zh-CN.md) · [Docs](docs/tna/README.md) · [HTTP API](docs/tna/http-api.md) · [Changelog](CHANGELOG.md)
 
-TNA puts the coding agents you already use to work: Claude Code, Codex, OpenCode and anything else that speaks ACP. Say what you want, confirm a short contract that spells out what "done" means, and get on with your day. Agents work in parallel in their own checkouts. TNA runs your tests itself, has **a different model** check the result, and shows you the evidence on one screen to accept or send back.
+TNA puts the coding agents you already use to work: Claude Code, Codex, OpenCode and others that speak ACP. Say what you want, confirm a short contract that spells out what "done" means, and get on with your day. Agents work in parallel in their own checkouts. TNA runs your tests itself, has **a different model** check the result, and shows you the evidence on one screen to accept or send back.
 
 ```bash
 npx tna-cli
 ```
 
-Run it inside a git repository. It finds your installed agents, recognizes your test command and opens the browser. No API key, no Docker, nothing uploaded. Prefer the terminal? [Everything works there too](#from-the-terminal). Needs Node.js 22.19+ and git.
+Run it inside a git repository. It finds your installed agents, recognizes your test command and opens the browser. You need Node.js 22.19+, git and one signed-in agent, but no API key and no Docker. TNA sends no usage data. Your code goes only to the model providers your agents already use. Prefer the terminal? [Everything works there too](#from-the-terminal).
 
 ![Reviewing a change: verdict, risk and evidence on one screen](docs/images/review-en.webp)
 
-## How it differs from a chat window for agents
+[Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams)
 
-Tools like [T3 Code](https://github.com/pingdotgg/t3code) move terminal agent sessions into a nicer interface, and you still follow each thread. TNA changes the unit of work **from a session to a task**.
+## Design
 
-| | Session UIs (T3 Code and similar) | TNA |
-|---|---|---|
-| What you manage | Many conversation threads | One inbox with only what needs a decision or a review |
-| What "done" means | The agent says so | Acceptance criteria agreed up front. TNA runs the checkable ones itself |
-| Who checks | You read the diff | TNA runs checks → a different model verifies → risk grading decides what you need to look at |
-| Permissions | Each agent's own settings | One policy for every agent. Every tool call is decided first and logged in a hash-chained audit, and sensitive changes wait for you |
-| Background knowledge | Explained again in every session | Layered memory. See what each run used and why, and correct it in one click |
-| Multi-repo work | Several threads you reconcile yourself | One requirement split into subtasks per repo, run by dependency, reviewed once |
-| Switching agents | Start a new session | Hand the same task to another agent mid-way, with its contract, progress and feedback |
-| Automation | Mostly through the interface | Every feature is also a command with `--json` output, plus HTTP and MCP |
-| Isolation | Set up a container or remote machine yourself | `tna sandbox on` puts each agent in its own Docker Sandboxes microVM. Contract, policy and audit stay outside |
-| Over time | — | Changes you keep accepting become proposals for auto-acceptance. You grant them and can revoke them any time |
-| Where it runs | Your computer | Your computer, or self-hosted for a team with SSO, tenants and audit export |
+Running ten agents at once is easy now. Telling them clearly what you want, and knowing whether what came back is right, is still hard. TNA is designed around those two moments. Each choice has a price, listed with it.
 
-If you want to pair with an agent and watch every step, a session UI fits better. T3 Code also has native desktop and mobile apps, while TNA is a web app you can install. TNA is for people juggling many things at once, whose bottleneck is delegating clearly and checking results.
+1. **You manage tasks, not sessions.** A task holds its contract, progress, evidence and feedback. Sessions and agents can be replaced underneath it, so you can move a half-finished task to another agent. One requirement can span several repositories, run in dependency order and come back as one review. *The price: it's a poor fit for thinking out loud with an agent.*
+2. **"Done" is agreed before work starts.** TNA drafts the goal, acceptance criteria, constraints and budget, and you confirm them. *The price: a short read before anything runs.*
+3. **The agent that did the work doesn't grade it.** TNA runs the checkable criteria itself, then a different model verifies the result. The review puts the verdict first and says plainly what nobody verified. You can't accept until you've opened the sections that matter. *The price: extra time and tokens on every task.*
+4. **Your attention has a budget.** You're interrupted only for real choices, each with options, consequences and a recommendation. There's a daily limit per person, and the rest waits for a digest. *The price: some answers wait longer than they would in a chat.*
+5. **One policy covers every agent, and it asks by default.** Pushing or running infrastructure commands waits for you. Reading credentials and editing CI config are denied. Decisions go into a hash-chained audit log. *The price: you'll see approvals that a full-access agent would skip.*
+6. **Trust is earned and can be taken back.** Changes you keep accepting become a proposal to auto-accept that kind of change. You grant it, and irreversible actions are never included. Memory works the same way: every run lists what it used and why, and you can correct it in one click. *The price: it starts out cautious and needs a history before it speeds up.*
+
+## Compared with T3 Code and Orca
+
+[T3 Code](https://github.com/pingdotgg/t3code) and [Orca](https://github.com/stablyai/orca) are both strong, MIT-licensed and more mature than TNA. They give you a better place to **work with agents**. TNA gives you a way to **hand work over and check it**. All three run the agents you've already signed in to.
+
+| | TNA | T3 Code | Orca |
+|---|---|---|---|
+| You manage | Tasks with a contract, in one inbox | Conversation threads | Worktrees with agents in chats or terminals, plus bots |
+| "Done" means | Each agreed criterion has evidence that TNA collected | The agent finishes its turn, then you review | The agent or worker [reports that it's done](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx), then you review |
+| Who checks | TNA runs the checks, then a different model verifies | You, using diffs and PR checks. A [workflow script](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) (Labs) can add steps | You, using diffs and PR checks. You can assign a second agent |
+| Default permissions | Policy decides. Risky actions stop and wait | [Full access](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md), with three stricter modes | [Approval prompts bypassed](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/supported.mdx), can be switched to manual |
+| Who enforces them | One policy file for every agent | Each provider, [with differences](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md#provider-differences) | Each agent. [Orca passes the mode on](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/security.mdx) |
+| Audit | Hash-chained log, exportable | [Activity log](https://github.com/pingdotgg/t3code/blob/main/docs/user/activity-log.md) in each thread | [Agents feed](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/activity.mdx) |
+| Memory | Personal, project and organization layers with sources, expiry and approval | Left to each agent | Left to each agent. [Bots keep Markdown memory](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx) |
+| Isolation | A clone per task. Optional local [microVM](#isolation-with-docker-sandboxes) per task | Optional worktree per thread | Worktree. Optional [VM per workspace](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) in your cloud account |
+| Several repositories | Subtasks by dependency, one review | [One thread across repositories](https://github.com/pingdotgg/t3code/blob/main/docs/user/multi-repo-projects.md) | [One task folder across repositories](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/model/multi-repo-projects.mdx) |
+| Change agent midway | Yes, with contract, evidence and feedback | Yes, in the same thread | [Yes, by handing off the chat](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/native-chat.mdx) |
+| Starts work by itself | GitHub and Linear issues, failed CI, alerts | [Schedules, webhooks, issues and PRs](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) | Slack, GitHub, Linear, [schedules](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/automations.mdx) |
+| Command line | Every feature, checked by a test | [Threads and workflows](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#host-scripts-t3-thread) | [Broad, and agents can use it too](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/overview.mdx) |
+| Apps | Web app you can install | Desktop, web, iOS, Android | Desktop, iOS, Android, and a browser client for a paired server |
+| Agents | 3 tested end to end, others through ACP | 9 or more built in, others through ACP | Any agent that runs in a terminal |
+| Company use | Self-hosted server with SSO, tenants and audit export | [Managed policy per machine](https://github.com/pingdotgg/t3code/blob/main/docs/user/managed-policy.md) | [Managed configuration with SSO](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/managed-configuration.mdx) |
+| Usage data | None sent | [Minimal by default](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md), can be turned off | [Optional](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/telemetry.mdx), can be turned off |
+| Where agents run | Your computer, or one server for a team | [Any machine you connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) | [Your computer, SSH hosts, servers or cloud VMs](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) |
+
+Checked on 23 December 2026 against each project's own documentation. Both ship quickly, so follow the links for the current state, and [tell us](https://github.com/sundjly/perimeter-agent/issues) if a row is wrong.
+
+**Choose T3 Code** if you like to steer agents turn by turn, want polished native apps, or work from your phone.
+
+**Choose Orca** if you want a full workbench: terminals, editor, browser and design mode, SSH and cloud machines, bots in Slack, and the widest choice of agents.
+
+**Choose TNA** if you have more work running than you can watch, and the slow part is specifying it clearly and trusting the result. TNA is new, its interface is web only, and it delivers pull requests only to GitHub.
+
+Others worth knowing: [Paradev](https://github.com/paradevai/paradev) (formerly Superset) is another desktop workspace for parallel agents, with paid cloud machines. [Claude Squad](https://github.com/smtg-ai/claude-squad) does the same in a terminal, using tmux. [Vibe Kanban](https://github.com/BloopAI/vibe-kanban) also organizes work as tasks, but has announced it is shutting down.
 
 ## How a task moves
 
@@ -72,8 +99,9 @@ Every API endpoint has a command, and a test fails the build if one is missing. 
 
 - Agents work in separate checkouts, so your working folder isn't touched. Nothing is pushed until you accept.
 - Every tool call goes through policy first. Reading credentials, editing CI config, pushing and dangerous commands are denied or wait for a person. The rules are in [`config/policy.yaml`](config/policy.yaml).
-- Every call is recorded in a hash-chained audit log that reveals edits and missing lines.
+- Every decision is recorded in a hash-chained audit log that reveals edits and missing lines.
 - Irreversible actions always need a person. Auto-acceptance never covers them.
+- An agent connected over ACP has to ask before it edits a file or runs a command. One that acts without asking is stopped.
 - **Know the limit:** on your own machine, agents run as you. Policy is a decision layer, not a sandbox, and a determined command can get around a deny list. For code you don't fully trust, turn on the sandbox below.
 
 ### Isolation with Docker Sandboxes

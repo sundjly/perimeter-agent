@@ -2,40 +2,67 @@
 
 [English](README.md) · [使用与部署](docs/tna/README.md) · [HTTP 接口](docs/tna/http-api.md) · [更新日志](CHANGELOG.md)
 
-用你电脑上已经登录好的 Claude Code、Codex、OpenCode（以及任何支持 ACP 的 agent）干活。你说要什么，确认一张写明「怎样算做完」的契约，然后去忙别的。它们在各自的工作区里并行推进；系统亲自跑你的测试，再让**另一个模型**复核；最后你在一屏里看证据、接受或打回。
+用你电脑上已经登录好的 Claude Code、Codex、OpenCode（以及其他支持 ACP 的 agent）干活。你说要什么，确认一张写明「怎样算做完」的契约，然后去忙别的。它们在各自的检出里并行推进；TNA 亲自跑你的测试，再让**另一个模型**复核；最后你在一屏里看证据，接受或打回。
 
 ```bash
 npx tna-cli
 ```
 
-在一个 git 仓库的目录里运行：自动找到装好的 agent、认出测试命令、打开浏览器。不需要 API key，不需要 Docker，不上传任何东西。习惯用终端的话，[所有功能都有命令](#只用命令行)。需要 Node.js 22.19+ 和 git。
+在一个 git 仓库的目录里运行：自动找到装好的 agent、认出测试命令、打开浏览器。需要 Node.js 22.19+、git 和一个已登录的 agent，不需要 API key，也不需要 Docker。TNA 不收集使用数据，你的代码只会发给这些 agent 本来就在用的模型服务商。习惯用终端的话，[所有功能都有命令](#只用命令行)。
 
 ![审阅一个改动：结论、风险、证据在同一屏](docs/images/review-zh.webp)
 
-## 它和「给 agent 套个聊天界面」有什么不同
+[设计重点](#设计重点) · [和 T3 Code、Orca 的对比](#和-t3-codeorca-的对比) · [一个任务怎么走](#一个任务怎么走) · [命令行](#只用命令行) · [安全](#安全) · [支持的 agent](#支持的-agent) · [团队](#给团队用)
 
-[T3 Code](https://github.com/pingdotgg/t3code) 这类工具把终端里的 agent 会话搬进了更好用的界面：你仍然是一条一条地跟线程。TNA 换掉的是单位：**从会话换成任务**。
+## 设计重点
 
-| | 会话界面（T3 Code 等） | TNA |
-|---|---|---|
-| 你管理的是 | 一堆对话线程 | 一个收件箱：只有要你决定、要你审的 |
-| 怎样算做完 | agent 说做完了 | 事先写好的验收标准；机器能查的由系统运行，不信 agent 的说法 |
-| 谁来查 | 你读 diff | 系统跑检查 → 另一个模型独立复核 → 按风险分级，只把该看的给你看 |
-| 权限 | 各 agent 自己的设置 | 一份策略管所有 agent：每次工具调用先裁决、留哈希链审计；敏感改动停下来等你批 |
-| 背景知识 | 每个会话重新解释 | 分层记忆：每次运行用了哪些、为什么用都列得出来，一次点击就能纠正，下次不再犯 |
-| 跨仓库的需求 | 自己开几个线程自己对 | 一个需求拆成多个仓库的子任务，按依赖并行，聚合成一次审阅 |
-| 换 agent | 新开会话 | 同一个任务中途换人，契约、进度、打回意见都带过去 |
-| 自动化 | 主要靠界面 | 每个功能都有命令，带 `--json` 输出；另有 HTTP 与 MCP |
-| 隔离 | 自己准备容器或远程机器 | `tna sandbox on`：每个 agent 一个 Docker Sandboxes 微型虚拟机，契约、策略、审计留在外面 |
-| 越用越省事 | — | 你反复接受的同类改动会变成「可以自动验收」的提议，由你授权，随时收回 |
-| 部署 | 个人电脑 | 个人电脑，或私有部署给整个团队：单点登录、多租户、审计导出 |
+同时开十个 agent 已经不难了。难的是把要什么交代清楚，以及知道交回来的东西对不对。TNA 就围绕这两件事设计。每个选择都有代价，一并写在后面。
 
-如果你想要的是边聊边写、盯着 agent 每一步，会话界面更合适；T3 Code 有原生桌面与手机应用，TNA 是网页（可装成应用）。TNA 适合手上同时有很多件事、瓶颈在「交代清楚」和「验收」的人。
+1. **你管的是任务，不是会话。** 契约、进度、证据、打回意见都挂在任务上，底下的会话和 agent 可以换，做到一半也能交给另一个 agent 接着做。一个需求可以跨几个仓库，按依赖顺序推进，最后合成一次审阅。*代价：不适合和 agent 边聊边想。*
+2. **先说好怎样算做完，再动手。** TNA 起草目标、验收标准、约束和预算，由你确认。*代价：开工前要先花点时间看一遍。*
+3. **干活的 agent 不给自己打分。** 机器能查的标准由 TNA 亲自运行，再由另一个模型复核。审阅页先给结论，没有验证到的部分写在明处；必看的内容没看完，接受按钮不会亮。*代价：每个任务多花一些时间和 token。*
+4. **你的注意力有预算。** 只有真正要你选的才会打断你，每个问题都带选项、后果和推荐。每人每天有打断上限，其余的并进摘要。*代价：有些问题会比在聊天里答得晚。*
+5. **一份策略管所有 agent，默认先问。** 推送、动基础设施的命令要等你批；读凭据、改 CI 配置直接拒绝。每次裁决都记进哈希链审计。*代价：你会看到一些「完全放行」的 agent 不会问的审批。*
+6. **信任靠积累，随时收回。** 你反复接受的同类改动，会变成一条「以后自动验收」的提议，由你授权；不可逆的动作永远不在内。记忆也是这样：每次运行用了哪些、为什么用都列得出来，一次点击就能纠正。*代价：刚开始偏谨慎，用出记录之后才会越来越省事。*
+
+## 和 T3 Code、Orca 的对比
+
+[T3 Code](https://github.com/pingdotgg/t3code) 和 [Orca](https://github.com/stablyai/orca) 都很强，都是 MIT 开源，也都比 TNA 成熟。它们给你一个更好的地方**和 agent 一起干活**；TNA 给你一套办法**把活交出去、再验收回来**。三者用的都是你已经登录好的 agent。
+
+| | TNA | T3 Code | Orca |
+|---|---|---|---|
+| 你管理的是 | 带契约的任务，汇总在一个收件箱 | 对话线程 | 工作树（里面是对话或终端里的 agent），另有 Bot |
+| 怎样算做完 | 事先约定的每条标准都有 TNA 取得的证据 | agent 这一轮结束，然后你来审 | agent 或 worker [自己报告完成](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx)，然后你来审 |
+| 谁来查 | TNA 跑检查，再由另一个模型复核 | 你，看 diff 和 PR 检查；可以写[工作流脚本](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md)（实验功能）加步骤 | 你，看 diff 和 PR 检查；可以自己再派一个 agent |
+| 默认权限 | 由策略裁决，有风险的停下来等你 | [完全放行](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md)，另有三档更严的 | [跳过审批提示](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/supported.mdx)，可改成手动 |
+| 谁来执行权限 | 一份策略文件管所有 agent | 各家 agent 自己执行，[行为有差异](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md#provider-differences) | 各家 agent 自己执行，[Orca 只传递模式](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/security.mdx) |
+| 审计 | 哈希链日志，可导出 | 每个线程里的[活动记录](https://github.com/pingdotgg/t3code/blob/main/docs/user/activity-log.md) | [Agent 动态](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/activity.mdx) |
+| 记忆 | 个人、项目、组织分层，带来源、有效期和审批 | 交给各 agent 自己 | 交给各 agent 自己；[Bot 用 Markdown 记忆](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx) |
+| 隔离 | 每个任务一份克隆；可选本机[微型虚拟机](#用-docker-sandboxes-隔离) | 每个线程可用独立工作树 | 工作树；可选在你的云账号里[每个工作区一台虚拟机](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) |
+| 跨仓库 | 按依赖拆成子任务，合成一次审阅 | [一个线程覆盖多个仓库](https://github.com/pingdotgg/t3code/blob/main/docs/user/multi-repo-projects.md) | [一个任务目录覆盖多个仓库](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/model/multi-repo-projects.mdx) |
+| 中途换 agent | 可以，契约、证据、打回意见都带过去 | 可以，在同一个线程里换 | [可以，把对话交接过去](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/native-chat.mdx) |
+| 自动开工 | GitHub 与 Linear issue、CI 失败、告警 | [定时、webhook、issue 与 PR](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) | Slack、GitHub、Linear、[定时](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/automations.mdx) |
+| 命令行 | 覆盖每个功能，由测试保证 | [线程与工作流](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#host-scripts-t3-thread) | [覆盖很广，agent 也能用](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/overview.mdx) |
+| 应用 | 网页，可装成应用 | 桌面、网页、iOS、Android | 桌面、iOS、Android，配对服务器后可用浏览器 |
+| 支持的 agent | 3 个完整实测，其余走 ACP | 内置 9 个以上，其余走 ACP | 任何能在终端里跑的 agent |
+| 公司使用 | 私有部署的服务端：单点登录、多租户、审计导出 | [按机器下发的管理策略](https://github.com/pingdotgg/t3code/blob/main/docs/user/managed-policy.md) | [统一下发的配置，支持单点登录](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/managed-configuration.mdx) |
+| 使用数据 | 不发送 | [默认发送最少量](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md)，可关 | [可选](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/telemetry.mdx)，可关 |
+| agent 在哪里跑 | 你的电脑，或给团队用的一台服务器 | [任何连得上的机器](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) | [你的电脑、SSH 主机、服务器或云虚拟机](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) |
+
+以上按各项目自己的文档核对，日期是 2026 年 12 月 23 日。两家更新都很快，现状以链接为准；哪一行写错了，请[告诉我们](https://github.com/sundjly/perimeter-agent/issues)。
+
+**选 T3 Code**：你喜欢一轮一轮地带着 agent 走，想要打磨得很好的原生应用，或者常在手机上处理。
+
+**选 Orca**：你想要一个完整的工作台，终端、编辑器、浏览器与设计模式、SSH 与云主机、Slack 里的 Bot 都在一处，可选的 agent 也最多。
+
+**选 TNA**：同时在跑的活多到盯不过来，慢的地方是交代清楚和放心验收。TNA 还很新，界面只有网页，PR 目前只能开到 GitHub。
+
+同类里还可以看看：[Paradev](https://github.com/paradevai/paradev)（原名 Superset）也是并行 agent 的桌面工作区，付费提供云主机；[Claude Squad](https://github.com/smtg-ai/claude-squad) 用 tmux 在终端里做同样的事；[Vibe Kanban](https://github.com/BloopAI/vibe-kanban) 也按任务组织，但已宣布停止运营。
 
 ## 一个任务怎么走
 
 1. **交办。** 写一句话，或者让带标签的 GitHub / Linear issue、失败的流水线、线上告警自己建任务。
-2. **确认契约。** 目标、验收标准、约束、预算、自主程度、由哪个 agent 做。30 秒看完，改哪条点哪条。
+2. **确认契约。** 目标、验收标准、约束、预算、自主程度、由哪个 agent 做。要改哪条就点哪条。
 3. **去忙别的。** 只有真正要你选的才会打断你，每个问题都带选项、后果和推荐；每人每天有打断上限，超出的并进摘要。
 4. **一屏审阅。** 逐条验收结论、改动前后截图、独立验证结论、风险理由，没验证到的部分写在明处。低风险的可以批量接受。
 5. **交付。** 推出一个分支，或在 GitHub 上开 PR、看 CI；上线永远要人确认两次。
@@ -72,8 +99,9 @@ tna accept 3f9a21c0
 
 - agent 只在自己的独立检出里改动，你的工作目录不受影响；你接受之前不推任何东西。
 - 每次工具调用先过策略：读凭据文件、改 CI 配置、推送、危险命令要么拒绝，要么停下来等人。规则在 [`config/policy.yaml`](config/policy.yaml)。
-- 全部调用记进哈希链审计，改动或缺行都能查出来。
+- 每次裁决都记进哈希链审计，改动或缺行都能查出来。
 - 不可逆的动作永远要人确认，任何自动验收都覆盖不到。
+- 走 ACP 接入的 agent 必须先请求许可才能改文件、跑命令；不问就做的会被停掉。
 - **要知道的边界：** 本机模式下 agent 以你的身份运行，策略是裁决层，不是沙箱；命令黑名单可以被刻意绕过。不完全信任的代码，请开启下面的沙箱。
 
 ### 用 Docker Sandboxes 隔离
