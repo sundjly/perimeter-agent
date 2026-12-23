@@ -1,0 +1,347 @@
+/** 每天都用的命令：把接口的数据排成人能直接读、直接决定的样子。其余命令走通用输出。 */
+import { createInterface } from "node:readline/promises";
+import { ts } from "../../../web/tna/i18n.js";
+import {
+	AUTONOMY_LABELS, BLOCK_LABELS, categoryLabel, confirmRequest, contractForm, contractProblem, criterionLabel, decisionTiming, describeEvent,
+	EFFECT_LABELS, formatDuration, formatTime, formatUsd, label, progressText, riskInfo, stateLabel, VERIFIER_LABELS,
+} from "../../../web/tna/model.js";
+import { answer } from "../../../web/tna/review-model.js";
+import { connectStream } from "../../../web/tna/sse.js";
+import type { ContractDraft, DecisionRequest, InboxItem, ReviewCard, Task } from "../types.ts";
+import type { Call, Globals } from "./args.ts";
+import { UsageError } from "./args.ts";
+import { ApiError, type Client } from "./client.ts";
+import { bold, clean, cyan, dim, green, red, shortId, table, yellow } from "./render.ts";
+
+export interface Context {
+	client: Client;
+	call: Call & { globals: Globals; given: ReadonlySet<string> };
+	/** 当前目录的仓库对应哪个项目 */
+	project(): string | undefined;
+}
+type Handler = (c: Context) => Promise<number | void>;
+
+/** 界面词典里没有的说法，走服务端词典 */
+const say = (text = ""): void => console.log(ts(text));
+const interactive = (): boolean => !!process.stdin.isTTY && !!process.stdout.isTTY;
+const taskPath = (id: string, rest = ""): string => `/tasks/${encodeURIComponent(id)}${rest}`;
+const text = (value: string): string => clean(ts(value));
+const list = (items: string[], mark = "-"): string => items.map((i) => `  ${mark} ${text(i)}`).join("\n");
+const heading = (title: string): string => `\n${bold(ts(title))}`;
+
+async function ask(question: string): Promise<string> {
+	const rl = createInterface({ input: process.stdin, output: process.stdout });
+	try {
+		return (await rl.question(`${ts(question)} `)).trim();
+	} finally {
+		rl.close();
+	}
+}
+const yes = async (question: string): Promise<boolean> => /^(?:y|yes|是|好)$/i.test(await ask(`${ts(question)} [y/N]`));
+
+const raw = ({ call }: Context, value: unknown): boolean => {
+	if (call.globals.json) console.log(JSON.stringify(value, null, 2));
+	return call.globals.json;
+};
+
+type TaskView = Task & { draft?: ContractDraft };
+interface TaskReply { task: TaskView; draftHash?: string; progress?: Parameters<typeof progressText>[0]; children: { id: string; title: string; state: string }[] }
+const openDecisions = (task: Task): DecisionRequest[] => task.decisionRequests.filter((r) => r.status === "open");
+
+// ── 契约 ──
+
+function contractText(task: TaskView): string {
+	const draft = task.draft!;
+	const c = draft.contract;
+	const lines = [
+		heading("验收标准"),
+		...c.criteria.map((x) => `  ${x.check === "machine" ? green("●") : yellow("○")} ${text(x.text)}${x.repo ? dim(` [${x.repo}]`) : ""}${x.command ? `\n    ${dim(clean(x.command))}` : ""}`),
+		dim(ts("  ● 机器检查  ○ 由你判断")),
+	];
+	if (c.constraints.length) lines.push(heading("约束"), list(c.constraints));
+	if (draft.subtasks.length) lines.push(heading("拆成子任务"), ...draft.subtasks.map((s) => `  - ${clean(s.key)} [${s.repo}] ${text(s.goal)}`));
+	lines.push(heading("预算与自主等级"), ts(`  ${c.budget.timeMin} 分钟，${formatUsd(c.budget.costUsd)}，最多打断 ${c.budget.interrupts} 次；${label(AUTONOMY_LABELS, c.autonomy)}`));
+	if (draft.suggestedSize) lines.push(ts(`  建议规模 ${draft.suggestedSize}`));
+	if (draft.openQuestions.length) lines.push(heading("起草时拿不准的地方"), list(draft.openQuestions, "?"), dim(ts(`  补充说明：tna task redraft ${shortId(task.id)} --background "…"`)));
+	return lines.join("\n");
+}
+
+function decisionText(task: Task, request: DecisionRequest): string {
+	return [
+		`${bold(yellow("?"))} ${bold(text(request.question))}`,
+		...request.options.map((o, i) => `  ${cyan(String(i + 1))}. ${text(o.label)}${i === request.recommended ? dim(ts("（推荐）")) : ""}${o.consequence ? `\n     ${dim(text(o.consequence))}` : ""}`),
+		dim(`  ${decisionTiming(request, Date.now())}`),
+		dim(`  tna decide ${shortId(task.id)} <1-${request.options.length}>`),
+	].join("\n");
+}
+
+function next(task: Task): string | undefined {
+	const id = shortId(task.id);
+	if (task.state === "clarifying") return `tna confirm ${id}`;
+	if (task.state === "in_review") return `tna review ${id}`;
+	if (task.state === "failed") return `tna task retry ${id} "…"`;
+	return undefined;
+}
+
+function taskText({ task, progress, children }: TaskReply): string {
+	const lines = [`${bold(clean(task.title))}  ${dim(task.id)}`, `${stateLabel(task.state)} · ${clean(task.project)} · ${formatUsd(task.usage.costUsd)}`];
+	if (task.intent.goal !== task.title) lines.push("", clean(task.intent.goal));
+	if (task.waitingOn) lines.push("", `${yellow("!")} ${text(task.waitingOn.reason)}`);
+	for (const r of openDecisions(task)) lines.push("", decisionText(task, r));
+	if (task.state === "clarifying" && task.draft) lines.push(contractText(task));
+	if (task.plan.length && task.state !== "clarifying") lines.push(heading("计划"), ...task.plan.map((s) => `  ${s.status === "done" ? green("✓") : s.status === "active" ? cyan("▸") : " "} ${text(s.text)}`));
+	if (progress) lines.push(heading("子任务"), `  ${progressText(progress)}`);
+	if (children.length) lines.push(table(children.map((c) => [`  ${shortId(c.id)}`, stateLabel(c.state), c.title])));
+	for (const d of task.delivery) lines.push("", `${ts("已推送分支")} [${d.repo}] ${clean(d.branch)} ${dim(d.commit.slice(0, 12))}`);
+	const step = next(task);
+	if (step) lines.push("", `→ ${cyan(step)}`);
+	return lines.join("\n");
+}
+
+const show: Handler = async (c) => {
+	const out = (await c.client.json("GET", taskPath(c.call.params.id!))) as TaskReply;
+	if (!raw(c, out)) console.log(taskText(out));
+};
+
+// ── 审阅卡 ──
+
+const SECTIONS: Record<string, (card: ReviewCard) => string[]> = {
+	criteria: (c) => c.criteria.map((x) => `  ${x.status === "pass" ? green("✓") : x.status === "fail" ? red("✗") : yellow("○")} ${text(x.text)}  ${dim(criterionLabel(x.status))}`),
+	unverified: (c) => (c.unverified.length ? [list(c.unverified, yellow("!"))] : []),
+	risk: (c) => [`  ${riskInfo(c.risk).label}`, ...(c.riskReasons.length ? [list(c.riskReasons)] : []), ...(c.sensitiveSurfaces.length ? [ts(`  敏感位置：${c.sensitiveSurfaces.join("、")}`)] : []),
+		...(c.irreversible.length ? [red(ts(`  不可逆：${c.irreversible.map((e) => label(EFFECT_LABELS, e)).join("、")}`))] : [])],
+	notes: (c) => (["tradeoffs", "rejectedOptions", "uncertainties"] as const).flatMap((k) => (c.agentNotes[k].length ? [dim(`  ${ts({ tradeoffs: "权衡", rejectedOptions: "放弃的做法", uncertainties: "没把握的地方" }[k])}`), list(c.agentNotes[k])] : [])),
+	changes: (c) => [...c.changeGroups.flatMap((g) => [`  ${bold(text(g.intent))}`, ...(g.summary ? [`    ${text(g.summary)}`] : []), ...g.files.map((f) => `    ${clean(f)}`)]), dim(`  tna diff ${shortId(c.taskId)}`)],
+	verifier: (c) => [`  ${label(VERIFIER_LABELS, c.verifier?.conclusion ?? "unavailable")}${c.verifier ? dim(`  ${clean(c.verifier.model)}`) : ""}`, ...(c.verifier?.findings ?? []).map((f) => `  ${f.severity === "blocker" ? red("✗") : f.severity === "warn" ? yellow("!") : "·"} ${text(f.text)}`)],
+};
+const section = (card: ReviewCard, id: string): string => {
+	const lines = SECTIONS[id]?.(card) ?? [];
+	return [heading(label(BLOCK_LABELS, id)), ...(lines.length ? lines : [ts("  没有")])].join("\n");
+};
+
+function cardHead(card: ReviewCard, inspected: string[]): string {
+	const said = answer(card, inspected);
+	return [
+		`${bold(clean(card.title))}  ${dim(card.taskId)}`,
+		`${stateLabel(card.state)} · ${riskInfo(card.risk).label}`,
+		(said.tone === "bad" ? red : said.tone === "ok" ? green : bold)(said.text), text(card.verdictLine),
+		...(card.paceWarning ? [yellow(text(card.paceWarning))] : []),
+	].join("\n");
+}
+type CardReply = { card: ReviewCard; version: number };
+const cardOf = (c: Context): Promise<CardReply> => c.client.json("GET", taskPath(c.call.params.id!, "/card"));
+
+const review: Handler = async (c) => {
+	const out = await cardOf(c);
+	if (raw(c, out)) return;
+	const { card } = out;
+	console.log(cardHead(card, []));
+	for (const id of Object.keys(SECTIONS)) console.log(section(card, id));
+	if (card.evidence.length) console.log(`${heading("证据")}\n${table(card.evidence.map((e) => [`  ${e.ok === false ? "✗" : "✓"} ${e.id}`, e.kind, ts(e.title)]))}`);
+	const open = card.comments.filter((x) => x.status === "open");
+	if (open.length) console.log(`${heading("留言")}\n${table(open.map((x) => [`  ${x.id}`, x.text]))}`);
+	if (!card.actions.length) return;
+	const id = shortId(card.taskId);
+	console.log(`\n→ ${cyan(`tna accept ${id}`)}  ${cyan(`tna changes ${id} "…"`)}`);
+};
+
+/** 必看的区块要真的看过：终端里逐块看，脚本里要逐个点名，没有「全部跳过」 */
+const accept: Handler = async (c) => {
+	const { globals, body, params } = c.call;
+	const started = Date.now();
+	const { card, version } = await cardOf(c);
+	const must = card.mustInspect;
+	let inspected = ((body.inspected as string[] | undefined) ?? []).flatMap((x) => x.split(","));
+	if (interactive() && !globals.json) {
+		console.log(cardHead(card, inspected));
+		for (const id of must.filter((x) => !inspected.includes(x))) {
+			console.log(section(card, id));
+			await ask("看过了按回车；按 Ctrl-C 退出");
+			inspected.push(id);
+		}
+		if (!must.length) console.log(section(card, "criteria"));
+		if (!await yes(card.confirmations.required > 1 ? `确认验收？（第 ${card.confirmations.by.length + 1} 次，共需 ${card.confirmations.required} 次）` : "确认验收？")) return say("没有验收"), 1;
+	} else {
+		const missing = must.filter((x) => !inspected.includes(x));
+		if (missing.length) throw new UsageError(`这些区块要先看：${missing.map((x) => label(BLOCK_LABELS, x)).join("、")}\n用 tna review ${shortId(card.taskId)} 看过之后，加上 --inspected ${must.join(",")}`);
+	}
+	inspected = inspected.filter((x) => must.includes(x));
+	const out = await c.client.json("POST", taskPath(params.id!, "/accept"), { body: { ...body, expectedVersion: body.expectedVersion ?? version, inspected, ...(interactive() ? { attentionMs: Date.now() - started } : {}) } }) as { task: Task; confirmed: number; required: number };
+	if (raw(c, out)) return;
+	say(out.confirmed < out.required ? `已确认 ${out.confirmed}/${out.required} 次；这是不可逆的改动，还要再单独确认一次` : `已验收：${clean(out.task.title)}`);
+};
+
+const confirm: Handler = async (c) => {
+	const { params, body, globals } = c.call;
+	const started = Date.now();
+	const out = (await c.client.json("GET", taskPath(params.id!))) as TaskReply;
+	const task = { ...out.task, ...(out.draftHash ? { draftHash: out.draftHash } : {}) };
+	if (task.state !== "clarifying" || !task.draft) throw new UsageError(`现在不需要确认契约（${stateLabel(task.state)}）`);
+	const form = contractForm(task);
+	form.size = String(body.size ?? "");
+	if (!globals.json) console.log(`${bold(clean(task.title))}\n${contractText(task)}\n`);
+	if (task.kind === "requirement" && !form.size && interactive()) form.size = (await ask("需求规模（S、M、L）：")).toUpperCase();
+	const problem = contractProblem(task, form);
+	if (problem) throw new UsageError(task.kind === "requirement" && !form.size ? `${problem}：--size S|M|L` : problem);
+	if (interactive() && !globals.yes && !await yes("按这份契约开始？")) return say("没有确认；改契约用 --criteria、--constraints、--budget，或 tna task redraft"), 1;
+	const reply = await c.client.json("POST", taskPath(params.id!, "/confirm"), { body: { ...confirmRequest(task, form, Date.now() - started), ...body } }) as { task: Task };
+	if (raw(c, reply)) return;
+	say(`已开始：${stateLabel(reply.task.state)}`);
+	console.log(`→ ${cyan(`tna wait ${shortId(task.id)}`)}`);
+};
+
+const DONE: Record<string, string> = { attached: "归入已有任务", created: "已建任务", ask: "拿不准该归到哪里，请你选", chat: "只当作对话，没有建任务", undone: "已撤销" };
+
+const delegate: Handler = async (c) => {
+	const { body, globals } = c.call;
+	if (body.taskId === undefined && body.project === undefined) {
+		const project = c.project();
+		if (project) body.project = project;
+	}
+	const out = await c.client.json("POST", "/messages", { body }) as { messageId: string; action: string; reason: string; task?: { id: string; title: string; state: string }; options?: { taskId: string; title: string }[] };
+	if (raw(c, out)) return;
+	console.log(`${ts(DONE[out.action] ?? out.action)}${out.task ? `：${bold(clean(out.task.title))}  ${dim(shortId(out.task.id))}` : ""}  ${dim(text(out.reason))}`);
+	if (out.action === "ask") {
+		for (const o of out.options ?? []) console.log(`  ${clean(o.title)}  ${cyan(`tna message reassign ${out.messageId} --task-id ${o.taskId}`)}`);
+	}
+	if (out.action === "ask" || out.action === "chat") console.log(`  ${ts("另建新任务")}  ${cyan(`tna message reassign ${out.messageId} --new-task`)}`);
+	if (out.action !== "created" || !out.task) return;
+	let reply = await c.client.json("GET", taskPath(out.task.id)) as TaskReply;
+	for (let i = 0; reply.task.state === "draft" && i < 90 && !globals.yes; i++) {
+		await new Promise((done) => setTimeout(done, 2000));
+		reply = await c.client.json("GET", taskPath(out.task.id)) as TaskReply;
+	}
+	if (reply.task.state !== "clarifying" || !reply.task.draft) return;
+	console.log(contractText(reply.task));
+	console.log(`\n→ ${cyan(`tna confirm ${shortId(out.task.id)}`)}`);
+};
+
+const inbox: Handler = async (c) => {
+	const out = await c.client.json("GET", "/inbox") as { items: InboxItem[]; digest: InboxItem[] };
+	if (raw(c, out)) return;
+	const items = [...out.items, ...out.digest];
+	if (!items.length) return say("没有等你处理的事");
+	console.log(table(items.map((i) => [cyan(shortId(i.taskId)), categoryLabel(i.category), i.since > 1e12 ? formatDuration(Date.now() - i.since) : "", ts(i.ask), i.title])));
+	console.log(`\n→ ${cyan(`tna show ${shortId(items[0]!.taskId)}`)}`);
+};
+
+const tasks: Handler = async (c) => {
+	const out = await c.client.json("GET", "/tasks", { query: c.call.query }) as { tasks: { id: string; state: string; title: string; project: string; costUsd: number; updatedAt: number }[]; next?: string };
+	if (raw(c, out)) return;
+	if (!out.tasks.length) return say("还没有任务：tna delegate \"…\"");
+	console.log(table(out.tasks.map((t) => [cyan(shortId(t.id)), stateLabel(t.state), formatTime(t.updatedAt), formatUsd(t.costUsd), t.project, t.title])));
+	if (out.next) say(`还有更多：--before ${out.next}`);
+};
+
+const decide: Handler = async (c) => {
+	const { params, body } = c.call;
+	const { task } = await c.client.json("GET", taskPath(params.taskId!)) as TaskReply;
+	const open = openDecisions(task);
+	const request = params.requestId === undefined ? open[0] : open.find((r) => r.id === params.requestId);
+	if (!request) throw new UsageError("这个任务没有等你回答的问题");
+	if (params.requestId === undefined && open.length > 1) throw new UsageError(`有 ${open.length} 个问题，用 --request-id 指明：${open.map((r) => r.id).join("、")}`);
+	let choice = body.option as number | undefined;
+	if (choice === undefined) {
+		console.log(decisionText(task, request));
+		if (!interactive()) return 1;
+		choice = Number(await ask("选第几项？"));
+	}
+	if (!Number.isInteger(choice) || choice < 1 || choice > request.options.length) throw new UsageError(`只有 1 到 ${request.options.length} 项`);
+	const out = await c.client.json("POST", `/decisions/${encodeURIComponent(task.id)}/${encodeURIComponent(request.id)}/resolve`, { body: { ...body, option: choice - 1 } });
+	if (!raw(c, out)) say(`已选：${text(request.options[choice - 1]!.label)}`);
+};
+
+const diff: Handler = async (c) => {
+	const { params } = c.call;
+	const { task } = await c.client.json("GET", taskPath(params.id!)) as TaskReply;
+	const picked = params.artifactId === undefined ? task.artifacts.filter((a) => a.kind === "diff" && a.blob) : task.artifacts.filter((a) => a.id === params.artifactId);
+	// 每次提交都留着自己的补丁，看最后一次的
+	const lastRun = picked.at(-1)?.runId;
+	const shown = params.artifactId === undefined ? picked.filter((a) => a.runId === lastRun) : picked;
+	if (raw(c, shown)) return;
+	if (!shown.length && params.artifactId === undefined) return say("还没有改动");
+	for (const id of shown.length ? shown.map((a) => a.id) : [params.artifactId!]) {
+		const res = await c.client.send("GET", taskPath(params.id!, `/artifacts/${encodeURIComponent(id)}`));
+		const body = await res.text();
+		// 接管道时一个字节都不改，才能喂给 git apply
+		process.stdout.write(process.stdout.isTTY ? clean(body).replace(/^([+-])(.*)$/gm, (line, mark: string) => (mark === "+" ? green(line) : red(line))) : body);
+		if (res.headers.get("x-truncated")) console.error(yellow(ts("内容过长，只取了前面一段")));
+	}
+};
+
+const releaseConfirm: Handler = async (c) => {
+	const { params, body, given, globals } = c.call;
+	if (!["attempt", "commit", "confirmed"].every((k) => given.has(k))) {
+		const { task } = await c.client.json("GET", taskPath(params.id!)) as TaskReply;
+		const release = (task.releases ?? []).find((r) => r.repo === body.repo);
+		if (!release || release.status !== "ready") throw new UsageError(`这个仓库现在没有等待确认的发布${release ? `（${release.status}）` : ""}`);
+		console.log([bold(text(release.label)), `${ts("提交")} ${release.commit}`, `${ts("将执行")} ${clean(release.command ?? "")}`, ...release.checks.map((x) => `${x.ok ? green("✓") : red("✗")} ${clean(x.command)}`)].join("\n"));
+		if (!interactive()) throw new UsageError(`发布不可逆：核对上面的内容后，加上 --attempt ${release.attempt} --commit ${release.commit} --confirmed ${release.confirmations.length}`);
+		if (!await yes("现在发布？")) return say("没有发布"), 1;
+		Object.assign(body, { attempt: release.attempt, commit: release.commit, confirmed: release.confirmations.length });
+	}
+	const out = await c.client.json("POST", taskPath(params.id!, "/release/confirm"), { body });
+	if (!raw({ ...c, call: { ...c.call, globals } }, out)) say("已确认发布");
+};
+
+const events: Handler = async (c) => {
+	const out = await c.client.json("GET", taskPath(c.call.params.id!, "/events"), { query: c.call.query }) as { events: object[] };
+	if (raw(c, out)) return;
+	console.log(table(out.events.map((e) => describeEvent(e)).map((e) => [formatTime(e.at), e.who, e.text])));
+};
+
+const watch: Handler = async (c) => {
+	const only = c.call.params.taskId;
+	const titles = new Map<string, string>();
+	let failed: ApiError | undefined;
+	await new Promise<void>((done) => {
+		let queue = Promise.resolve();
+		const stream = connectStream({
+			open: async (since, signal) => {
+				const from = since || Number(c.call.query.since) || 0;
+				return c.client.send("GET", "/stream", { ...(from ? { query: { since: String(from) } } : {}), signal }).catch((err: unknown) => {
+					// 登录失效、没有权限：重连也没用
+					if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429) {
+						failed = err;
+						stream.stop();
+						done();
+					}
+					throw err;
+				});
+			},
+			onEvent: (e: { taskId: string; type: string; state: string; at: number }) => {
+				if (only && e.taskId !== only) return;
+				if (c.call.globals.json) return console.log(JSON.stringify(e));
+				queue = queue.then(async () => {
+					if (!titles.has(e.taskId)) titles.set(e.taskId, await c.client.json("GET", taskPath(e.taskId)).then((r: TaskReply) => r.task.title, () => ""));
+					console.log(table([[dim(formatTime(e.at)), cyan(shortId(e.taskId)), stateLabel(e.state), e.type, titles.get(e.taskId)!]]));
+				});
+			},
+			onReset: () => { if (!c.call.globals.json) console.error(dim(ts("断线期间的变化太多，中间的没有列出"))); },
+			onStatus: (status) => { if (status === "retrying") console.error(dim(ts("连接断了，正在重连"))); },
+		});
+	});
+	if (failed) throw failed;
+};
+
+const wait: Handler = async (c) => {
+	const limit = Number(c.call.globals.timeout ?? Infinity);
+	if (Number.isNaN(limit)) throw new UsageError("--timeout 要的是秒数");
+	const deadline = Date.now() + limit * 1000;
+	for (let shown = ""; ;) {
+		const out = await c.client.json("GET", taskPath(c.call.params.id!)) as TaskReply;
+		const { task } = out;
+		const ended = ["accepted", "failed", "cancelled"].includes(task.state);
+		if (ended || task.state === "in_review" || task.state === "clarifying" || openDecisions(task).length) {
+			if (!raw(c, out)) console.log(taskText(out));
+			return task.state === "failed" || task.state === "cancelled" ? 1 : 0;
+		}
+		if (task.state !== shown && !c.call.globals.json) console.error(dim(stateLabel(shown = task.state)));
+		if (Date.now() > deadline) throw new ApiError(0, "unavailable", `等了 ${limit} 秒，还没有结果`);
+		await new Promise((done) => setTimeout(done, 2000));
+	}
+};
+
+export const HANDLERS: Record<string, Handler> = { delegate, inbox, tasks, show, confirm, decide, review, accept, diff, watch, wait, "release confirm": releaseConfirm, "task events": events };
+/** 命令自己加的旗标 */
+export const EXTRA: Record<string, Record<string, { type: "string" | "boolean" }>> = { wait: { timeout: { type: "string" } } };

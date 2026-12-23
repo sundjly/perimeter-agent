@@ -3,11 +3,11 @@
  * 「委派 → 确认 → 执行 → 独立验证 → 验收 → 分支」。用法：node scripts/package-smoke.ts <dist 目录>
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createInterface } from "node:readline";
+import { type AddressInfo, createServer } from "node:net";
 
 const dist = resolve(process.argv[2] ?? "dist");
 const fake = resolve(import.meta.dirname, "../tests/fixtures/fake-agent.mjs");
@@ -38,58 +38,43 @@ case "$*" in *conclusion*) FAKE_STEPS='[{"say":"{\\"conclusion\\":\\"pass\\",\\"
 export FAKE_STEPS
 exec "${process.execPath}" "${fake}" claude "$@"
 `, { mode: 0o755 });
-	const child = spawn(tna, ["--no-open", "--port", "0"], {
-		cwd: join(dir, "shop"), stdio: ["ignore", "pipe", "inherit"],
-		env: { ...process.env, TNA_HOME: join(dir, "home"), PATH: `${bin}:${process.env.PATH}`, ANTHROPIC_API_KEY: "placeholder", TNA_LANG: "zh" },
-	});
-	const exited = new Promise((done) => child.on("exit", done));
-	try {
-		const link = await new Promise<string>((done, fail) => {
-			const timer = setTimeout(() => fail(new Error("30 秒没有启动")), 30_000);
-			child.on("exit", (code) => fail(new Error(`启动失败，退出码 ${code}`)));
-			createInterface({ input: child.stdout }).on("line", (line) => {
-				console.log(line);
-				const url = /http:\/\/\S+#login=\S+/.exec(line.replace(/\x1b\[\d+m/g, ""))?.[0];
-				if (url) { clearTimeout(timer); done(url); }
-			});
+	const port = await new Promise<number>((done) => {
+		const probe = createServer().listen(0, "127.0.0.1", () => {
+			const { port } = probe.address() as AddressInfo;
+			probe.close(() => done(port));
 		});
-		const { origin, hash } = new URL(link);
-		const login = new URLSearchParams(hash.slice(1));
-		const api = async (method: string, path: string, body?: object): Promise<any> => {
-			const res = await fetch(`${origin}/api/v1${path}`, {
-				method, headers: { authorization: `Bearer ${login.get("login")}`, "x-actor": encodeURIComponent(login.get("actor")!), "content-type": "application/json" },
-				...(body ? { body: JSON.stringify(body) } : {}),
-			});
-			const data = await res.json();
-			assert.ok(res.ok, `${method} ${path} → ${res.status} ${JSON.stringify(data)}`);
-			return data;
-		};
-		const inState = async (id: string, state: string): Promise<any> => {
-			for (let i = 0; i < 300; i++) {
-				const { task } = await api("GET", `/tasks/${id}`);
-				if (task.state === state) return task;
-				assert.notEqual(task.state, "failed", JSON.stringify(task));
-				await new Promise((r) => setTimeout(r, 100));
-			}
-			throw new Error(`没有进入 ${state}`);
-		};
-		assert.equal((await fetch(`${origin}/`)).status, 200, "页面打得开");
-		const { task } = await api("POST", "/messages", { text: "加一个问候文件 hello.txt", project: "shop", kind: "task" });
-		await api("POST", `/tasks/${task.id}/confirm`, { expectedVersion: (await inState(task.id, "clarifying")).version });
-		const ready = await inState(task.id, "in_review");
+	});
+	// 之后全用命令行走：交办到交付都不碰浏览器
+	const env = { ...process.env, TNA_HOME: join(dir, "home"), PATH: `${bin}:${process.env.PATH}`, ANTHROPIC_API_KEY: "placeholder", TNA_LANG: "zh" };
+	const cli = (...args: string[]) => {
+		const done = spawnSync(tna, args, { cwd: join(dir, "shop"), encoding: "utf8", env, timeout: 60_000 });
+		assert.equal(done.status, 0, `tna ${args.join(" ")} → ${done.status}\n${done.stdout}${done.stderr}`);
+		return done.stdout.trim();
+	};
+	try {
+		console.log(cli("up", "--port", String(port)));
+		assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200, "页面打得开");
+		const { task } = JSON.parse(cli("delegate", "加一个问候文件", "hello.txt", "--kind", "task", "--json"));
+		const id = task.id.slice(5, 13);
+		console.log(cli("wait", id, "--timeout", "30"));
+		console.log(cli("confirm", id));
+		const ready = JSON.parse(cli("wait", id, "--timeout", "30", "--json")).task;
+		assert.equal(ready.state, "in_review");
 		assert.equal(ready.verifier.conclusion, "pass", JSON.stringify(ready.verifier));
 		assert.equal(ready.verifier.independentModel, true);
-		const { card, version } = await api("GET", `/tasks/${task.id}/card`);
-		await api("POST", `/tasks/${task.id}/accept`, { expectedVersion: version, inspected: card.mustInspect, attentionMs: 1000 });
-		for (let i = 0; (await inState(task.id, "accepted")).delivery.length === 0; i++) {
-			assert.ok(i < 100, "没有交付");
+		console.log(cli("review", id));
+		assert.match(cli("diff", id), /^\+hi$/m);
+		const { card } = JSON.parse(cli("review", id, "--json"));
+		console.log(cli("accept", id, ...(card.mustInspect.length ? ["--inspected", card.mustInspect.join(",")] : [])));
+		for (let i = 0; JSON.parse(cli("show", id, "--json")).task.delivery.length === 0; i++) {
+			assert.ok(i < 60, "没有交付");
 			await new Promise((r) => setTimeout(r, 100));
 		}
 		assert.equal(git("show", `tna/${task.id}:hello.txt`), "hi");
-		console.log("✓ 包可用：委派到交付走通");
+		console.log(cli("tasks"));
+		console.log("✓ 包可用：只用命令行，委派到交付走通");
 	} finally {
-		child.kill("SIGTERM");
-		await exited;
+		console.log(cli("stop"));
 	}
 } finally {
 	rmSync(dir, { recursive: true, force: true });

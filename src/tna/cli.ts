@@ -1,15 +1,24 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
-/** `tna`：在仓库目录里运行，几秒后浏览器里就能交办任务。 */
+/** `tna`：在仓库目录里运行就能交办任务；界面上能做的事，命令行里都有对应的命令。 */
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import type { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { join, resolve } from "node:path";
-import { parseArgs } from "node:util";
 import { resolveLang, setLang, ts } from "../../web/tna/i18n.js";
 import { canScrub } from "./agents/claude.ts";
 import { AgentModelClient } from "./agents/model-client.ts";
-import { type DetectedAgent, detectAgents, KNOWN_AGENTS } from "./agents/detect.ts";
-import { addAgents, addProject, createConfig, DEFAULT_PORT, type Home, localActor, localToken, openHome, TOKEN_ENV } from "./cli/home.ts";
+import { type DetectedAgent, detectAgents, KNOWN_AGENTS, olderThan } from "./agents/detect.ts";
+import { AGENT_MARK } from "./agents/proc.ts";
+import { MIN_SBX, probeSandbox, type SandboxState } from "./agents/sandbox.ts";
+import { type Call, fieldsOf, type Globals, parseCall, readInput, requireAll, typeName, UsageError, usage } from "./cli/args.ts";
+import { ApiError, checkUrl, Client, forgetRemote, saveRemote, targetOf } from "./cli/client.ts";
+import { AUTOMATIC, type Command, commands, daily, findCommand, grouped, inGroup, local } from "./cli/commands.ts";
+import { announce, BACKGROUND, halt, launch, logTail, running } from "./cli/daemon.ts";
+import { EXTRA, HANDLERS } from "./cli/daily.ts";
+import { addAgents, addProject, createConfig, DEFAULT_PORT, type Home, localActor, localToken, openHome, projectAt, setSandbox, TOKEN_ENV } from "./cli/home.ts";
 import { detectProject, gitRoot, hasCommits } from "./cli/project.ts";
+import { bold, cyan, dim, generic, green, red, table, yellow } from "./cli/render.ts";
 import type { TnaRuntime } from "./main.ts";
 import type { ServerConfig } from "./server-config.ts";
 
@@ -18,7 +27,6 @@ const env = process.env;
 setLang(resolveLang(env.TNA_LANG, env.LC_ALL || env.LC_MESSAGES || env.LANG || Intl.DateTimeFormat().resolvedOptions().locale));
 
 const say = (line: string): void => console.log(ts(line));
-const tint = (code: number, text: string): string => (process.stdout.isTTY && !env.NO_COLOR ? `\x1b[${code}m${text}\x1b[0m` : text);
 
 /** 说清楚就行，不要堆栈 */
 class Stop extends Error {
@@ -28,21 +36,6 @@ class Stop extends Error {
 		this.code = code;
 	}
 }
-
-const HELP = `用法：tna [命令] [仓库目录] [选项]
-命令：
-  tna               启动；当前目录是 git 仓库就登记进来，然后打开浏览器
-  tna add [目录]    只登记仓库，不启动
-  tna doctor        检查这台机器能不能用；--probe 会真的问每个 agent 一句话，--fix 把新装的 agent 加进配置
-  tna serve <配置>  按配置文件启动服务端（团队部署）
-  tna mcp           让别的 agent 通过 MCP 委派：读环境变量 TNA_URL 与 TNA_ACCESS_TOKEN
-  tna verify-export <文件>  离线校验一份整租户导出
-  tna push-key      生成手机推送用的私钥
-选项：
-  --port <端口>     第一次生成配置时用的端口，缺省 8788
-  --no-open         不自动打开浏览器
-  --version         版本号
-配置、数据库和工作区都在 ~/.tna（可用 TNA_HOME 改）。`;
 
 export const version = (): string => (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string }).version;
 
@@ -121,7 +114,9 @@ function untilSignal(runtime: TnaRuntime): void {
 
 async function start(home: Home, dir: string | undefined, port: number, open: boolean): Promise<void> {
 	const before = existsSync(home.config) ? readFileSync(home.config, "utf8") : undefined;
-	await register(home, dir, port);
+	const background = env[BACKGROUND] !== undefined;
+	delete env[BACKGROUND];
+	if (!background) await register(home, dir, port);
 	const config = await loadConfig(home);
 	const token = localToken(home);
 	// 令牌放在 # 后面：浏览器不会把它发给服务器，也就不会进访问日志
@@ -129,7 +124,7 @@ async function start(home: Home, dir: string | undefined, port: number, open: bo
 	const known = `http://${config.listen.host}:${config.listen.port}`;
 	if (config.listen.port && await alreadyRunning(known, token)) {
 		say(`TNA 已经在运行：${known}`);
-		if (readFileSync(home.config, "utf8") !== before) say("配置刚改过，要重启那个 TNA 才会生效");
+		if (readFileSync(home.config, "utf8") !== before) say("配置刚改过，要重启那个 TNA 才会生效：tna restart");
 		console.log(link(known));
 		if (open) openBrowser(link(known));
 		return;
@@ -142,10 +137,14 @@ async function start(home: Home, dir: string | undefined, port: number, open: bo
 		if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") throw new Stop(`端口 ${config.listen.port} 被别的程序占用：在 ${home.config} 里换一个 server.port`);
 		throw err;
 	}
+	const leave = announce(home, runtime.url, version());
+	process.on("exit", leave);
 	untilSignal(runtime);
-	console.log(tint(1, `\n  TNA ${version()}`));
-	console.log(`  ${tint(36, link(runtime.url))}\n`);
-	say("在浏览器里交办任务。agent 只在自己的工作区里改，你验收后才会推出分支。按 Ctrl-C 停止。");
+	if (background) return say(`TNA 已启动：${runtime.url}`);
+	console.log(bold(`\n  TNA ${version()}`));
+	console.log(`  ${cyan(link(runtime.url))}\n`);
+	say("在浏览器里交办任务，或另开一个终端运行 tna delegate \"…\"。你验收后才会推出分支。按 Ctrl-C 停止。");
+	if (!config.agents?.sandbox && (await probeSandbox(olderThan)).state === "ready") say("这台机器装了 Docker Sandboxes：运行 tna sandbox on，agent 就在各自的微型虚拟机里干活");
 	if (open) openBrowser(link(runtime.url));
 }
 
@@ -166,7 +165,7 @@ async function doctor(home: Home, options: { probe: boolean; fix: boolean }): Pr
 	let ok = true;
 	const line = (state: "ok" | "warn" | "bad", text: string) => {
 		if (state === "bad") ok = false;
-		console.log(`${state === "ok" ? tint(32, "✓") : state === "warn" ? tint(33, "!") : tint(31, "✗")} ${ts(text)}`);
+		console.log(`${state === "ok" ? green("✓") : state === "warn" ? yellow("!") : red("✗")} ${ts(text)}`);
 	};
 	const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
 	line(major > 22 || (major === 22 && minor >= 19) ? "ok" : "bad", `Node.js ${process.versions.node}（至少要 22.19）`);
@@ -179,6 +178,9 @@ async function doctor(home: Home, options: { probe: boolean; fix: boolean }): Pr
 		else line("ok", `${a.name} ${a.version ?? ""}`.trim());
 	}
 	if (!found.some(usable)) line("bad", "没有能用的编码 agent");
+	const isolation = await probeSandbox(olderThan);
+	if (isolation.state === "ready" || isolation.state === "missing") line("ok", isolation.state === "ready" ? sandboxLine(isolation) : "没有装 Docker Sandboxes（可选）：agent 直接在本机运行，靠策略拦截");
+	else line("warn", sandboxLine(isolation));
 	if (!existsSync(home.config)) {
 		line("warn", "还没有配置：在仓库目录里运行 tna 就会生成");
 		return ok;
@@ -190,6 +192,7 @@ async function doctor(home: Home, options: { probe: boolean; fix: boolean }): Pr
 	try {
 		const config = await loadConfig(home);
 		line("ok", `配置可用：${home.config}`);
+		if (config.agents?.sandbox && isolation.state !== "ready") line("bad", "配置里开了沙箱，但 sbx 现在用不了：任务会失败；修好它，或运行 tna sandbox off");
 		const projects = config.tenants.flatMap((t) => t.projects);
 		for (const p of projects) for (const r of p.repos) line(r.checks.length ? "ok" : "warn", r.checks.length ? `仓库 ${r.name}：${r.checks.map((c) => c.command).join("、")}` : `仓库 ${r.name} 没有自动验收命令，每次都要你自己判断`);
 		const keyed = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].find((name) => env[name]);
@@ -212,53 +215,257 @@ async function doctor(home: Home, options: { probe: boolean; fix: boolean }): Pr
 	return ok;
 }
 
-export async function main(argv: string[]): Promise<number> {
-	let parsed;
-	try {
-		parsed = parseArgs({
-			args: argv, allowPositionals: true,
-			options: { port: { type: "string" }, "no-open": { type: "boolean" }, version: { type: "boolean", short: "v" }, help: { type: "boolean", short: "h" }, probe: { type: "boolean" }, fix: { type: "boolean" } },
-		});
-	} catch (err) {
-		console.error(err instanceof Error ? err.message : String(err));
-		return 2;
+// ───────────────────────────── 沙箱 ─────────────────────────────
+
+function sandboxLine(found: SandboxState): string {
+	if (found.state === "ready") return `Docker Sandboxes 可用（sbx ${found.version}）`;
+	if (found.state === "old") return `sbx ${found.version} 太旧，至少要 ${MIN_SBX}`;
+	if (found.state === "broken") return `装了 sbx，但现在用不了：${found.reason}`;
+	return "没有找到 sbx。安装方法：https://docs.docker.com/sandboxes";
+}
+
+async function sandbox(home: Home, mode: string | undefined): Promise<number> {
+	if (mode !== undefined && mode !== "on" && mode !== "off") throw new UsageError("用法：tna sandbox [on|off]");
+	if (!existsSync(home.config)) throw new Stop("还没有配置：在仓库目录里运行 tna 就会生成");
+	const found = await probeSandbox(olderThan);
+	if (mode === undefined) {
+		const on = (await loadConfig(home)).agents?.sandbox === "sbx";
+		say(on ? "已开启：agent 与验收命令都在 Docker Sandboxes 里运行" : "没有开启：agent 直接在这台机器上运行，靠策略拦截");
+		say(sandboxLine(found));
+		return on && found.state !== "ready" ? 1 : 0;
 	}
-	const { values, positionals } = parsed;
-	if (values.version) return console.log(version()), 0;
-	if (values.help || positionals[0] === "help") return say(HELP), 0;
-	const port = values.port === undefined ? DEFAULT_PORT : Number(values.port);
-	if (!Number.isInteger(port) || port < 0 || port > 65535) return console.error(ts("端口不合法")), 2;
-	const [command, target] = positionals;
+	if (mode === "on" && found.state !== "ready") throw new Stop(sandboxLine(found));
+	const before = readFileSync(home.config, "utf8");
+	setSandbox(home, mode === "on");
 	try {
-		if (command === "serve") {
-			const file = target ?? env.TNA_CONFIG;
-			if (!file) throw new Stop("用法：tna serve <配置文件.yaml>");
-			await serve(file);
-			return 0;
-		}
-		if (command === "mcp") {
+		await loadConfig(home);
+	} catch (err) {
+		// 比如某个 agent 没有现成的沙箱模板：不留下一份启动不了的配置
+		writeFileSync(home.config, before);
+		throw err;
+	}
+	say(mode === "on" ? "已开启。沙箱里读不到你在本机的登录，模型的凭证要单独交给 Docker 保管一次，例如：" : "已关闭");
+	if (mode === "on") console.log("  sbx secret set anthropic\n  sbx secret set openai --oauth");
+	if (running(home)) say("运行 tna restart 后生效");
+	return 0;
+}
+
+// ───────────────────────────── 本机的起停 ─────────────────────────────
+
+async function bringUp(home: Home): Promise<string> {
+	const run = running(home);
+	if (run) return run.url;
+	const config = await loadConfig(home);
+	const known = `http://${config.listen.host}:${config.listen.port}`;
+	if (config.listen.port && await alreadyRunning(known, localToken(home))) return known;
+	console.error(dim(ts("正在后台启动 TNA；用 tna stop 停止")));
+	return (await launch(home, import.meta.filename).catch((err: Error) => { throw new Stop(`没有启动成功：${err.message}`); })).url;
+}
+
+/** 本机命令：没在运行就先在后台启动；还没有配置就先把当前仓库登记进来 */
+async function localUrl(home: Home): Promise<string> {
+	if (!existsSync(home.config)) await register(home, undefined, DEFAULT_PORT);
+	return bringUp(home);
+}
+
+async function status(home: Home, json: boolean): Promise<number> {
+	const target = targetOf(home, env, () => running(home)?.url ?? "");
+	const run = running(home);
+	const up = target.where !== "local" || run !== undefined;
+	const info = { where: target.where, url: target.url || undefined, running: up, ...(target.where === "local" ? { pid: run?.pid, version: run?.version, home: home.dir } : {}) };
+	if (json) console.log(JSON.stringify(info, null, 2));
+	else if (target.where === "local") {
+		say(run ? `在运行：${run.url}（进程 ${run.pid}，${run.version}）` : "没有在运行：tna up 在后台启动");
+		if (run && run.version !== version()) say(`运行的是 ${run.version}，装的是 ${version()}：tna restart 换过去`);
+	} else say(`连的是 ${target.url}${target.where === "env" ? "（用环境变量里的访问令牌）" : ""}`);
+	return up ? 0 : 1;
+}
+
+// ───────────────────────────── 帮助 ─────────────────────────────
+
+const lines = (list: readonly Command[]): string => table(list.map((c) => [`  ${usage(c)}`, ts(c.help)]));
+
+function help(words: string[]): number {
+	const found = findCommand(words);
+	const group = words.length ? inGroup(words.join(" ")) : [];
+	if (found && !found.rest.length) {
+		const { command } = found;
+		console.log(`${bold(usage(command))}\n${ts(command.help)}`);
+		const positional = new Set(command.args.map((a) => a.field));
+		const flags = fieldsOf(command).filter((f) => !positional.has(f.name) && !AUTOMATIC.has(f.name));
+		if (flags.length) console.log(`\n${table(flags.map((f) => [`  --${f.flag} ${typeName(f.json) && `<${typeName(f.json)}>`}`, f.required && !HANDLERS[command.name] ? ts("必填") : ""]))}`);
+		if (command.route) console.log(dim(`\n${ts("所有命令都能加 --json（原样输出）、--out <文件>；长文本与 JSON 可以用 --<字段>-file <文件|-> 给，整个请求体可以用 --data")}\n${command.route}`));
+	}
+	if (group.length) console.log(`${found ? "\n" : ""}${lines(group)}`);
+	if (found || group.length) return 0;
+	if (words.length) return console.error(ts(`没有这个命令：${words.join(" ")}`)), 2;
+	const groups = new Map<string, Command[]>();
+	for (const c of grouped) {
+		const name = c.name.split(" ")[0]!;
+		groups.set(name, [...(groups.get(name) ?? []), c]);
+	}
+	console.log(`${bold("TNA")} ${version()}\n\n${ts("在 git 仓库目录里运行 tna 就能开始。")}\n\n${bold(ts("每天用的"))}\n${lines(daily)}\n\n${bold(ts("本机与连接"))}\n${lines(local)}\n\n${bold(ts("其余功能（tna help <名字> 看细节）"))}`);
+	console.log(table([...groups].map(([name, list]) => [`  ${name}`, list.length === 1 ? ts(list[0]!.help) : list.map((c) => c.name.slice(name.length + 1)).filter(Boolean).join("  ")])));
+	say("\n任务编号可以只写前几位。配置、数据库和工作区都在 ~/.tna（可用 TNA_HOME 改）。");
+	return 0;
+}
+
+// ───────────────────────────── 接口命令 ─────────────────────────────
+
+const SHORT = /^(?:task_)?([0-9a-f]{4,19})$/;
+/** 列表里显示的是短编号，照着敲就要能用 */
+async function fullId(client: Client, text: string): Promise<string> {
+	const prefix = SHORT.exec(text)?.[1];
+	if (!prefix) return text;
+	const hits = new Set<string>();
+	for (let before: string | undefined, page = 0; page < 20; page++) {
+		const out = await client.json("GET", "/tasks", { query: { limit: "200", ...(before ? { before } : {}) } }) as { tasks: { id: string }[]; next?: string };
+		for (const t of out.tasks) if (t.id.startsWith(`task_${prefix}`)) hits.add(t.id);
+		before = out.next;
+		if (!before) break;
+	}
+	if (hits.size > 1) throw new UsageError(`有 ${hits.size} 个任务以 ${text} 开头，请多写几位`);
+	return [...hits][0] ?? text;
+}
+
+async function output(res: Response, globals: Globals): Promise<void> {
+	const isJson = (res.headers.get("content-type") ?? "").startsWith("application/json");
+	if (globals.out !== undefined) {
+		const { createWriteStream } = await import("node:fs");
+		// 导出里有全部数据：只给自己读
+		await pipeline(res.body as unknown as Readable, createWriteStream(resolve(globals.out), { mode: 0o600 }));
+		return say(`已写入 ${resolve(globals.out)}`);
+	}
+	if (isJson) {
+		const value = await res.json() as Parameters<typeof generic>[0];
+		return console.log(globals.json ? JSON.stringify(value, null, 2) : generic(value));
+	}
+	if (process.stdout.isTTY && res.headers.get("content-type")?.startsWith("image/")) throw new UsageError("这是一张图片，请用 --out <文件> 保存");
+	for await (const chunk of res.body!) if (!process.stdout.write(chunk as Uint8Array)) await new Promise((done) => process.stdout.once("drain", done));
+}
+
+async function invoke(command: Command, call: Call & { globals: Globals; given: ReadonlySet<string> }, home: Home): Promise<number> {
+	const target = targetOf(home, env, () => "");
+	const client = new Client(target.url ? target : { ...target, url: await localUrl(home) }, home);
+	const [method = "", path = ""] = (command.route ?? " /tasks/:id").split(" ");
+	for (const at of [call.params, call.body] as Record<string, unknown>[]) for (const key of ["id", "taskId", "into"]) {
+		if (typeof at[key] === "string" && (key !== "id" || path.startsWith("/tasks/:id"))) at[key] = await fullId(client, at[key]);
+	}
+	const handler = HANDLERS[command.name];
+	if (handler) {
+		return (await handler({
+			client, call,
+			project: () => {
+				const root = target.where === "local" && gitRoot(process.cwd());
+				if (!root) return undefined;
+				const project = projectAt(home, root);
+				if (!project) throw new Stop("这个仓库还没有登记：先运行 tna add，再运行 tna restart；或者用 --project 指定项目");
+				return project;
+			},
+		})) ?? 0;
+	}
+	const route = fieldsOf(command);
+	// 以当前版本为准：别人刚改过也只是拿到最新的，服务端仍会核对状态是否允许
+	if (!call.given.has("expectedVersion") && route.some((f) => f.name === "expectedVersion") && call.params.id) {
+		call.body.expectedVersion = ((await client.json("GET", `/tasks/${encodeURIComponent(call.params.id)}`)) as { task: { version: number } }).task.version;
+	}
+	const url = path.replace(/:([A-Za-z]+)/g, (_, name: string) => encodeURIComponent(call.params[name]!));
+	const hasBody = route.some((f) => f.at === "body");
+	await output(await client.send(method, url, { query: call.query, ...(hasBody ? { body: call.body } : {}) }), call.globals);
+	return 0;
+}
+
+// ───────────────────────────── 入口 ─────────────────────────────
+
+const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean" }>> = {
+	start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
+	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
+};
+
+async function runLocal(command: Command, params: Record<string, string>, globals: Globals): Promise<number> {
+	const port = globals.port === undefined ? DEFAULT_PORT : Number(globals.port);
+	if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError("端口不合法");
+	switch (command.name) {
+		case "help": return help((params.command ?? "").split(" ").filter(Boolean));
+		case "serve": return await serve(params.file!), 0;
+		case "mcp": {
 			const { McpSetupError, runMcp } = await import("./cli/mcp.ts");
 			await runMcp(env).catch((err) => { throw err instanceof McpSetupError ? new Stop(err.message, 2) : err; });
 			return 0;
 		}
-		if (command === "verify-export") {
-			if (!target) throw new Stop("用法：tna verify-export <导出文件.ndjson>");
-			return await (await import("./cli/verify-export.ts")).verifyExportFile(target, say);
-		}
-		if (command === "push-key") {
-			console.log((await import("./push/webpush.ts")).generateVapidKey());
+		case "verify-export": return (await import("./cli/verify-export.ts")).verifyExportFile(params.file!, say);
+		case "push-key": return console.log((await import("./push/webpush.ts")).generateVapidKey()), 0;
+	}
+	const home = openHome();
+	switch (command.name) {
+		case "start": return await start(home, params.dir, port, globals.open !== false), 0;
+		case "add":
+			await register(home, params.dir ?? ".", port);
+			if (running(home)) say("运行 tna restart 后生效");
 			return 0;
+		case "up":
+			if (params.dir !== undefined || !existsSync(home.config) || gitRoot(process.cwd())) await register(home, params.dir, port);
+			return say(`TNA 在运行：${await bringUp(home)}`), 0;
+		case "stop": return (await halt(home)) ? (say("已停止"), 0) : (say("没有在后台运行"), 0);
+		case "restart": return await halt(home), say(`TNA 在运行：${await bringUp(home)}`), 0;
+		case "status": return status(home, globals.json);
+		case "logs": {
+			const count = Number(globals.lines ?? 50);
+			if (!Number.isInteger(count) || count < 1) throw new UsageError("--lines 要的是数字");
+			return console.log(logTail(home, count) || dim(ts("还没有日志"))), 0;
 		}
-		const home = openHome();
-		if (command === "doctor") return (await doctor(home, { probe: values.probe === true, fix: values.fix === true })) ? 0 : 1;
-		if (command === "add") {
-			await register(home, target ?? ".", port);
-			return 0;
+		case "sandbox": return sandbox(home, params.mode);
+		case "doctor": return (await doctor(home, { probe: globals.probe === true, fix: globals.fix === true })) ? 0 : 1;
+		case "logout": return forgetRemote(home), say("已回到本机"), 0;
+		case "login": {
+			const url = checkUrl(params.url!);
+			const { browserLogin } = await import("./cli/login.ts");
+			const remote = globals.token === undefined
+				? await browserLogin(url, (link) => { say("在浏览器里确认登录；没有自动打开就复制这个地址："); console.log(link); openBrowser(link); })
+				: { url, kind: "bearer" as const, credential: globals.token === "-" ? readInput("-").trim() : String(globals.token) };
+			const me = await new Client({ url, where: "team", remote }, home).json("GET", "/me") as { actor: string };
+			saveRemote(home, remote);
+			return say(`已登录 ${url}，身份是 ${me.actor}`), 0;
 		}
-		await start(home, command === "start" ? target : command, port, !values["no-open"]);
-		return 0;
+	}
+	throw new Error(command.name);
+}
+
+export async function main(argv: string[]): Promise<number> {
+	if (argv[0] === "--version" || argv[0] === "-v") return console.log(version()), 0;
+	if (argv[0] === "--help" || argv[0] === "-h") return help([]);
+	try {
+		// 命令名在前、旗标在后；一个词都没有就是「启动」
+		const at = argv.findIndex((a) => a.startsWith("-"));
+		const words = argv.slice(0, at < 0 ? undefined : at);
+		let found = findCommand(words);
+		if (!found) {
+			const [first] = words;
+			const path = first !== undefined && statSync(resolve(first), { throwIfNoEntry: false })?.isDirectory();
+			if (first !== undefined && !path) {
+				if (inGroup(first).length) return help([first]);
+				const near = commands.filter((c) => c.name.split(" ").some((w) => w.startsWith(first.slice(0, 3)))).slice(0, 5);
+				throw new UsageError(`没有这个命令，也没有这个目录：${first}${near.length ? `\n${near.map((c) => `  ${usage(c)}`).join("\n")}` : ""}\n用 tna help 看全部命令`);
+			}
+			found = { command: commands.find((c) => c.name === "start")!, rest: words };
+		}
+		const { command, rest } = found;
+		const call = parseCall(command, [...rest, ...(at < 0 ? [] : argv.slice(at))], { ...LOCAL_FLAGS[command.name], ...EXTRA[command.name] });
+		if (call.globals.help) return help(command.name.split(" "));
+		// 验收、授权是人的事。agent 有别的路子绕过这里，真正挡住它的是策略与沙箱；这里防的是它顺手一试
+		if (env[AGENT_MARK] && command.name !== "help") throw new Stop("这是 TNA 正在运行的 agent，不能反过来操作 TNA");
+		for (const arg of command.args) if (arg.required && !command.route && call.params[arg.field] === undefined) throw new UsageError(`用法：${usage(command)}`);
+		if (command.route || HANDLERS[command.name]) {
+			// 先查参数再连服务：写错了命令不该顺手启动一个后台程序
+			if (command.args.some((a) => a.required && !call.given.has(a.field))) throw new UsageError(`用法：${usage(command)}`);
+			if (!HANDLERS[command.name]) requireAll(command, call);
+			return await invoke(command, call, openHome());
+		}
+		return await runLocal(command, call.params, call.globals);
 	} catch (err) {
-		console.error(err instanceof Stop ? ts(err.message) : ts(`启动失败：${err instanceof Error ? err.message : String(err)}`));
+		if (err instanceof UsageError) return console.error(ts(err.message)), 2;
+		if (err instanceof ApiError) return console.error(ts(err.message)), 1;
+		console.error(err instanceof Stop ? ts(err.message) : ts(`出错了：${err instanceof Error ? err.message : String(err)}`));
 		return err instanceof Stop ? err.code : 1;
 	}
 }
@@ -266,6 +473,6 @@ export async function main(argv: string[]): Promise<number> {
 // npm 装的命令是软链接，要比真实路径
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename) {
 	const code = await main(process.argv.slice(2));
-	// 服务还开着时不能退；出错或一次性命令直接结束
-	if (code !== 0) process.exit(code);
+	// 服务还开着时不能退；管道里的输出也要写完
+	if (code !== 0) process.stdout.write("", () => process.exit(code));
 }

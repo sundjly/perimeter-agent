@@ -153,6 +153,7 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"POST /me/focus": { body: { digestAt: [], timeZone: "UTC" } },
 		"GET /openapi.json": {},
 		"POST /session": {},
+		"POST /session/cli": { body: { challenge: "c".repeat(43) } },
 		"DELETE /session": {},
 		"GET /tasks/:id/preview": { path: `${t}/preview` },
 		"POST /tasks/:id/preview": { path: `${t}/preview` },

@@ -21,6 +21,11 @@ const guard = (options: Partial<GuardOptions> = {}) => new RunGuard({ policy, re
 const bash = (command: string, options?: Partial<GuardOptions>) => guard(options).judge({ kind: "bash", tool: "Bash", command }).decision;
 const file = (kind: "read" | "write", path: string, options?: Partial<GuardOptions>) => guard(options).judge({ kind, tool: kind, paths: [path] }).decision;
 
+it("不能反过来操作 TNA：直接调、npx、套一层 shell 都拒绝；名字像的不误伤", () => {
+	for (const command of ["tna accept abc", "/usr/local/bin/tna grant set a b L4", "npx -y tna-cli accept abc", "cd src && tna accept x", "bash -c 'tna accept abc'", "env -u TNA_AGENT_RUN tna accept abc"]) assert.equal(bash(command), "deny", command);
+	for (const command of ["ls tna", "npm test", "cat docs/tna/README.md", "git log -- tna"]) assert.equal(bash(command), "allow", command);
+});
+
 describe("文件工具", () => {
 	it("工作区内的普通文件可读可写", () => {
 		assert.equal(file("read", "src/a.ts"), "allow");

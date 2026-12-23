@@ -10,6 +10,9 @@ import { SERVER_REVIEW_EN, UI_REVIEW_EN } from "./locale-review-en.js";
 export const UI_EN = {
 	"这个登录链接已经失效，请重新运行 tna。": "This sign-in link no longer works. Run tna again.",
 	...UI_REVIEW_EN,
+	"登录命令行": "Sign in the command line", "这台电脑上的 tna 命令要以 {0} 的身份登录，之后能做你在界面上能做的所有事，包括验收。": "The tna command on this computer wants to sign in as {0}. It will be able to do everything you can do here, including accepting work.",
+	"只有你自己刚刚运行了 tna login 才点确认；链接是别人发来的，请直接关掉。": "Confirm only if you just ran tna login yourself. If someone sent you this link, close the page.", "确认登录": "Sign in",
+	"这个链接不完整，请重新运行 tna login。": "This link is incomplete. Run tna login again.",
 	"更多": "More",
 	// 通用
 	"。": ".", "。。": "..", "；": "; ", "、": ", ", "，": ", ", "：{0}": ": {0}", "（{0}）": " ({0})", "{0}：": "{0}: ", "{0}（{1}）": "{0} ({1})", "{0} {1} {2}": "{0} × {1}",

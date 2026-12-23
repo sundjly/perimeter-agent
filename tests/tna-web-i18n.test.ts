@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { currentLang, LANGS, labels, resolveLang, setLang, tr, ts as say } from "../web/tna/i18n.js";
 import { SERVER_EN, UI_EN } from "../web/tna/locale-en.js";
+import "../src/tna/cli/commands.ts";
 import { CATEGORY_LABELS, describeEvent, formatDuration, foldEvents } from "../web/tna/model.js";
 import { createFresh, describeNotice } from "../web/tna/notify.js";
 import { parseCommand, parseHash } from "../web/tna/router.js";

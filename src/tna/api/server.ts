@@ -26,7 +26,7 @@ import { reviewRoutes, type ReviewServices, SANDBOX_PREFIX, SandboxPages } from 
 import { sessionRoutes, taskRoutes } from "./routes-tasks.ts";
 import { traceRoutes } from "./routes-trace.ts";
 import { RequestStats } from "./request-stats.ts";
-import { invalid, obj } from "./schema.ts";
+import { invalid, obj, str } from "./schema.ts";
 import { STREAM_LIMITS, StreamHub, type StreamLimits } from "./sse.ts";
 import { serveStatic } from "./static.ts";
 import { View } from "./views.ts";
@@ -38,6 +38,7 @@ export type { TnaAppPort } from "./app-port.ts";
 export const API_PREFIX = "/api/v1";
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 const EMPTY = obj({});
+const REDEEM = obj({ code: str(64), verifier: str(128) });
 
 export interface TnaServerOptions {
 	app: TnaAppPort;
@@ -98,7 +99,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		...(learning ? learningRoutes(app, learning) : []),
 		...integrationRoutes(options.integrations),
 		...reviewRoutes(app, db, options.review, pages),
-		...sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller), (r) => (r.caller.sid === undefined ? undefined : gate.oidc?.logoutUrl(r.caller.sid))),
+		...sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller), (r) => (r.caller.sid === undefined ? undefined : gate.oidc?.logoutUrl(r.caller.sid)), (r, challenge) => gate.grantCli(r.caller, challenge)),
 	];
 	const routes = learning ? withCalibration(base, learning.calibration, now) : base;
 
@@ -270,6 +271,15 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 			return sendJson(res, 202, await withDeadline(webhooks.handle(hook[1]!, req)));
 		}
 		if (path === "/mcp") return mcp(req, res, label);
+		if (path === "/auth/cli") {
+			if (req.method !== "POST") throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: "POST" });
+			label.route = path;
+			// 命令行不带 Origin；带了就是网页，哪怕是本站的也不该来这里
+			if (req.headers.origin !== undefined) throw new HttpError(403, "forbidden", "来源不被允许");
+			requireJsonType(req);
+			const { code, verifier } = REDEEM(parseJson(await readBody(req)), "");
+			return sendJson(res, 200, { session: gate.redeemCli(code, verifier) });
+		}
 		if (path === "/auth/config" || path === "/auth/oidc/login" || path === "/auth/oidc/callback") return login(req, res, url, label);
 		if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: "GET, HEAD" });
 		if (path === "/healthz") {

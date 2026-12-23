@@ -70,7 +70,7 @@ test("不得引入 URL 型 sink —— agent 可控的值不能进 href/src/属�
 test("经 h() 设的地址只在登记过的地方，且都先核对过地址", () => {
 	// h() 是属性赋值，上一条看不见它。新增一处要先有核对，再来这里登记
 	const known: Record<string, [count: number, check: RegExp]> = {
-		"tna/dom.js": [1, /protocol === "https:"\)\) return false;\n\th\("a"/],
+		"tna/dom.js": [2, /protocol === "https:"\)\) return false;\n\th\("a"[\s\S]*Number\.isInteger\(n\)[^\n]* return false;\n\th\("a", \{ href: `http:\/\/127\.0\.0\.1:\$\{n\}\/\?/],
 		"tna/views/release.js": [1, /if \(!\/\^https\?:.*\n\treturn h\("a"/],
 		"tna/views/proof.js": [2, /createObjectURL[\s\S]*LOCAL\.test\(u\)/],
 		"tna/views/admin.js": [1, /createObjectURL\(blob\);\n\th\("a"/],

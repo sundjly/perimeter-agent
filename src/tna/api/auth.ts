@@ -43,6 +43,7 @@ export const SESSION_COOKIE = "__Host-perimeter_session";
 export const sessionCookie = (id: string, maxAgeSec: number): string => `${SESSION_COOKIE}=${id}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=Strict`;
 /** 本机模式登录一次管多久 */
 const LOCAL_LOGIN_MS = 30 * 86_400_000;
+const CLI_GRANT_MS = 60_000;
 const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/i;
 const ACTOR = /^[^\p{Cc}\p{Cf}\u2028\u2029]{1,128}$/u;
 
@@ -70,6 +71,7 @@ export class Gate {
 	#hosts: ReadonlySet<string> | undefined;
 	#demoToken: Buffer | undefined;
 	#csrfKey = randomBytes(32);
+	#cliGrants = new Map<string, { challenge: string; sid: string; exp: number }>();
 	/** 本机模式：名字里带令牌指纹，同一台机器开几个 TNA 互不顶掉（cookie 不按端口隔离） */
 	#localCookie = "";
 
@@ -239,6 +241,25 @@ export class Gate {
 			throw new HttpError(503, "unavailable", "会话数已达上限，请稍后重试");
 		}
 		return sessionCookie(session.id, Math.max(0, Math.floor((session.expiresAt - Date.now()) / 1000)));
+	}
+
+	/** 已登录的浏览器替本机命令行要一个一次性 code。会话是同一份：续期与退出都跟着浏览器走 */
+	grantCli(caller: Caller, challenge: string): string {
+		if (this.config.mode !== "production" || caller.via !== "cookie") throw new HttpError(403, "forbidden", "要在浏览器里登录之后才能授权命令行");
+		const now = Date.now();
+		for (const [code, g] of this.#cliGrants) if (g.exp <= now) this.#cliGrants.delete(code);
+		if (this.#cliGrants.size >= 1000) throw new HttpError(503, "unavailable", "会话数已达上限，请稍后重试");
+		const code = randomBytes(32).toString("base64url");
+		this.#cliGrants.set(code, { challenge, sid: caller.sid!, exp: now + CLI_GRANT_MS });
+		return code;
+	}
+
+	redeemCli(code: string, verifier: string): string {
+		const grant = this.#cliGrants.get(code);
+		// 试错也作废：同一个 code 只有一次机会
+		this.#cliGrants.delete(code);
+		if (!grant || grant.exp <= Date.now() || createHash("sha256").update(verifier).digest("base64url") !== grant.challenge || !this.sessions.get(grant.sid)) throw unauthenticated();
+		return grant.sid;
 	}
 
 	logout(caller: Caller): string {

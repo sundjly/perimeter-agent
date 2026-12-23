@@ -1,10 +1,10 @@
 /** hash 路由。服务端给的 id 只经 encodeURIComponent 进出地址栏。 */
 
-const VIEWS = ["inbox", "task", "contract", "review", "context", "memory", "cockpit", "trace", "observe", "knowledge", "integrations", "batch", "metrics", "admin"];
+const VIEWS = ["inbox", "task", "contract", "review", "context", "memory", "cockpit", "trace", "observe", "knowledge", "integrations", "batch", "metrics", "admin", "cli"];
 /** 不是页面，是一个动作：桌面壳的菜单和外部链接用它直接打开某个入口 */
 export const COMMANDS = ["new", "search", "settings"];
 const INBOX_ONLY = ["decision", "review", "exception", "notice"];
-const NEEDS_ID = new Set(["task", "contract", "review", "context", "trace", "batch"]);
+const NEEDS_ID = new Set(["task", "contract", "review", "context", "trace", "batch", "cli"]);
 
 function decode(s) {
 	try {
@@ -33,7 +33,8 @@ export function parseHash(hash) {
 	if (NEEDS_ID.has(view)) route.id = id;
 	// 管理页分几块，每块有自己的地址
 	if (view === "admin" && id) route.id = id;
-	if (view === "context" && extra) route.task = extra;
+	// 命令行登录：第一段是 challenge，第二段是它在本机监听的端口与 state
+	if ((view === "context" || view === "cli") && extra) route.task = extra;
 	// 通知点开直接到那一类
 	if (view === "inbox" && INBOX_ONLY.includes(id)) route.id = id;
 	// 第一段是页签，第二段是项目

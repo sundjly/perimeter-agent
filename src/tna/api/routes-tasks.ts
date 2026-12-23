@@ -314,10 +314,11 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 	];
 }
 
-export function sessionRoutes(login: (r: ApiRequest) => string, logout: (r: ApiRequest) => string, logoutUrl: (r: ApiRequest) => string | undefined = () => undefined): Route[] {
+export function sessionRoutes(login: (r: ApiRequest) => string, logout: (r: ApiRequest) => string, logoutUrl: (r: ApiRequest) => string | undefined = () => undefined, grantCli: (r: ApiRequest, challenge: string) => string = () => ""): Route[] {
 	const withCookie = (cookie: string, body: object = {}) => new Reply((res) => sendJson(res, 200, body, { "set-cookie": cookie }));
 	return [
 		route("POST", "/session", {}, (r) => withCookie(login(r as ApiRequest))),
+		route("POST", "/session/cli", { body: obj({ challenge: str(43, 43) }) }, (r) => ({ code: grantCli(r as ApiRequest, r.body.challenge) })),
 		route("DELETE", "/session", {}, (r) => {
 			// 先取地址：登出之后就不知道是不是从 IdP 登进来的了
 			const url = logoutUrl(r as ApiRequest);

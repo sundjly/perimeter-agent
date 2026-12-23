@@ -76,6 +76,21 @@ export function createConfig(home: Home, agents: DetectedAgent[], project: Detec
 	}));
 }
 
+/** 这个仓库登记在哪个项目下 */
+export function projectAt(home: Home, root: string): string | undefined {
+	const doc = readDoc(home).toJS() as { tenants?: { projects?: { id?: unknown; repos?: { source?: unknown }[] }[] }[] } | null;
+	const found = (doc?.tenants?.[0]?.projects ?? []).find((p) => p.repos?.some((r) => typeof r.source === "string" && resolve(home.dir, r.source) === root));
+	return found?.id === undefined ? undefined : String(found.id);
+}
+
+/** 改一处开关，不动人写的其他内容 */
+export function setSandbox(home: Home, on: boolean): void {
+	const doc = readDoc(home);
+	if (on) doc.setIn(["agents", "sandbox"], "sbx");
+	else doc.deleteIn(["agents", "sandbox"]);
+	save(home, doc.toString());
+}
+
 const readDoc = (home: Home): Document => parseDocument(readFileSync(home.config, "utf8"));
 
 /** 已经登记过就返回 false。只追加，不动人写的内容与注释 */

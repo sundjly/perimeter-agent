@@ -156,7 +156,10 @@ const PREFIX = new Set(["sudo", "env", "time", "nohup", "command", "exec", "nice
 
 function strip(words: string[]): string[] {
 	let i = 0;
-	while (i < words.length && (PREFIX.has(words[i]!) || /^[A-Za-z_]\w*=/.test(words[i]!))) i++;
+	while (i < words.length && (PREFIX.has(words[i]!) || /^[A-Za-z_]\w*=/.test(words[i]!))) {
+		// env -i、env -u 名字
+		if (basename(words[i++]!) === "env") while (words[i]?.startsWith("-")) i += words[i] === "-u" || words[i] === "--unset" ? 2 : 1;
+	}
 	return words.slice(i);
 }
 
@@ -230,6 +233,13 @@ function executed(command: string): string[] {
 	const piped = programs.some(([name]) => name !== undefined && SHELL.test(basename(name))) ? heredocs.flatMap(executed) : [];
 	return [code, ...nested, ...piped];
 }
+
+const RUNNERS = new Set(["npx", "bunx", "npm", "pnpm", "yarn", "bun"]);
+/** agent 不能反过来用命令行操作 TNA：替人验收、给自己放权 */
+const callsTna = (command: string): boolean => lexCommand(command).parts.some((p) => {
+	const [name, ...args] = strip(p.words).map((w) => basename(w));
+	return name !== undefined && (/^tna(-cli)?$/.test(name) || (RUNNERS.has(name) && args.some((a) => /^tna(-cli)?(@|$)/.test(a))));
+});
 
 function commandPaths(command: string): { reads: string[]; writes: string[] } {
 	const reads: string[] = [];
@@ -338,6 +348,7 @@ export class RunGuard {
 		const verdicts: Verdict[] = [];
 		for (const path of patchTargets(command)) verdicts.push(this.#path("write", path, cwd));
 		for (const text of executed(command)) {
+			if (callsTna(text)) return deny("tna-off-limits", "agent 不能操作 TNA 自己：验收、授权只能由人来做");
 			verdicts.push(policy.evaluate({ tool: "bash", command: text }, { repo, team }));
 			const { reads, writes } = commandPaths(text);
 			// 命令读系统目录很正常，只查凭据；写到工作区外一律拒绝
