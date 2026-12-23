@@ -1,7 +1,9 @@
 /** 委派入口：归属判断、归属更正与合并、外部触发、契约起草。 */
 import { hashOf, TnaError } from "../db.ts";
+import { localDay } from "../review/focus.ts";
 import type { Span } from "../trace/store.ts";
-import type { AutonomyLevel, ContractDraft, Ctx, Task, Usage } from "../types.ts";
+import type { AutonomyLevel, ContractDraft, Ctx, InboxItem, Task, Usage } from "../types.ts";
+import type { RouteHistory } from "./attribution.ts";
 import { INPUT_LIMITS } from "./commands.ts";
 import type { MessageInput, MessageResult, ProjectConfig, TriggerInput } from "./commands.ts";
 import { clip, type Core, errorText, humanExecuted, isParent } from "./context.ts";
@@ -13,6 +15,11 @@ import { reopenParent } from "./subtasks.ts";
 
 const MAX_TEXT = INPUT_LIMITS.text;
 const DAY = 86_400_000;
+/** 「归到哪」没人回答时按新任务处理：新任务要确认契约才会执行，错了代价最低 */
+export const ASK_TIMEOUT_MIN = 60;
+/** 给归属判断看的过往：最近这么多条消息、这么多条改过的 */
+const HISTORY = 100;
+const CORRECTIONS = 5;
 const AUTONOMY: readonly AutonomyLevel[] = ["L0", "L1", "L2", "L3", "L4"];
 export const lowestAutonomy = (...levels: AutonomyLevel[]): AutonomyLevel => AUTONOMY[Math.min(...levels.map((l) => AUTONOMY.indexOf(l)))]!;
 
@@ -31,6 +38,11 @@ interface MessageRecord {
 	/** 归属是系统判断的（不是人指定的），corrected = 人事后改过或撤销过：归属准确率的线上口径 */
 	routed?: true;
 	corrected?: true;
+	/** 当时判成了什么；和最后的去处比，就知道判得对不对 */
+	guess?: { action: RouteResult["action"]; taskId?: string };
+	/** 问过一次，占当天一个名额；人答完这条记录的 action 会变，这个不变 */
+	asked?: true;
+	pending?: { options: string[]; project: string; taskType?: string };
 }
 
 function save(core: Core, ctx: Ctx, id: string, record: MessageRecord): void {
@@ -135,13 +147,51 @@ function actableTasks(core: Core, ctx: Ctx, projects: ProjectConfig[]): Task[] {
 		.filter((t) => ids.has(t.project) && !t.relations.parent && core.mayAct(ctx, t));
 }
 
+/** 当天（按本人时区，没设过就是 UTC）还能问几次 */
+function asksLeft(core: Core, ctx: Ctx): number {
+	const zone = core.focus.get(ctx.tenantId, ctx.actor.id).timeZone;
+	const today = localDay(zone, core.now());
+	const asked = core.settings.db.all<{ at: number }>(
+		"SELECT at FROM tna_orch_messages WHERE tenant_id=? AND actor=? AND at>=? AND (action='ask' OR json_extract(data, '$.asked')=1)",
+		ctx.tenantId, ctx.actor.id, core.now() - 2 * DAY).filter((r) => localDay(zone, r.at) === today).length;
+	return Math.max(0, core.settings.askLimit - asked);
+}
+
+/** 只含本人说过的话，任务标题只取本人现在看得到的 */
+export function routeHistory(core: Core, ctx: Ctx): RouteHistory {
+	const rows = core.settings.db.all<{ action: string; data: string }>(
+		"SELECT action, data FROM tna_orch_messages WHERE tenant_id=? AND actor=? ORDER BY at DESC, rowid DESC LIMIT ?", ctx.tenantId, ctx.actor.id, HISTORY);
+	const recent: Record<string, string[]> = {};
+	const corrections: NonNullable<RouteHistory["corrections"]>[number][] = [];
+	let last: string | undefined;
+	const title = (id: string | undefined): string | undefined => {
+		const task = id === undefined ? undefined : core.store.find(ctx, id);
+		return task && core.mayAct(ctx, task) ? task.title : undefined;
+	};
+	for (const row of rows) {
+		const record = JSON.parse(row.data) as MessageRecord;
+		if (record.taskId && row.action !== "undone") {
+			last ??= record.taskId;
+			const said = recent[record.taskId] ??= [];
+			if (said.length < 3) said.unshift(record.text);
+		}
+		const { guess } = record;
+		if (!record.corrected || !guess || corrections.length >= CORRECTIONS) continue;
+		const was = guess.action === "attach" ? title(guess.taskId) : undefined;
+		const now = row.action === "attached" ? title(record.taskId) : undefined;
+		if ((guess.action === "attach" && !was) || (row.action === "attached" && !now)) continue;
+		const routedAs = was ? `归到任务「${was}」` : guess.action === "new" ? "新建任务" : guess.action === "chat" ? "当作闲聊" : "反问归到哪";
+		const shouldBe = now ? `归到任务「${now}」` : row.action === "created" ? "新建任务" : "撤销了，上面的判断不对";
+		if (routedAs !== shouldBe) corrections.push({ message: record.text, routedAs, shouldBe });
+	}
+	return { recent, ...(last ? { last } : {}), corrections };
+}
+
 async function routeMessage(core: Core, ctx: Ctx, text: string, tasks: Task[], projects: ProjectConfig[], meter: Meter): Promise<RouteResult> {
-	const asked = core.settings.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tna_orch_messages WHERE tenant_id=? AND actor=? AND action='ask' AND at>=?",
-		ctx.tenantId, ctx.actor.id, Math.floor(core.now() / DAY) * DAY)!.n;
-	const left = Math.max(0, core.settings.askLimit - asked);
+	const left = asksLeft(core, ctx);
 	let result: RouteResult;
 	try {
-		result = await core.withTimeout(core.settings.route(text, ctx.actor.id, tasks, projects, left, meter));
+		result = await core.withTimeout(core.settings.route(text, ctx.actor.id, tasks, projects, left, meter, routeHistory(core, ctx)));
 	} catch (err) {
 		console.error("[tna] 归属判断失败", errorText(err));
 		// 按新任务处理最安全：契约要人确认后才会执行
@@ -151,8 +201,9 @@ async function routeMessage(core: Core, ctx: Ctx, text: string, tasks: Task[], p
 	if (result.action === "attach" && !known.has(result.taskId)) return { action: "new", reason: "判断出的任务不可用，按新任务处理" };
 	if (result.action === "ask") {
 		const options = result.options.filter((o) => known.has(o.taskId));
-		if (left === 0 || options.length === 0) return { action: "new", reason: "无法确定归属，按新任务处理" };
-		return { ...result, options };
+		if (options.length === 0) return { action: "new", reason: "无法确定归属，按新任务处理" };
+		const project = result.project ?? tasks.find((t) => t.id === options[0]!.taskId)!.project;
+		return { ...result, options, project };
 	}
 	return result;
 }
@@ -265,6 +316,12 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 		...(routed?.action === "attach" || routed?.action === "new" ? { routed: true as const } : {}),
 	};
 	const { result, created } = core.tx(() => {
+		// 同时发来的消息看到的是同一个余额：名额在写入的这个事务里认领
+		if (routed?.action === "ask" && asksLeft(core, plain) === 0) {
+			routed = { action: "new", reason: "无法确定归属，按新任务处理", ...(routed.project ? { project: routed.project } : {}), ...(routed.taskType ? { taskType: routed.taskType } : {}) };
+			record.routed = true;
+		}
+		if (routed) record.guess = { action: routed.action, ...(routed.action === "attach" ? { taskId: routed.taskId } : {}) };
 		// 等模型的这段时间目标任务可能已经结束
 		const targetId = input.taskId ?? (routed?.action === "attach" ? routed.taskId : undefined);
 		const target = targetId === undefined ? undefined : core.actable(plain, targetId);
@@ -280,6 +337,8 @@ async function handleMessage(core: Core, ctx: Ctx, input: MessageInput): Promise
 			throw new TnaError("invalid_transition", "任务已经结束，不能再补充");
 		} else if (routed?.action === "ask") {
 			record.action = "ask";
+			record.asked = true;
+			record.pending = { options: routed.options.map((o) => o.taskId), project: input.project ?? routed.project!, ...(routed.taskType ? { taskType: routed.taskType } : {}) };
 			result = { messageId, action: "ask", options: routed.options, reason: routed.reason };
 		} else if (routed?.action === "chat") {
 			result = { messageId, action: "chat", reason: routed.reason };
@@ -359,8 +418,16 @@ export function undoMessage(core: Core, ctx: Ctx, messageId: string): MessageRes
 	});
 }
 
-export async function reassignMessage(core: Core, ctx: Ctx, messageId: string, to: { taskId: string } | { newTask: true; project?: string }): Promise<MessageResult> {
-	const { result, created } = core.once(ctx, "reassignMessage", { messageId, to }, (plain) => {
+type Destination = { taskId: string } | { newTask: true; project?: string };
+
+export async function reassignMessage(core: Core, ctx: Ctx, messageId: string, to: Destination): Promise<MessageResult> {
+	const { result, created } = reassign(core, ctx, messageId, to);
+	if (created) await draftTask(core, ctx.tenantId, created);
+	return result;
+}
+
+function reassign(core: Core, ctx: Ctx, messageId: string, to: Destination): { result: MessageResult; created: string | undefined } {
+	return core.once(ctx, "reassignMessage", { messageId, to }, (plain) => {
 		const record = load(core, plain, messageId);
 		if (record.action === "undone") throw new TnaError("conflict", "消息已经撤销");
 		const projects = requireSpeaker(core, plain);
@@ -377,16 +444,88 @@ export async function reassignMessage(core: Core, ctx: Ctx, messageId: string, t
 		if (record.createdTaskId !== undefined && record.createdTaskId === record.taskId) throw new TnaError("conflict", "这条消息已经是独立任务");
 		detach(core, plain, messageId, record);
 		// 聊天消息可能没带项目：用调用方给的，否则用这个人最近一个任务的项目
-		const project = to.project ?? record.project
+		const project = to.project ?? record.project ?? record.pending?.project
 			?? core.store.list(core.sys(plain.tenantId)).filter((t) => t.ownership.delegator === plain.actor.id && projects.some((p) => p.id === t.project))
 				.sort((a, b) => b.createdAt - a.createdAt)[0]?.project;
-		const task = newTaskFromMessage(core, plain, messageId, { ...record, ...(project ? { project } : {}) }, projects);
+		const task = newTaskFromMessage(core, plain, messageId, { ...record, ...(project ? { project } : {}) }, projects,
+			record.pending?.taskType ? { action: "new", taskType: record.pending.taskType, reason: "" } : undefined);
 		created = task.id;
 		save(core, plain, messageId, { ...record, action: "created", taskId: task.id, createdTaskId: task.id, placed: [{ taskId: task.id }], corrected: true });
 		return { result: { messageId, action: "created", taskId: task.id, reason: "已改为新任务" } satisfies MessageResult, created };
 	});
-	if (created) await draftTask(core, ctx.tenantId, created);
-	return result;
+}
+
+// ───────────────────────────── 还没回答的「归到哪」 ─────────────────────────────
+
+interface Pending { id: string; at: number; record: MessageRecord & { pending: NonNullable<MessageRecord["pending"]> } }
+
+function pendingRows(core: Core, where: string, ...args: (string | number)[]): (Pending & { tenantId: string; actor: string })[] {
+	return core.settings.db.all<{ tenant_id: string; actor: string; id: string; at: number; data: string }>(
+		`SELECT tenant_id, actor, id, at, data FROM tna_orch_messages WHERE action='ask' AND json_extract(data, '$.pending') IS NOT NULL AND ${where} ORDER BY at`, ...args)
+		.map((r) => ({ tenantId: r.tenant_id, actor: r.actor, id: r.id, at: r.at, record: JSON.parse(r.data) as Pending["record"] }));
+}
+
+/** 收件箱里的决策请求：挂在第一个候选任务上，和别的决策走同一个回答接口 */
+export function pendingAsks(core: Core, ctx: Ctx): InboxItem[] {
+	if (ctx.actor.kind !== "human") return [];
+	return pendingRows(core, "tenant_id=? AND actor=?", ctx.tenantId, ctx.actor.id).flatMap(({ id, at, record }) => {
+		const tasks = record.pending.options.map((taskId) => core.store.find(ctx, taskId));
+		if (tasks.some((t) => !t || !core.mayAct(ctx, t))) return [];
+		const [first] = tasks as [Task, ...Task[]];
+		const options = [
+			...(tasks as Task[]).map((t) => ({ label: t.title, consequence: "补充到这个任务上" })),
+			{ label: "新任务", consequence: "另建一个任务，确认契约后才执行" },
+		];
+		const question = `「${clip(record.text, 200)}」归到哪个任务？`;
+		return [{
+			id: `route:${id}`, category: "decision" as const, taskId: first.id, title: clip(record.text.split("\n")[0]!, 80), project: first.project, blocking: 0, score: 4, ask: question, since: at, digestible: false,
+			decision: {
+				id, taskId: first.id, kind: "choice" as const, question, options, recommended: 0,
+				timeout: { afterMin: ASK_TIMEOUT_MIN, defaultOption: options.length - 1 }, createdAt: at, status: "open" as const,
+			},
+		}];
+	});
+}
+
+/** 在收件箱里回答。不是归属反问返回 undefined */
+export function answerAsk(core: Core, ctx: Ctx, messageId: string, option: number): Task | undefined {
+	const read = () => core.settings.db.get<{ action: string; data: string }>(
+		"SELECT action, data FROM tna_orch_messages WHERE tenant_id=? AND actor=? AND id=?", ctx.tenantId, ctx.actor.id, messageId);
+	const row = read();
+	const pending = row && (JSON.parse(row.data) as MessageRecord).pending;
+	if (ctx.actor.kind !== "human" || !pending) return undefined;
+	const answered = core.once(ctx, "answerAsk", { messageId, option }, (plain) => {
+		if (read()!.action !== "ask") throw new TnaError("conflict", "这个问题已经回答过了");
+		if (option > pending.options.length) throw new TnaError("invalid_input", "没有这个选项");
+		const taskId = pending.options[option];
+		const { result, created } = reassign(core, plain, messageId, taskId === undefined ? { newTask: true } : { taskId });
+		return { taskId: result.taskId!, created };
+	});
+	if (answered.created) void draftTask(core, ctx.tenantId, answered.created);
+	return core.store.get(ctx, answered.taskId);
+}
+
+/** 超时按新任务处理。发话人已经够不着那个项目就不建 */
+export function expireAsks(core: Core): void {
+	for (const row of pendingRows(core, "at<=?", core.now() - ASK_TIMEOUT_MIN * 60_000)) {
+		const { tenantId, id, record } = row;
+		const person: Ctx = { tenantId, actor: { kind: "human", id: row.actor } };
+		const project = core.visibleProjects(person).find((p) => p.id === record.pending.project);
+		if (!project) continue;
+		try {
+			const created = core.tx(() => {
+				const task = createTask(core, core.sys(tenantId), row.actor, project, {
+					kind: record.kind ?? "task", goal: record.text, utteranceRefs: [id],
+					...(record.background ? { background: record.background } : {}), ...(record.pending.taskType ? { taskType: record.pending.taskType } : {}),
+				});
+				save(core, person, id, { ...record, action: "created", taskId: task.id, createdTaskId: task.id, placed: [{ taskId: task.id }] });
+				return task;
+			});
+			void draftTask(core, tenantId, created.id);
+		} catch (err) {
+			console.error("[tna] 按超时默认项建任务失败", errorText(err));
+		}
+	}
 }
 
 /** 来源任务上的话（含创建它的那句）按同一套规则落到目标任务 */
@@ -402,7 +541,7 @@ function carryMessages(core: Core, ctx: Ctx, source: Task, target: Task): void {
 		const current = core.store.get(ctx, target.id);
 		if (current.intent.utteranceRefs.includes(id)) continue;
 		const { placed } = place(core, speaker, current, id, record.text);
-		save(core, speaker, id, { ...record, taskId: target.id, placed });
+		save(core, speaker, id, { ...record, taskId: target.id, placed, ...(record.createdTaskId === source.id ? { action: "attached", corrected: true as const } : {}) });
 	}
 }
 

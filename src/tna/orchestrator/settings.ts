@@ -1,4 +1,5 @@
 /** TnaApp 的构造选项与注入点类型。模型相关能力全部以函数注入，编排器不认识任何模型协议。 */
+import type { RouteHistory } from "./attribution.ts";
 import type { PolicyContext, Verdict } from "../../policy/engine.ts";
 import type { ActionDescriptor } from "../../protocol/types.ts";
 import { TnaError, type TnaDb } from "../db.ts";
@@ -36,9 +37,9 @@ export type Meter = (usage: Usage) => void;
 export type RouteResult =
 	| { action: "attach"; taskId: string; reason: string }
 	| { action: "new"; project?: string; kind?: Task["kind"]; taskType?: string; reason: string }
-	| { action: "ask"; options: { taskId: string; title: string; confidence: number; reason: string }[]; reason: string }
+	| { action: "ask"; options: { taskId: string; title: string; confidence: number; reason: string }[]; reason: string; project?: string; taskType?: string }
 	| { action: "chat"; project?: string; reason: string };
-export type RouteFn = (text: string, actor: string, tasks: Task[], projects: ProjectConfig[], confirmationsLeft: number, meter: Meter) => Promise<RouteResult>;
+export type RouteFn = (text: string, actor: string, tasks: Task[], projects: ProjectConfig[], confirmationsLeft: number, meter: Meter, history?: RouteHistory) => Promise<RouteResult>;
 
 export interface VerifyRequest {
 	contract: Contract;

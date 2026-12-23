@@ -241,3 +241,81 @@ it("逃逸缺陷只记在已验收任务上", async (h) => {
 	h.app.reportDefect(alice, id, "线上报错");
 	assert.ok(h.db.get("SELECT 1 AS ok FROM tna_orch_outcomes WHERE task_id=? AND outcome='escaped'", id));
 });
+
+const asking = (h: Harness) => {
+	h.route = async (_t, _a, tasks, _p, left) => (left > 0
+		? { action: "ask", options: tasks.slice(0, 2).map((t) => ({ taskId: t.id, title: t.title, confidence: 0.4, reason: "像" })), reason: "不确定" }
+		: { action: "new", reason: "额度用完" });
+};
+const say = (h: Harness, text: string) => h.app.postMessage(alice, { text, project: "web" });
+
+it("同时发来的消息也只问到上限", async (h) => {
+	await h.delegate();
+	asking(h);
+	const results = await Promise.all(Array.from({ length: 12 }, (_, i) => say(h, `那个 ${i}`)));
+	assert.equal(results.filter((r) => r.action === "ask").length, 5);
+	assert.equal(results.filter((r) => r.action === "created").length, 7);
+});
+
+it("问过的回答掉之后仍然占当天名额", async (h) => {
+	const id = await h.delegate();
+	asking(h);
+	for (let i = 0; i < 5; i++) await h.app.reassignMessage(alice, (await say(h, `那个 ${i}`)).messageId, { taskId: id });
+	assert.equal((await say(h, "再来一个")).action, "created");
+}, { askLimit: 5 });
+
+it("一天按本人的时区算", async (h) => {
+	await h.delegate();
+	asking(h);
+	h.app.focus.set(alice.tenantId, "alice", { timeZone: "Asia/Shanghai", digestAt: [] }, 10);
+	// 上海 23:30 问掉唯一的名额，40 分钟后已经是第二天
+	h.clock.at = Date.UTC(2026, 0, 10, 15, 30);
+	assert.equal((await say(h, "那个 1")).action, "ask");
+	h.clock.at += 40 * 60_000;
+	assert.equal((await say(h, "那个 2")).action, "ask");
+}, { askLimit: 1 });
+
+it("没回答的归属反问在收件箱里，能就地回答，超时按新任务处理", async (h) => {
+	const id = await h.delegate();
+	await h.idle();
+	asking(h);
+	const first = await say(h, "给它加个导出");
+	const second = await say(h, "短信也要改");
+	const routes = () => h.app.inbox(alice).items.filter((i) => i.id.startsWith("route:"));
+	assert.equal(routes().length, 2);
+	const item = routes().find((i) => i.decision!.id === first.messageId)!;
+	assert.match(item.ask, /给它加个导出/);
+	assert.equal(item.decision!.options.at(-1)!.label, "新任务");
+	assert.equal(item.decision!.timeout.defaultOption, item.decision!.options.length - 1);
+	assert.equal(item.decision!.recommended, 0);
+	assert.equal(h.app.inbox(as("bob")).items.filter((i) => i.id.startsWith("route:")).length, 0);
+	assert.throws(() => h.app.resolveDecision(as("bob"), id, first.messageId, 0), code("forbidden"));
+
+	h.app.resolveDecision(alice, id, first.messageId, 0);
+	assert.ok(h.task(id).intent.utteranceRefs.includes(first.messageId));
+	assert.equal(routes().length, 1);
+
+	const before = h.app.store.list(alice).length;
+	h.clock.at += 61 * 60_000;
+	await h.until(() => routes().length === 0, "超时建任务");
+	const created = h.app.store.list(alice);
+	assert.equal(created.length, before + 1);
+	assert.ok(created.some((t) => t.intent.utteranceRefs.includes(second.messageId) && t.ownership.delegator === "alice"));
+});
+
+it("改过的归属作为例子交给下一次判断", async (h) => {
+	const a = await h.delegate("修复登录超时");
+	const b = await h.delegate("结算页金额不刷新");
+	h.route = async () => ({ action: "attach", taskId: a, reason: "r" });
+	const wrong = await say(h, "金额那里再改改");
+	await h.app.reassignMessage(alice, wrong.messageId, { taskId: b });
+	let seen: Parameters<typeof h.route>[6];
+	h.route = async (...args) => {
+		seen = args[6];
+		return { action: "chat", reason: "r" };
+	};
+	await say(h, "好");
+	assert.deepEqual(seen!.corrections, [{ message: "金额那里再改改", routedAs: "归到任务「修复登录超时」", shouldBe: "归到任务「结算页金额不刷新」" }]);
+	assert.equal(seen!.last, b);
+	assert.ok(seen!.recent[b]!.includes("金额那里再改改"));
+});

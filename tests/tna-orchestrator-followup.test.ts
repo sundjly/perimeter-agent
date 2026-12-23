@@ -300,7 +300,7 @@ test("createTna 带模型：起草、归属裁决、独立验证都走到，用�
 		...rest,
 		models: {
 			drafter: model("draft-model", 0.01, () => ({ criteria: [{ id: "c1", text: "起草出来的判据", check: "machine", checkId: "test" }], autonomy: "L3", openQuestions: [] })),
-			attribution: model("attr-model", 0.02, () => ({ taskId: tie })),
+			attribution: model("attr-model", 0.02, () => (tie ? { action: "attach", taskId: tie } : {})),
 			verifier: { different: model("verify-model", 100, () => ({ conclusion: "mixed", findings: [{ severity: "warn", text: "验证器看到了" }] })) },
 		},
 		attribution: { threshold: 0.95, margin: 0.15 },
@@ -310,19 +310,19 @@ test("createTna 带模型：起草、归属裁决、独立验证都走到，用�
 	try {
 		const first = (await h.app.postMessage(alice, { text: "修复结算页报错", project: "web" })).taskId!;
 		assert.equal(h.task(first).draft!.contract.criteria[0]!.text, "起草出来的判据");
-		assert.equal(h.task(first).usage.costUsd, 0.01);
+		assert.equal(h.task(first).usage.costUsd, 0.03, "起草加归属判断");
 		h.confirm(first, { autonomy: "L3" });
 		await h.idle();
 		const task = h.task(first);
 		assert.equal(task.state, "in_review", "验证器超了预算也不挡本次审阅");
 		assert.equal(task.verifier!.conclusion, "mixed");
-		assert.ok(Math.abs(task.usage.costUsd - 100.11) < 1e-9, String(task.usage.costUsd));
+		assert.ok(Math.abs(task.usage.costUsd - 100.13) < 1e-9, String(task.usage.costUsd));
 
 		tie = first;
 		const more = await h.app.postMessage(alice, { text: "结算页那个报错还有", project: "web" });
 		assert.equal(more.action, "attached");
 		assert.ok(calls.includes("attr-model"));
-		assert.ok(Math.abs(h.task(first).usage.costUsd - 100.13) < 1e-9);
+		assert.ok(Math.abs(h.task(first).usage.costUsd - 100.15) < 1e-9);
 
 		const spent = h.task(first).usage.costUsd;
 		await h.app.stop();

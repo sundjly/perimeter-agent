@@ -136,6 +136,7 @@ export class TnaApp implements TnaCommands {
 		} catch (err) {
 			console.error("[tna] 决策超时结算失败", err);
 		}
+		messages.expireAsks(core);
 		startDeliveries(core);
 		this.learning.sweep();
 		core.kick();
@@ -527,6 +528,7 @@ export class TnaApp implements TnaCommands {
 		const seated = oneSeat(tasks);
 		const quick = (items: InboxItem[]) => items.map((i) => this.learning.quickConfirm(i, byId.get(i.taskId)));
 
+		extras.push(...messages.pendingAsks(core, ctx));
 		extras.push(...(core.inboxExtras?.(ctx, (t) => projects.has(t.project) && mine(t)) ?? []));
 
 		const day = localDay(prefs.timeZone, now);
@@ -550,6 +552,8 @@ export class TnaApp implements TnaCommands {
 
 	resolveDecision(ctx: Ctx, taskId: string, requestId: string, option: number, note?: string): Task {
 		const core = this.#core;
+		const routed = messages.answerAsk(core, ctx, requestId, option);
+		if (routed) return routed;
 		return core.once(ctx, "resolveDecision", { taskId, requestId, option, note }, (plain) => {
 			const task = core.actable(plain, taskId);
 			const request = task.decisionRequests.find((r) => r.id === requestId);
