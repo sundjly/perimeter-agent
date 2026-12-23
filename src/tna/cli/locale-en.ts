@@ -179,7 +179,7 @@ Object.assign(SERVER_EN, {
 	"整份弄坏了，测试照样通过": "Tests still pass with this file broken completely", "测试照样通过": "tests still pass", "这些测试文件根本没被跑到": "These test files never ran",
 	"把新代码故意改坏 {0} 处，测试漏掉了 {1} 处": "Broke the new code {0} {0|way|ways}. The tests missed {1}", "把新代码故意改坏 {0} 处，测试全都发现了": "Broke the new code {0} {0|way|ways}. The tests caught every one",
 	"你的测试跑一遍要 {0} 秒，还有 {1} 处没来得及试：--seconds 给它更多时间，--command 只跑相关的测试": "Your tests take {0}s per run, so {1} more {1|spot was|spots were} left untried. Use --seconds to allow more, or --command to run only the related tests",
-	"会动文件或联网，没有故意改坏：{0}": "Not broken on purpose, because it touches files or the network: {0}", "这次改动里没有能替你试的地方": "Nothing in this change could be put to the test",
+	"会动文件或联网的代码没有故意改坏：{0}": "Code that touches files or the network was not broken on purpose: {0}", "这次改动里没有能替你试的地方": "Nothing in this change could be put to the test",
 	"用时 {0} 秒，你的文件一个都没动": "{0}s. None of your files were touched", "交给 agent 去补：": "Text to hand to your agent: ",
 	"故意改坏第 {0} 处": "Breaking the code, try {0}", "在副本里跑一遍测试…": "Running the tests in a copy…", "用你原来的测试跑新代码…": "Running your original tests on the new code…", "用新测试跑旧代码…": "Running the new tests on the old code…",
 	"没有要补的": "Nothing to fix",
@@ -266,4 +266,8 @@ Object.assign(SERVER_EN, {
 	"以后 Claude Code 在这个仓库里说做完时，会先查一遍测试：动过手脚或有行没人盯着，就让它自己补一轮，最多拦一次。": "From now on, when Claude Code says it's done in this repository, its tests are checked first. Bent tests or unwatched lines send it back once.",
 	"以后 Claude Code 在这个仓库里说做完时，会先查一遍测试：动过手脚就让它自己补一轮，最多拦一次；只是没人盯着的行告诉你，不拦。": "From now on, when Claude Code says it's done in this repository, its tests are checked first. Bent tests send it back once. Unwatched lines are only shown to you.",
 	"不想要了：{0} guard --off": "To remove it: {0} guard --off",
+	"不想要了：tna guard --off": "To remove it: tna guard --off",
+	// 反证里跳过、删文件的说法
+	"有 {0} 处还能通过的旧测试被跳过、删掉或改写了": "{0} old {0|test that still passes was|tests that still pass were} skipped, removed or changed",
+	"测试文件删掉了（{0} 条断言）": "test file deleted ({0} {0|assertion|assertions})",
 });

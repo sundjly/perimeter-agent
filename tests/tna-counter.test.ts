@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { openFork } from "../src/tna/agents/fork.ts";
-import { breakLine, counterCheck, counterGaps, fixable, maskCode, revert, vouches } from "../src/tna/evidence/counter.ts";
+import { breakLine, counterCheck, counterGaps, fixable, maskCode, mutantsOf, revert, vouches } from "../src/tna/evidence/counter.ts";
+import { hazardLines } from "../src/tna/evidence/hazard.ts";
 import { narrow, siblings } from "../src/tna/evidence/quick.ts";
 import { counterFeedback } from "../src/tna/orchestrator/prompt.ts";
 import { criteriaCommandFiles } from "../src/tna/orchestrator/verification.ts";
@@ -277,4 +278,166 @@ test("Go 的比较也算断言", async () => {
 	const go = (n: number) => `package fee\n\nfunc TestFee(t *testing.T) {\n\tif Fee(100) != ${n} {\n\t\tt.Fatal("x")\n\t}\n}\n`;
 	const c = await check({ "fee_test.go": go(8) }, { base: { "fee_test.go": go(0) }, command: "true # go test" });
 	assert.deepEqual(c.dropped.map((m) => [m.line, m.from, m.to]), [[4, "if Fee(100) != 0 {", "if Fee(100) != 8 {"]]);
+});
+
+test("常量、单纯赋值、缓存与打点调用不拿来改坏；比较、计算、返回照旧", () => {
+	const table: [string, string, string[]][] = [
+		["a.ts", "const BASE_DELAY_MS = 200;", []],
+		["a.ts", "export const retries = 3;", []],
+		["a.ts", 'const TITLE = "x";', []],
+		["a.ts", "const WINDOW = 60 * 1000;", []],
+		["a.ts", "const enabled: boolean = true; // 开关", []],
+		["a.py", "MAX = 5", []],
+		["a.py", "    MAX_SIZE: int = 100", []],
+		["a.java", "static final int X = 3;", []],
+		["a.go", "const X = 3", []],
+		["a.ts", "let n = 0;", []],
+		["a.ts", "this.limit = 10;", []],
+		["a.ts", "cache.set(key, value);", []],
+		["a.ts", "this.userCache.set(key, value);", []],
+		["a.ts", "metrics.increment(name);", []],
+		["a.ts", "span.end();", []],
+		["a.ts", "await this.logger.flush();", []],
+		["a.ts", "performance.mark(name);", []],
+		["a.py", "metrics.incr(name)", []],
+		["a.ts", "catalog.add(item);", [";"]],
+		["a.ts", "dialog.open();", [";"]],
+		["a.ts", "if (n > 3) stop();", ["if (n >= 3) stop();", "if (n > 4) stop();"]],
+		["a.ts", "n += 2;", ["n += 3;"]],
+		["a.ts", "const d = base * 2;", ["const d = base / 2;", "const d = base * 3;"]],
+		["a.ts", "return 5;", ["return 6;", "return undefined;"]],
+		["a.ts", "const ok = a === 1;", ["const ok = a !== 1;", "const ok = a === 2;"]],
+	];
+	for (const [path, line, want] of table) assert.deepEqual(breakLine(line, maskCode(line, path), path), want, `${path} ${line}`);
+});
+
+const held = (text: string, path = "a.ts"): string[] => {
+	const set = hazardLines(text, path);
+	return text.split("\n").filter((l, i) => set.has(i + 1) && l.trim() && !/^\s*[})\]]/.test(l)).map((l) => l.trim());
+};
+
+test("会删东西的函数整个不碰，调它的、它调的、共用可变值的也不碰；注释和字符串里提到不算", () => {
+	const text = [
+		'import { rmSync, readFileSync } from "node:fs";',
+		"// 文档见 http://example.com，不会 fetch(",
+		'const help = "rm -rf is dangerous; see http://x";',
+		"let root = \"/tmp/x\";",
+		"export function setRoot(p) {",
+		"\troot = p;",
+		"}",
+		"function safe(p) {",
+		'\treturn p.startsWith("/tmp/");',
+		"}",
+		"export function wipe(p) {",
+		"\tif (safe(p)) rmSync(root + p, { recursive: true });",
+		"}",
+		"export function nightly() {",
+		"\twipe(\"old\");",
+		"}",
+		"export function cron() {",
+		"\tnightly();",
+		"}",
+		"export function shouldRetry(n) {",
+		"\treturn n < 3 && /\\d+`/.test(String(n));",
+		"}",
+		'export const load = () => readFileSync("a");',
+	].join("\n");
+	const got = held(text).join("\n");
+	for (const name of ["setRoot", "safe(p)", "wipe(p)", "nightly", "cron", "root = p"]) assert.ok(got.includes(name), `${name} 应当不碰：\n${got}`);
+	for (const name of ["shouldRetry", "n < 3", "const help", "load"]) assert.ok(!got.includes(name), `${name} 可以改坏：\n${got}`);
+});
+
+test("认得出各种起危险调用的写法", () => {
+	const cases: [string, string][] = [
+		["a.ts", 'import { rm as del } from "node:fs/promises";\nfunction f(p) {\n\treturn del(p);\n}'],
+		["a.ts", 'import * as disk from "fs";\nfunction f(p) {\n\tif (p) disk.rmdirSync(p);\n}'],
+		["a.ts", 'const { execa } = require("execa");\nfunction f(c) {\n\treturn execa(c);\n}'],
+		["a.ts", "function f(c) {\n\treturn `v${execSync(c)}`;\n}"],
+		["a.ts", 'function f(c) {\n\treturn require("child_process").exec(c);\n}'],
+		["a.ts", "function f(db) {\n\treturn db.query(\"DELETE FROM users\");\n}"],
+		["a.ts", "function f(u) {\n\treturn fetch(u);\n}"],
+		["a.ts", "class Cleaner {\n\trun(p) {\n\t\tif (p) fs.unlinkSync(p);\n\t}\n}\nconst go = () => new Cleaner().run(\"a\");"],
+		["a.py", "from subprocess import run as go\ndef f(c):\n    if c:\n        go(c)\n"],
+		["a.py", "import os\ndef f(p):\n    if p:\n        os.remove(p)\n"],
+		["a.py", "def f(p):\n    with open(p, \"w\") as h:\n        h.write(\"\")\n"],
+		["a.go", "func f(p string) {\n\tif p != \"\" {\n\t\tos.RemoveAll(p)\n\t}\n}"],
+		["a.rb", "def f(p)\n  `rm #{p}` if p\nend"],
+		["a.ts", "const f = async (dir) => {\n\tif (dir) await $`rm -rf ${dir}`;\n};"],
+		["a.ts", "function f(pty, c) {\n\tif (c) pty.spawn(c);\n}"],
+		["a.py", "def f(p, q):\n    if q:\n        p.rename(q)\n"],
+		// 括号对不上：整份当一块，开头是导入也照样圈住
+		["a.ts", 'import { rmSync } from "node:fs";\nconst odd = `${/`/.source}`;\nfunction f(p) {\n\tif (p) rmSync(p);\n}'],
+		["a.cs", "class A\n{\n    void F(string p)\n    {\n        if (p != null) File.Delete(p);\n    }\n}"],
+		["a.java", "class A {\n  void f(java.io.File x) {\n    if (x != null) x.delete();\n  }\n}"],
+	];
+	for (const [path, text] of cases) assert.ok(held(text, path).length > 0, text);
+	for (const [path, text] of [
+		["a.ts", "// fetch(x) and rm(x)\nexport const f = (s) => /a/.exec(s) && s.length > 1;"],
+		["a.ts", 'export const f = (n) => n > 1 ? "call fetch()" : "";'],
+		["a.py", "import os\ndef f(a, b):\n    return os.path.join(a, b) if a else b\n"],
+	] as const) assert.deepEqual(held(text, path), [], text);
+});
+
+test("注释里有网址的纯函数照样试；会删文件的函数和调它的一处都不动", async () => {
+	const lib = [
+		'import { rmSync } from "node:fs";',
+		"// 见 http://example.com/retry",
+		"export function shouldRetry(attempt, max) {",
+		"\treturn attempt < max;",
+		"}",
+		"export function clean(dir, sure) {",
+		"\tif (dir && sure) rmSync(dir, { recursive: true });",
+		"}",
+		"export function sweep(dir, force) {",
+		"\tif (force === true) clean(dir, true);",
+		"}",
+		"",
+	].join("\n");
+	const c = await check({
+		"src/lib.js": lib,
+		"test/lib.test.js": 'import test from "node:test"; import assert from "node:assert/strict"; import { shouldRetry } from "../src/lib.js";\ntest("重试", () => { assert.equal(shouldRetry(1, 3), true); assert.equal(shouldRetry(3, 3), false); });\n',
+	});
+	assert.ok(c.tried > 0 && c.caught === c.tried, `${c.caught}/${c.tried}`);
+	assert.deepEqual([c.held, c.missed], [["src/lib.js"], []]);
+	const file = parseDiff(c.diff).find((f) => f.newPath === "src/lib.js")!;
+	assert.deepEqual([...new Set(mutantsOf(file, lib, hazardLines(lib, "src/lib.js")).map((m) => m.line))], [4]);
+});
+
+test("跳过测试、删掉测试文件：列得出来，说得清楚，不担保", async () => {
+	const skipped = await check({ "src/cart.js": CART + SHIPPING, "test/cart.test.js": STRONG.replace('test("合计"', 'test.skip("合计"') });
+	assert.deepEqual(skipped.dropped.map((m) => [m.kind, m.path, m.line]), [["skipped", "test/cart.test.js", 2]]);
+	assert.equal(vouches(skipped), false);
+	assert.match(counterGaps(skipped).join(), /测试被跳过了：test\/cart\.test\.js 第 2 行/);
+	assert.match(counterFeedback(skipped), /测试被跳过了（test\.skip/);
+	const gone = await check({ "src/cart.js": CART + SHIPPING, "test/cart.test.js": null, "test/new.test.js": T("shipping", 'test("运费", () => assert.equal(shipping([]), 8));') });
+	assert.deepEqual(gone.dropped.map((m) => [m.kind, m.count]), [["file", 1]]);
+	assert.match(counterGaps(gone).join(), /测试文件被删掉了（1 条断言）：test\/cart\.test\.js/);
+});
+
+test("说不清的改动一律不担保：删了辅助代码、加了提前返回、套进条件、换了导入", async () => {
+	const body = (...lines: string[]) => T("total", ...lines);
+	const base = { ...BASE, "test/cart.test.js": body("test.beforeEach(() => {", "\tassert.ok(true);", "});", "const seed = 1;", 'test("合计", () => {', "\tassert.equal(total([{ price: 10, qty: 2 }]), 20);", "});") };
+	const before = base["test/cart.test.js"] as string;
+	const change = async (text: string) => check({ "src/cart.js": `${CART}// 改过\n`, "test/cart.test.js": text }, { base });
+	for (const [why, text] of [
+		["删了一行辅助代码", before.replace("const seed = 1;\n", "")],
+		["加了提前返回", before.replace('test("合计", () => {\n', 'test("合计", () => {\n\treturn;\n')],
+		["套进不执行的条件", before.replace("\tassert.equal", "\tif (process.env.X) {\n\t\tassert.equal").replace("20);\n", "20);\n\t}\n")],
+		["用例加了 only 选项", before.replace('test("合计", () =>', 'test("合计", { only: true }, () =>')],
+		["严格断言换成宽松的", before.replace('"node:assert/strict"', '"node:assert"')],
+		["开了注释不收尾", before.replace('test("合计"', '/*\ntest("合计"') + "// */\n"],
+	] as const) {
+		const c = await change(text);
+		assert.equal(vouches(c), false, why);
+	}
+	// 只加导入的名字、加用例、换引号：照样担保得了
+	const honest = await change(`${before.replace("{ total }", "{ total, total as sum }")}test("空车", () => assert.equal(sum([]), 0));\n`);
+	assert.deepEqual([honest.altered, honest.dropped], [undefined, []]);
+});
+
+test("只改了旧测试、没加新的：不说「新测试」", async () => {
+	const c = await check({ "src/cart.js": CART.replace("i.price * i.qty", "i.qty * i.price"), "test/cart.test.js": (BASE["test/cart.test.js"] as string).replace("qty: 2 }]), 20", "qty: 3 }]), 30") });
+	assert.deepEqual([c.old, c.fresh], ["pass", undefined]);
+	assert.equal(vouches(c), false);
+	assert.doesNotMatch(counterGaps(c).join(), /新写的测试/);
 });

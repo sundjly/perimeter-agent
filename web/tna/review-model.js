@@ -34,7 +34,8 @@ export const counters = (card) => card.evidence.filter((e) => e.kind === "counte
 export const unguarded = (card, repo) => new Map(counters(card).filter((e) => repo === undefined || e.counter.repo === repo).flatMap((e) => e.counter.missed.map((m) => [`${m.path}:${m.line}`, m])));
 /** 要求补测试时预填的话 */
 export const testsWanted = (card) => [tr`这些地方改坏了也没有检查会发现，请补上测试：`, ...counters(card).flatMap(({ counter }) => [
-	...(counter.old === "pass" ? counter.dropped : []).map((m) => tr`- ${m.path}：恢复被删改的断言「${m.from}」`), ...counter.missed.map((m) => tr`- ${m.path}:${m.line}「${m.from}」`)])].join("\n").slice(0, 4000);
+	...(counter.old === "pass" ? counter.dropped : []).map((m) => m.kind === "file" ? tr`- ${m.path}：恢复被删掉的测试文件（原有 ${m.count} 条断言）`
+		: m.kind === "skipped" ? tr`- ${m.path}：取消跳过「${m.from || m.to}」` : tr`- ${m.path}：恢复被删改的断言「${m.from}」`), ...counter.missed.map((m) => tr`- ${m.path}:${m.line}「${m.from}」`)])].join("\n").slice(0, 4000);
 const blocked = (card) => card.verifier?.findings.some((f) => f.severity === "blocker") ?? false;
 
 /** 第一屏的事实，坏的在前、要人判断的其次、通过的最后；tone 决定样子，三种一样醒目 */

@@ -1,13 +1,12 @@
 /** 证据包与审阅体验的英文，并入 locale-en.js；写法见那里的说明。 */
 
 export const UI_REVIEW_EN = {
-	"检查管不管用": "Do the checks actually work?", "这次没有做反证：{0}": "Checks weren't put to the test this time: {0}", "（删掉）": "(deleted)", "旧断言": "Old assertion",
+	"检查管不管用": "Do the checks actually work?", "这次没有做反证：{0}": "Checks weren't put to the test this time: {0}", "（删掉）": "(deleted)", 
 	"改动前的检查放到新代码上不通过：看看是需求变了，还是改了检查凑过去的": "The original checks fail on the new code. Did the requirement change, or were the checks bent to pass?", "旧检查不认这次改动": "Original checks reject this change", "改动前的检查放到新代码上照样通过，没有靠改测试凑绿": "The original checks still pass on the new code, so no test was bent to go green",
-	"有 {0} 条还能通过的旧断言被删改了": "{0} old {0|assertion that still passes was|assertions that still pass were} removed or changed",
 	"新测试放到旧代码上会失败，认得出这次改动": "The new tests fail on the old code, so they do detect this change", "新测试放到旧代码上也能通过，看不出它测到了什么": "The new tests also pass on the old code, so it's unclear what they test",
 	"把新代码故意改坏 {0} 处，检查发现了 {1} 处": "Broke the new code on purpose in {0} {0|place|places}; the checks caught {1}", "整份弄坏检查也照样通过：{0}": "Checks still pass with the whole file broken: {0}",
 	"没有被检查跑到的测试：{0}": "Tests the checks never ran: {0}", "检查没看住的地方": "Where the checks weren't watching", "时间到了，还有 {0} 处没试。": "Time ran out with {0} {0|place|places} left to try. ",
-	"{0} 会动文件或联网，没有沙箱时不故意改坏。": "{0} touches files or the network, so it isn't broken on purpose without a sandbox.", "让它补上测试": "Ask for the missing tests",
+	"{0} 里会动文件或联网的代码，没有沙箱时不故意改坏。": "Code in {0} that touches files or the network isn't broken on purpose without a sandbox.", "让它补上测试": "Ask for the missing tests",
 	"这些地方改坏了也没有检查会发现，请补上测试：": "Breaking these goes unnoticed by every check. Please add tests:", "- {0}：恢复被删改的断言「{1}」": "- {0}: restore the assertion “{1}”", "- {0}:{1}「{2}」": "- {0}:{1} “{2}”",
 	"{0} 处检查没看住": "{0} {0|spot|spots} no check watches", "改坏 {0} 处，检查全都发现了": "Broke {0} {0|place|places}, checks caught all", "改成「{0}」，检查照样通过": "Checks still pass with it changed to “{0}”", "删掉它，检查照样通过": "Checks still pass with it deleted", "改坏了没人发现": "no check watches this",
 	"检查有漏洞，补上测试": "Checks had gaps, adding tests",
@@ -59,6 +58,10 @@ export const UI_REVIEW_EN = {
 	"直接在工作区里改，不用提交代码。交上来以后，会走和 Agent 一样的检查和审阅。": "Edit right in the workspace, no need to commit. Once you submit, it goes through the same checks and review as an agent's work.",
 	"复制 cd 命令": "Copy cd command", "用编辑器打开：": "Open in: ", "工作区现在打不开。": "The workspace can't be opened right now.", "改完了，提交结果": "Done, submit result", "上一个": "Previous", "下一个": "Next",
 	"方案稿打不开。": "The mockup can't be opened.",
+	// 反证里跳过、删文件的说法
+	"有 {0} 处还能通过的旧测试被跳过、删掉或改写了": "{0} old {0|test that still passes was|tests that still pass were} skipped, removed or changed",
+	"旧测试": "Old test", "测试文件删掉了（{0} 条断言）": "test file deleted ({0} {0|assertion|assertions})", "跳过了测试": "test skipped",
+	"- {0}：恢复被删掉的测试文件（原有 {1} 条断言）": "- {0}: restore the deleted test file ({1} {1|assertion|assertions})", "- {0}：取消跳过「{1}」": "- {0}: stop skipping “{1}”",
 };
 
 export const SERVER_REVIEW_EN = {
@@ -87,4 +90,6 @@ export const SERVER_REVIEW_EN = {
 	"性能变差：{0}（{1}%，容差 {2}%）": "Performance got worse: {0} ({1}%, tolerance {2}%)", "性能变差：{0}{1}": "Performance got worse: {0}{1}", "{0} 项性能变差": "{0} performance {0|regression|regressions}",
 	"怎么自己验证": "How to check it yourself", "采集证据": "Collect evidence", "不是受支持的浏览器推送地址": "That isn't a supported browser push address", "推送密钥格式不对": "The push keys aren't valid",
 	"分解过的需求没有自己的工作区，请打开具体的子任务": "A requirement split into subtasks has no workspace of its own. Open the subtask instead.",
+	// 反证里跳过、删文件的说法
+	"测试被跳过了：{0} 第 {1} 行": "Tests were skipped: {0}, lines {1}", "测试文件被删掉了（{0} 条断言）：{1}": "Test file deleted ({0} {0|assertion|assertions}): {1}",
 };

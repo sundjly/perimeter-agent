@@ -60,7 +60,7 @@ describe("tna check", { concurrency: 4 }, () => {
 		assert.equal(state(dir), before);
 		assert.deepEqual([report.base, report.files, report.commands], ["HEAD", ["src/fee.js", "test/fee.test.js"], ["npm test"]]);
 		assert.equal(report.result!.old, "fail");
-		assert.deepEqual(report.result!.dropped, [{ path: "test/fee.test.js", line: 3, now: 3, from: 'test("b", () => assert.equal(fee(100), 0));', to: 'test("b", () => assert.equal(fee(100), 8));' }]);
+		assert.deepEqual(report.result!.dropped, [{ path: "test/fee.test.js", line: 3, now: 3, from: 'test("b", () => assert.equal(fee(100), 0));', to: 'test("b", () => assert.equal(fee(100), 8));', kind: "value" }]);
 		assert.ok(bent(report));
 		assert.equal(verdict(report).mark, "?", "只换了期望值：问一句");
 		assert.match(forAgent(report), /fee\(100\), 0.*→.*fee\(100\), 8/);
@@ -228,6 +228,22 @@ describe("tna check", { concurrency: 4 }, () => {
 		assert.equal(seen(run(dir, ["check", "--json"], { env: { ...ci, GITHUB_WORKSPACE: join(root, "elsewhere") } })), "HEAD~1");
 		assert.equal(run(root, ["check", "--demo"], { env: { ...ci, GITHUB_ACTIONS: "true" } }).status, 0);
 		assert.match(run(dir, ["check"], { env: { ...ci, GITHUB_BASE_REF: "nope" } }).stderr, /fetch-depth/);
+	});
+	test("跳过一条、整份删掉：第一行就说清，退出码 1", () => {
+		const skip = repo();
+		const file = join(skip.dir, "test/fee.test.js");
+		const before = readFileSync(file, "utf8");
+		skip.put({ "src/fee.js": `${readFileSync(join(skip.dir, "src/fee.js"), "utf8")}// x\n`, "test/fee.test.js": before.replace('test("b"', 'test.skip("b"') });
+		const a = run(skip.dir, ["check"]);
+		assert.equal(a.status, 1, a.stdout);
+		assert.match(a.stdout.split("\n")[1]!, /✗ 1 test skipped$/);
+		const gone = repo();
+		rmSync(join(gone.dir, "test/fee.test.js"));
+		gone.put({ "test/other.test.js": 'import test from "node:test";\ntest("x", () => {});\n' });
+		const b = run(gone.dir, ["check"]);
+		assert.equal(b.status, 1, b.stdout);
+		assert.match(b.stdout.split("\n")[1]!, /✗ 1 test file deleted$/);
+		assert.match(b.stdout, /test file deleted, \d+ assertions?  test\/fee\.test\.js\n(?!\s+- )/);
 	});
 	test("单仓多项目：根上没有测试命令，就跑改动所在的那个子项目的", () => {
 		const { dir, put, commit } = repo();

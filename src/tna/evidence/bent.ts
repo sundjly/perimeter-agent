@@ -29,11 +29,11 @@ const NOISE = /^\s*(?:import|from|export\s+(?:\*|\{)|package|use|using|\/\/|#(?!
 
 /** 字符串里的字不算代码：it("should assert …") 不是断言。长度不变 */
 const bare = (text: string): string => text.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, (s) => s[0] + " ".repeat(s.length - 2) + s[0]);
-const isAssert = (path: string, text: string): boolean => {
+export const isAssert = (path: string, text: string): boolean => {
 	const code = bare(text);
 	return !NOISE.test(text) && (ASSERT.test(code) || (path.endsWith("_test.go") && /^\s*if\b.*[!=]=/.test(code)));
 };
-const isCase = (text: string): boolean => CASE.test(bare(text)) && !NOISE.test(text);
+export const isCase = (text: string): boolean => CASE.test(bare(text)) && !NOISE.test(text);
 const isSkip = (text: string): boolean => SKIP.test(bare(text)) && !/^\s*(?:\/\/|\*)/.test(text);
 
 /** 只换了引号、分号、空格、尾逗号的不算改 */

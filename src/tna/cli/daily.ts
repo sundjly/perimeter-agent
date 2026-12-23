@@ -129,11 +129,12 @@ function counterLines(card: ReviewCard): string[] {
 		if (!c) return [];
 		if (c.skipped !== undefined) return [dim(`  ${ts(`这次没有做反证：${c.skipped}`)}`)];
 		return [
-			...(c.old ? [`  ${c.old === "pass" ? green("✓") : red("✗")} ${ts(c.old === "pass" ? "改动前的检查放到新代码上照样通过，没有靠改测试凑绿" : "改动前的检查放到新代码上不通过")}`] : []),
+			...(c.old ? [`  ${c.old === "fail" ? red("✗") : c.dropped.length ? yellow("!") : green("✓")} ${ts(c.old === "fail" ? "改动前的检查放到新代码上不通过" : c.dropped.length ? `有 ${c.dropped.length} 处还能通过的旧测试被跳过、删掉或改写了` : "改动前的检查放到新代码上照样通过，没有靠改测试凑绿")}`] : []),
 			...(c.fresh ? [`  ${c.fresh === "fail" ? green("✓") : yellow("!")} ${ts(c.fresh === "fail" ? "新测试放到旧代码上会失败，认得出这次改动" : "新测试放到旧代码上也能通过，看不出它测到了什么")}`] : []),
 			...(c.tried ? [`  ${c.missed.length ? yellow("!") : green("✓")} ${ts(`把新代码故意改坏 ${c.tried} 处，检查发现了 ${c.caught} 处`)}`] : []),
 			...c.missed.map((m) => `    ${clean(m.path)}:${m.line}  ${dim("-")} ${clean(m.from)}  ${dim("+")} ${clean(m.to)}`),
-			...c.dropped.map((m) => `    ${clean(m.path)}  ${dim("-")} ${clean(m.from)}${m.to ? `  ${dim("+")} ${clean(m.to)}` : ""}`),
+			...c.dropped.map((m) => m.kind === "file" ? `    ${clean(m.path)}  ${ts(`测试文件删掉了（${m.count} 条断言）`)}`
+				: `    ${clean(m.path)}  ${m.kind === "skipped" ? `${ts("跳过了测试")}  ` : ""}${m.from ? `${dim("-")} ${clean(m.from)}` : ""}${m.to ? `  ${dim("+")} ${clean(m.to)}` : ""}`),
 		];
 	});
 }

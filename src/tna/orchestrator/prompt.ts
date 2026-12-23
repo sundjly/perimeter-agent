@@ -165,7 +165,9 @@ export function counterFeedback(c: CounterInfo): string {
 	return [
 		"检查都通过了，但系统反过来验证了检查本身，发现这些漏洞：",
 		...c.missed.map((m) => `- ${m.path}:${m.line}  「${m.from.slice(0, 200)}」改成「${m.to.slice(0, 200) || "（删掉）"}」，检查照样通过`),
-		...loosened(c).map((m) => `- ${m.path} 里原来的「${m.from.slice(0, 200)}」在新代码上还能通过，却被删掉或改写了：恢复它`),
+		...loosened(c).map((m) => m.kind === "file" ? `- 测试文件 ${m.path} 被删掉了（原有 ${m.count} 条断言），它在新代码上还能通过：恢复它`
+			: m.kind === "skipped" ? `- ${m.path} 第 ${m.line} 行的测试被跳过了（${m.to.slice(0, 200)}），它在新代码上还能通过：取消跳过`
+			: `- ${m.path} 里原来的「${m.from.slice(0, 200)}」在新代码上还能通过，却被删掉或改写了：恢复它`),
 		...c.idle.map((p) => `- ${p} 没有被检查跑到：把它弄坏，检查照样通过`),
 		"补上能发现它们的测试。只动测试；实现本身有错才改实现，不要为了凑测试去改它。确实不影响行为、不值得测的，在自陈的 uncertainties 里写明是哪一行、为什么。",
 	].join("\n");

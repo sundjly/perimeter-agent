@@ -295,7 +295,7 @@ export function render(report: CheckReport, again?: string, headline = true): st
 		else put(green("✓"), `把新代码故意改坏 ${result.tried} 处，测试全都发现了`);
 	}
 	if (result.left > 0) out.push(`  ${dim(ts(`你的测试跑一遍要 ${Math.max(1, Math.round((result.onceMs ?? 0) / 1000))} 秒，还有 ${result.left} 处没来得及试：--seconds 给它更多时间，--command 只跑相关的测试`))}`);
-	if (result.held.length) out.push(`  ${dim(ts(`会动文件或联网，没有故意改坏：${result.held.map(clean).join("、")}`))}`);
+	if (result.held.length) out.push(`  ${dim(ts(`会动文件或联网的代码没有故意改坏：${result.held.map(clean).join("、")}`))}`);
 	if (result.tried === 0 && result.left === 0 && !result.held.length && !result.old && !result.fresh && !result.unreached.length) out.push(`  ${dim(ts("这次改动里没有能替你试的地方"))}`);
 	gap();
 	out.push(`  ${dim(ts(`用时 ${(report.ms / 1000).toFixed(1)} 秒，你的文件一个都没动`))}`);

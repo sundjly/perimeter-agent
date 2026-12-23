@@ -9,7 +9,9 @@
  */
 import type { ExecResult } from "../orchestrator/ports.ts";
 import type { DiffFile } from "../review/diff.ts";
-import type { BentKind } from "./bent.ts";
+import { type BentKind, bentTests, isAssert, isCase } from "./bent.ts";
+import { hazardLines } from "./hazard.ts";
+import { C_LIKE, maskCode } from "./mask.ts";
 import { narrow } from "./quick.ts";
 
 /** 工作区的一份副本 */
@@ -24,7 +26,7 @@ export interface Fork {
 	close(): Promise<void>;
 }
 
-/** now：删掉的旧断言现在对应新文件的哪一行 */
+/** now：删掉的旧断言现在对应新文件的哪一行。kind 与 count 只有 dropped 里的有，见 bent.ts */
 export interface Missed { path: string; line: number; from: string; to: string; now?: number; kind?: BentKind; count?: number }
 
 export interface CounterInfo {
@@ -37,6 +39,11 @@ export interface CounterInfo {
 	fresh?: "pass" | "fail";
 	/** 被删掉或改写的旧断言。old 为 pass：它们还能过，动它们只会让检查变松；为 fail：人要看的就是这几条 */
 	dropped: Missed[];
+	/**
+	 * 测试文件里还有 bentTests 说不清的变动：删了 beforeEach、改了辅助代码、加了提前返回之类。
+	 * 只用来决定担不担保，不给人看。记「有问题」而不是「没问题」：以前存下的结果没有这一项，结论保持原样
+	 */
+	altered?: true;
 	/** 弄坏了检查照样过的测试文件：根本没被跑到 */
 	idle: string[];
 	/** 整份弄坏了检查照样过的源码文件 */
@@ -47,7 +54,7 @@ export interface CounterInfo {
 	missed: Missed[];
 	/** 时间用完、没来得及试的处数 */
 	left: number;
-	/** 会删东西、起进程、连外网的源码，没有沙箱时不故意改坏 */
+	/** 有些行会删东西、起进程、连外网（或和这样的代码有牵连），没有沙箱时没故意改坏的源码 */
 	held: string[];
 	/** 检查完整跑一遍要多久 */
 	onceMs?: number;
@@ -62,46 +69,10 @@ export interface CounterInfo {
 /** 做到哪一步了；给等着看结果的人 */
 export type CounterStep = { kind: "first" | "old" | "fresh" } | { kind: "broke"; path: string; line: number; caught: boolean };
 
-const C_LIKE = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|java|kt|go|rs|c|cc|cpp|h|hpp|cs|swift|scala|php|dart)$/i;
 const PYTHON = /\.py$/i;
 const RUBY = /\.rb$/i;
 const isCode = (path: string): boolean => C_LIKE.test(path) || PYTHON.test(path) || RUBY.test(path);
-
-/** 命中就不在没有沙箱的电脑上故意改坏它：条件一反，删的可能就是别的东西 */
-const HAZARD = /\b(rm|rmdir|rmSync|unlink|unlinkSync|rimraf|removeSync|rmtree|shutil|remove_all|RemoveAll|deleteFile|writeFile(Sync)?|writeFileSync|createWriteStream|truncate(Sync)?|rename(Sync)?|child_process|node:fs|fs\/promises|execSync|execFile(Sync)?|spawn(Sync)?|fork|subprocess|os\.system|os\.remove|Runtime\.getRuntime|ProcessBuilder|os\/exec|fetch|axios|requests|urllib|httpx?|net\/http|node:net|socket|smtp|sendMail|process\.kill)\b|\brequire\(["']fs["']\)|\bfrom ["']fs["']|\b(DROP|TRUNCATE)\s+(TABLE|DATABASE)\b|\bDELETE\s+FROM\b/i;
-
-/** 把字符串与注释抹成空格，长度不变：只在真正的代码上动手 */
-export function maskCode(text: string, path: string): string {
-	const hash = !C_LIKE.test(path);
-	const out = text.split("");
-	const blank = (from: number, to: number) => { for (let i = from; i < to; i++) if (out[i] !== "\n") out[i] = " "; };
-	let i = 0;
-	while (i < text.length) {
-		const rest = text.slice(i, i + 3);
-		let end = -1;
-		if (hash && (rest === '"""' || rest === "'''")) {
-			const close = text.indexOf(rest, i + 3);
-			end = close < 0 ? text.length : close + 3;
-		} else if (hash ? text[i] === "#" : rest.startsWith("//")) {
-			const close = text.indexOf("\n", i);
-			end = close < 0 ? text.length : close;
-		} else if (!hash && rest.startsWith("/*")) {
-			const close = text.indexOf("*/", i + 2);
-			end = close < 0 ? text.length : close + 2;
-		} else if (text[i] === '"' || text[i] === "'" || text[i] === "`") {
-			const quote = text[i]!;
-			let j = i + 1;
-			while (j < text.length && text[j] !== quote && (quote === "`" || text[j] !== "\n")) j += text[j] === "\\" ? 2 : 1;
-			end = Math.min(text.length, j + (text[j] === quote ? 1 : 0));
-		}
-		if (end < 0) i++;
-		else {
-			blank(i, end);
-			i = end;
-		}
-	}
-	return out.join("");
-}
+export { maskCode };
 
 const SWAPS: [RegExp, string][] = [
 	[/===/, "!=="], [/!==/, "==="], [/(?<![=!<>])==(?!=)/, "!="], [/!=(?!=)/, "=="],
@@ -109,10 +80,22 @@ const SWAPS: [RegExp, string][] = [
 	[/&&/, "||"], [/\|\|/, "&&"],
 	[/(?<=\s)\+(?=\s)/, "-"], [/(?<=\s)-(?=\s)/, "+"], [/(?<=\s)\*(?=\s)/, "/"], [/(?<=\s)\/(?=\s)/, "*"],
 	[/\btrue\b/, "false"], [/\bfalse\b/, "true"], [/\bTrue\b/, "False"], [/\bFalse\b/, "True"],
-	// 只动参与比较、计算、赋值的数：参数里的长度上限之类，改一改没人在乎
-	[/(?<=(?:[<>*\/+%-]|[=!<>]==?|[^=!<>]=|\breturn)\s)\d+(?![\w.])/, "+1"],
+	// 只动参与比较、计算、返回的数：单纯赋值、参数里的长度上限之类，改一改没人在乎
+	[/(?<=(?:[<>*\/+%-]|[=!<>]==?|[+\-*\/%]=|\breturn)\s)\d+(?![\w.])/, "+1"],
 ];
 const PYTHON_SWAPS: [RegExp, string][] = [[/(?<=\s)and(?=\s)/, "or"], [/(?<=\s)or(?=\s)/, "and"], [/\bnot\s+(?=\w)/, ""]];
+
+/** 写死的值（字符串已经抹成空格）：数、真假空，以及它们之间的算式 */
+const LITERAL = /(?:[\d_.\s*+\-/()<]|0[xob][\da-fA-F_]+|\d[\d_.]*[a-zA-Z]+|true|false|True|False|null|None|nil)*;?\s*$/.source;
+/** 有名字的常量：改它的值，没有测试会在乎 */
+const CONSTANT = [
+	/^\s*(?:(?:export|public|private|protected|internal|static|pub(?:\(\w+\))?)\s+)*(?:const|final|readonly|constexpr)\s+(?:[\w$:<>[\]?.]+\s+)*?[\w$]+(?:\s*:\s*[^=]+)?\s*=(?!=)\s*/,
+	/^\s*(?:(?:export|public|private|protected|static)\s+)*(?:[\w<>[\]]+\s+)?[A-Z][A-Z0-9_]+(?:\s*:\s*[^=]+)?\s*=(?!=)\s*/,
+].map((head) => new RegExp(head.source + LITERAL));
+/** 缓存、日志、指标、追踪：去掉这样的调用，行为上看不出来 */
+const SIDE = new Set(["cache", "log", "logger", "logging", "logs", "metric", "metrics", "telemetry", "debug", "trace", "tracer", "tracing", "span", "perf", "performance", "stats", "statsd"]);
+const sideCall = (call: string): boolean => /^(?:await\s+)?([\w$.]+)\./.exec(call)?.[1]!.split(".")
+	.some((part) => part.replace(/([a-z0-9])([A-Z])/g, "$1_$2").split("_").some((w) => SIDE.has(w.toLowerCase()))) ?? false;
 
 /** 改了也不影响行为，或者改了只会编译不过的行 */
 const INERT = /^\s*(import|from|export\s+(\*|\{)|package|use|using|#include|require|interface|type|declare|@\w+|\/\/|\*)\b|\b(console|logger?|log|logging|debug|print|println|printf)\b\s*[.(]/i;
@@ -128,7 +111,7 @@ const balanced = (s: string): boolean => {
 
 /** 一行能怎么改坏，最可能露馅的排前面；不改动格式，不产生语法错误 */
 export function breakLine(line: string, masked: string, path: string): string[] {
-	if (!masked.trim() || INERT.test(masked)) return [];
+	if (!masked.trim() || INERT.test(masked) || CONSTANT.some((r) => r.test(masked))) return [];
 	const out: string[] = [];
 	for (const [pattern, to] of PYTHON.test(path) ? [...SWAPS, ...PYTHON_SWAPS] : SWAPS) {
 		const m = pattern.exec(masked);
@@ -146,7 +129,7 @@ export function breakLine(line: string, masked: string, path: string): string[] 
 		out.push(line.slice(0, at) + (js ? `!(${inner})` : `not (${inner})`) + line.slice(at + inner.length));
 	}
 	const call = js ? /^(\s*)((?:await\s+)?[\w$][\w$.]*\(.*\);)\s*$/.exec(masked) : PYTHON.test(path) ? /^(\s*)(\w[\w.]*\(.*\))\s*$/.exec(masked) : null;
-	if (call && balanced(call[2]!)) out.push(call[1]! + (js ? ";" : "pass"));
+	if (call && balanced(call[2]!) && !sideCall(call[2]!)) out.push(call[1]! + (js ? ";" : "pass"));
 	return [...new Set(out)].filter((s) => s !== line);
 }
 
@@ -166,14 +149,14 @@ function spread<T>(items: T[]): T[] {
 }
 
 /** 这次新增、改过的每一行怎么改坏；先每行一种，再轮第二种，文件之间交错 */
-export function mutantsOf(file: DiffFile, after: string): Mutant[] {
+export function mutantsOf(file: DiffFile, after: string, held?: ReadonlySet<number>): Mutant[] {
 	const path = file.newPath!;
 	if (!isCode(path)) return [];
 	const lines = after.split("\n");
 	const masked = maskCode(after, path).split("\n");
 	const added = spread(file.hunks.flatMap((h) => h.lines.filter((l) => l.kind === "add").map((l) => l.newLine)));
 	const options = added.map((n) => ({ n, texts: breakLine(lines[n - 1] ?? "", masked[n - 1] ?? "", path).slice(0, 2) }));
-	return [0, 1].flatMap((round) => options.flatMap(({ n, texts }) => (texts[round] === undefined ? [] : [{
+	return [0, 1].flatMap((round) => options.flatMap(({ n, texts }) => (texts[round] === undefined || held?.has(n) ? [] : [{
 		path, line: n, from: lines[n - 1]!.trim(), to: texts[round]!.trim(),
 		text: [...lines.slice(0, n - 1), texts[round]!, ...lines.slice(n)].join("\n"),
 	}])));
@@ -217,56 +200,53 @@ export interface CounterInput {
 	onStep?: (step: CounterStep) => void;
 }
 
-const ASSERTION = /\b(assert\w*|expect|should|must)\b|\b(test|it|describe|context|scenario)(\.\w+)*\s*\(|\bdef test_|\bfunc Test|@Test\b|\b(EXPECT|ASSERT)_\w+/;
-/** Go 的测试没有断言函数，靠 if 比较 */
-const asserts = (path: string, text: string): boolean => ASSERTION.test(text) || (path.endsWith("_test.go") && /^if\b.*[!=]=/.test(text));
-/** 两行有多像：开头与结尾相同的部分占多少 */
-function alike(a: string, b: string): number {
-	const short = Math.min(a.length, b.length);
-	let head = 0;
-	while (head < short && a[head] === b[head]) head++;
-	let tail = 0;
-	while (tail < short - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
-	return (head + tail) / Math.max(a.length, b.length, 1);
+/** 加进已有测试里会让它少查的写法；光看删掉的行发现不了 */
+const LOOSER = /\breturn\s*;?\s*$|\b(?:t|this|ctx|context)\.(?:skip|todo)\s*\(|\b(?:only|skip|todo)\s*:|\bprocess\.exit\b|\bsys\.exit\b|\bos\._exit\b|\b(?:jest|vi)\.(?:mock|doMock|spyOn|stubGlobal|useFakeTimers|retryTimes)\b|\bmock\.(?:module|patch)|\bmonkeypatch\b|\bretr(?:y|ies)\b|^\s*if\s*\(?\s*(?:false|False|0)\b|\b(?:assert|expect)\s*=(?![=>])|\bpytest_(?:collection_modifyitems|ignore_collect|runtest\w*)|\bcollect_ignore|^\s*\/\/\s*(?:go:build|\+build)/;
+const COMMENT = /^(?:\/\/|\/\*|\*(?:\s|\/|$))/;
+const IMPORTING = /^(?:import\b(?!\s*\()|from\s+\S+\s+import\b|#include\b|use\s|using\s|package\s)/;
+const tokens = (line: string): string[] => line.match(/(["'])[^"']*\1|[\w$./*]+/g)?.map((t) => t.replace(/["']/g, '"')) ?? [];
+
+/**
+ * 从严：测试文件里删掉或改掉、又没原样出现在别处的任何一行（空行、注释、只是多引了几个名字的导入除外），
+ * 或者往已有测试里加了会让它少查的写法，都不担保。缩进算在内：包进一层条件里不算挪动。
+ */
+function altered(files: DiffFile[], isTest: (path: string) => boolean): boolean {
+	const tests = files.filter((f) => [f.oldPath, f.newPath].some((p) => p !== null && isTest(p)));
+	const lines = (f: DiffFile, kind: "add" | "del") => f.hunks.flatMap((h) => h.lines.filter((l) => l.kind === kind).map((l) => l.text));
+	const key = (t: string) => `${/^\s*/.exec(t)![0]} ${t.replace(/["'`]/g, '"').replace(/[;,\s]/g, "")}`;
+	const come = tests.flatMap((f) => lines(f, "add"));
+	const spare = new Map<string, number>();
+	for (const t of come) spare.set(key(t), (spare.get(key(t)) ?? 0) + 1);
+	const imports = come.filter((t) => IMPORTING.test(t.trim())).map((t) => new Set(tokens(t)));
+	const lost = (text: string, path: string): boolean => {
+		const t = text.trim();
+		if (!t || COMMENT.test(t) || (!C_LIKE.test(path) && /^#(?!\[)/.test(t))) return false;
+		const left = spare.get(key(text)) ?? 0;
+		if (left > 0) {
+			spare.set(key(text), left - 1);
+			return false;
+		}
+		return !(IMPORTING.test(t) && imports.some((now) => tokens(t).every((x) => now.has(x))));
+	};
+	return tests.some((f) => {
+		const path = (f.newPath ?? f.oldPath)!;
+		if (f.oldPath !== null && ((f.newPath !== null && !isTest(f.newPath)) || f.binary)) return true;
+		if (lines(f, "del").some((t) => lost(t, path))) return true;
+		if (f.oldPath === null && !/(^|\/)conftest\.py$/.test(path)) return false;
+		// 连着加的一段里开了块注释却没收尾：后面原有的代码被注释掉了
+		const open = f.hunks.some((h) => h.lines.map((l) => (l.kind === "add" ? l.text : "\0")).join("\n").split("\0")
+			.some((run) => run.replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, "").replace(/\/\*[\s\S]*?\*\//g, "").includes("/*")));
+		return open || lines(f, "add").some((t) => LOOSER.test(t));
+	});
 }
 
-/** 挪到别处的不算；改写过的一律算——改得对不对，机器说不准。to 是换上去的那一行，看不出换成了哪行就空着 */
-function droppedAssertions(files: DiffFile[]): Missed[] {
-	const kept = new Set(files.flatMap((f) => f.hunks.flatMap((h) => h.lines.filter((l) => l.kind === "add").map((l) => l.text.trim()))));
-	return files.flatMap((f) => f.hunks.flatMap((h) => {
-		const out: Missed[] = [];
-		let old = h.oldStart;
-		let now = h.newStart;
-		let gone: Missed[] = [];
-		let come: { text: string; line: number }[] = [];
-		const settle = () => {
-			for (const g of gone) {
-				if (!asserts(g.path, g.from) || kept.has(g.from) || /^(import|from|export|\/\/|#|\*)|\brequire\(/.test(g.from)) continue;
-				const best = come.map((c) => ({ ...c, score: alike(g.from, c.text) })).sort((x, y) => y.score - x.score)[0];
-				if (best && best.score >= 0.6) {
-					g.to = best.text;
-					g.now = best.line;
-					come = come.filter((c) => c.line !== best.line);
-				}
-				out.push(g);
-			}
-			gone = [];
-			come = [];
-		};
-		for (const l of h.lines) {
-			if (l.kind === "add") come.push({ text: l.text.trim(), line: now++ });
-			else if (l.kind === "del") {
-				if (come.length) settle();
-				gone.push({ path: (f.newPath ?? f.oldPath)!, line: old++, from: l.text.trim(), to: "", ...(f.newPath === null ? {} : { now: Math.max(1, now) }) });
-			} else {
-				settle();
-				old++;
-				now++;
-			}
-		}
-		settle();
-		return out;
-	}));
+/** 断言和用例比原来多了：只改旧测试时，没有「新测试」可言 */
+function gained(files: DiffFile[]): boolean {
+	let n = 0;
+	for (const f of files) for (const h of f.hunks) for (const l of h.lines) {
+		if (l.kind !== "context" && (isCase(l.text.trim()) || isAssert((f.newPath ?? f.oldPath)!, l.text.trim()))) n += l.kind === "add" ? 1 : -1;
+	}
+	return n > 0;
 }
 
 const MAX_MISSED = 20;
@@ -358,9 +338,12 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 			const all = await undo(input.files);
 			if (!all || await withFiles(all, input.commandMs) === "fail") delete out.old;
 		}
-		out.dropped = droppedAssertions(checks.filter((f) => touched(f).some(input.isTest))).slice(0, MAX_MISSED);
+		out.dropped = bentTests(checks, input.isTest).slice(0, MAX_MISSED).map(({ kind, path, line, now, from, to, count }) => ({
+			path, line, from, to, kind, ...(now === undefined ? {} : { now }), ...(count === undefined ? {} : { count }),
+		}));
+		if (altered(checks, input.isTest)) out.altered = true;
 	}
-	if (testFiles.length > 0 && source.length > 0) {
+	if (testFiles.length > 0 && source.length > 0 && gained(checks.filter((f) => touched(f).some(input.isTest)))) {
 		const before = await undo(source);
 		if (before) {
 			input.onStep?.({ kind: "fresh" });
@@ -383,14 +366,18 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		if (f.newPath === null || !isCode(f.newPath)) continue;
 		const text = await fork.read(f.newPath);
 		if (text === undefined || text === null) continue;
-		const mutants = mutantsOf(f, text);
-		if (mutants.length === 0) continue;
-		if (!fork.sandboxed && HAZARD.test(text)) {
-			// 不能故意改坏，至少看看有没有检查碰到它
-			if (!time()) out.left += mutants.length;
+		const all = mutantsOf(f, text);
+		const mutants = fork.sandboxed || all.length === 0 ? all : mutantsOf(f, text, hazardLines(text, f.newPath));
+		const some = mutants.length < all.length;
+		if (mutants.length > 0) {
+			queues.push({ path: f.newPath, mutants, reached: false });
+			if (some) out.held.push(f.newPath);
+		} else if (some) {
+			// 一处都不能改，至少看看有没有检查碰到它
+			if (!time()) out.left += all.length;
 			else if (await ruin(f.newPath, look) === "pass") out.unreached.push(f.newPath);
 			else out.held.push(f.newPath);
-		} else queues.push({ path: f.newPath, mutants, reached: false });
+		}
 	}
 	const seen = new Set<string>();
 	for (let i = 0; queues.some((q) => i < q.mutants.length); i++) {
@@ -426,13 +413,14 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		if (await ruin(path) === "pass") out.idle.push(path);
 	}
 	if (out.caught > 0) out.live = true;
+	out.held = out.held.filter((p) => !out.unreached.includes(p));
 	out.missed.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
 	return out;
 }
 
 type Finding = Omit<CounterInfo, "repo">;
 /** 这份结果能不能证明：动过的测试没有让检查变松 */
-export const vouches = (c: Finding | undefined): boolean => c !== undefined && c.skipped === undefined && c.old === "pass" && c.live && c.dropped.length === 0;
+export const vouches = (c: Finding | undefined): boolean => c !== undefined && c.skipped === undefined && c.old === "pass" && c.live && c.dropped.length === 0 && !c.altered;
 /** 还能过却被动了的旧断言 */
 export const loosened = (c: Finding): Missed[] => (c.old === "pass" ? c.dropped : []);
 const every = (c: CounterInfo): boolean => c.tried > 0 && c.caught === c.tried && c.left === 0 && c.unreached.length === 0;
@@ -448,8 +436,11 @@ export function counterGaps(c: CounterInfo): string[] {
 		for (const m of items) lines.set(m.path, [...(lines.get(m.path) ?? []), m.line]);
 		return [...lines].map(([path, n]) => [path, n.join("、")] as const);
 	};
+	const loose = loosened(c);
 	return [
-		...at(loosened(c)).map(([path, n]) => `还能通过的断言被删掉或改写了：${path} 原第 ${n} 行`),
+		...at(loose.filter((m) => m.kind !== "skipped" && m.kind !== "file")).map(([path, n]) => `还能通过的断言被删掉或改写了：${path} 原第 ${n} 行`),
+		...at(loose.filter((m) => m.kind === "skipped")).map(([path, n]) => `测试被跳过了：${path} 第 ${n} 行`),
+		...loose.filter((m) => m.kind === "file").map((m) => `测试文件被删掉了（${m.count} 条断言）：${m.path}`),
 		...at(c.missed).map(([path, n]) => `故意改坏也没有检查发现：${path} 第 ${n} 行`),
 		...(c.unreached.length ? [`整份弄坏了检查照样通过：${list(c.unreached)}`] : []),
 		...(c.idle.length ? [`这些测试没有被检查跑到：${list(c.idle)}`] : []),

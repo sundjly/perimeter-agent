@@ -38,20 +38,22 @@ export function counterView(ctx, card, askTests) {
 	const list = counters(card);
 	if (list.length === 0) return null;
 	const mark = (ok, text) => h("li", { className: ok === undefined ? "unsure" : ok ? "good" : "wrong-way" }, h("span", { className: "counter-mark", ariaHidden: "true" }, ok ? "✓" : ok === undefined ? "?" : "✗"), h("span", null, text));
-	const spot = (c) => (m) => h("li", null, h("code", { className: "where" }, `${m.path}:${m.line}`), h("span", null, h("del", null, m.from), m.to ? h("ins", null, m.to) : tr`（删掉）`), c);
+	const change = (m) => m.kind === "file" ? tr`测试文件删掉了（${m.count} 条断言）`
+		: [m.kind === "skipped" && tr`跳过了测试`, m.from && h("del", null, m.from), m.to ? h("ins", null, m.to) : tr`（删掉）`];
+	const spot = (c) => (m) => h("li", null, h("code", { className: "where" }, m.kind === "file" ? m.path : `${m.path}:${m.line}`), h("span", null, change(m)), c);
 	const one = (c) => {
 		const { counter } = c;
 		if (counter.skipped !== undefined) return h("p", { className: "hint" }, tr`这次没有做反证：${ts(counter.skipped)}`);
 		return [
 			list.length > 1 && h("h5", null, counter.repo),
 			h("ul", { className: "counter-facts" },
-				counter.old && mark(counter.old === "pass" && counter.dropped.length === 0, counter.old === "fail" ? tr`改动前的检查放到新代码上不通过：看看是需求变了，还是改了检查凑过去的` : counter.dropped.length > 0 ? tr`有 ${counter.dropped.length} 条还能通过的旧断言被删改了` : tr`改动前的检查放到新代码上照样通过，没有靠改测试凑绿`),
+				counter.old && mark(counter.old === "pass" && counter.dropped.length === 0, counter.old === "fail" ? tr`改动前的检查放到新代码上不通过：看看是需求变了，还是改了检查凑过去的` : counter.dropped.length > 0 ? tr`有 ${counter.dropped.length} 处还能通过的旧测试被跳过、删掉或改写了` : tr`改动前的检查放到新代码上照样通过，没有靠改测试凑绿`),
 				counter.fresh && mark(counter.fresh === "fail" || undefined, counter.fresh === "fail" ? tr`新测试放到旧代码上会失败，认得出这次改动` : tr`新测试放到旧代码上也能通过，看不出它测到了什么`),
 				counter.tried > 0 && mark(counter.missed.length === 0 || undefined, tr`把新代码故意改坏 ${counter.tried} 处，检查发现了 ${counter.caught} 处`),
 				counter.unreached.length > 0 && mark(undefined, tr`整份弄坏检查也照样通过：${counter.unreached.join(tr`、`)}`),
 				counter.idle.length > 0 && mark(undefined, tr`没有被检查跑到的测试：${counter.idle.join(tr`、`)}`)),
-			counter.missed.length + counter.dropped.length > 0 && h("ul", { className: "counter-spots", ariaLabel: tr`检查没看住的地方` }, counter.dropped.map(spot(tag(tr`旧断言`))), counter.missed.map(spot(null))),
-			(counter.left > 0 || counter.held.length > 0) && h("p", { className: "hint" }, counter.left > 0 && tr`时间到了，还有 ${counter.left} 处没试。`, counter.held.length > 0 && tr`${counter.held.join(tr`、`)} 会动文件或联网，没有沙箱时不故意改坏。`),
+			counter.missed.length + counter.dropped.length > 0 && h("ul", { className: "counter-spots", ariaLabel: tr`检查没看住的地方` }, counter.dropped.map(spot(tag(tr`旧测试`))), counter.missed.map(spot(null))),
+			(counter.left > 0 || counter.held.length > 0) && h("p", { className: "hint" }, counter.left > 0 && tr`时间到了，还有 ${counter.left} 处没试。`, counter.held.length > 0 && tr`${counter.held.join(tr`、`)} 里会动文件或联网的代码，没有沙箱时不故意改坏。`),
 		];
 	};
 	return h("div", { className: "counter" }, h("h4", null, tr`检查管不管用`), list.map(one),
