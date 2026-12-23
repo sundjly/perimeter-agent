@@ -161,6 +161,20 @@ describe("tna check", { concurrency: 4 }, () => {
 		assert.match(summary(nasty), /^`````diff/);
 		assert.doesNotMatch(render(nasty), /^\s*::/m);
 	});
+	test("PR 流水线里：和目标分支比；同一条流水线里别的仓库不受影响", () => {
+		const { dir, put, git, commit } = repo();
+		git("update-ref", "refs/remotes/origin/dev", "HEAD");
+		put({ "README.md": "a" });
+		commit();
+		put({ "NOTES.md": "b" });
+		commit();
+		const ci = { GITHUB_BASE_REF: "dev", GITHUB_WORKSPACE: dir };
+		const seen = (r: ReturnType<typeof run>) => (JSON.parse(r.stdout) as CheckReport).base;
+		assert.equal(seen(run(dir, ["check", "--json"], { env: ci })), "origin/dev");
+		assert.equal(seen(run(dir, ["check", "--json"], { env: { ...ci, GITHUB_WORKSPACE: join(root, "elsewhere") } })), "HEAD~1");
+		assert.equal(run(root, ["check", "--demo"], { env: { ...ci, GITHUB_ACTIONS: "true" } }).status, 0);
+		assert.match(run(dir, ["check"], { env: { ...ci, GITHUB_BASE_REF: "nope" } }).stderr, /fetch-depth/);
+	});
 	test("演示：不需要任何仓库，查得出凑绿与漏测，跑完不留东西", () => {
 		const mine = () => readdirSync(tmpdir()).filter((n) => n.startsWith("tna-check-demo-"));
 		const before = mine();

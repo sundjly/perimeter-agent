@@ -3,9 +3,9 @@
  * 改动是谁写的都行：Claude Code、Codex、Cursor，或者人自己。只在副本里跑，仓库里一个文件都不动。
  */
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { PolicyEngine } from "../../policy/engine.ts";
 import { ts } from "../../../web/tna/i18n.js";
 import { openFork } from "../agents/fork.ts";
@@ -52,6 +52,16 @@ const tryGit = (root: string, ...args: string[]): string | undefined => {
 const commitOf = (root: string, ref: string) => tryGit(root, "rev-parse", "-q", "--verify", "--end-of-options", `${ref}^{commit}`);
 export const dirty = (root: string): boolean => tryGit(root, "status", "--porcelain") !== undefined;
 
+/** 流水线里也可能有别的仓库（演示、测试夹具）：只有查的就是这个 PR 的那份检出，才和它的目标分支比 */
+function inPullRequest(root: string): boolean {
+	try {
+		const path = relative(realpathSync(process.env.GITHUB_WORKSPACE ?? ""), realpathSync(root));
+		return !path.startsWith("..") && !isAbsolute(path);
+	} catch {
+		return false;
+	}
+}
+
 /** 有没提交的改动就看它；没有就看这个分支；都没有就看最后一次提交 */
 function pickBase(root: string, asked: string | undefined): { commit: string; name: string } {
 	if (asked !== undefined) {
@@ -59,7 +69,7 @@ function pickBase(root: string, asked: string | undefined): { commit: string; na
 		if (!commit) throw new CheckProblem(`找不到 ${asked}。在 CI 里要把历史也取下来（actions/checkout 的 fetch-depth: 0）`);
 		return { commit: tryGit(root, "merge-base", commit, "HEAD") ?? commit, name: asked };
 	}
-	if (process.env.GITHUB_BASE_REF) return pickBase(root, `origin/${process.env.GITHUB_BASE_REF}`);
+	if (process.env.GITHUB_BASE_REF && inPullRequest(root)) return pickBase(root, `origin/${process.env.GITHUB_BASE_REF}`);
 	const head = commitOf(root, "HEAD")!;
 	if (dirty(root)) return { commit: head, name: "HEAD" };
 	const main = [tryGit(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"), "origin/main", "origin/master", "main", "master"].find((ref) => ref && commitOf(root, ref));
