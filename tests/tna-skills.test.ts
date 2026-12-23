@@ -120,7 +120,7 @@ test("会挤掉历史上用到过的记忆：拦下，不接受「我知道」",
 		h.executor.script = async (run) => {
 			const cite = /\[(M\d+)[^\]]*\][^\n]*分页封装/.exec(run.spec.prompt)?.[1] ?? "M1";
 			const file = `src/${run.spec.taskId}.ts`;
-			run.write(file, "1");
+			run.write(file, "export const over = (n: number) => n > 1;");
 			return run.complete({ cited: [{ cite, step: "分页" }], changeGroups: [{ intent: "先写失败用例", summary: "复现", files: [file] }, { intent: "再改查询条件", summary: "下推", files: [file] }] });
 		};
 		await done(h, 6);
