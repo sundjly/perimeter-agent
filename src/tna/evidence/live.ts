@@ -112,8 +112,8 @@ export class LivePreviews {
 		const { target, cancel: { signal } } = entry;
 		const trees = await this.#service.checkout({ repo: target.repo, sessionRef: target.sessionRef, signal, diff: { baseCommit: target.baseCommit, tree: target.tree } });
 		entry.cleanup.push(() => trees.dispose());
-		await this.#service.setup(target.config.setup, trees.after, signal);
-		const preview = await startPreview(trees.after, target.config.preview!, signal);
+		await this.#service.setup(target.config.setup, trees.after, signal, trees.box);
+		const preview = await startPreview(trees.after, target.config.preview!, signal, trees.box);
 		entry.cleanup.push(() => preview.stop());
 		const proxy = await this.#proxy(entry, preview);
 		entry.cleanup.push(() => new Promise<void>((r) => {

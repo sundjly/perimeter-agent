@@ -3,7 +3,7 @@
  * 约束只有一条：会改东西的动作必须先发 session/request_permission。不问就做的 agent 管不住，直接停。
  */
 import { unwrapShell } from "./guard.ts";
-import { agentEnv, spawnAgent } from "./proc.ts";
+import { spawnAgent } from "./proc.ts";
 import { RpcError, RpcPeer } from "./rpc.ts";
 import { type AgentResult, type AgentRunContext, type ToolAction, ZERO } from "./types.ts";
 
@@ -54,9 +54,7 @@ function vendorEnv(command: string): Record<string, string> {
 
 export async function runAcp(context: AgentRunContext): Promise<AgentResult> {
 	const { agent, oneShot, conversation } = context;
-	const { child, exited, stderr, stop } = spawnAgent(agent.command, agent.args, {
-		cwd: context.cwd, env: { ...agentEnv("acp", agent), ...vendorEnv(agent.command), ...agent.env }, signal: context.signal, onSpawn: context.onSpawn,
-	});
+	const { child, exited, stderr, stop } = spawnAgent(context, agent.args, vendorEnv(agent.command));
 	const calls = new Map<string, ToolCall & { name: string }>();
 	const asked = new Set<string>();
 	let sessionId = "";

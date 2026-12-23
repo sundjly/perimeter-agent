@@ -21,6 +21,9 @@ export interface BridgeRun {
 }
 
 const BODY_LIMIT = 32 * 1024 * 1024;
+/** 审批可能要等几个小时，而沙箱与宿主之间隔着代理，闲着的长连接随时会断：等这么久没结果就让钩子再来问 */
+const HOLD_MS = 20_000;
+type Answer = Awaited<ReturnType<BridgeRun["hook"]>>;
 
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
 	const chunks: Buffer[] = [];
@@ -59,6 +62,28 @@ export async function answerMcp(message: Record<string, unknown>, tools: readonl
 
 export class Bridge {
 	#runs = new Map<string, BridgeRun>();
+	/** 还没有结果的裁决；钩子凭票据回来取 */
+	#waiting = new WeakMap<BridgeRun, Map<string, Promise<Answer>>>();
+	readonly #holdMs: number;
+
+	constructor(holdMs = HOLD_MS) {
+		this.#holdMs = holdMs;
+	}
+
+	async #decide(run: BridgeRun, body: Record<string, unknown>, ticket: unknown): Promise<Answer | { wait: string }> {
+		let waiting = this.#waiting.get(run);
+		if (!waiting) this.#waiting.set(run, waiting = new Map());
+		const known = typeof ticket === "string" ? waiting.get(ticket) : undefined;
+		if (ticket !== undefined && !known) throw new Error("票据无效");
+		const id = known ? String(ticket) : randomBytes(12).toString("hex");
+		const answer = known ?? run.hook(body);
+		waiting.set(id, answer);
+		// 裁决出错由取结果的那次请求报告
+		answer.catch(() => {});
+		let timer: NodeJS.Timeout | undefined;
+		const late = new Promise<{ wait: string }>((done) => { timer = setTimeout(() => done({ wait: id }), this.#holdMs); });
+		return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+	}
 	#server: Server | undefined;
 	#listening: Promise<number> | undefined;
 
@@ -74,7 +99,7 @@ export class Bridge {
 				// 浏览器里的网页发得出跨源请求但带不了这个头，也读不到回复
 				if (!run || req.method !== "POST") return send(run ? 405 : 401);
 				readJson(req).then(async (body) => {
-					if (req.url === "/hook") return send(200, await run.hook(body));
+					if (req.url === "/hook") return send(200, await this.#decide(run, body, req.headers["x-tna-wait"]));
 					if (req.url === "/mcp") {
 						const answer = await answerMcp(body, run.tools);
 						return answer ? send(200, answer) : send(202);
@@ -82,15 +107,16 @@ export class Bridge {
 					return send(404);
 				}).catch((err: unknown) => send(400, { error: err instanceof Error ? err.message : String(err) }));
 			});
-			// 审批可能要等几个小时
 			server.requestTimeout = 0;
 			server.on("error", fail);
 			server.listen(0, "127.0.0.1", () => { this.#server = server; done((server.address() as AddressInfo).port); });
 		});
 	}
 
-	async open(run: BridgeRun): Promise<{ hook: McpEndpoint; mcp: McpEndpoint; close(): void }> {
-		const base = `http://127.0.0.1:${await this.#listen()}`;
+	/** reach：沙箱里看这个端口要换个地址 */
+	async open(run: BridgeRun, reach?: (port: number) => Promise<string>): Promise<{ hook: McpEndpoint; mcp: McpEndpoint; close(): void }> {
+		const port = await this.#listen();
+		const base = reach ? await reach(port) : `http://127.0.0.1:${port}`;
 		const token = randomBytes(32).toString("base64url");
 		this.#runs.set(token, run);
 		return { hook: { url: `${base}/hook`, token }, mcp: { url: `${base}/mcp`, token }, close: () => void this.#runs.delete(token) };

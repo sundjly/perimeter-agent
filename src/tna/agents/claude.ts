@@ -4,11 +4,12 @@
  * 非交互模式下没被放行的写入与命令也会被 Claude Code 自己拒绝，两层都要失守才会漏。
  */
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { extname, join } from "node:path";
 import { findCommand } from "./detect.ts";
 import { unwrapShell } from "./guard.ts";
-import { agentEnv, spawnAgent } from "./proc.ts";
+import { spawnAgent } from "./proc.ts";
 import { lines } from "./rpc.ts";
 import { type AgentResult, type AgentRunContext, type ToolAction, ZERO } from "./types.ts";
 
@@ -55,7 +56,14 @@ interface Line {
 }
 
 function settings(context: AgentRunContext): object {
-	const script = join(import.meta.dirname, `pre-tool-hook${extname(import.meta.filename)}`);
+	const extension = extname(import.meta.filename);
+	let script = join(import.meta.dirname, `pre-tool-hook${extension}`);
+	if (context.box) {
+		// 沙箱里看不到 TNA 的安装目录，Node 也可能旧到不认识类型注解
+		const source = readFileSync(script, "utf8");
+		script = join(context.runDir, "pre-tool-hook.mjs");
+		writeFileSync(script, extension === ".ts" ? stripTypeScriptTypes(source) : source, { mode: 0o644 });
+	}
 	const file = join(context.runDir, "hook.json");
 	writeFileSync(file, JSON.stringify(context.hook), { mode: 0o600 });
 	const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -66,7 +74,9 @@ function settings(context: AgentRunContext): object {
 			PreToolUse: [{
 				matcher: "*",
 				hooks: [{
-					type: "command", command: [process.execPath, script, file].map(quote).join(" "),
+					type: "command",
+					// Claude Code 只把退出码 2 当成拦下：钩子自己起不来（比如没有 node）也必须算拦下
+					command: `${[context.box ? "node" : process.execPath, script, file].map(quote).join(" ")} || exit 2`,
 					// 钩子超时会被当成没意见，必须比审批时限长
 					timeout: Math.ceil(context.approvalTimeoutMs / 1000) + 3600,
 				}],
@@ -106,10 +116,9 @@ export async function runClaude(context: AgentRunContext): Promise<AgentResult> 
 	if (context.maxCostUsd !== undefined) args.push("--max-budget-usd", String(Math.max(0.01, prior.cost + context.maxCostUsd)));
 	args.push(...agent.args);
 
-	const { child, exited, stderr, stop } = spawnAgent(agent.command, args, {
-		cwd: context.cwd, signal: context.signal, onSpawn: context.onSpawn,
-		// 让它起的子进程（bash、钩子）拿不到自己的登录凭据
-		env: { ...(canScrub() ? { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" } : {}), ...agentEnv("claude", agent), DISABLE_AUTOUPDATER: "1", MCP_TOOL_TIMEOUT: "60000" },
+	const { child, exited, stderr, stop } = spawnAgent(context, args, {
+		// 让它起的子进程（bash、钩子）拿不到自己的登录凭据；沙箱里本来就没有真的
+		...(!context.box && canScrub() ? { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" } : {}), DISABLE_AUTOUPDATER: "1", MCP_TOOL_TIMEOUT: "60000",
 	});
 	child.stdin.end(context.prompt);
 

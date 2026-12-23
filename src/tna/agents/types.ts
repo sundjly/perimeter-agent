@@ -3,6 +3,7 @@
  * 能不能做某件事由 authorize 决定，驱动不做判断；拿不到答复一律当拒绝。
  */
 import type { PriceTable } from "../orchestrator/ports.ts";
+import type { Box } from "./sandbox.ts";
 
 export type AgentKind = "claude" | "codex" | "acp";
 
@@ -25,6 +26,8 @@ export interface AgentConfig {
 	passEnv: string[];
 	/** 直接设置的环境变量，不放密钥 */
 	env: Record<string, string>;
+	/** Docker Sandboxes 的模板；缺省按 agent 选，官方没有的（Gemini、Goose）要自己给 */
+	kit?: string;
 	/** 只有不自带费用的 agent（Codex）才需要 */
 	prices?: PriceTable;
 }
@@ -70,6 +73,8 @@ export interface AgentRunContext {
 	mcp?: McpEndpoint;
 	/** 本次运行专用的目录（工作区之外），放配置文件 */
 	runDir: string;
+	/** 给了就在沙箱里跑，否则直接在本机跑 */
+	box?: Box;
 	approvalTimeoutMs: number;
 	authorize(callId: string, action: ToolAction): Promise<Authorization>;
 	onConversation(conversation: Conversation): void;

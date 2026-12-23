@@ -9,6 +9,7 @@ import { PolicyEngine } from "../policy/engine.ts";
 import type { AgentConfig, AgentKind } from "./agents/types.ts";
 import { PROVIDER_KINDS } from "./api/hook-providers.ts";
 import type { HookSource, ScheduleTrigger } from "./api/hooks.ts";
+import { kitOf } from "./agents/sandbox.ts";
 import { agentModelId } from "./agents/model-client.ts";
 import type { OidcConfig } from "./api/oidc.ts";
 import type { EnterpriseOptions } from "./enterprise/index.ts";
@@ -74,6 +75,8 @@ export interface ServerConfig {
 		approvalTimeoutMs: number;
 		stallTimeoutMs: number;
 		web: boolean;
+		/** sbx = 每个任务在自己的 Docker Sandbox 里跑；缺省直接在本机跑 */
+		sandbox?: "sbx";
 	};
 	executorModel: string;
 	models: { drafter?: ModelSource; attribution?: ModelSource; verifier: { same?: ModelSource; different: ModelSource[] } };
@@ -576,7 +579,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 			const p = prices(n.optNode("prices"));
 			const agent: AgentConfig = {
 				id, kind, command: n.str("command", kind === "acp" ? undefined : kind), args: n.strings("args"), passEnv: n.strings("passEnv"), env,
-				...optionals(n, ["name", "model", "fastModel", "planModel"]),
+				...optionals(n, ["name", "model", "fastModel", "planModel", "kit"]),
 				...(n.raw("models") === undefined ? {} : { models: n.strings("models") }),
 				...(p ? { prices: p } : {}),
 			};
@@ -587,7 +590,11 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		const fallback = a.str("default", list[0]!.id);
 		if (!list.some((x) => x.id === fallback)) fail(a.at("default"), `没有这个 agent：${fallback}`);
 		const stateDir = a.optStr("stateDir");
+		const sandbox = a.optStr("sandbox");
+		if (sandbox !== undefined && sandbox !== "sbx" && sandbox !== "none") fail(a.at("sandbox"), "只能是 sbx 或 none");
+		if (sandbox === "sbx") for (const [i, x] of list.entries()) if (!kitOf(x)) fail(`${a.at("list")}[${i}].kit`, `缺失：Docker Sandboxes 没有 ${x.command} 的官方模板，请写上要用的 kit，或把它从列表里去掉`);
 		const out = {
+			...(sandbox === "sbx" ? { sandbox: "sbx" as const } : {}),
 			list, default: fallback,
 			workspaceRoot: path(a.str("workspaceRoot")),
 			auditFile: path(a.str("auditFile", join(dirname(db), "agent-audit.jsonl"))),

@@ -1,6 +1,7 @@
 /** 按配置起一份预览服务：随机端口、只许绑回环、起不来说得清原因。 */
 import { createConnection, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
+import type { Box } from "../agents/sandbox.ts";
 import type { PreviewConfig } from "./ports.ts";
 import { type Proc, startProcess } from "./proc.ts";
 
@@ -40,7 +41,7 @@ const outward = (): string[] => Object.values(networkInterfaces()).flatMap((list
 
 const last = (text: string) => text.trim().split("\n").slice(-3).join("\n").slice(-400);
 
-export async function startPreview(dir: string, config: PreviewConfig, signal: AbortSignal): Promise<Preview> {
+export async function startPreview(dir: string, config: PreviewConfig, signal: AbortSignal, box?: Box): Promise<Preview> {
 	signal.throwIfAborted();
 	const templated = config.url.includes("{port}");
 	const url = new URL(config.url.replaceAll("{port}", String(await freePort())));
@@ -48,7 +49,10 @@ export async function startPreview(dir: string, config: PreviewConfig, signal: A
 	const host = url.hostname.replace(/^\[|\]$/g, "");
 	// 端口上已经有人时，截到的会是别人的页面
 	if (!templated && await reachable(host, port)) throw new Error(`端口 ${port} 已被占用`);
-	const proc = startProcess(config.command.replaceAll("{port}", String(port)), dir, { PORT: String(port), HOST: "127.0.0.1", BROWSER: "none", CI: "1" });
+	// 沙箱里只绑回环就转发不出来；转发到宿主的那一头仍然只在回环上
+	const bind = box ? "0.0.0.0" : "127.0.0.1";
+	await box?.publish(port);
+	const proc = startProcess(config.command.replaceAll("{port}", String(port)).replaceAll("{host}", bind), dir, { PORT: String(port), HOST: bind, BROWSER: "none", CI: "1" }, box);
 	const urlOf = (path: string) => new URL(url.origin + (path.startsWith("/") ? path : `/${path}`)).href;
 	const ready = urlOf(config.readyPath ?? config.paths[0] ?? "/");
 	const deadline = Date.now() + (config.readyTimeoutMs ?? 60_000);
@@ -68,7 +72,7 @@ export async function startPreview(dir: string, config: PreviewConfig, signal: A
 			if (Date.now() > deadline) throw new Error(`等了 ${Math.round((config.readyTimeoutMs ?? 60_000) / 1000)} 秒还没有应答：${last(proc.tail()) || "没有输出"}`);
 			await new Promise((r) => setTimeout(r, 150));
 		}
-		for (const address of outward()) {
+		for (const address of box ? [] : outward()) {
 			if (await reachable(address, port)) throw new Error("预览监听了回环以外的地址，已停掉；请让命令只绑定 127.0.0.1");
 		}
 	} catch (err) {

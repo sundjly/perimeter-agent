@@ -9,6 +9,7 @@ import { JwtAuthenticator, RemoteJwks } from "../gateway/auth.ts";
 import type { RunTool } from "./agents/bridge.ts";
 import { AgentExecutor } from "./agents/executor.ts";
 import { AgentModelClient } from "./agents/model-client.ts";
+import { Boxes } from "./agents/sandbox.ts";
 import { type AuthConfig, createTnaServer } from "./api/server.ts";
 import { TnaDb, TnaError } from "./db.ts";
 import { LivePreviews } from "./evidence/live.ts";
@@ -50,7 +51,7 @@ function serverAuth(config: ServerConfig): AuthConfig {
 
 interface ExecutorPort { port: Executor; git: WorkspaceGit }
 
-function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agents"]>, closers: (() => unknown)[], tools: (runId: string) => RunTool[]): ExecutorPort {
+function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agents"]>, closers: (() => unknown)[], tools: (runId: string) => RunTool[], boxes: Boxes | undefined): ExecutorPort {
 	mkdirSync(dirname(agents.auditFile), { recursive: true });
 	const audit = AuditLog.open(agents.auditFile);
 	closers.push(() => audit.close());
@@ -58,7 +59,7 @@ function agentPort(config: ServerConfig, agents: NonNullable<ServerConfig["agent
 		agents: agents.list, defaultAgent: agents.default, policy: config.policy, repos: config.repos, audit,
 		workspaceRoot: agents.workspaceRoot, approvalTimeoutMs: agents.approvalTimeoutMs, stallTimeoutMs: agents.stallTimeoutMs, web: agents.web,
 		tools: (spec) => tools(spec.runId),
-		...(agents.stateDir ? { stateDir: agents.stateDir } : {}),
+		...(agents.stateDir ? { stateDir: agents.stateDir } : {}), ...(boxes ? { boxes } : {}),
 	});
 	closers.push(() => executor.close());
 	return { port: executor, git: executor.git };
@@ -106,12 +107,13 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 	};
 	try {
 		const { agents } = config;
-		const { port, git } = agents ? agentPort(config, agents, closers, (runId) => app.agentMemory.tools(runId)) : await gatewayPort(config, config.gateway!, closers);
+		const boxes = agents?.sandbox ? new Boxes(join(agents.stateDir ?? `${agents.workspaceRoot}.tna-state`, "boxes")) : undefined;
+		const { port, git } = agents ? agentPort(config, agents, closers, (runId) => app.agentMemory.tools(runId), boxes) : await gatewayPort(config, config.gateway!, closers);
 		const client = (source: ModelSource) => {
 			if (!("agent" in source)) return new OpenAiModelClient(source);
 			return new AgentModelClient(agents!.list.find((a) => a.id === source.agent)!, source.model);
 		};
-		const evidence = new EvidenceService({ workspaceRoot: (agents ?? config.gateway!).workspaceRoot, repos: config.repos, policy: config.policy });
+		const evidence = new EvidenceService({ workspaceRoot: (agents ?? config.gateway!).workspaceRoot, repos: config.repos, policy: config.policy, ...(boxes ? { boxes } : {}) });
 		const previews = new LivePreviews(evidence, config.previews);
 		closers.push(() => previews.close());
 		const { drafter, attribution, verifier } = config.models;

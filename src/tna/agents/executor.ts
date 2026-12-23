@@ -6,7 +6,7 @@
  * 重启后同一 runId 再来，返回 lost，编排器会带着原会话续跑，改动都还在工作区里。
  */
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AuditInput } from "../../audit/log.ts";
@@ -21,6 +21,7 @@ import { claudeAction, type HookInput, runClaude } from "./claude.ts";
 import { runCodex } from "./codex.ts";
 import { AGENT_CONFIG_ROOTS, RunGuard } from "./guard.ts";
 import { processIdentity, runShell, stopGroup, TIMEOUT_CODE } from "./proc.ts";
+import { BOX_HOME, type Box, Boxes, kitOf } from "./sandbox.ts";
 import type { AgentConfig, AgentDriver, AgentKind, AgentResult, Authorization, Conversation, TokenTotals, ToolAction } from "./types.ts";
 
 export const DRIVERS: Record<AgentKind, AgentDriver> = { claude: runClaude, codex: runCodex, acp: runAcp };
@@ -39,6 +40,8 @@ export interface AgentExecutorConfig {
 	stallTimeoutMs: number;
 	web?: boolean;
 	maxDiffBytes?: number;
+	/** 给了就在 Docker Sandboxes 里跑：agent 一个，验收命令另一个 */
+	boxes?: Boxes;
 	/** 不给就不留审计 */
 	audit?: { append(entry: AuditInput): unknown };
 	/** 给这次运行的额外工具（记忆检索） */
@@ -53,6 +56,8 @@ interface AgentSession {
 	gitConfig?: string;
 	/** 准备命令还没成功跑过 */
 	setup?: string;
+	/** 为它开过的沙箱，释放会话时一并删掉 */
+	boxes?: string[];
 }
 
 interface RunRecord {
@@ -63,14 +68,37 @@ interface RunRecord {
 	outcome?: RunOutcome;
 }
 
+/** agent 有 sudo，能改掉自己沙箱里的 npm、node：验收命令必须在它碰不到的另一个里跑 */
+const boxKey = (sessionRef: string, use: string): string => `${sessionRef}/${use}`;
+const CHECKS = "checks";
+
 interface Pending { finish(allow: boolean, actor: string | undefined): void }
 
-interface RunDeps { config: AgentExecutorConfig; store: Store; git: WorkspaceGit; bridge: Bridge }
+interface RunDeps {
+	config: AgentExecutorConfig; store: Store; git: WorkspaceGit; bridge: Bridge;
+	/** 打开会话的某个沙箱；新开的要先跑一遍准备命令 */
+	openBox(sessionRef: string, use: string, kit?: string): Promise<{ box: Box; fresh: boolean } | undefined>;
+}
 /** 为什么提前停：用户中止 / 本进程退出 / 停滞 / 回调出错 */
 type StopReason = "abort" | "close" | "stall" | "hook";
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const clip = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max)}…` : s);
+
+/**
+ * 接下来宿主要在这个仓库里跑 git，而 .git 里的东西 agent 全改得了：配置、钩子、commondir 都能让 git 执行命令，
+ * 换成软链接则能让下面的写入落到别处。
+ */
+function resetGitDir(workspace: string, config: string | undefined): void {
+	const dir = join(workspace, ".git");
+	if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new TnaError("unavailable", "工作区的 .git 被换掉了，不能再用；请重新委派这个任务");
+	for (const name of ["hooks", "commondir", "config.worktree"]) rmSync(join(dir, name), { recursive: true, force: true });
+	if (config === undefined) return;
+	const file = join(dir, "config");
+	if (lstatSync(file, { throwIfNoEntry: false })?.isFile() && readFileSync(file, "utf8") === config) return;
+	rmSync(file, { recursive: true, force: true });
+	writeFileSync(file, config, { flag: "wx" });
+}
 
 class AgentRun implements RunHandle {
 	readonly spec: RunSpec;
@@ -162,6 +190,7 @@ class AgentRun implements RunHandle {
 			if (previous.outcome) return previous.outcome;
 			// 上个进程没来得及收尾：先确认它启动的 agent 已经停了，两个 agent 不能同时改一个工作区
 			if (previous.pid && previous.identity && processIdentity(previous.pid) === previous.identity) await stopGroup(previous.pid);
+			await config.boxes?.existing(boxKey(spec.sessionRef, previous.agent)).stop();
 			const outcome: RunOutcome = { kind: "lost", reason: "TNA 重启，运行被中断" };
 			store.write("agent-runs", spec.runId, { ...previous, outcome });
 			return outcome;
@@ -170,17 +199,17 @@ class AgentRun implements RunHandle {
 
 		const record: RunRecord = { sessionRef: spec.sessionRef, agent: agentId };
 		store.write("agent-runs", spec.runId, record);
-		const workspace = await this.#prepare();
+		const { workspace, box } = await this.#prepare(agent);
 		if (this.#stop === "abort") return { kind: "aborted" };
 		const session = store.read<AgentSession>("agent-sessions", spec.sessionRef)!;
 		const save = () => store.write("agent-sessions", spec.sessionRef, session);
 
-		const runDir = mkdtempSync(join(tmpdir(), "tna-run-"));
+		const runDir = mkdtempSync(join(box?.shared ?? tmpdir(), "tna-run-"));
 		const guard = new RunGuard({
 			policy: config.policy, repo: spec.repo, team: spec.tenantId, workspace,
 			// agent 把过长的命令输出存在自己的目录里再读回来
-			readRoots: [join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"), join(homedir(), ".claude", "skills")],
-			writeRoots: [join(tmpdir(), `claude-${process.getuid?.() ?? 0}`)],
+			readRoots: box ? [join(BOX_HOME, ".claude")] : [join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects"), join(homedir(), ".claude", "skills")],
+			writeRoots: box ? [] : [join(tmpdir(), `claude-${process.getuid?.() ?? 0}`)],
 			readOnly: spec.readOnly === true, stepApproval: spec.stepApproval === true, web: config.web !== false,
 		});
 		const authorize = (callId: string, action: ToolAction) => this.#authorize(guard, callId, action);
@@ -190,7 +219,7 @@ class AgentRun implements RunHandle {
 				typeof (input as HookInput).cwd === "string" ? String((input as HookInput).cwd) : undefined,
 			)),
 			tools: config.tools?.(spec) ?? [],
-		});
+		}, box && ((port) => box.reach(port)));
 		const watchdog = setInterval(() => {
 			if (!this.#pending.size && Date.now() - this.#lastSeen > config.stallTimeoutMs) this.#halt("stall");
 		}, Math.min(config.stallTimeoutMs / 4, 5000));
@@ -198,7 +227,7 @@ class AgentRun implements RunHandle {
 		this.#audit({ kind: "prompt", summary: clip(`${spec.readOnly ? "计划" : "执行"}：${spec.taskId}`, 200) });
 		let result: AgentResult;
 		const attempt = (conversation: Conversation | undefined) => DRIVERS[agent.kind]({
-			agent, cwd: workspace, prompt: spec.prompt, readOnly: spec.readOnly === true, signal: this.#cancel.signal, runDir,
+			agent, cwd: workspace, prompt: spec.prompt, readOnly: spec.readOnly === true, signal: this.#cancel.signal, runDir, ...(box ? { box } : {}),
 			approvalTimeoutMs: config.approvalTimeoutMs, hook: channel.hook, mcp: channel.mcp, authorize,
 			...(spec.agentModel ? { model: spec.agentModel } : {}), ...(conversation ? { conversation } : {}),
 			...(spec.maxCostUsd === undefined ? {} : { maxCostUsd: spec.maxCostUsd }),
@@ -256,7 +285,7 @@ class AgentRun implements RunHandle {
 		return { kind: result.kind, reason: result.reason };
 	}
 
-	async #prepare(): Promise<string> {
+	async #prepare(agent: AgentConfig): Promise<{ workspace: string; box?: Box }> {
 		const { config, store, git } = this.#deps;
 		const { spec } = this;
 		if (!config.repos[spec.repo]?.source) throw new TnaError("invalid_input", `仓库 ${spec.repo} 没有配置本地路径，本机 agent 需要它`);
@@ -269,26 +298,33 @@ class AgentRun implements RunHandle {
 			store.write("agent-sessions", spec.sessionRef, { conversations: {}, gitConfig: readFileSync(join(workspace, ".git/config"), "utf8"), ...(setup ? { setup } : {}) } satisfies AgentSession);
 		}
 		const session = store.read<AgentSession>("agent-sessions", spec.sessionRef)!;
-		if (session.setup) {
-			this.#call(() => this.#hooks.onProgress(`准备工作区：${session.setup}`));
+		if (config.boxes) this.#call(() => this.#hooks.onProgress("准备沙箱"));
+		const opened = await this.#deps.openBox(spec.sessionRef, agent.id, kitOf(agent));
+		const box = opened?.box;
+		const ready = { workspace, ...(box ? { box } : {}) };
+		Object.assign(session, store.read<AgentSession>("agent-sessions", spec.sessionRef));
+		// 换了 agent 就换了沙箱，里面什么都没装过
+		const setup = session.setup ?? (opened?.fresh ? config.repos[spec.repo]!.setup : undefined);
+		if (setup) {
+			this.#call(() => this.#hooks.onProgress(`准备工作区：${setup}`));
 			const keepAlive = setInterval(() => this.#touch(), 1000);
-			const { code, stdout, stderr } = await runShell(session.setup, workspace, SETUP_TIMEOUT_MS, undefined, this.#cancel.signal).finally(() => clearInterval(keepAlive));
-			this.#audit({ kind: "tool.result", summary: clip(`准备工作区：${session.setup}`, 300), command: session.setup, ok: code === 0 });
-			if (this.#stop) return workspace;
+			const { code, stdout, stderr } = await runShell(setup, workspace, SETUP_TIMEOUT_MS, { box, signal: this.#cancel.signal }).finally(() => clearInterval(keepAlive));
+			this.#audit({ kind: "tool.result", summary: clip(`准备工作区：${setup}`, 300), command: setup, ok: code === 0 });
+			// 没装成就删掉重来，否则下次会以为已经准备过
+			if (code !== 0 || this.#stop) await box?.remove();
+			if (this.#stop) return ready;
 			// 依赖没装好就开工，判据只会以误导人的方式失败
-			if (code !== 0) throw new TnaError("unavailable", `准备工作区失败（${session.setup}，退出码 ${code}）：${(stderr.trim() || stdout.trim()).slice(-600)}`);
+			if (code !== 0) throw new TnaError("unavailable", `准备工作区失败（${setup}，退出码 ${code}）：${(stderr.trim() || stdout.trim()).slice(-600)}`);
 			delete session.setup;
 			store.write("agent-sessions", spec.sessionRef, session);
 		}
 		if (!record.opened) store.write("sessions", spec.sessionRef, { ...record, opened: true });
-		return workspace;
+		return ready;
 	}
 
 	/** 命令绕过了事前检查也改不进结果：按实际改动复查，命中禁改路径的还原 */
 	async #enforce(guard: RunGuard, git: WorkspaceGit, workspace: string, session: AgentSession): Promise<void> {
-		const config = join(workspace, ".git/config");
-		if (session.gitConfig !== undefined && (!existsSync(config) || readFileSync(config, "utf8") !== session.gitConfig)) writeFileSync(config, session.gitConfig);
-		rmSync(join(workspace, ".git/hooks"), { recursive: true, force: true });
+		resetGitDir(workspace, session.gitConfig);
 		await this.#dropHiddenConfig(guard, workspace);
 		await git.withSnapshot(this.spec.sessionRef, async (snapshot) => {
 			const denied = snapshot.diff.files.flatMap((path) => {
@@ -440,7 +476,7 @@ export class AgentExecutor implements Executor {
 				abort: () => Promise.resolve(),
 			};
 		}
-		const run = new AgentRun({ config: this.#config, store: this.#store, git: this.git, bridge: this.#bridge }, spec, hooks);
+		const run = new AgentRun({ config: this.#config, store: this.#store, git: this.git, bridge: this.#bridge, openBox: (ref, use, kit) => this.#openBox(ref, use, kit) }, spec, hooks);
 		this.#active.set(spec.sessionRef, run);
 		void run.result.then(() => this.#active.delete(spec.sessionRef));
 		return run;
@@ -453,8 +489,28 @@ export class AgentExecutor implements Executor {
 	}
 
 	async exec(sessionRef: string, command: string, timeoutMs: number): Promise<ExecResult> {
-		const result = await runShell(command, this.workspacePath(sessionRef), timeoutMs);
+		const workspace = this.workspacePath(sessionRef);
+		const opened = await this.#openBox(sessionRef, CHECKS);
+		if (opened?.fresh) {
+			const { repo } = this.git.session(sessionRef);
+			const setup = this.#config.repos[repo]?.setup;
+			const done = setup ? await runShell(setup, workspace, SETUP_TIMEOUT_MS, { box: opened.box }) : undefined;
+			if (done && done.code !== 0) {
+				await opened.box.remove();
+				return { ...done, stderr: `准备验收沙箱失败（${setup}）\n${done.stderr}`, timedOut: done.code === TIMEOUT_CODE };
+			}
+		}
+		const result = await runShell(command, workspace, timeoutMs, { box: opened?.box });
 		return { ...result, timedOut: result.code === TIMEOUT_CODE };
+	}
+
+	async #openBox(sessionRef: string, use: string, kit?: string): Promise<{ box: Box; fresh: boolean } | undefined> {
+		const { boxes, workspaceRoot } = this.#config;
+		if (!boxes) return undefined;
+		const session = this.#store.read<AgentSession>("agent-sessions", sessionRef);
+		// 先记名字再创建：中途崩了也知道要删哪个
+		if (session && !session.boxes?.includes(use)) this.#store.write("agent-sessions", sessionRef, { ...session, boxes: [...(session.boxes ?? []), use] });
+		return boxes.open(boxKey(sessionRef, use), { mounts: [join(resolve(workspaceRoot), sessionRef)], ...(kit ? { kit } : {}) });
 	}
 
 	diff(sessionRef: string): Promise<WorkspaceDiff> {
@@ -466,6 +522,8 @@ export class AgentExecutor implements Executor {
 		if (this.#active.has(sessionRef)) throw new TnaError("conflict", "会话里还有进行中的运行");
 		const record = this.#store.read<SessionRecord>("sessions", sessionRef);
 		if (!record || record.released) return;
+		const { boxes } = this.#config;
+		if (boxes) await Promise.all((this.#store.read<AgentSession>("agent-sessions", sessionRef)?.boxes ?? []).map((use) => boxes.existing(boxKey(sessionRef, use)).remove()));
 		rmSync(join(this.#config.workspaceRoot, sessionRef), { recursive: true, force: true });
 		this.#store.write("sessions", sessionRef, { ...record, released: true });
 	}

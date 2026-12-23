@@ -6,6 +6,7 @@ import { execFile } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { Box } from "../agents/sandbox.ts";
 
 const GUARDS = [
 	"-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
@@ -23,16 +24,19 @@ function alive(pid: number): boolean {
 }
 
 /** 被强杀的进程会留下检出目录；名字带进程号，只删进程已经不在的 */
-export function sweepCheckouts(root = tmpdir()): void {
+export function sweepCheckouts(root = tmpdir()): string[] {
+	const swept: string[] = [];
 	for (const name of readdirSync(root)) {
 		const pid = Number(new RegExp(`^${PREFIX}(\\d+)-`).exec(name)?.[1]);
 		if (!pid || alive(pid)) continue;
 		try {
 			rmSync(join(root, name), { recursive: true, force: true });
+			swept.push(name);
 		} catch {
 			// 别的用户的目录删不掉就算了
 		}
 	}
+	return swept;
 }
 
 export interface CheckoutSpec {
@@ -49,6 +53,8 @@ export interface CheckoutSpec {
 export interface Checkout {
 	dir: string;
 	after: string;
+	/** 开了沙箱时，这份检出里的命令都在它里面跑 */
+	box?: Box;
 	before(): Promise<string>;
 	dispose(): void;
 }

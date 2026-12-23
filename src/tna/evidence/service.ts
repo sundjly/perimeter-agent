@@ -5,7 +5,8 @@
  */
 import { constants, existsSync } from "node:fs";
 import { lstat, open, readFile, realpath } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
+import type { Box, Boxes } from "../agents/sandbox.ts";
 import type { CommandPolicy } from "../orchestrator/settings.ts";
 import { type BrowserLauncher, launcher, type Shot } from "./browser.ts";
 import { type Checkout, checkout, sweepCheckouts } from "./checkout.ts";
@@ -22,6 +23,8 @@ export interface EvidenceServiceConfig {
 	repos: Record<string, { source?: string }>;
 	policy: CommandPolicy;
 	browser?: BrowserLauncher;
+	/** 给了就把检出里的命令放进沙箱；浏览器只访问转发出来的端口，留在宿主 */
+	boxes?: Boxes;
 	setupTimeoutMs?: number;
 	commandTimeoutMs?: number;
 	/** 一次采集的总时限 */
@@ -63,7 +66,8 @@ export class EvidenceService implements EvidenceCollector {
 	#queue: Promise<unknown> = Promise.resolve();
 
 	constructor(config: EvidenceServiceConfig) {
-		sweepCheckouts();
+		// 上个进程被强杀时留下的检出与它的沙箱
+		for (const name of sweepCheckouts()) void config.boxes?.existing(`evidence/${name}`).remove();
 		this.#config = config;
 		this.#browser = config.browser ?? launcher();
 	}
@@ -79,17 +83,31 @@ export class EvidenceService implements EvidenceCollector {
 		return this.#config.policy.evaluate({ tool: "bash", command }, { repo, team: tenantId }).decision === "allow";
 	}
 
-	checkout(request: Pick<CollectRequest, "repo" | "sessionRef" | "signal"> & { diff: { baseCommit: string; tree: string } }): Promise<Checkout> {
+	async checkout(request: Pick<CollectRequest, "repo" | "sessionRef" | "signal"> & { diff: { baseCommit: string; tree: string } }): Promise<Checkout> {
 		const source = this.#config.repos[request.repo]?.source;
-		return checkout({
+		const trees = await checkout({
 			workspace: resolve(this.#config.workspaceRoot, request.sessionRef), base: request.diff.baseCommit, tree: request.diff.tree, signal: request.signal,
 			...(source ? { source } : {}),
 		});
+		const { boxes } = this.#config;
+		if (!boxes) return trees;
+		const key = `evidence/${basename(trees.dir)}`;
+		const dispose = () => {
+			trees.dispose();
+			void boxes.existing(key).remove();
+		};
+		try {
+			const { box } = await boxes.open(key, { mounts: [trees.dir] });
+			return { ...trees, box, dispose };
+		} catch (err) {
+			dispose();
+			throw err;
+		}
 	}
 
-	async setup(command: string | undefined, dir: string, signal: AbortSignal): Promise<void> {
+	async setup(command: string | undefined, dir: string, signal: AbortSignal, box?: Box): Promise<void> {
 		if (!command) return;
-		const r = await runCommand(command, dir, { timeoutMs: this.#config.setupTimeoutMs ?? 5 * 60_000, signal, env: { CI: "1" } });
+		const r = await runCommand(command, dir, { timeoutMs: this.#config.setupTimeoutMs ?? 5 * 60_000, signal, env: { CI: "1" }, box });
 		if (r.code !== 0) throw new Error(`准备命令失败（退出码 ${r.code}${r.timedOut ? "，超时" : ""}）：${r.output.trim().slice(-300)}`);
 	}
 
@@ -138,13 +156,13 @@ export class EvidenceService implements EvidenceCollector {
 				const ready = new Map<string, string>();
 				for (const dir of [before, trees.after]) {
 					try {
-						await this.setup(config.setup, dir, signal);
+						await this.setup(config.setup, dir, signal, trees.box);
 					} catch (err) {
 						ready.set(dir, why(err));
 					}
 				}
-				if (preview) await this.#shots(preview, before, trees.after, ready, out, signal);
-				for (const item of perf) await this.#perf(item, before, trees.after, ready, out, signal);
+				if (preview) await this.#shots(preview, before, trees.after, ready, out, signal, trees.box);
+				for (const item of perf) await this.#perf(item, before, trees.after, ready, out, signal, trees.box);
 			}
 		} catch (err) {
 			out.unverified.push(`证据没有采全：${request.signal.aborted ? "已中止" : signal.aborted ? "超过总时限" : why(err)}`);
@@ -170,8 +188,8 @@ export class EvidenceService implements EvidenceCollector {
 	}
 
 	/** 起一份预览，把每个页面 × 视口截下来；键是「页面 + 视口」 */
-	async #round(config: PreviewConfig, dir: string, signal: AbortSignal): Promise<Map<string, Shot | string> | "no-browser"> {
-		const preview = await startPreview(dir, config, signal);
+	async #round(config: PreviewConfig, dir: string, signal: AbortSignal, box?: Box): Promise<Map<string, Shot | string> | "no-browser"> {
+		const preview = await startPreview(dir, config, signal, box);
 		try {
 			const browser = await this.#browser(preview.origin);
 			if (!browser) return "no-browser";
@@ -197,12 +215,12 @@ export class EvidenceService implements EvidenceCollector {
 		}
 	}
 
-	async #shots(config: PreviewConfig, beforeDir: string, afterDir: string, broken: Map<string, string>, out: Collected, signal: AbortSignal): Promise<void> {
+	async #shots(config: PreviewConfig, beforeDir: string, afterDir: string, broken: Map<string, string>, out: Collected, signal: AbortSignal, box?: Box): Promise<void> {
 		const attempt = async (dir: string): Promise<Map<string, Shot | string> | "no-browser" | { failed: string }> => {
 			const reason = broken.get(dir);
 			if (reason !== undefined) return { failed: reason };
 			try {
-				return await this.#round(config, dir, signal);
+				return await this.#round(config, dir, signal, box);
 			} catch (err) {
 				signal.throwIfAborted();
 				return { failed: why(err) };
@@ -262,13 +280,13 @@ export class EvidenceService implements EvidenceCollector {
 		if (compared > 0 && visible === 0) out.unverified.push(`改动前后的 ${compared} 组截图没有可见变化：这次的界面改动可能不在这些页面上`);
 	}
 
-	async #perf(config: PerfConfig, beforeDir: string, afterDir: string, broken: Map<string, string>, out: Collected, signal: AbortSignal): Promise<void> {
+	async #perf(config: PerfConfig, beforeDir: string, afterDir: string, broken: Map<string, string>, out: Collected, signal: AbortSignal, box?: Box): Promise<void> {
 		const logs: string[] = [];
 		const measure = async (dir: string, name: string): Promise<number | string> => {
 			const reason = broken.get(dir);
 			if (reason !== undefined) return reason;
 			if (config.command) {
-				const r = await runCommand(config.command, dir, { timeoutMs: this.#config.commandTimeoutMs ?? 10 * 60_000, signal, env: { CI: "1" } });
+				const r = await runCommand(config.command, dir, { timeoutMs: this.#config.commandTimeoutMs ?? 10 * 60_000, signal, env: { CI: "1" }, box });
 				logs.push(`── ${name}（退出码 ${r.code}）──\n${r.output}`);
 				if (r.code !== 0) return `命令失败（退出码 ${r.code}${r.timedOut ? "，超时" : ""}）`;
 				if (config.size === undefined) return parseMetric(r.output, config.parse) ?? "输出里没有找到数值";

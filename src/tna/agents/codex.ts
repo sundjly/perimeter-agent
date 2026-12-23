@@ -3,7 +3,7 @@
  * approvalPolicy=untrusted 时每条命令、每次改文件都会先来问；沙箱仍然开着，两层叠加。
  */
 import { unwrapShell } from "./guard.ts";
-import { agentEnv, spawnAgent } from "./proc.ts";
+import { spawnAgent } from "./proc.ts";
 import { RpcError, RpcPeer } from "./rpc.ts";
 import { type AgentResult, type AgentRunContext, type TokenTotals, type ToolAction, ZERO } from "./types.ts";
 
@@ -20,9 +20,7 @@ const totalsOf = (t: Tokens | undefined): TokenTotals => {
 export async function runCodex(context: AgentRunContext): Promise<AgentResult> {
 	const { agent, oneShot, conversation } = context;
 	const model = context.model ?? agent.model;
-	const { child, exited, stderr, stop } = spawnAgent(agent.command, [...agent.args, "app-server"], {
-		cwd: context.cwd, env: agentEnv("codex", agent), signal: context.signal, onSpawn: context.onSpawn,
-	});
+	const { child, exited, stderr, stop } = spawnAgent(context, [...agent.args, "app-server"]);
 
 	const items = new Map<string, Item>();
 	const asked = new Set<string>();

@@ -1,10 +1,12 @@
 /**
- * 起一条 shell 命令并保证能收干净。跑的是任务分支上的代码：与判据命令同样没有隔离，
- * 但它会常驻（开发服务器），所以要连它 setsid 出去的后代也一起收掉。
+ * 起一条 shell 命令并保证能收干净。跑的是任务分支上的代码：没开沙箱时与判据命令同样没有隔离，
+ * 而它会常驻（开发服务器），所以要连它 setsid 出去的后代也一起收掉。
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
+import { AGENT_MARK } from "../agents/proc.ts";
+import type { Box } from "../agents/sandbox.ts";
 
 const KEEP = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TZ"];
 const MARK = "TNA_EVIDENCE_PROC";
@@ -56,11 +58,12 @@ function reapOnExit(): void {
 	});
 }
 
-export function startProcess(command: string, cwd: string, env: Record<string, string> = {}): Proc {
+export function startProcess(command: string, cwd: string, env: Record<string, string> = {}, box?: Box): Proc {
 	reapOnExit();
 	const mark = randomBytes(12).toString("hex");
 	const base = Object.fromEntries(KEEP.flatMap((k) => (process.env[k] === undefined ? [] : [[k, process.env[k]!]])));
-	const child = spawn("/bin/sh", ["-c", command], { cwd, env: { ...base, ...env, [MARK]: mark }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+	const start = box ? box.launch("sh", ["-c", command], { cwd, env: { ...env, [AGENT_MARK]: "1" } }) : { command: "/bin/sh", args: ["-c", command], env: { ...base, ...env, [AGENT_MARK]: "1" } };
+	const child = spawn(start.command, start.args, { cwd, env: { ...start.env, [MARK]: mark }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 	live.add(child);
 	let output = "";
 	const keep = (d: Buffer) => { output = (output + d.toString("utf8")).slice(-TAIL); };
@@ -95,6 +98,7 @@ export function startProcess(command: string, cwd: string, env: Record<string, s
 				// 扫描的空档里还可能再生出新的，扫到没有为止
 				for (let round = 0, left = strays(mark); left.length > 0 && round < 10; round++, left = strays(mark)) for (const stray of left) signal(stray, "SIGKILL");
 			}
+			await box?.stop();
 			child.stdout.destroy();
 			child.stderr.destroy();
 			live.delete(child);
@@ -104,9 +108,9 @@ export function startProcess(command: string, cwd: string, env: Record<string, s
 
 export interface CommandResult { code: number; output: string; timedOut: boolean }
 
-export async function runCommand(command: string, cwd: string, options: { timeoutMs: number; signal: AbortSignal; env?: Record<string, string> }): Promise<CommandResult> {
+export async function runCommand(command: string, cwd: string, options: { timeoutMs: number; signal: AbortSignal; env?: Record<string, string>; box?: Box | undefined }): Promise<CommandResult> {
 	options.signal.throwIfAborted();
-	const proc = startProcess(command, cwd, options.env);
+	const proc = startProcess(command, cwd, options.env, options.box);
 	let timedOut = false;
 	let timer: NodeJS.Timeout | undefined;
 	const abort = () => void proc.stop();
