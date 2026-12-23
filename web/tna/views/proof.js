@@ -1,4 +1,5 @@
 /** 证据里「数字」和「怎么自己验证」的部分：性能对比、复现步骤、活预览。 */
+import { writeClipboard } from "../browser.js";
 import { h, icon } from "../dom.js";
 import { tr, ts } from "../i18n.js";
 import { reproSteps } from "../review-model.js";
@@ -6,7 +7,7 @@ import { button, tag } from "../ui.js";
 
 export async function copyText(ctx, text) {
 	try {
-		await navigator.clipboard.writeText(text);
+		await writeClipboard(text);
 		ctx.say(tr`已复制`);
 	} catch {
 		ctx.say(tr`无法自动复制，请选中文字后手动复制。`, "bad");

@@ -1,3 +1,4 @@
+import { uuid } from "./browser.js";
 import { createApi } from "./api.js";
 import { h, icon, visit } from "./dom.js";
 import { bindStatic, currentLang, labels, LANGS, onLang, tr } from "./i18n.js";
@@ -82,7 +83,7 @@ let waitingCount = 0;
 const api = createApi({
 	fetch: (url, init) => fetch(url, init),
 	auth: () => ({ csrfToken: me?.csrfToken }),
-	uuid: () => crypto.randomUUID(),
+	uuid,
 	onUnauthenticated: () => signOut(),
 });
 

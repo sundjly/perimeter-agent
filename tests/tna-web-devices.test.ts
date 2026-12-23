@@ -17,7 +17,8 @@ try {
 
 test("设置里配对手机：二维码 → 手机浏览器登录 → 电脑上看到并移除", { skip: !chromium && "没有装 playwright" }, async (t) => {
 	const h = await harness({ auth: DEMO, allowedOrigins: [], webRoot: join(import.meta.dirname, "../web/tna") });
-	const browser = await chromium.launch();
+	// 手机从局域网地址打开，浏览器当它不安全；127.0.0.1 不算，测不出缺了哪些接口
+	const browser = await chromium.launch({ args: ["--host-resolver-rules=MAP studio.local 127.0.0.1", "--no-proxy-server"] });
 	t.after(async () => { await browser.close(); await h.close(); });
 	const problems: string[] = [];
 	const open = async (options: object) => {
@@ -43,16 +44,23 @@ test("设置里配对手机：二维码 → 手机浏览器登录 → 电脑上�
 	const remote = await (await fetch(`${h.base}/api/v1/remote`, { headers: { authorization: `Bearer ${DEMO.mode === "demo" ? DEMO.token : ""}`, "x-actor": "root" } })).json() as { port: number };
 
 	const phone = await open({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1" });
-	await phone.goto(`http://127.0.0.1:${remote.port}/`);
+	await phone.goto(`http://studio.local:${remote.port}/`);
 	await phone.locator("#pair-link").waitFor();
 	assert.equal(await phone.locator("#login-form").isVisible(), false, "共享令牌在这里不管用，不该让人填");
-	await phone.goto(`http://127.0.0.1:${remote.port}/pair#c=${code}&n=MacBook`);
+	await phone.goto(`http://studio.local:${remote.port}/pair#c=${code}&n=MacBook`);
 	assert.equal(new URL(phone.url()).hash, "", "配对码不留在地址栏");
 	assert.match(await phone.getAttribute("a.btn", "href"), new RegExp(`^tna://pair\\?url=.*&code=${code}&name=MacBook$`));
 	await phone.fill('[name="name"]', "我的手机");
 	await phone.click('button[type="submit"]');
 	await phone.locator("#shell:not([hidden])").waitFor();
 	assert.equal(await phone.textContent("#who"), "root");
+
+	assert.equal(await phone.evaluate(() => isSecureContext), false);
+	// 写得进去：每个写请求都要带一个随机编号
+	const saved = phone.waitForResponse((r: any) => r.url().endsWith("/me/preferences") && r.request().method() === "POST");
+	await phone.evaluate(() => document.querySelector<HTMLElement>('[data-do="settings"]')!.click());
+	await phone.locator('[name="theme"]:not(:checked)').first().check({ force: true });
+	assert.equal((await saved).status(), 200);
 
 	await pc.locator(".device-list li", { hasText: "我的手机" }).waitFor();
 	assert.equal(await pc.locator("canvas.qr").count(), 0, "用过的二维码自己收起");

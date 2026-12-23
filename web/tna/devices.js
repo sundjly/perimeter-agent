@@ -1,4 +1,5 @@
 /** 设置里的「手机与设备」：打开访问、扫码配对、移除设备。 */
+import { writeClipboard } from "./browser.js";
 import { h } from "./dom.js";
 import { hostKind } from "./native.js";
 import { labels, tr, ts } from "./i18n.js";
@@ -133,7 +134,7 @@ export function createDevices({ api, say, me, isOpen }) {
 		return h("div", { className: "relay" },
 			h("p", null, tr`电脑主动连到一个中转，手机在哪都能连回来。内容端到端加密，中转看不到。`),
 			h("p", { className: "hint" }, tr`在这台电脑的终端里运行下面这条命令，它会把中转放进你自己的 Cloudflare 账号（免费套餐就够），并自动连上：`),
-			h("div", { className: "row" }, h("code", null, DEPLOY), h("button", { type: "button", name: "relay-copy", className: "btn quiet", on: { click: () => void navigator.clipboard.writeText(DEPLOY).then(() => say(tr`已复制`), () => say(tr`无法自动复制，请选中文字后手动复制。`, "bad")) } }, tr`复制`)),
+			h("div", { className: "row" }, h("code", null, DEPLOY), h("button", { type: "button", name: "relay-copy", className: "btn quiet", on: { click: () => void writeClipboard(DEPLOY).then(() => say(tr`已复制`), () => say(tr`无法自动复制，请选中文字后手动复制。`, "bad")) } }, tr`复制`)),
 			h("details", null, h("summary", null, tr`已经有中转了`),
 				h("label", { className: "field" }, h("span", { className: "field-label" }, tr`中转地址`), h("input", { type: "url", name: "relay-url", placeholder: "https://tna-relay.example.workers.dev", value: relay.url, on: { input: (e) => (relay.url = e.target.value) } })),
 				h("label", { className: "field" }, h("span", { className: "field-label" }, tr`登记口令（中转设了才要填）`), h("input", { type: "password", name: "relay-key", autocomplete: "off", value: relay.key, on: { input: (e) => (relay.key = e.target.value) } })),
@@ -160,7 +161,7 @@ export function createDevices({ api, say, me, isOpen }) {
 					: h("p", null, tr`扫不了就复制链接，粘贴到应用里。`),
 				h("p", { className: "hint" }, tr`谁扫到都会以你的身份登录，别把它发出去。`),
 				h("div", { className: "row" },
-					h("button", { type: "button", name: "pair-copy", className: "btn", on: { click: () => void navigator.clipboard.writeText(pairing.link).then(() => say(tr`已复制`), () => say(tr`无法自动复制，请选中文字后手动复制。`, "bad")) } }, tr`复制链接`),
+					h("button", { type: "button", name: "pair-copy", className: "btn", on: { click: () => void writeClipboard(pairing.link).then(() => say(tr`已复制`), () => say(tr`无法自动复制，请选中文字后手动复制。`, "bad")) } }, tr`复制链接`),
 					h("button", { type: "button", name: "pair-done", className: "btn quiet", on: { click: () => { pairing = undefined; redraw(); } } }, tr`收起`))));
 	}
 

@@ -1,4 +1,5 @@
 /** 手机相机扫了电脑上的二维码会打开这一页：装了应用就去应用里，没装就在浏览器里用。 */
+import { uuid } from "./browser.js";
 import { createApi } from "./api.js";
 import { h } from "./dom.js";
 import { hostKind } from "./native.js";
@@ -45,7 +46,7 @@ const open = () => void (location.pathname = "/tna/");
 /** iPhone 上装到主屏幕才收得到推送，趁刚连上时问 */
 function done() {
 	let me;
-	const api = createApi({ fetch: (...args) => fetch(...args), auth: () => ({ csrfToken: me?.csrfToken }), uuid: () => crypto.randomUUID() });
+	const api = createApi({ fetch: (...args) => fetch(...args), auth: () => ({ csrfToken: me?.csrfToken }), uuid });
 	const add = async () => {
 		try {
 			me ??= await api.get("/me");

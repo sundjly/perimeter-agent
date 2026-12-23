@@ -1,4 +1,5 @@
 /** 视图共用的小部件。 */
+import { writeClipboard } from "./browser.js";
 import { h } from "./dom.js";
 import { tr } from "./i18n.js";
 import { riskInfo } from "./model.js";
@@ -97,7 +98,7 @@ export function copyable(ctx, text, key) {
 		h("textarea", { readOnly: true, value: text, rows: 10, ariaLabel: tr`可复制的内容`, data: { key } }),
 		button(ctx, tr`复制`, async () => {
 			try {
-				await navigator.clipboard.writeText(text);
+				await writeClipboard(text);
 				ctx.say(tr`已复制`);
 			} catch {
 				ctx.say(tr`无法自动复制，请选中文字后手动复制。`, "bad");

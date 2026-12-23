@@ -1,3 +1,4 @@
+import { writeClipboard } from "../browser.js";
 import { h } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
 import { batchEligibility, categoryLabel, CATEGORY_LABELS, formatDuration, formatTime, inboxRoute, toneOf, verdictView } from "../model.js";
@@ -152,7 +153,7 @@ const practiceNote = (ctx) => h("div", { className: "notice practice" },
 	h("strong", null, tr`这是练习`),
 	h("span", null, tr`示例仓库里三件事同时在进行。agent 照剧本走，会犯错；策略、测试、改动和审阅都是真的。关掉就什么都不留。`),
 	h("span", { className: "row" }, tr`用在自己的仓库里：`, h("code", null, "npx tna-cli"),
-		button(ctx, tr`复制`, () => navigator.clipboard.writeText("npx tna-cli").then(() => ctx.say(tr`已复制`), () => ctx.say(tr`无法自动复制，请选中文字后手动复制。`, "bad")), { kind: "quiet", key: "practice:copy" })));
+		button(ctx, tr`复制`, () => writeClipboard("npx tna-cli").then(() => ctx.say(tr`已复制`), () => ctx.say(tr`无法自动复制，请选中文字后手动复制。`, "bad")), { kind: "quiet", key: "practice:copy" })));
 
 export const inboxView = {
 	async load(ctx) {

@@ -230,7 +230,8 @@ test("不在同一个网络就自动走中转：换得过去也换得回来，�
 	const back = await use({ mode: "network" });
 	assert.equal(back.port, status.port, "端口不变");
 	c.networkChanged();
-	await until("换回直连", () => c.snapshot().url === direct && c.snapshot().status === "live", 15_000);
+	// 有内网网卡的机器上会学到新的直连地址，走哪个直连都对
+	await until("换回直连", () => c.snapshot().url!.startsWith("e2e:") && c.snapshot().status === "live", 15_000);
 	c.stop();
 	tunnel.close();
 	await use({}, "/relay");
