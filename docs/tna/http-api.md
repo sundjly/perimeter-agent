@@ -188,6 +188,10 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
 | `POST /manifests/:id/remove` | `{ memoryId }` | `{ rerun: boolean }` |
 | `POST /manifests/:id/pin` | `{ memoryId, on: boolean }` | `{ memory }` |
 | `GET /manifests/:id/why/:memoryId` | — | `{ included, cause?, detail }` |
+| `GET /manifests/:id/open/:cite` | — | `{ rendered }`：清单里某个编号的全文；外部内容带数据围栏；剔除过、现在读不到的按不存在 |
+| `POST /memories/session` | `{ commonDir, origin?, session, run }` | `{ manifestId?, count?, text? }`：给本机会话开始钩子用。认不出项目或没有内容时是 `{}`。访问令牌不能调 |
+
+自己开的会话的清单（`taskId` 以 `session:` 开头）没有任务，只有本人能看和剔除。
 
 `q` 按词查：顺序不限，命中多、词稀有的排前面，一个词都没对上的不返回。
 

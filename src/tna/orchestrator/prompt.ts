@@ -172,3 +172,8 @@ export function counterFeedback(c: CounterInfo): string {
 		"补上能发现它们的测试。只动测试；实现本身有错才改实现，不要为了凑测试去改它。确实不影响行为、不值得测的，在自陈的 uncertainties 里写明是哪一行、为什么。",
 	].join("\n");
 }
+
+/** 人自己开的会话没有 memory 工具，读全文走命令行 */
+export const sessionExpand = (run: string): string => `\`${run} context open <清单编号> <编号>\``;
+export const buildSessionContext = (run: string, manifestId: string, body: string): string =>
+	`以下是 TNA 里为本项目记下的内容，清单编号 ${manifestId}。人问起用了什么：\`${run} context show ${manifestId}\`；不要某条：\`${run} context remove ${manifestId} <memoryId>\`。\n\n${body}`;

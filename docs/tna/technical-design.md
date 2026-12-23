@@ -264,6 +264,7 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 - 每次收工查过改动就往 `turns.jsonl` 追加一行 `{v:1,at,session,tree,outcome,reason?,followup?}`。`outcome`：`clean`、`sent_back`、`fixed`（退回后的下一次收工没有问题）、`needs_you`（退过一次仍有问题，或只问人不拦的期望值改动）、`unwatched`、`not_checked`（带原因）。`followup` 表示它是同一会话上一条 `sent_back` 的下文，两条算一轮。同一棵树不记第二次；坏行跳过；写不进去就不记。
 - 有人（或 agent 自己）先运行过 `check`，钩子不重跑，但仍按那份结果下结论，动了手脚照样退一次。
 - `check --stats [--days 30] [--json]` 合并本仓库各工作树的账。「不用人做任何事」只算 `clean` 与 `fixed`，向下取整；`unwatched`、没有下文的 `sent_back` 算进分母；`not_checked` 单列、不进分母；少于 10 轮不给比例。
+- `guard` 另装一个 `SessionStart` 钩子（同一条 `check --hook`，同步，不设 matcher，所以 `startup`、`resume`、`clear`、`compact`、`fork` 都触发；`--no-memory` 不装）。见下面「自己开的会话」。
 - `guard` 写的是 `.claude/settings.local.json` 里的 Stop 钩子，用 `decision: "block"` 把问题交回去。`stop_hook_active` 为真时不再拦，只告诉人还剩什么；查过的内容按树对象记在 `.git/tna-check.json`，没再改就不重查。只有未推送的新提交才算这一轮的，拉下来的不算。查不成从不拦。`guard --off` 之后文件里什么都不剩、又没进 git 的，一并删掉。
 - 提示里教人敲的命令与安装方式一致：npx 运行的说 `npx tna-cli …`。
 - 与任务里的反证不同：旧检查不通过时也会退给 agent 一次，要求它恢复测试或逐条说明为什么期望变了，因为这时没有契约和人工审阅兜底。
@@ -271,6 +272,15 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 - 认可与规则（`evidence/approval.ts`、`cli/approve.ts`）：`--ok`、`--trust`、`--untrust` 要求标准输入和输出都是终端并确认 `y/N`，没有旁路。一行算数的条件：起点提交里原样就有（本机取起点与默认分支的合并基点，CI 取起点本身），或本机 `tna/here.jsonl` 记着它的编号与内容哈希（CI 不看）。CI 里其余的只列出、不算数，除非起点提交的 `.tna/policy.json` 写了 `"ci": "accept-approvals"`。一行认可盖一处改动；逐处按全部 `bentTests` 结果对（反证引擎只留 20 处，这里不用它的截断值）。
 - 原测试在新代码上通不过时，认过的几处之外测试里的别的改动（`counter.ts` 的 `loosening`，加上测试配置与清单的改动）按文件各列一项 `changed`，也要认：否则认过一次之后，后续没有断言行的改动会跟着过关。全部认完才不再算通不过。
 - 规则只放行“抹掉写死的值后前后一模一样、且没有放宽”的 `value`，原测试仍能通过时不用规则。规则与认可都只影响是否算动了手脚，结论里照样列出，`guard` 同样认。`.tna/approved.jsonl` 与 `policy.json` 本身不算被查的改动，也不让工作区算“有改动”。
+
+**自己开的会话**（`cli/session-start.ts`、`orchestrator/session-memory.ts`）。把记忆带进人自己开的 Claude Code 会话。
+
+- 只问本机：`~/.tna/run.json` 里登记且进程身份对得上的服务。没有就立刻退出；绝不启动服务，不建目录。环境里有 `TNA_AGENT_RUN`（TNA 派的运行）也退出。任何错误都不打印、退出码 0；从进程启动算起约 1.8 秒问不到就放弃。
+- 认项目：检出的 git 公共目录与配置里某个仓库 `source` 的相同（子目录、链接出来的工作树都算）；否则 `origin` 指向那个 `source`，或两边 `origin` 相同（去掉协议、账号、端口和 `.git`）。只看本人是成员的项目；对上多个项目就不给。
+- 编译与派活同一套（`compileFor`），命名空间是组织、本人、这个项目。没有任务文字，靠「放得下全装，放不下列目录」。清单的任务号是 `session:<项目>:<本人>`：只有本人能看、能剔除，剔除对同一人同一项目以后的会话都生效。不记装载次数（这种会话没有引用回报，记了会被当成「没用过」）。什么都没有时不留清单。
+- Claude Code 对钩子给的上下文封顶 10,000 字符，超出的只留开头。所以按字符数收紧预算重编译，清单记的就是送到的；正文上限约 9,200 字符，远小于派活的预算。
+- 目录和过长条目不叫 agent 用 `memory_expand`（这种会话没有），改为给命令 `tna context open <清单编号> <编号>`。`CLAUDE.md` 里自己读得到的不重复带；判断用的是配置里那个仓库 `source` 的 HEAD，不是当前工作树。外部内容照样在数据围栏里。
+- 只接了 Claude Code。Codex 按其文档的搜索摘要也有 `SessionStart` 钩子，但没能读到原文、没有实测，没有接。
 
 ### 6.4 独立验证
 

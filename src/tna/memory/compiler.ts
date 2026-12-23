@@ -126,6 +126,8 @@ export interface CompileInput {
 	vectorizer?: Vectorizer;
 	/** 运行里有没有查询工具：没有时不能叫 agent 去展开。不填 = 沿用旧清单的文字 */
 	canExpand?: boolean;
+	/** 读全文用什么：没有 memory 工具的会话给一条命令。不填 = 用工具 */
+	expandWith?: string;
 	/** 记忆 id → 它在来源仓库里现在的状况；编译不读文件，由调用方查好传入 */
 	sources?: Readonly<Record<string, SourceState>>;
 }
@@ -257,7 +259,7 @@ interface Candidate {
 }
 
 /** 装载形态：超长条目只装摘要加指针。没有展开工具时能全文就全文，实在太长才截断并照实说 */
-export function loadForm(e: MemoryEntry, policy: RoutingPolicy, canExpand?: boolean): { content: string; form: ManifestItem["form"] } {
+export function loadForm(e: MemoryEntry, policy: RoutingPolicy, canExpand?: boolean, expandWith = "expand"): { content: string; form: ManifestItem["form"] } {
 	const fullMax = canExpand === false ? Math.max(policy.fullFormMaxTokens, Math.floor(policy.tokenBudget / 4)) : policy.fullFormMaxTokens;
 	if (estimateTokens(e.content) <= fullMax) return { content: e.content, form: "full" };
 	let head = e.summary;
@@ -267,7 +269,7 @@ export function loadForm(e: MemoryEntry, policy: RoutingPolicy, canExpand?: bool
 		while (n > 0 && estimateTokens(chars.slice(0, n).join("")) > policy.fullFormMaxTokens / 2) n = Math.floor(n * 0.8);
 		head = chars.slice(0, n).join("");
 	}
-	return { content: `${head}…${canExpand === false ? "（太长，只装了开头；需要全文时在报告里说明）" : "（摘要，全文用 expand 读取）"}`, form: "summary_with_pointer" };
+	return { content: `${head}…${canExpand === false ? "（太长，只装了开头；需要全文时在报告里说明）" : `（摘要，全文用 ${expandWith} 读取）`}`, form: "summary_with_pointer" };
 }
 
 /** 逐条给出装载或排除的决定。compileContext 与「为什么没带上」共用这一份逻辑 */
@@ -339,7 +341,7 @@ export function routeEntries(input: CompileInput): { decisions: Map<string, Deci
 	let tokensUsed = 0;
 	const sized = (c: Candidate): { content: string; form: ManifestItem["form"]; tokens: number; outdated: boolean } => {
 		const e = c.entry;
-		const form = loadForm(e, policy, input.canExpand);
+		const form = loadForm(e, policy, input.canExpand, input.expandWith);
 		const outdated = input.sources?.[e.id]?.outdated === true;
 		return { ...form, outdated, tokens: estimateTokens(renderItem({ cite: "M000", layer: e.layer, content: form.content, outdated })) };
 	};
@@ -433,6 +435,7 @@ export function inputHashOf(input: CompileInput): string {
 		// 只在有值时计入：旧清单的摘要不能因为多了一个字段就对不上
 		...(input.canExpand === undefined ? {} : { canExpand: input.canExpand }),
 		...(input.sources === undefined ? {} : { sources: input.sources }),
+		...(input.expandWith === undefined ? {} : { expandWith: input.expandWith }),
 	});
 }
 
@@ -458,7 +461,7 @@ export function compileContext(input: CompileInput): CompileResult {
 	const index = lines("index", false);
 	const dataIndex = lines("index", true);
 	const dataBody = [lines("full", true), dataIndex && `（以下只有标题）\n${dataIndex}`].filter(Boolean).join("\n");
-	const header = index || dataIndex ? "记忆目录（只列了标题。动手前扫一遍，和本任务有关的先用 memory_expand 按编号读全文，再照着做）：" : "";
+	const header = index || dataIndex ? "记忆目录（只列了标题。动手前扫一遍，和本任务有关的先用 memory_expand 按编号读全文，再照着做）：".replace("memory_expand", () => input.expandWith ?? "memory_expand") : "";
 
 	return {
 		sections: {

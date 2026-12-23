@@ -1,7 +1,7 @@
 /** 记忆与上下文清单（docs/tna/http-api.md §6）。读写一律经 MemoryService，外加按任务 / 项目可读性过滤 */
 import { TnaError } from "../db.ts";
 import { rankByWords } from "../memory/compiler.ts";
-import { HIDDEN } from "../memory/service.ts";
+import { HIDDEN, isOwnSession } from "../memory/service.ts";
 import { MEMORY_LAYERS, recordedActor, type ContextManifest, type MemoryEntry } from "../types.ts";
 import type { TnaAppPort } from "./app-port.ts";
 import { notFound } from "./http.ts";
@@ -38,7 +38,7 @@ function citedByChildren(app: TnaAppPort, view: View, manifest: ContextManifest)
 /** 清单只能经由一个看得见的任务读取 */
 function manifestOf(app: TnaAppPort, view: View, id: string): ContextManifest {
 	const m = app.memory.manifest(view.ctx, id);
-	view.task(m.taskId);
+	if (!isOwnSession(m.taskId)) view.task(m.taskId);
 	return {
 		...m,
 		items: m.items.map((item) => {
@@ -121,6 +121,8 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 			const projects = project === undefined ? [...r.view.projectIds].filter((id) => app.isProjectOwner(r.ctx, id)) : [project];
 			return { items: projects.flatMap((id) => app.memory.reviewQueue(r.ctx, id)).filter((i) => r.view.memoryVisible(i.entry)).map((i) => ({ ...i, entry: r.view.memoryView(i.entry) })) };
 		}),
+		// 只给会话开始的钩子用；访问令牌用不了（不在 TOKEN_ROUTES 里）
+		route("POST", "/memories/session", { body: obj({ commonDir: str(1024), origin: opt(str(1024)), session: str(128), run: str(600) }) }, (r) => app.sessionMemory(r.ctx, r.body)),
 		route("GET", "/memories/:id/history", {}, (r) => {
 			const { id } = r.view.memory(r.params.id!);
 			return { versions: app.memory.history(r.ctx, id).filter((v) => r.view.memoryVisible(v)) };
@@ -147,7 +149,7 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 		route("GET", "/manifests/:id", {}, (r) => {
 			const manifest = manifestOf(app, r.view, r.params.id!);
 			const removed = app.memory.store.removals(r.ctx.tenantId, manifest.taskId).filter((id) => orHidden(() => r.view.memory(id)) !== undefined);
-			return { manifest, removed, citedBy: citedByChildren(app, r.view, manifest) };
+			return { manifest, removed, citedBy: isOwnSession(manifest.taskId) ? {} : citedByChildren(app, r.view, manifest) };
 		}),
 		route("POST", "/manifests/:id/remove", { body: obj({ memoryId: ID }) }, (r) => {
 			manifestOf(app, r.view, r.params.id!);
@@ -158,9 +160,13 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 			const manifest = manifestOf(app, r.view, r.params.id!);
 			if (!manifest.items.some((i) => i.memoryId === r.body.memoryId)) throw notFound();
 			const { id } = r.view.memory(r.body.memoryId);
-			const { taskType } = r.view.task(manifest.taskId);
+			const taskType = isOwnSession(manifest.taskId) ? "session" : r.view.task(manifest.taskId).taskType;
 			const entry = r.body.on ? app.memory.pin(r.ctx, id, taskType) : app.memory.unpin(r.ctx, id, taskType);
 			return { memory: r.view.memoryView(entry) };
+		}),
+		route("GET", "/manifests/:id/open/:cite", {}, (r) => {
+			manifestOf(app, r.view, r.params.id!);
+			return { rendered: app.memory.expand(r.ctx, r.params.id!, r.params.cite!).rendered };
 		}),
 		route("GET", "/manifests/:id/why/:memoryId", {}, (r) => {
 			manifestOf(app, r.view, r.params.id!);
@@ -170,6 +176,7 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 			return app.memory.explain(r.ctx, r.params.id!, visible ? memoryId : "");
 		}),
 	];
-	for (const r of routes) if (r.method !== "GET") r.idem = MEMORY_IDEM;
+	// 会话记忆返回的是正文，不进请求账本
+	for (const r of routes) if (r.method !== "GET" && r.path !== "/memories/session") r.idem = MEMORY_IDEM;
 	return routes;
 }

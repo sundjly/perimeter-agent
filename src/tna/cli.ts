@@ -455,7 +455,7 @@ const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; m
 	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
-	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" }, ok: { type: "string" }, trust: { type: "string" }, untrust: { type: "string" } }, receipt: { md: { type: "boolean" } }, "receipt verify": { rerun: { type: "boolean" }, seconds: { type: "string" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, "no-prompts": { type: "boolean" } }, help: { all: { type: "boolean" } },
+	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" }, ok: { type: "string" }, trust: { type: "string" }, untrust: { type: "string" } }, receipt: { md: { type: "boolean" } }, "receipt verify": { rerun: { type: "boolean" }, seconds: { type: "string" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, "no-prompts": { type: "boolean" }, "no-memory": { type: "boolean" } }, help: { all: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
 };
 
@@ -474,6 +474,18 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 				(await import("./cli/ledger.ts")).onPrompt(input, env);
 			} catch {
 				// 记不下来不能挡住人提问
+			}
+			return 0;
+		}
+		if (input.hook_event_name === "SessionStart") {
+			try {
+				const { onSessionStart, SESSION_BUDGET_MS } = await import("./cli/session-start.ts");
+				// 哪一步卡住了都不能让会话一直等
+				setTimeout(() => process.exit(0), Math.max(0, SESSION_BUDGET_MS + 200 - process.uptime() * 1000)).unref();
+				const answer = await onSessionStart(input, async () => (await import("./cli/guard.ts")).hookCommand(version()).replace(/ check --hook$/, ""), env);
+				if (answer) console.log(JSON.stringify(answer));
+			} catch {
+				// 带不上记忆不能耽误开会话
 			}
 			return 0;
 		}
@@ -606,14 +618,14 @@ async function runReceipt(ref: string | undefined, globals: Globals, check: bool
 	return 1;
 }
 
-async function runGuard(off: boolean, strict: boolean, prompts: boolean): Promise<number> {
+async function runGuard(off: boolean, strict: boolean, prompts: boolean, memory: boolean): Promise<number> {
 	const { hookCommand, install } = await import("./cli/guard.ts");
 	const { CheckProblem, hasTests, invokedAs } = await import("./cli/check.ts");
 	const root = gitRoot(process.cwd());
 	if (!root) throw new Stop("请在一个 git 仓库的目录里运行");
 	try {
 		const command = off ? undefined : `${hookCommand(version())}${strict ? " --strict" : ""}`;
-		const path = install(root, command, prompts);
+		const path = install(root, command, prompts, memory);
 		const forgot = (off || !prompts) && (await import("./cli/ledger.ts")).forgetPrompts(root);
 		if (forgot) say("已删掉之前记下的话（.git/tna/asked.jsonl）");
 		if (off) return say(`已卸掉：${path}`), 0;
@@ -621,6 +633,7 @@ async function runGuard(off: boolean, strict: boolean, prompts: boolean): Promis
 		say(strict ? "以后 Claude Code 在这个仓库里说做完时，会先查一遍测试：动过手脚或有行没人盯着，就让它自己补一轮，最多拦一次。" : "以后 Claude Code 在这个仓库里说做完时，会先查一遍测试：动过手脚就让它自己补一轮，最多拦一次；只是没人盯着的行告诉你，不拦。");
 		if (!hasTests(root)) say("注意：没有认出这个仓库的测试命令，在 package.json 的 scripts.test 或 Makefile 的 test 里写上才查得成");
 		say(prompts ? `你交代的话只记在本仓库的 .git 里（最近 200 条，不提交、不上传）；不想记：${invokedAs()} guard --no-prompts` : "不记你交代的话");
+		if (memory) say(`本机 TNA 在运行时，新开的会话会带上它为这个项目记下的记忆；不想要：${invokedAs()} guard --no-memory`);
 		say(`不想要了：${invokedAs()} guard --off`);
 		return 0;
 	} catch (err) {
@@ -642,7 +655,7 @@ async function runLocal(command: Command, params: Record<string, string>, global
 		case "check": return await runCheck(resolve(params.dir ?? "."), globals);
 		case "receipt": return await runReceipt(params.id, globals, false);
 		case "receipt verify": return await runReceipt(params.id, globals, true);
-		case "guard": return await runGuard(globals.off === true, globals.strict === true, globals["no-prompts"] !== true);
+		case "guard": return await runGuard(globals.off === true, globals.strict === true, globals["no-prompts"] !== true, globals["no-memory"] !== true);
 		case "verify-export": return (await import("./cli/verify-export.ts")).verifyExportFile(params.file!, say);
 		case "relay serve": {
 			const { serveRelay } = await import("./relay/cli.ts");

@@ -2,6 +2,7 @@ import type { MemoryInput } from "../memory/gate.ts";
 import type { MemoryService } from "../memory/service.ts";
 import type { TnaCommands } from "../orchestrator/commands.ts";
 import type { Learning } from "../orchestrator/learning.ts";
+import type { SessionInput, SessionMemory } from "../orchestrator/session-memory.ts";
 import type { AutonomyService } from "../review/autonomy.ts";
 import type { FocusStore } from "../review/focus.ts";
 import type { PaceMonitor } from "../review/pace.ts";
@@ -23,6 +24,7 @@ export interface TnaAppPort extends TnaCommands {
 	readonly interruptLimit: number;
 	/** 没有它就不提供导入、模板、技能、策略与校准那一组接口 */
 	readonly learning?: Learning;
+	sessionMemory(ctx: Ctx, input: SessionInput): SessionMemory;
 	confirmMemory(ctx: Ctx, memoryId: string): { memory: MemoryEntry; superseded?: string; rerun: boolean };
 	writeMemory(ctx: Ctx, input: MemoryInput): { memory: MemoryEntry; superseded?: string; rerun: boolean };
 }

@@ -1,6 +1,6 @@
 /** 只属于这一份检出、不进提交的记录：放在 git 目录下的 tna/。写坏的行跳过，绝不让检查崩掉 */
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 export function git(root: string, ...args: string[]): string | undefined {
@@ -10,6 +10,23 @@ export function git(root: string, ...args: string[]): string | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/** 认一个检出是哪个仓库：各工作树共用的 git 目录，加归一化的 origin */
+export interface Identity { commonDir: string; origin?: string }
+export function identify(dir: string): Identity | undefined {
+	const common = (at: string): string | undefined => {
+		const found = git(at, "rev-parse", "--path-format=absolute", "--git-common-dir");
+		return found === undefined ? undefined : realpathSync(found);
+	};
+	const commonDir = common(dir);
+	if (commonDir === undefined) return undefined;
+	const url = git(dir, "config", "--get", "remote.origin.url");
+	if (!url) return { commonDir };
+	// 本机路径的 origin 认它指向的仓库；网络地址去掉协议、账号、端口和 .git
+	const remote = /^(?:(?!file:)[a-z][a-z0-9+.-]*:\/\/(?:[^/@]*@)?([^/:]+)(?::\d+)?\/|(?:[^/@]+@)?([^/:]{2,}):)(.+?)(?:\.git)?\/*$/i.exec(url);
+	const origin = remote ? `${(remote[1] ?? remote[2])!.toLowerCase()}/${remote[3]!.replace(/^\/+/, "")}` : common(resolve(dir, url.replace(/^file:\/\//, "")));
+	return { commonDir, ...(origin ? { origin } : {}) };
 }
 
 export function tnaDir(root: string): string {

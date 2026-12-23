@@ -34,6 +34,7 @@ export interface ManifestRecord {
 	vectorizerId: string;
 	/** 编译时运行里有没有查询工具（旧清单没有这个字段） */
 	canExpand?: boolean;
+	expandWith?: string;
 	/** 编译时查到的来源文件现状，回放时原样传入 */
 	sources?: Record<string, SourceState>;
 	/** 编译前已滤掉别的任务与运行的私有条目，回放时要同样滤掉 */

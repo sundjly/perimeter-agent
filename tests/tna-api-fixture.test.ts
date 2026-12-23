@@ -73,6 +73,7 @@ export function makeApp(db: TnaDb) {
 		writeMemory: (ctx, input) => ({ memory: memory.write(ctx, input).entry, rerun: false }),
 		async start() {}, async stop() {}, async idle() {},
 		slots: () => ({ used: 1, total: 8 }),
+		sessionMemory: () => ({}),
 		projects: (ctx) => tenant(ctx.tenantId)?.projects.filter((p) => p.members.includes(ctx.actor.id)) ?? [],
 		isAdmin: (ctx) => tenant(ctx.tenantId)?.admins.includes(ctx.actor.id) ?? false,
 		isProjectOwner: (ctx, p) => projectOf(ctx.tenantId, p)?.owners.includes(ctx.actor.id) ?? false,

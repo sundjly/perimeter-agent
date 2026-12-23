@@ -2,6 +2,7 @@
  * `tna guard`：装成 Claude Code 的收工钩子。它说「做完了」的时候先查一遍，有漏洞就让它自己补一轮，再叫人。
  * 同一轮只拦一次，绝不会来回拉扯；查不成、没改代码、改动不是它的，都不拦。
  * 另装一个提问钩子记下人交代过什么（ledger.ts），退回去时先把那句话摆出来。
+ * 再装一个会话开始钩子：本机 TNA 在运行就把这个项目记下的记忆带进去。
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -17,6 +18,7 @@ const SECONDS = 30;
 const OURS = /\bcheck --hook\b/;
 const TIMEOUT_S = 600;
 const PROMPT_TIMEOUT_S = 10;
+const SESSION_TIMEOUT_S = 10;
 const NO_COMMAND = "没有认出测试命令。写进 package.json 的 scripts.test 或 Makefile 的 test，收工检查才跑得起来";
 
 /** 上次查到哪了；放在 .git 里，每个工作树各一份 */
@@ -147,8 +149,8 @@ export function hookCommand(version: string, script = import.meta.filename): str
 interface Hook { type?: string; command?: string; timeout?: number; async?: boolean }
 interface Settings { hooks?: Record<string, { matcher?: string; hooks?: Hook[] }[]>; [key: string]: unknown }
 
-/** 只加、只删自己那两条，别的设置原样留着 */
-export function editSettings(text: string | undefined, command: string | undefined, prompts = true): string {
+/** 只加、只删自己那几条，别的设置原样留着 */
+export function editSettings(text: string | undefined, command: string | undefined, prompts = true, memory = true): string {
 	let settings: Settings;
 	try {
 		settings = text?.trim() ? JSON.parse(text) as Settings : {};
@@ -172,17 +174,19 @@ export function editSettings(text: string | undefined, command: string | undefin
 	};
 	// 提问钩子放后台跑：人按下回车不用等它
 	put("UserPromptSubmit", command && prompts ? { type: "command", command: command.replace(/ --strict$/, ""), timeout: PROMPT_TIMEOUT_S, async: true } : undefined);
+	// 不分来源：新开、续接、清空、压缩之后都要带上
+	put("SessionStart", command && memory ? { type: "command", command: command.replace(/ --strict$/, ""), timeout: SESSION_TIMEOUT_S } : undefined);
 	put("Stop", command ? { type: "command", command, timeout: TIMEOUT_S } : undefined);
 	const { hooks: _, ...plain } = settings;
 	return `${JSON.stringify(Object.keys(hooks).length ? { ...plain, hooks } : plain, null, 2)}\n`;
 }
 
 /** 写进只属于这台电脑的那份设置，不替整个团队做主 */
-export function install(root: string, command: string | undefined, prompts = true): string {
+export function install(root: string, command: string | undefined, prompts = true, memory = true): string {
 	const path = join(root, ".claude/settings.local.json");
 	const now = existsSync(path) ? readFileSync(path, "utf8") : undefined;
 	if (now === undefined && command === undefined) return path;
-	const next = editSettings(now, command, prompts);
+	const next = editSettings(now, command, prompts, memory);
 	mkdirSync(dirname(path), { recursive: true });
 	// 去掉自己那条之后什么都不剩、又没进 git 的文件，是装的时候建出来的
 	if (!command && next === "{}\n" && now !== next && git(root, "ls-files", "--error-unmatch", path) === undefined) rmSync(path);

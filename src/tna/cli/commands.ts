@@ -87,6 +87,7 @@ const GROUPS: Row[] = [
 	["memory resolve <id>", "POST /memories/notices/:id/resolve", "处理一处矛盾", "Settle a contradiction"],
 	["memory export", "GET /memories/export", "导出自己的记忆", "Export your memories"],
 	["context show <id>", "GET /manifests/:id", "某次执行带了哪些上下文", "What context a run was given"],
+	["context open <id> <cite>", "GET /manifests/:id/open/:cite", "读清单里某个编号的全文", "Read one item of a manifest in full"],
 	["context why <id> <memoryId>", "GET /manifests/:id/why/:memoryId", "为什么带上或没带某条", "Why an item was included or left out"],
 	["context pin <id> <memoryId>", "POST /manifests/:id/pin", "固定带上：--on，取消：--no-on", "Always include with --on; undo with --no-on"],
 	["context remove <id> <memoryId>", "POST /manifests/:id/remove", "从上下文里剔除", "Leave an item out of the context"],
@@ -175,7 +176,7 @@ const LOCAL: Row[] = [
 	["check [dir]", "", "查一查「测试通过」靠不靠得住：agent 有没有改测试凑绿，哪些行没人看守。不启动服务、不用配置，只在副本里跑；--history 翻提交历史，--strict 没人看守的行也算问题，--base 和哪一版比，--command 测试命令，--seconds 花多久，--for-agent 输出给 agent 的话，--stats 看收工检查的统计（--days 天数），--demo 看一个例子；--ok \"为什么\" 认下列出的测试改动（要在终端里，会先问），--trust '路径:value' 以后同类换期望值不再问，--untrust 收回", "See whether passing tests mean anything: were tests bent to go green, and which lines is no test watching? No server or setup, and it only runs in a copy. --history to look through past commits, --strict to count unwatched lines too, --base to compare with, --command for the test command, --seconds to spend, --for-agent for text to hand to an agent, --stats for what the guard has seen (--days), --demo for an example. --ok \"why\" to approve the listed test changes (terminal only, asks first), --trust 'path:value' to stop asking about changed expected values there, --untrust to take that back"],
 	["receipt [id]", "", "看最近一张（或指定的）检查收据；--md 贴进 PR，--json 原样", "Show the latest (or given) check receipt; --md to paste into a pull request, --json for the raw file"],
 	["receipt verify [id]", "", "核对收据（编号或文件）：改过没有、覆不覆盖现在的内容；--rerun 在那棵树上重跑", "Verify a receipt (id or file): unedited, and does it cover what you have now? --rerun to run it again on that tree"],
-	["guard", "", "装成 Claude Code 的收工钩子：它说做完时先查一遍，测试被动了手脚就退回去一次；--strict 没人看守的行也退，--no-prompts 不记你交代的话，--off 卸掉", "Run that check whenever Claude Code says it is done, and send it back once if tests were bent. --strict also sends back unwatched lines, --no-prompts keeps your prompts unrecorded, --off removes it"],
+	["guard", "", "装成 Claude Code 的收工钩子：它说做完时先查一遍，测试被动了手脚就退回去一次；--strict 没人看守的行也退，--no-prompts 不记你交代的话，--no-memory 开会话时不带 TNA 的记忆，--off 卸掉", "Run that check whenever Claude Code says it is done, and send it back once if tests were bent. --strict also sends back unwatched lines, --no-prompts keeps your prompts unrecorded, --no-memory leaves TNA memory out of new sessions, --off removes it"],
 	["up [dir]", "", "在后台启动", "Start in the background"],
 	["stop", "", "停止后台的 TNA；没做完的任务下次启动会接着做", "Stop the background TNA; unfinished tasks resume next time"],
 	["restart", "", "重启后台的 TNA，让改过的配置生效", "Restart the background TNA to pick up configuration changes"],
@@ -212,8 +213,8 @@ export const local = LOCAL.map(parse);
 export const commands: readonly Command[] = [...local, ...daily, ...grouped];
 /** 命令行自己会补上的：以当前版本为准，或按真实用时记 */
 export const AUTOMATIC: ReadonlySet<string> = new Set(["expectedVersion", "draftHash", "tookMs", "attentionMs"]);
-/** 换浏览器 cookie 用的（命令行里对应 login / logout），以及只有配对过的设备自己能调的 */
-export const BROWSER_ONLY: ReadonlySet<string> = new Set(["POST /session", "DELETE /session", "POST /session/cli", "POST /session/web", "POST /devices/push", "DELETE /devices/push"]);
+/** 换浏览器 cookie 用的（命令行里对应 login / logout）、只有配对过的设备自己能调的，以及会话开始钩子自己调的 */
+export const BROWSER_ONLY: ReadonlySet<string> = new Set(["POST /session", "DELETE /session", "POST /session/cli", "POST /session/web", "POST /devices/push", "DELETE /devices/push", "POST /memories/session"]);
 
 /** 最长的先认：`metrics trend` 不能当成 `metrics` 带了个参数 */
 export function findCommand(words: readonly string[]): { command: Command; rest: string[] } | undefined {

@@ -154,6 +154,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 				},
 			},
 			...config.scheduler,
+			repoSource: (repo) => config.repos[repo]?.source,
 			repoCheckout: (repo, sessionRef) => {
 				const source = config.repos[repo]?.source;
 				if (!source) return undefined;

@@ -113,6 +113,8 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"GET /manifests/:id": { path: `/manifests/${w.secretManifest}` },
 		"POST /manifests/:id/remove": { path: `/manifests/${w.secretManifest}/remove`, body: { memoryId: w.secretMem } },
 		"POST /manifests/:id/pin": { path: `/manifests/${w.secretManifest}/pin`, body: { memoryId: w.secretMem, on: true } },
+		"GET /manifests/:id/open/:cite": { path: `/manifests/${w.secretManifest}/open/M1` },
+		"POST /memories/session": { body: { commonDir: "/nowhere", session: "s", run: "tna" } },
 		"GET /manifests/:id/why/:memoryId": { path: `/manifests/${w.secretManifest}/why/${w.secretMem}` },
 		"GET /grants": {},
 		"POST /grants": { body: { taskType: "bug-fix", repo: "vault", level: "L1", sampleRate: 0 } },

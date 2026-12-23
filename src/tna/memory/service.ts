@@ -79,6 +79,10 @@ const mergedPins = (entry: MemoryEntry, victims: MemoryEntry[]): string[] => [..
 const scopedTo = (entries: MemoryEntry[], taskId: string, runId: string): MemoryEntry[] =>
 	entries.filter((e) => (e.layer !== "task" && e.layer !== "working") || e.namespace === `task:${taskId}` || e.namespace === `working:${runId}`);
 
+/** 人自己开的会话没有任务，清单记在这个名下：同一人同一项目共用剔除 */
+export const ownSessionTask = (project: string, actor: string): string => `session:${project}:${actor}`;
+export const isOwnSession = (taskId: string): boolean => taskId.startsWith("session:");
+
 export class MemoryService {
 	readonly store: MemoryStore;
 	readonly authority: MemoryAuthority;
@@ -464,7 +468,7 @@ export class MemoryService {
 
 	// ───────────── 编译与清单 ─────────────
 
-	compileFor(ctx: Ctx, task: CompileTask, run: { runId: string; model?: string; canExpand?: boolean; checkout?: Checkout }): CompileResult {
+	compileFor(ctx: Ctx, task: CompileTask, run: { runId: string; model?: string; canExpand?: boolean; checkout?: Checkout; expandWith?: string; maxChars?: number }): CompileResult {
 		const { kind, id } = ctx.actor;
 		if (kind === "verifier" || (kind === "human" && id !== task.delegator)) throw new TnaError("forbidden", "不能为他人的任务编译记忆");
 		return this.#db.tx(() => {
@@ -478,14 +482,28 @@ export class MemoryService {
 				run: { runId: run.runId, ...(run.model === undefined ? {} : { model: run.model }) }, entries,
 				removed: this.store.removals(ctx.tenantId, task.id), policy, now: this.#db.clock.now(),
 				snapshot: this.store.head(ctx.tenantId), vectorizer: this.#vectorizer, ...canExpand, ...(sources ? { sources } : {}),
+				...(run.expandWith === undefined ? {} : { expandWith: run.expandWith }),
 			};
-			const result = compileContext(input);
+			// 没有任务文字时相关度说明不了什么：一定要有目录
+			if (run.maxChars !== undefined) input.policy = { ...policy, indexBudget: policy.indexBudget ?? DEFAULT_POLICY.indexBudget! };
+			let result = compileContext(input);
+			// 接收方按字符数封顶时收紧预算重编译：清单记的必须就是送到的那些
+			const size = () => result.sections.instructions.length + result.sections.data.length;
+			while (run.maxChars !== undefined && size() > run.maxChars && input.policy.tokenBudget + input.policy.indexBudget! > 0) {
+				const ratio = (run.maxChars / size()) * 0.9;
+				input.policy = { ...input.policy, tokenBudget: Math.floor(input.policy.tokenBudget * ratio), indexBudget: Math.floor(input.policy.indexBudget! * ratio) };
+				result = compileContext(input);
+			}
+			// 自己开的会话：什么都没给就不留清单；没有引用回报，也不算「装载过」
+			const own = isOwnSession(task.id);
+			if (own && size() === 0) return result;
 			this.store.putManifest({
-				manifest: result.manifest, task: input.task, removed: [...input.removed], policy, scoped: true, ...canExpand,
+				manifest: result.manifest, task: input.task, removed: [...input.removed], policy: input.policy, scoped: true, ...canExpand,
+				...(run.expandWith === undefined ? {} : { expandWith: run.expandWith }),
 				penalized: entries.filter(isPenalized).map((e) => e.id), vectorizerId: this.#vectorizer.id,
 				...(run.model === undefined ? {} : { model: run.model }), ...(sources ? { sources } : {}),
 			});
-			for (const item of result.manifest.items) {
+			for (const item of own ? [] : result.manifest.items) {
 				if (item.form === "full" || item.form === "summary_with_pointer") this.store.bumpStats(ctx.tenantId, item.memoryId, { loaded: 1 });
 			}
 			return result;
@@ -506,7 +524,8 @@ export class MemoryService {
 	#record(ctx: Ctx, manifestId: string): ManifestRecord {
 		const r = this.store.getManifest(ctx.tenantId, manifestId);
 		const actor = ctx.actor;
-		if (!r || (actor.kind === "human" && !this.#canReadProject(ctx.tenantId, r.task.project, actor.id))) throw new TnaError("not_found", "清单不存在");
+		// 自己开的会话的清单只有本人能看
+		if (!r || (actor.kind === "human" && (!this.#canReadProject(ctx.tenantId, r.task.project, actor.id) || (isOwnSession(r.task.id) && actor.id !== r.task.delegator)))) throw new TnaError("not_found", "清单不存在");
 		return r;
 	}
 
@@ -665,6 +684,7 @@ export class MemoryService {
 		return {
 			...(r.canExpand === undefined ? {} : { canExpand: r.canExpand }),
 			...(r.sources === undefined ? {} : { sources: r.sources }),
+			...(r.expandWith === undefined ? {} : { expandWith: r.expandWith }),
 			tenantId: ctx.tenantId, manifestId: m.id, task: r.task, run: { runId: m.runId, ...(r.model === undefined ? {} : { model: r.model }) },
 			entries: (r.scoped ? scopedTo(snapshot, r.task.id, m.runId) : snapshot).map((e) => ({ ...e, stats: { loaded: penalized.has(e.id) ? Number.MAX_SAFE_INTEGER : 0, cited: 0, removed: 0 } })),
 			removed: r.removed, policy, now: m.compiledAt, snapshot: m.memorySnapshot, vectorizer: this.#vectorizer,

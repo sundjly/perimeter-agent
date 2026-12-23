@@ -106,11 +106,13 @@ export interface TnaAppOptions {
 	readRepo?: ReadRepo;
 	/** 运行前看一眼仓库里的说明文件：agent 自己读什么、导入过的规则还在不在。没有它就都照装 */
 	repoCheckout?: (repo: string, sessionRef: string) => Pick<Checkout, "read" | "head"> | undefined;
+	/** 仓库在本机的目录：认出人自己开的会话在哪个项目里 */
+	repoSource?: (repo: string) => string | undefined;
 	/** 采集截图、性能对比与文档；没有它就如实记成未验证 */
 	evidence?: EvidenceCollector;
 }
 
-type Optional = "agents" | "evidence" | "repoCheckout" | "calibrateSameModel";
+type Optional = "agents" | "evidence" | "repoCheckout" | "repoSource" | "calibrateSameModel";
 export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOptions, Optional>;
 
 export function withDefaults(options: TnaAppOptions): Settings {

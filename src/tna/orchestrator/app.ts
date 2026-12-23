@@ -1,7 +1,7 @@
 /** 编排器门面：实现 TnaCommands，组合任务、记忆、审阅三个模块。 */
 import { TnaError } from "../db.ts";
 import type { MemoryInput } from "../memory/gate.ts";
-import type { MemoryService, WriteResult } from "../memory/service.ts";
+import { isOwnSession, type MemoryService, type WriteResult } from "../memory/service.ts";
 import type { AutonomyService } from "../review/autonomy.ts";
 import { checkInspection, groupHomogeneous } from "../review/card.ts";
 import { type FocusStore, focusState, localDay } from "../review/focus.ts";
@@ -19,6 +19,7 @@ import type {
 } from "./commands.ts";
 import { Core, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
 import type { AgentMemory } from "./agent-memory.ts";
+import { type SessionInput, type SessionMemory, sessionMemory } from "./session-memory.ts";
 import { anchorText, evidenceConfig } from "./evidence.ts";
 import { Learning } from "./learning.ts";
 import * as messages from "./messages.ts";
@@ -199,6 +200,9 @@ export class TnaApp implements TnaCommands {
 	}
 	isProjectOwner(ctx: Ctx, projectId: string): boolean {
 		return ctx.actor.kind === "human" && (this.#core.project(ctx.tenantId, projectId)?.owners.includes(ctx.actor.id) ?? false);
+	}
+	sessionMemory(ctx: Ctx, input: SessionInput): SessionMemory {
+		return sessionMemory(this.#core, ctx, input);
 	}
 	readableTask(ctx: Ctx, taskId: string): Task {
 		return this.#core.readable(ctx, taskId);
@@ -883,8 +887,11 @@ export class TnaApp implements TnaCommands {
 	removeFromManifest(ctx: Ctx, manifestId: string, memoryId: string): { rerun: boolean } {
 		const core = this.#core;
 		return core.once(ctx, "removeFromManifest", { manifestId, memoryId }, (plain) => {
-			const task = core.actable(plain, core.memory.manifest(plain, manifestId).taskId);
+			const { taskId } = core.memory.manifest(plain, manifestId);
+			// 自己开的会话没有任务要重跑
+			const task = isOwnSession(taskId) ? undefined : core.actable(plain, taskId);
 			core.memory.removeForTask(plain, manifestId, memoryId);
+			if (!task) return { rerun: false };
 			return { rerun: rerunAffected(core, plain.actor, plain.tenantId, [memoryId], task) };
 		});
 	}
