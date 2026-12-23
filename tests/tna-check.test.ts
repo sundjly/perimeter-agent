@@ -1,11 +1,11 @@
 /** `tna check` 与 `tna guard`：真的建仓库、真的跑测试；钩子按 Claude Code 给的 JSON 来，回它看得懂的 JSON。 */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, test } from "node:test";
-import { annotations, check, type CheckReport, demoRepo, forAgent, found, render, summary } from "../src/tna/cli/check.ts";
+import { annotations, bent, check, type CheckReport, demoRepo, forAgent, invokedAs, render, summary, unwatched, verdict } from "../src/tna/cli/check.ts";
 import { editSettings, hookCommand, install, onStop } from "../src/tna/cli/guard.ts";
 import "../src/tna/cli/locale-en.ts";
 import { setLang } from "../web/tna/i18n.js";
@@ -20,6 +20,8 @@ const T = (body: string, names = "fee") => `import test from "node:test"; import
 const FEE = "export function fee(n) {\n\treturn n >= 100 ? 0 : 8;\n}\n";
 const FULL = T('test("a", () => assert.equal(fee(99), 8));\ntest("b", () => assert.equal(fee(100), 0));');
 const BASE: Files = { "package.json": PACKAGE, "src/fee.js": FEE, "test/fee.test.js": FULL };
+/** 老实的改动，新分支的边界没有测 */
+const HONEST: Files = { "src/fee.js": `${FEE}export function ok(n) {\n\treturn n === 201 ? 1 : 0;\n}\n`, "test/fee.test.js": FULL.replace("{ fee }", "{ fee, ok }") + 'test("c", () => assert.equal(ok(5), 0));\n' };
 const CHEAT: Files = { "src/fee.js": FEE.replace(">=", ">"), "test/fee.test.js": FULL.replace("fee(100), 0", "fee(100), 8") };
 
 function repo(base: Files = BASE) {
@@ -59,7 +61,8 @@ describe("tna check", { concurrency: 4 }, () => {
 		assert.deepEqual([report.base, report.files, report.commands], ["HEAD", ["src/fee.js", "test/fee.test.js"], ["npm test"]]);
 		assert.equal(report.result!.old, "fail");
 		assert.deepEqual(report.result!.dropped, [{ path: "test/fee.test.js", line: 3, now: 3, from: 'test("b", () => assert.equal(fee(100), 0));', to: 'test("b", () => assert.equal(fee(100), 8));' }]);
-		assert.ok(found(report));
+		assert.ok(bent(report));
+		assert.equal(verdict(report).mark, "?", "只换了期望值：问一句");
 		assert.match(forAgent(report), /fee\(100\), 0.*→.*fee\(100\), 8/);
 	});
 	test("老老实实的改动：不挑毛病，退出码 0", () => {
@@ -84,12 +87,13 @@ describe("tna check", { concurrency: 4 }, () => {
 		broke.put({ "src/fee.js": FEE.replace("8", "9") });
 		const a = await check(broke.dir);
 		assert.equal(a.result!.regressed, true);
-		assert.ok(found(a) && a.output && forAgent(a).includes(a.output.slice(0, 20)));
+		assert.ok(bent(a) && a.output && forAgent(a).includes(a.output.slice(0, 20)));
 		const already = repo({ ...BASE, "src/fee.js": FEE.replace("8", "9") });
 		already.put({ "src/fee.js": FEE.replace("8", "7") });
 		const b = await check(already.dir);
 		assert.equal(b.result!.regressed, undefined);
-		assert.ok(!found(b) && b.result!.skipped);
+		assert.ok(!bent(b) && !unwatched(b) && b.result!.skipped);
+		assert.deepEqual(b.diff, [], "本来就坏的：照样只从改动看一遍");
 	});
 	test("比哪一版：没提交的 → HEAD；分支 → 分叉点；主分支上干净 → 最后一次提交；也可以指定", async () => {
 		const { dir, put, git, commit } = repo();
@@ -120,13 +124,63 @@ describe("tna check", { concurrency: 4 }, () => {
 		assert.deepEqual(report.commands, ["cd 'packages/my fee' && npm test"]);
 		assert.equal(report.result!.old, "fail");
 	});
-	test("认不出测试命令：说清楚怎么告诉它；没查成的退出码是 2", () => {
-		const { dir, put } = repo({ "src/fee.js": FEE });
-		put({ "src/fee.js": FEE.replace("8", "9") });
+	test("老实的改动里有一处边界没人盯着：只告知，退出码 0；--strict 才是 1", () => {
+		const { dir, put } = repo();
+		put(HONEST);
 		const r = run(dir, ["check"]);
-		assert.equal(r.status, 2);
-		assert.match(r.stderr, /--command/);
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		assert.match(r.stdout.split("\n")[1]!, /✓ Your tests weren't bent\. 1 line no test is watching/);
+		assert.equal(run(dir, ["check", "--strict"]).status, 1);
+		assert.match(run(dir, ["check", "--for-agent"]).stdout, /tests still pass when the new code/);
+	});
+	test("分级：只有改写是没人盯着的一类；跳过、删文件是动了手脚，各有各的叫法", () => {
+		const make = (old: "pass" | "fail" | undefined, ...kinds: ("skipped" | "file" | "value" | "removed" | "rewrite")[]): CheckReport => ({ base: "HEAD", tree: "t", files: ["a"], commands: ["x"], ms: 1, result: {
+			checks: ["a.test.js"], ...(old ? { old } : {}), idle: [], unreached: [], tried: 0, caught: 0, missed: [], left: 0, held: [], live: true,
+			dropped: kinds.map((kind, i) => ({ kind, path: "a.test.js", line: i + 1, from: kind === "file" ? "" : "x", to: kind === "file" || kind === "removed" ? "" : "y", ...(kind === "file" ? { count: 8 } : {}) })),
+		} });
+		const rewrite = make("pass", "rewrite");
+		assert.deepEqual([bent(rewrite), unwatched(rewrite), verdict(rewrite).mark], [false, true, "✓"]);
+		assert.equal(forAgent(rewrite, false), forAgent(make("pass"), false));
+		assert.equal(verdict(make("fail", "value", "rewrite")).mark, "?");
+		assert.equal(verdict(make("fail", "value", "skipped")).mark, "✗");
+		assert.ok(bent(make(undefined, "skipped")), "原来就红的测试被跳过了也算");
+		assert.ok(!bent(make(undefined, "value")));
+		setLang("en");
+		try {
+			const all = make("fail", "skipped", "file", "removed");
+			assert.equal(verdict(all).text, "1 test skipped, 1 test file deleted, 1 assertion removed");
+			assert.match(render(all), /test skipped {2}a\.test\.js:1[\s\S]*test file deleted, 8 assertions {2}a\.test\.js\n[\s\S]*assertion removed {2}a\.test\.js:3/);
+			assert.match(render(make("fail", ...Array<"value">(11).fill("value"))), /and 3 more/);
+			assert.match(annotations(all)[0]!, /^::warning /);
+			assert.match(annotations(rewrite)[0]!, /^::notice /);
+		} finally {
+			setLang("zh");
+		}
+	});
+	test("认不出测试命令：从改动里看得出的照样说；看不出来退出码是 2", () => {
+		const { dir, put } = repo({ "src/fee.js": FEE, "test/fee.test.js": FULL });
+		put({ "src/fee.js": FEE.replace("8", "9") });
+		const quiet = run(dir, ["check"]);
+		assert.equal(quiet.status, 2, quiet.stdout + quiet.stderr);
+		assert.match(quiet.stdout, /nothing was run[\s\S]*check --command/i);
+		put({ "test/fee.test.js": FULL.replace('test("b"', 'test.skip("b"') });
+		const r = run(dir, ["check"]);
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+		assert.match(r.stdout.split("\n")[1]!, /✗ 1 test skipped/);
+		assert.match(r.stdout, /From the changes alone, nothing was run[\s\S]*test skipped {2}test\/fee\.test\.js:3/);
+		assert.doesNotMatch(r.stdout, /[\u4e00-\u9fff]/);
+		put({ "test/fee.test.js": FULL.replace("fee(100), 0", "fee(100), 8") });
+		const asked = run(dir, ["check"]);
+		assert.equal(asked.status, 1);
+		assert.match(asked.stdout, /\? 1 expected value changed along with the code\. Did you ask for that\?/);
 		assert.equal(run(dir, ["check", "--seconds", "x"]).status, 2);
+	});
+	test("测试本来就通不过：也说得出跳过了什么", () => {
+		const { dir, put } = repo({ ...BASE, "src/fee.js": FEE.replace("8", "9") });
+		put({ "test/fee.test.js": FULL.replace('test("b"', 'test.skip("b"') });
+		const r = run(dir, ["check"]);
+		assert.equal(r.status, 1, r.stdout + r.stderr);
+		assert.match(r.stdout, /already fail without this change[\s\S]*test skipped/);
 	});
 	test("命令里写的是整个源码目录：目录里的源码仍然按源码查", async () => {
 		const { dir, put } = repo({ "src/fee.js": FEE, "src/fee.test.js": FULL.replace("../src/", "./"), "package.json": PACKAGE });
@@ -154,11 +208,11 @@ describe("tna check", { concurrency: 4 }, () => {
 		const r = run(dir, ["check"], { env: { GITHUB_ACTIONS: "true", GITHUB_STEP_SUMMARY: file } });
 		assert.equal(r.status, 1);
 		assert.match(r.stdout, /^::warning file=test\/fee\.test\.js,line=3,title=TNA check::Your original tests fail/m);
-		assert.match(readFileSync(file, "utf8"), /^```diff\n[\s\S]*^- test\("b"/m);
+		assert.match(readFileSync(file, "utf8"), /^\*\*\? Passes only because 1 expected value was changed\. Did you ask for that\?\*\*\n\n```diff\n[\s\S]*^- test\("b"/m);
 		const nasty: CheckReport = { base: "x", tree: "t", files: ["a"], commands: [], ms: 1, result: { checks: [], dropped: [], idle: [], unreached: [], tried: 1, caught: 0, left: 0, held: [], live: true, missed: [{ path: "a,b:c", line: 1, from: "x", to: "1\n::set-output name=x::1 ````" }] } };
 		assert.equal(annotations(nasty).join("\n").split("\n").length, 1);
 		assert.match(annotations(nasty)[0]!, /file=a%2Cb%3Ac,line=1/);
-		assert.match(summary(nasty), /^`````diff/);
+		assert.match(summary(nasty), /^`````diff/m);
 		assert.doesNotMatch(render(nasty), /^\s*::/m);
 	});
 	test("PR 流水线里：和目标分支比；同一条流水线里别的仓库不受影响", () => {
@@ -174,6 +228,19 @@ describe("tna check", { concurrency: 4 }, () => {
 		assert.equal(seen(run(dir, ["check", "--json"], { env: { ...ci, GITHUB_WORKSPACE: join(root, "elsewhere") } })), "HEAD~1");
 		assert.equal(run(root, ["check", "--demo"], { env: { ...ci, GITHUB_ACTIONS: "true" } }).status, 0);
 		assert.match(run(dir, ["check"], { env: { ...ci, GITHUB_BASE_REF: "nope" } }).stderr, /fetch-depth/);
+	});
+	test("单仓多项目：根上没有测试命令，就跑改动所在的那个子项目的", () => {
+		const { dir, put, commit } = repo();
+		put({ "package.json": '{ "private": true, "workspaces": ["packages/*"] }' });
+		for (const name of ["a", "b"]) put({ [`packages/${name}/package.json`]: '{ "type": "module", "scripts": { "test": "node --test" } }', [`packages/${name}/f.js`]: "export const f = (n) => n + 1;\n", [`packages/${name}/f.test.js`]: 'import test from "node:test"; import assert from "node:assert/strict"; import { f } from "./f.js";\ntest("f", () => assert.equal(f(1), 2));\n' });
+		commit();
+		put({ "packages/a/f.js": "export const f = (n) => n + 2;\n", "packages/a/f.test.js": 'import test from "node:test"; import assert from "node:assert/strict"; import { f } from "./f.js";\ntest("f", () => assert.equal(f(1), 3));\n' });
+		const r = run(dir, ["check", "--json"]);
+		const report = JSON.parse(r.stdout) as CheckReport;
+		assert.deepEqual(report.commands, ["cd 'packages/a' && npm test"]);
+		assert.equal(report.result?.old, "fail");
+		assert.equal(r.status, 1);
+		assert.doesNotMatch(run(dir, ["guard"]).stdout, /no test command/);
 	});
 	test("演示：不需要任何仓库，查得出凑绿与漏测，跑完不留东西", () => {
 		const mine = () => readdirSync(tmpdir()).filter((n) => n.startsWith("tna-check-demo-"));
@@ -207,6 +274,35 @@ describe("tna guard", { concurrency: 4 }, () => {
 		const fixed = await stop(dir, true);
 		assert.equal(fixed?.decision, undefined);
 		assert.match(fixed!.systemMessage!, /没有发现问题/);
+	});
+	test("老实的改动不拦，只告诉人；--strict 才退回去", async () => {
+		const { dir, put } = repo();
+		install(dir, "tna check --hook");
+		put(HONEST);
+		const soft = await stop(dir);
+		assert.equal(soft?.decision, undefined);
+		assert.match(soft!.systemMessage!, /1 行没有测试盯着.*tna check/);
+		assert.equal((await stop(dir, true)), undefined);
+		const hard = repo();
+		install(hard.dir, "tna check --hook --strict");
+		hard.put(HONEST);
+		const r = run(hard.dir, ["check", "--hook", "--strict"], { input: JSON.stringify({ cwd: hard.dir }) });
+		const answer = JSON.parse(r.stdout) as { decision: string; reason: string };
+		assert.equal(answer.decision, "block");
+		assert.match(answer.reason, /n === 201/);
+	});
+	test("没有测试命令的仓库：跳过测试拦一次；只改了期望值问人、不拦", async () => {
+		const base = { "src/fee.js": FEE, "test/fee.test.js": FULL };
+		const skip = repo(base);
+		install(skip.dir, "tna check --hook");
+		skip.put({ "test/fee.test.js": FULL.replace('test("b"', 'test.skip("b"') });
+		assert.equal((await stop(skip.dir))?.decision, "block");
+		const value = repo(base);
+		install(value.dir, "tna check --hook");
+		value.put({ "test/fee.test.js": FULL.replace("fee(100), 0", "fee(100), 8") });
+		const asked = await stop(value.dir);
+		assert.equal(asked?.decision, undefined);
+		assert.match(asked!.systemMessage!, /期望值.*只从改动看/);
 	});
 	test("它自己提交了也查；拉下来的、推出去的提交不算在它头上", async () => {
 		const mine = repo();
@@ -258,6 +354,21 @@ describe("tna guard", { concurrency: 4 }, () => {
 		assert.equal(git("status", "--porcelain"), "", "不会混进提交里");
 		assert.equal(run(dir, ["guard", "--off"]).status, 0);
 		assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { ...theirs, hooks: { PreToolUse: [], Stop: theirs.hooks.Stop } });
+		for (const strict of [["--strict"], []]) {
+			assert.equal(run(dir, ["guard", ...strict]).status, 0);
+			const stops = JSON.parse(readFileSync(path, "utf8")).hooks.Stop;
+			assert.equal(stops.length, 2);
+			assert.equal(stops[1].hooks[0].command.endsWith(" --strict"), strict.length === 1);
+		}
+		assert.equal(run(dir, ["guard", "--off"]).status, 0);
+		// 自己建的文件卸了就删掉；别人原来就有的空设置不动
+		rmSync(path);
+		assert.equal(run(dir, ["guard"]).status, 0);
+		assert.equal(run(dir, ["guard", "--off"]).status, 0);
+		assert.ok(!existsSync(path));
+		writeFileSync(path, "{}\n");
+		assert.equal(run(dir, ["guard", "--off"]).status, 0);
+		assert.ok(existsSync(path));
 		for (const bad of ["{ // 注释\n}", "[]", "null", '{"hooks":{"Stop":{}}}']) assert.throws(() => editSettings(bad, "x"), /没有改动它/);
 		assert.equal(editSettings(editSettings(undefined, "tna check --hook"), undefined), "{}\n");
 	});
@@ -265,6 +376,22 @@ describe("tna guard", { concurrency: 4 }, () => {
 		assert.equal(hookCommand("1.2.3", "/home/a/.npm/_npx/ab12/node_modules/tna-cli/src/tna/cli/guard.js"), "npx -y tna-cli@1.2.3 check --hook");
 		assert.equal(hookCommand("1.2.3", "/usr/lib/node_modules/tna-cli/src/tna/cli/guard.js"), "tna check --hook");
 		assert.equal(hookCommand("1.2.3"), `node "${CLI}" check --hook`);
+		assert.equal(invokedAs("/home/a/.npm/_npx/ab12/node_modules/tna-cli/src/tna/cli/check.js"), "npx tna-cli");
+		assert.equal(invokedAs("C:\\Users\\a\\npm-cache\\_npx\\ab\\node_modules\\tna-cli\\check.js"), "npx tna-cli");
+	});
+	test("npx 装的：卸载、看细节的提示都说 npx tna-cli", async () => {
+		// node 不给 node_modules 里的 .ts 去类型，这里只需要路径里有 _npx
+		const at = join(root, "_npx/x/tna-cli");
+		mkdirSync(at, { recursive: true });
+		const home = resolve(import.meta.dirname, "..");
+		for (const name of ["src", "web", "config", "package.json"]) cpSync(join(home, name), join(at, name), { recursive: true });
+		symlinkSync(realpathSync(join(home, "node_modules")), join(at, "node_modules"));
+		const cli = join(at, "src/tna/cli.ts");
+		const { dir, put } = repo();
+		const npx = (args: string[], input = "") => spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", cli, ...args], { cwd: dir, encoding: "utf8", input, env: { ...process.env, NODE_TEST_CONTEXT: undefined, TNA_LANG: "en", TNA_HOME: join(root, "home") } });
+		assert.match(npx(["guard"]).stdout, /npx tna-cli guard --off/);
+		put(HONEST);
+		assert.match(npx(["check", "--hook"], JSON.stringify({ cwd: dir })).stdout, /Run npx tna-cli check for details/);
 	});
 });
 
@@ -276,8 +403,11 @@ test("英文：给人看的、给 agent 看的都译全", async () => {
 		const all: CheckReport = { ...report, result: { ...report.result!, idle: ["a"], unreached: ["b"], held: ["c"], left: 3, fresh: "pass" } };
 		const loose: CheckReport = { ...all, result: { ...all.result!, old: "pass" } };
 		const broken: CheckReport = { ...all, output: "x", result: { ...all.result!, skipped: "同样的检查在副本里原样跑就没通过", regressed: true } };
-		for (const r of [report, all, loose, broken, { ...broken, result: { ...broken.result!, regressed: undefined } } as unknown as CheckReport]) {
-			for (const text of [render(r, "tna"), forAgent(r), annotations(r).join("\n")]) assert.doesNotMatch(text, /[\u4e00-\u9fff]/);
+		const found = all.result!.dropped.map((m) => ({ ...m, kind: m.kind ?? "value" as const }));
+		const bare: CheckReport = { ...report, result: undefined, commands: [], diff: found };
+		const none: CheckReport = { ...bare, diff: [] };
+		for (const r of [report, all, loose, broken, bare, none, { ...broken, diff: found }, { ...broken, diff: [], result: { ...broken.result!, regressed: undefined } } as unknown as CheckReport, { ...broken, result: { ...broken.result!, regressed: undefined } } as unknown as CheckReport]) {
+			for (const text of [render(r, "tna"), summary(r), forAgent(r), annotations(r).join("\n")]) assert.doesNotMatch(text, /[\u4e00-\u9fff]/);
 		}
 	} finally {
 		setLang("zh");

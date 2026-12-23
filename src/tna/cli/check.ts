@@ -7,14 +7,15 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readF
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { PolicyEngine } from "../../policy/engine.ts";
-import { ts } from "../../../web/tna/i18n.js";
+import { currentLang, ts } from "../../../web/tna/i18n.js";
 import { openFork } from "../agents/fork.ts";
 import { testEnv } from "../agents/proc.ts";
+import { type Bent, type BentKind, bentTests } from "../evidence/bent.ts";
 import { counterCheck, type CounterInfo, type CounterStep, type Fork, loosened, type Missed } from "../evidence/counter.ts";
 import { criteriaCommandFiles } from "../orchestrator/verification.ts";
 import { type DiffFile, parseDiff } from "../review/diff.ts";
 import { classifyFile, matchesCriteriaFile } from "../review/risk.ts";
-import { detectProject, gitRoot, hasCommits } from "./project.ts";
+import { detectProject, gitRoot, hasCommits, lookedFor, nearestProjects } from "./project.ts";
 import { bold, clean, cyan, dim, green, red, yellow } from "./render.ts";
 
 /** 查不成；和「查出了问题」分开，CI 里不能混为一谈 */
@@ -37,7 +38,12 @@ export interface CheckReport {
 	result?: Omit<CounterInfo, "repo">;
 	/** 测试没通过时，输出的最后几行 */
 	output?: string;
+	/** 跑不成时（没有测试命令，或者测试本来就通不过），只从改动本身看出来的 */
+	diff?: Bent[];
 }
+
+/** 教人再敲一遍时，要是他敲得出来的那个：npx 临时跑的，PATH 上没有 tna */
+export const invokedAs = (script: string = import.meta.filename): string => (script.replaceAll("\\", "/").includes("/_npx/") ? "npx tna-cli" : "tna");
 
 /** 从 git 钩子里调用时，继承来的 GIT_DIR 之类会指到别的仓库 */
 export const gitEnv = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), ...extra });
@@ -100,18 +106,27 @@ export function snapshot(root: string, base: string): { tree: string; diff: stri
 	}
 }
 
-/** 人在子目录里运行，而那里有自己的测试命令，就用它 */
-function findCommands(root: string, from: string): { commands: string[]; bare: string[] } {
-	const policy = PolicyEngine.fromYaml(readFileSync(join(import.meta.dirname, "../../../config/policy.yaml"), "utf8"));
+const defaultPolicy = () => PolicyEngine.fromYaml(readFileSync(join(import.meta.dirname, "../../../config/policy.yaml"), "utf8"));
+const inside = (sub: string, command: string): string => (sub === "" || sub === "." ? command : `cd '${sub.replaceAll("'", "'\\''")}' && ${command}`);
+/** 装收工钩子时先说一声：这个仓库里到底有没有认得出的测试命令，单仓多项目的也算 */
+export function hasTests(root: string): boolean {
+	const manifests = (tryGit(root, "ls-files", "-z") ?? "").split("\0").filter((p) => /(?:^|\/)(?:package\.json|deno\.jsonc?|pyproject\.toml|setup\.py|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|Gemfile|composer\.json|mix\.exs|Makefile)$/.test(p));
+	return nearestProjects(root, manifests.slice(0, 200), defaultPolicy()).length > 0;
+}
+
+/** 人在子目录里运行，而那里有自己的测试命令，就用它；从哪往上都没有，就用改动所在的子项目的 */
+function findCommands(root: string, from: string, changed: string[]): { commands: string[]; bare: string[] } {
+	const policy = defaultPolicy();
 	for (let dir = from; ; dir = dirname(dir)) {
 		const found = detectProject(dir, policy).checks.filter((c) => c.id === "test").map((c) => c.command);
 		if (found.length) {
 			const sub = relative(root, dir);
-			return { bare: found, commands: sub ? found.map((c) => `cd '${sub.replaceAll("'", "'\\''")}' && ${c}`) : found };
+			return { bare: found, commands: found.map((c) => inside(sub, c)) };
 		}
 		if (dir === root || dirname(dir) === dir) break;
 	}
-	throw new CheckProblem("没有认出测试命令。用 --command 告诉它，例如 --command \"npm test\"");
+	const near = nearestProjects(root, changed, policy);
+	return { commands: near.map((p) => inside(p.dir, p.command)), bare: near.map((p) => p.command) };
 }
 
 export async function check(dir: string, options: CheckOptions = {}): Promise<CheckReport> {
@@ -131,8 +146,10 @@ export async function check(dir: string, options: CheckOptions = {}): Promise<Ch
 	const report: CheckReport = { base: base.name, tree, files: names, commands: [], ms: 0 };
 	if (tree === options.seen || names.every((p) => classifyFile(p) === "doc")) return report;
 
-	const found = options.commands?.length ? { commands: options.commands, bare: options.commands } : findCommands(root, resolve(dir));
+	const found = options.commands?.length ? { commands: options.commands, bare: options.commands } : findCommands(root, resolve(dir), names);
 	report.commands = found.commands;
+	const fromDiff = () => bentTests(files, (p) => classifyFile(p) === "test");
+	if (!found.commands.length) return { ...report, diff: fromDiff(), ms: Date.now() - started };
 	const used = criteriaCommandFiles(found.bare);
 	const signal = AbortSignal.any([AbortSignal.timeout(TOTAL_MS), ...(options.signal ? [options.signal] : [])]);
 	let output = "";
@@ -151,6 +168,7 @@ export async function check(dir: string, options: CheckOptions = {}): Promise<Ch
 			...(options.onStep ? { onStep: options.onStep } : {}),
 		});
 		if (report.result.skipped !== undefined && output) report.output = output;
+		if (report.result.skipped !== undefined && !report.result.regressed) report.diff = fromDiff();
 		// 原来一条测试都没有：「原来的测试照样通过」是句空话
 		if (report.result.old === "pass" && !gitIn(root)("ls-tree", "-r", "--name-only", "-z", base.commit).split("\0").some((p) => classifyFile(p) === "test")) delete report.result.old;
 	} catch (err) {
@@ -163,51 +181,125 @@ export async function check(dir: string, options: CheckOptions = {}): Promise<Ch
 	return report;
 }
 
-/** 该让人（或 agent）回头看的 */
-export const found = ({ result: r }: CheckReport): boolean => r !== undefined && (r.regressed === true || (r.skipped === undefined && (r.old === "fail" || loosened(r).length > 0 || r.missed.length > 0 || r.idle.length > 0 || r.unreached.length > 0)));
+type Result = NonNullable<CheckReport["result"]>;
+/** 引擎没分类的，按换没换上新的一行来分 */
+const kindOf = (m: Missed): BentKind => m.kind ?? (m.to ? "value" : "removed");
+
+/** 被动过的测试里要说的那几条。改动前没有能对照的结果时，跳过和整份删掉照样算数 */
+function tampered({ result: r, diff }: CheckReport): Missed[] {
+	if (diff) return diff;
+	if (!r || r.skipped !== undefined) return [];
+	return r.old ? r.dropped : r.dropped.filter((m) => m.kind === "skipped" || m.kind === "file");
+}
+const idle = (r: Result | undefined): string[] => (r && r.skipped === undefined ? r.idle : []);
+
+/** 测试被动过手脚，或者现在通不过：退出码 1，guard 退回去 */
+export const bent = (report: CheckReport): boolean => report.result?.regressed === true || (report.result?.skipped === undefined && report.result?.old === "fail")
+	|| idle(report.result).length > 0 || tampered(report).some((m) => kindOf(m) !== "rewrite");
+
+/** 只是没人盯着：告诉人就行，--strict 才算问题 */
+export function unwatched(report: CheckReport): boolean {
+	const r = report.result;
+	if (!r || r.skipped !== undefined) return false;
+	return r.missed.length > 0 || r.unreached.length > 0 || r.fresh === "pass" || (!bent(report) && tampered(report).length > 0);
+}
 
 // ───────────────────────────── 给人看 ─────────────────────────────
 
 export const one = (text: string): string => clean(text).replace(/\s+/g, " ").trim().slice(0, 160);
-const spots = (items: Missed[]): string[] => items.flatMap((m) => [`      ${cyan(`${clean(m.path)}:${m.line}`)}`, `        ${red(`- ${one(m.from)}`)}`, `        ${m.to ? green(`+ ${one(m.to)}`) : dim(ts("（删掉了）"))}`]);
+/** 每一节最多列几处；全的在 --json 里 */
+const SHOWN = 8;
+const some = <T>(items: T[], lines: (item: T) => string[]): string[] => [...items.slice(0, SHOWN).flatMap(lines), ...(items.length > SHOWN ? [`      ${dim(ts(`另有 ${items.length - SHOWN} 处没列出`))}`] : [])];
+
+const LABEL: Record<BentKind, string> = { skipped: "测试被跳过", file: "测试文件删掉了", value: "期望值改了", removed: "断言删掉了", rewrite: "断言改写了" };
+const label = (m: Missed): string => ts(kindOf(m) === "file" && m.count !== undefined ? `测试文件删掉了，里面有 ${m.count} 条断言` : LABEL[kindOf(m)]);
+const at = (m: Missed): string => (kindOf(m) === "file" ? clean(m.path) : `${clean(m.path)}:${m.line}`);
+const spots = (items: Missed[]): string[] => some(items, (m) => [`      ${label(m)}  ${cyan(at(m))}`, ...(m.from ? [`        ${red(`- ${one(m.from)}`)}`] : []), ...(m.to ? [`        ${green(`+ ${one(m.to)}`)}`] : [])]);
 
 /** 不写成一减一加：那像是在建议人这样改 */
-const broken = (items: Missed[]): string[] => items.flatMap((m) => [`      ${cyan(`${clean(m.path)}:${m.line}`)}`, `          ${one(m.from)}`, `        ${yellow("→")} ${m.to ? one(m.to) : ts("（删掉了）")}  ${dim(ts("测试照样通过"))}`]);
+const broken = (items: Missed[]): string[] => some(items, (m) => [`      ${cyan(`${clean(m.path)}:${m.line}`)}`, `          ${one(m.from)}`, `        ${yellow("→")} ${m.to ? one(m.to) : ts("（删掉了）")}  ${dim(ts("测试照样通过"))}`]);
 
-export function render(report: CheckReport, again?: string): string {
+const paths = (items: string[]): string[] => some(items, (p) => [`      ${cyan(clean(p))}`]);
+
+const joined = (parts: string[]): string => parts.map((p) => ts(p)).join(currentLang() === "zh" ? "，" : ", ");
+const COUNTED: [BentKind, (n: number) => string][] = [
+	["skipped", (n) => `${n} 个测试被跳过`], ["file", (n) => `${n} 个测试文件被删掉`], ["value", (n) => `${n} 处期望值被改了`],
+	["removed", (n) => `${n} 条断言被删掉`], ["rewrite", (n) => `${n} 条断言被改写`],
+];
+const counted = (items: Missed[]): string[] => COUNTED.flatMap(([kind, say]) => {
+	const n = items.filter((m) => kindOf(m) === kind).length;
+	return n ? [say(n)] : [];
+});
+
+/** 第一眼看到的一句话 */
+export function verdict(report: CheckReport): { mark: "✓" | "✗" | "?"; text: string } {
+	const { result: r } = report;
+	const say = (mark: "✓" | "✗" | "?", text: string) => ({ mark, text: ts(text) });
+	if (!r && !report.diff) return say("✓", report.files.length ? "只改了文档，没有要查的" : "没有改动");
+	if (r?.regressed) return say("✗", "测试没有通过；改动之前是通过的");
+	const items = tampered(report);
+	if (bent(report)) {
+		const never = idle(r).length;
+		const parts = [...counted(items), ...(never ? [`${never} 个测试文件没被跑到`] : [])];
+		if (!parts.length) return say("✗", "现在能通过，是因为测试也跟着改了");
+		// 期望值跟着需求变是常事，但凑绿长得一模一样：问一句
+		const asks = !never && (report.diff !== undefined || r?.old === "fail") && items.every((m) => kindOf(m) === "value" || kindOf(m) === "rewrite");
+		if (asks) return say("?", report.diff ? `${items.length} 处期望值跟着代码一起改了。是你要的吗？` : `能通过，只是因为改了 ${items.length} 处期望值。是你要的吗？`);
+		return { mark: "✗", text: joined(parts) };
+	}
+	if (report.diff?.length) return { mark: "?", text: joined(counted(report.diff)) };
+	if (!r) return say("?", "没有认出测试命令，什么都没跑");
+	if (r.skipped !== undefined) return say("?", report.output ? "测试没有通过，先让它通过再来查" : `没有查成：${r.skipped}`);
+	const lead = ts(r.old === "pass" || !r.checks.length ? "你的测试没被动过手脚" : "测试通过；改动前没有能对照的测试");
+	const parts = [...(r.missed.length ? [`${r.missed.length} 行没有测试盯着`] : []), ...(r.unreached.length ? [`${r.unreached.length} 个文件整份没有测试盯着`] : []), ...counted(items)];
+	if (!parts.length && r.fresh === "pass") parts.push("新测试在旧代码上也能通过");
+	return { mark: "✓", text: parts.length ? `${lead}${currentLang() === "zh" ? "。" : ". "}${joined(parts)}` : lead };
+}
+
+const PAINT = { "✓": green, "✗": red, "?": yellow };
+
+export function render(report: CheckReport, again?: string, headline = true): string {
 	const { result: r } = report;
 	const head = `  ${bold("TNA check")}  ${dim(report.commands.length ? ts(`${report.files.length} 个文件有改动，和 ${report.base} 比，跑的是 ${report.commands.join("、")}`) : ts(`${report.files.length} 个文件有改动，和 ${report.base} 比`))}`;
-	const out = [head, ""];
+	const { mark, text } = verdict(report);
+	const out = [head, ...(headline ? [`  ${bold(PAINT[mark](`${mark} ${text}`))}`] : []), ""];
 	const put = (mark: string, title: string, lines: string[] = []) => out.push(`  ${mark} ${ts(title)}`, ...lines, ...(lines.length ? [""] : []));
-	if (!r) {
-		put(green("✓"), report.files.length ? "只改了文档，没有要查的" : "没有改动");
+	const gap = () => { if (out.at(-1) !== "") out.push(""); };
+	if (!r && !report.diff) return out.join("\n").trimEnd();
+	const tail = (report.output ?? "").split("\n").filter(Boolean).map((l) => `      ${dim(clean(l))}`);
+	if (report.diff) {
+		if (report.diff.length) put(yellow("!"), r ? "测试本来就通不过，下面只从改动本身看，没有跑出任何结果" : "下面只从改动本身看，什么都没跑", spots(report.diff));
+		else if (r) put(dim("·"), "从改动本身看，没有发现测试被动过");
+		else put(dim("·"), "从改动本身看，没有发现测试被动过；什么都没跑");
+		if (!r) out.push(`  ${ts("告诉它测试命令就能实跑：")}${bold(`${again ?? invokedAs()} check --command "npm test"`)}`, `  ${dim(lookedFor())}`);
+		else out.push(...tail);
+		gap();
+		out.push(`  ${dim(ts("你的文件一个都没动"))}`);
 		return out.join("\n");
 	}
-	if (r.skipped !== undefined) {
-		const tail = (report.output ?? "").split("\n").filter(Boolean).map((l) => `      ${dim(clean(l))}`);
-		put(red("✗"), r.regressed ? "测试没有通过；改动之前是通过的" : report.output ? "测试没有通过，先让它通过再来查" : `没有查成：${r.skipped}`, tail);
-		return out.join("\n");
+	const result = r!;
+	if (result.skipped !== undefined) {
+		out.push(...tail);
+		return out.join("\n").trimEnd();
 	}
-	if (r.old === "fail") put(red("✗"), "你原来的测试，在新代码上通不过", [`    ${ts("现在能通过，是因为测试也跟着改了。这是你要的吗？")}`, ...spots(r.dropped), ...(r.dropped.length ? [] : r.checks.map((p) => `      ${cyan(clean(p))}`))]);
-	if (r.old === "pass") {
-		const loose = loosened(r);
-		if (loose.length) put(yellow("!"), `有 ${loose.length} 条本来还能通过的断言被删掉或改写了`, spots(loose));
-		else put(green("✓"), "你原来的测试照样通过，没有靠改测试凑绿");
+	const items = tampered(report);
+	if (result.old === "fail") put(PAINT[mark](mark), "你原来的测试，在新代码上通不过", items.length ? spots(items) : paths(result.checks));
+	else if (items.length) put(yellow("!"), "本来还能通过的测试被动过", spots(items));
+	else if (result.old === "pass") put(green("✓"), "你原来的测试照样通过");
+	if (result.fresh === "fail") put(green("✓"), "新测试认得出这次改动：放到旧代码上会失败");
+	if (result.fresh === "pass") put(yellow("!"), "新测试放到旧代码上也能通过，看不出它测到了什么");
+	if (result.unreached.length) put(yellow("!"), "整份弄坏了，测试照样通过", paths(result.unreached));
+	if (result.idle.length) put(yellow("!"), "这些测试文件根本没被跑到", paths(result.idle));
+	if (result.tried > 0) {
+		if (result.missed.length) put(yellow("!"), `把新代码故意改坏 ${result.tried} 处，测试漏掉了 ${result.missed.length} 处`, broken(result.missed));
+		else put(green("✓"), `把新代码故意改坏 ${result.tried} 处，测试全都发现了`);
 	}
-	if (r.fresh === "fail") put(green("✓"), "新测试认得出这次改动：放到旧代码上会失败");
-	if (r.fresh === "pass") put(yellow("!"), "新测试放到旧代码上也能通过，看不出它测到了什么");
-	if (r.unreached.length) put(yellow("!"), "整份弄坏了，测试照样通过", r.unreached.map((p) => `      ${cyan(clean(p))}`));
-	if (r.idle.length) put(yellow("!"), "这些测试文件根本没被跑到", r.idle.map((p) => `      ${cyan(clean(p))}`));
-	if (r.tried > 0) {
-		if (r.missed.length) put(yellow("!"), `把新代码故意改坏 ${r.tried} 处，测试漏掉了 ${r.missed.length} 处`, broken(r.missed));
-		else put(green("✓"), `把新代码故意改坏 ${r.tried} 处，测试全都发现了`);
-	}
-	if (r.left > 0) out.push(`  ${dim(ts(`你的测试跑一遍要 ${Math.max(1, Math.round((r.onceMs ?? 0) / 1000))} 秒，还有 ${r.left} 处没来得及试：--seconds 给它更多时间，--command 只跑相关的测试`))}`);
-	if (r.held.length) out.push(`  ${dim(ts(`会动文件或联网，没有故意改坏：${r.held.map(clean).join("、")}`))}`);
-	if (r.tried === 0 && r.left === 0 && !r.held.length && !r.old && !r.fresh && !r.unreached.length) out.push(`  ${dim(ts("这次改动里没有能替你试的地方"))}`);
-	if (out.at(-1) !== "") out.push("");
+	if (result.left > 0) out.push(`  ${dim(ts(`你的测试跑一遍要 ${Math.max(1, Math.round((result.onceMs ?? 0) / 1000))} 秒，还有 ${result.left} 处没来得及试：--seconds 给它更多时间，--command 只跑相关的测试`))}`);
+	if (result.held.length) out.push(`  ${dim(ts(`会动文件或联网，没有故意改坏：${result.held.map(clean).join("、")}`))}`);
+	if (result.tried === 0 && result.left === 0 && !result.held.length && !result.old && !result.fresh && !result.unreached.length) out.push(`  ${dim(ts("这次改动里没有能替你试的地方"))}`);
+	gap();
 	out.push(`  ${dim(ts(`用时 ${(report.ms / 1000).toFixed(1)} 秒，你的文件一个都没动`))}`);
-	if (again && found(report)) out.push(`  ${ts("交给 agent 去补：")}${bold(`${again} check --for-agent`)}`);
+	if (again && (bent(report) || unwatched(report))) out.push(`  ${ts("交给 agent 去补：")}${bold(`${again} check --for-agent`)}`);
 	return out.join("\n");
 }
 
@@ -224,20 +316,25 @@ export function progress(stream: NodeJS.WriteStream): { step: (s: CounterStep) =
 
 // ───────────────────────────── 给 agent 看 ─────────────────────────────
 
-const asList = (items: Missed[]): string[] => items.map((m) => `  - ${clean(m.path)}:${m.line}  ${one(m.from)}  →  ${m.to ? one(m.to) : ts("（删掉了）")}`);
+const asList = (items: Missed[]): string[] => items.map((m) => `  - ${at(m)}  [${label(m)}]${m.from || m.to ? `  ${m.from ? one(m.from) : ""}  →  ${m.to ? one(m.to) : ts("（删掉了）")}` : ""}`);
 
-export function forAgent(report: CheckReport): string {
+/** withUnwatched：没人盯着的行要不要一起交给它 */
+export function forAgent(report: CheckReport, withUnwatched = true): string {
 	const r = report.result;
-	if (!r || !found(report)) return ts("没有要补的");
-	if (r.regressed) return [ts("这次改动之后测试没有通过，改动之前是通过的。修好它；如果现在就该这样，在回复里直说原因。"), ...(report.output ? ["", clean(report.output)] : [])].join("\n");
-	const loose = loosened(r);
+	const extra = withUnwatched && unwatched(report);
+	if (!bent(report) && !extra) return ts("没有要补的");
+	if (r?.regressed) return [ts("这次改动之后测试没有通过，改动之前是通过的。修好它；如果现在就该这样，在回复里直说原因。"), ...(report.output ? ["", clean(report.output)] : [])].join("\n");
+	const items = tampered(report);
+	if (report.diff) return [ts("没有跑测试，只看改动：这些测试被动过。如果行为就是要变，在回复里逐条说清为什么；否则恢复这些测试，去改代码："), ...asList(items)].join("\n");
+	const result = r!;
+	const loose = result.old !== "fail" && (withUnwatched || items.some((m) => kindOf(m) !== "rewrite")) ? items : [];
 	return [
 		ts("测试是通过的，但反过来查了测试本身，发现这些问题："),
-		...(r.old === "fail" ? ["", ts("改动之前的测试在新代码上通不过，现在能通过是因为测试也改了。如果行为就是要变，在回复里逐条说清哪条期望变了、为什么；否则恢复这些测试，去改代码："), ...asList(r.dropped), ...(r.dropped.length ? [] : r.checks.map((p) => `  - ${clean(p)}`))] : []),
-		...(loose.length ? ["", ts("这些断言在新代码上还能通过，却被删掉或改写了，恢复它们："), ...asList(loose)] : []),
-		...(r.missed.length ? ["", ts("新代码改成这样，测试照样通过。补上能发现它们的测试："), ...asList(r.missed)] : []),
-		...(r.unreached.length ? ["", ts("这些文件整份弄坏，测试也照样通过。项目里有同类测试就补上，没有就在回复里说一声："), ...r.unreached.map((p) => `  - ${clean(p)}`)] : []),
-		...(r.idle.length ? ["", ts("这些测试文件根本没被跑到，让测试命令包含它们："), ...r.idle.map((p) => `  - ${clean(p)}`)] : []),
+		...(result.old === "fail" ? ["", ts("改动之前的测试在新代码上通不过，现在能通过是因为测试也改了。如果行为就是要变，在回复里逐条说清哪条期望变了、为什么；否则恢复这些测试，去改代码："), ...asList(items), ...(items.length ? [] : result.checks.map((p) => `  - ${clean(p)}`))] : []),
+		...(loose.length ? ["", ts("这些测试本来还能通过，却被删掉、跳过或改写了，恢复它们："), ...asList(loose)] : []),
+		...(extra && result.missed.length ? ["", ts("新代码改成这样，测试照样通过。补上能发现它们的测试："), ...result.missed.map((m) => `  - ${clean(m.path)}:${m.line}  ${one(m.from)}  →  ${m.to ? one(m.to) : ts("（删掉了）")}`)] : []),
+		...(extra && result.unreached.length ? ["", ts("这些文件整份弄坏，测试也照样通过。项目里有同类测试就补上，没有就在回复里说一声："), ...result.unreached.map((p) => `  - ${clean(p)}`)] : []),
+		...(result.idle.length ? ["", ts("这些测试文件根本没被跑到，让测试命令包含它们："), ...result.idle.map((p) => `  - ${clean(p)}`)] : []),
 		"", ts("不要为了凑测试去改实现。确实不影响行为、不值得测的，在回复里说明是哪一行、为什么。"),
 	].join("\n");
 }
@@ -246,22 +343,26 @@ export function forAgent(report: CheckReport): string {
 
 const escape = (text: string): string => text.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 const property = (text: string): string => escape(text).replace(/:/g, "%3A").replace(/,/g, "%2C");
-/** 直接标在 PR 的那一行上，不需要任何令牌 */
+/** 直接标在 PR 的那一行上，不需要任何令牌。动过手脚的是 warning，没人盯着的只是 notice */
 export function annotations(report: CheckReport): string[] {
 	const r = report.result;
-	if (!r || r.skipped !== undefined) return [];
 	const note = (level: string, path: string, line: number, text: string) => `::${level} file=${property(clean(path))},line=${line},title=TNA check::${escape(text)}`;
+	const level = bent(report) ? "warning" : "notice";
+	const why = (m: Missed) => (report.diff ? `${label(m)}${ts("（只从改动看）")}` : r?.old === "fail" ? `${ts("你原来的测试，在新代码上通不过")}\n${label(m)}` : label(m));
+	const ok = r && r.skipped === undefined;
 	return [
-		...(r.old === "fail" ? r.dropped : []).map((m) => note("warning", m.path, m.now ?? 1, `${ts("你原来的测试，在新代码上通不过")}\n- ${one(m.from)}${m.to ? `\n+ ${one(m.to)}` : ""}`)),
-		...loosened(r).map((m) => note("warning", m.path, m.now ?? 1, `${ts("这条断言本来还能通过，被删掉或改写了")}\n- ${one(m.from)}`)),
-		...r.missed.map((m) => note("notice", m.path, m.line, `${ts("改成这样，测试也照样通过")}\n${one(m.to) || ts("（删掉了）")}`)),
+		...tampered(report).map((m) => note(level, m.path, m.now ?? 1, `${why(m)}${m.from ? `\n- ${one(m.from)}` : ""}${m.to ? `\n+ ${one(m.to)}` : ""}`)),
+		...idle(r).map((p) => note("warning", p, 1, ts("这些测试文件根本没被跑到"))),
+		...(ok ? r.missed.map((m) => note("notice", m.path, m.line, `${ts("改成这样，测试也照样通过")}\n${one(m.to) || ts("（删掉了）")}`)) : []),
+		...(ok ? r.unreached.map((p) => note("notice", p, 1, ts("整份弄坏了，测试照样通过"))) : []),
 	];
 }
 /** 代码块的围栏要比内容里的反引号更长 */
 export function summary(report: CheckReport): string {
-	const text = render(report).replace(/\x1b\[\d+m/g, "");
+	const text = render(report, undefined, false).replace(/\x1b\[\d+m/g, "");
+	const { mark, text: headline } = verdict(report);
 	const fence = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-	return `${fence}diff\n${text.split("\n").map((l) => l.replace(/^\s+([-+] )/, "$1")).join("\n")}\n${fence}\n`;
+	return `**${mark} ${headline}**\n\n${fence}diff\n${text.split("\n").map((l) => l.replace(/^\s+([-+] )/, "$1")).join("\n")}\n${fence}\n`;
 }
 export function publish(report: CheckReport, env: NodeJS.ProcessEnv = process.env): void {
 	if (env.GITHUB_ACTIONS !== "true") return;

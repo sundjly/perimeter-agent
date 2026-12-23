@@ -455,13 +455,13 @@ const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; m
 	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
-	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" } }, guard: { off: { type: "boolean" } }, help: { all: { type: "boolean" } },
+	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" } }, help: { all: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
 };
 
 /** 退出码：0 没有问题，1 有要回头看的，2 没有查成 */
 async function runCheck(dir: string, globals: Globals): Promise<number> {
-	const { check, CheckProblem, demoRepo, forAgent, found, progress, publish, render } = await import("./cli/check.ts");
+	const { bent, check, CheckProblem, demoRepo, forAgent, invokedAs, progress, publish, render, unwatched } = await import("./cli/check.ts");
 	const { onStop, readSeen, remember } = await import("./cli/guard.ts");
 	if (globals.hook === true) {
 		let input: object;
@@ -470,7 +470,7 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 		} catch {
 			input = {};
 		}
-		const answer = await onStop(input ?? {});
+		const answer = await onStop(input ?? {}, env, globals.strict === true);
 		if (answer) console.log(JSON.stringify(answer));
 		return 0;
 	}
@@ -508,7 +508,8 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 			return 0;
 		}
 		if (!globals.json) publish(report);
-		return found(report) ? 1 : report.result?.skipped !== undefined ? 2 : 0;
+		if (bent(report) || (globals.strict === true && unwatched(report))) return 1;
+		return report.diff || report.result?.skipped !== undefined ? 2 : 0;
 	} catch (err) {
 		bar.end();
 		if (stop.signal.aborted) throw new Stop("已停止", 130);
@@ -518,23 +519,19 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 		demo?.remove();
 	}
 }
-/** 教人再敲一遍时，要是他敲得出来的那个 */
-const invokedAs = (): string => (import.meta.dirname.replaceAll("\\", "/").includes("/_npx/") ? "npx tna-cli" : "tna");
-
-async function runGuard(off: boolean): Promise<number> {
+async function runGuard(off: boolean, strict: boolean): Promise<number> {
 	const { hookCommand, install } = await import("./cli/guard.ts");
-	const { CheckProblem } = await import("./cli/check.ts");
+	const { CheckProblem, hasTests, invokedAs } = await import("./cli/check.ts");
 	const root = gitRoot(process.cwd());
 	if (!root) throw new Stop("请在一个 git 仓库的目录里运行");
 	try {
-		const command = off ? undefined : hookCommand(version());
+		const command = off ? undefined : `${hookCommand(version())}${strict ? " --strict" : ""}`;
 		const path = install(root, command);
 		if (off) return say(`已卸掉：${path}`), 0;
 		say(`已装好：${path}`);
-		say("以后 Claude Code 在这个仓库里说做完时，会先查一遍测试，有漏洞就让它自己补一轮，最多拦一次。");
-		const { PolicyEngine } = await import("../policy/engine.ts");
-		if (!detectProject(root, PolicyEngine.fromYaml(readFileSync(join(ROOT, "config/policy.yaml"), "utf8"))).checks.some((c) => c.id === "test")) say("注意：没有认出这个仓库的测试命令，在 package.json 的 scripts.test 或 Makefile 的 test 里写上才查得成");
-		say("不想要了：tna guard --off");
+		say(strict ? "以后 Claude Code 在这个仓库里说做完时，会先查一遍测试：动过手脚或有行没人盯着，就让它自己补一轮，最多拦一次。" : "以后 Claude Code 在这个仓库里说做完时，会先查一遍测试：动过手脚就让它自己补一轮，最多拦一次；只是没人盯着的行告诉你，不拦。");
+		if (!hasTests(root)) say("注意：没有认出这个仓库的测试命令，在 package.json 的 scripts.test 或 Makefile 的 test 里写上才查得成");
+		say(`不想要了：${invokedAs()} guard --off`);
 		return 0;
 	} catch (err) {
 		throw err instanceof CheckProblem ? new Stop(err.message, 2) : err;
@@ -553,7 +550,7 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			return 0;
 		}
 		case "check": return await runCheck(resolve(params.dir ?? "."), globals);
-		case "guard": return await runGuard(globals.off === true);
+		case "guard": return await runGuard(globals.off === true, globals.strict === true);
 		case "verify-export": return (await import("./cli/verify-export.ts")).verifyExportFile(params.file!, say);
 		case "relay serve": {
 			const { serveRelay } = await import("./relay/cli.ts");

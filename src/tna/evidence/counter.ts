@@ -9,6 +9,7 @@
  */
 import type { ExecResult } from "../orchestrator/ports.ts";
 import type { DiffFile } from "../review/diff.ts";
+import type { BentKind } from "./bent.ts";
 import { narrow } from "./quick.ts";
 
 /** 工作区的一份副本 */
@@ -24,7 +25,7 @@ export interface Fork {
 }
 
 /** now：删掉的旧断言现在对应新文件的哪一行 */
-export interface Missed { path: string; line: number; from: string; to: string; now?: number }
+export interface Missed { path: string; line: number; from: string; to: string; now?: number; kind?: BentKind; count?: number }
 
 export interface CounterInfo {
 	repo: string;
