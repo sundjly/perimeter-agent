@@ -5,6 +5,7 @@ import { MAX_NOTES_PER_RUN, MAX_SEARCHES_PER_RUN } from "../src/tna/orchestrator
 import { PROMPT_MAX_BYTES } from "../src/tna/orchestrator/prompt.ts";
 import { estimateTokens } from "../src/tna/memory/compiler.ts";
 import { alice, as, harness, type Harness, reportText } from "./fixtures/tna-fakes.ts";
+import { ROUTE_1 } from "../src/tna/memory/compiler.ts";
 
 const code = (c: string) => (err: unknown) => err instanceof TnaError && err.code === c;
 const sys = { tenantId: "t1", actor: { kind: "system" as const, id: "test" } };
@@ -127,6 +128,8 @@ test("运行内服务：查询记入清单、展开、记笔记，都只及本�
 	const long = `支付回调的重试约定：${"先查订单状态再决定是否重放，".repeat(80)}`;
 	const olivia = as("olivia");
 	const stated = (content: string) => ({ namespace: "project:web", layer: "project" as const, content, source: { kind: "human_stated" as const, ref: "test", author: "olivia" } });
+	// 用旧版策略：无关的条目开工时不装，运行中才查进来
+	h.app.memory.policies.activate(olivia, "web", { ...ROUTE_1, version: "web-old" }, "旧版");
 	const { entry } = h.app.memory.write(olivia, stated(long));
 	h.app.memory.write(as("olivia"), { ...stated("保险库的支付回调走单独通道"), namespace: "project:secret" });
 	let release = () => {};

@@ -1,6 +1,6 @@
 import type { Ctx, MemoryEntry } from "../types.ts";
 import { TnaError, type TnaErrorCode } from "../db.ts";
-import { tokenize } from "./compiler.ts";
+import { tokenize, type SourceState } from "./compiler.ts";
 import { configFacts } from "./config-facts.ts";
 import { cleanText } from "./gate.ts";
 import type { MemoryService } from "./service.ts";
@@ -101,6 +101,65 @@ function similarity(a: string, b: string): number {
 	return score >= (headingOf(a) === headingOf(b) ? 0.4 : 0.7) ? score : 0;
 }
 
+/** 配置类文件按项提取，其余按标题与列表项切；.mdc 开头的元数据不是规则 */
+function chunksOf(path: string, text: string): Chunk[] {
+	const seen = new Set<string>();
+	return (configFacts(path, text) ?? splitMarkdown(path.endsWith(".mdc") ? text.replace(/^---\r?\n[\s\S]*?\n---\r?\n/, "") : text))
+		.map((c) => ({ ...c, content: cleanText(c.content) })).filter((c) => !seen.has(c.content) && seen.add(c.content));
+}
+
+/** 本次运行检出的仓库。读到 null = 没有这个文件，undefined = 读不到（不下结论） */
+export interface Checkout {
+	repo: string;
+	/** 执行这次运行的 agent 的驱动类型；不填 = 不知道它自己读什么 */
+	agent?: string;
+	/** 工作区里的文件：agent 实际读到的 */
+	read(path: string): string | null | undefined;
+	/** 仓库 HEAD 里的文件：判断来源改没改过 */
+	head(path: string): string | null | undefined;
+}
+
+const NATIVE_MAX = 32 * 1024;
+
+/** 各驱动不用我们给、自己就放进上下文的说明文件（只算仓库根目录的） */
+function nativeFiles({ agent, read }: Checkout): [string, string][] {
+	const present = (path: string): [string, string][] => {
+		const text = read(path);
+		return typeof text === "string" ? [[path, text]] : [];
+	};
+	// codex 与 pi 超过 32 KiB 会截断，截掉的部分 agent 看不到
+	const whole = (files: [string, string][]) => files.filter(([, text]) => Buffer.byteLength(text) <= NATIVE_MAX);
+	if (agent === "claude") return [...present("CLAUDE.md"), ...present(".claude/CLAUDE.md")];
+	if (agent === "codex") return read("AGENTS.override.md") === null ? whole(present("AGENTS.md")) : [];
+	if (agent === "pi") return whole(read("AGENTS.md") === null ? present("CLAUDE.md") : present("AGENTS.md"));
+	return [];
+}
+
+/** 从本仓库文档导入的条目：agent 是否自己会读到、来源里是否还有这句话 */
+export function sourceStates(entries: readonly MemoryEntry[], checkout: Checkout): Map<string, SourceState> {
+	const out = new Map<string, SourceState>();
+	const prefix = `doc:${checkout.repo}/`;
+	const mine = entries.filter((e) => e.source.kind === "document" && e.source.ref.startsWith(prefix) && (e.status === "active" || e.status === "proposed") && !e.supersededBy);
+	if (mine.length === 0) return out;
+	const contents = (path: string, text: string) => new Set(chunksOf(path, text).map((c) => c.content));
+	const native = nativeFiles(checkout).map(([path, text]) => [path, contents(path, text)] as const);
+	const heads = new Map<string, Set<string> | undefined>();
+	for (const e of mine) {
+		const path = e.source.ref.slice(prefix.length).replace(/@[^@]*$/, "");
+		if (!heads.has(path)) {
+			const text = checkout.head(path);
+			heads.set(path, text === undefined ? undefined : contents(path, text ?? ""));
+		}
+		const now = heads.get(path);
+		if (now && !now.has(e.content)) out.set(e.id, { outdated: true });
+		else {
+			const own = native.find(([, has]) => has.has(e.content));
+			out.set(e.id, own ? { native: own[0] } : {});
+		}
+	}
+	return out;
+}
+
 /** 导入可以反复跑：没变的跳过，改过的提议取代旧条目，消失的报给负责人 */
 export function importProject(service: MemoryService, ctx: Ctx, request: ImportRequest): ImportResult {
 	const { project, rev, repo } = request;
@@ -119,9 +178,8 @@ export function importProject(service: MemoryService, ctx: Ctx, request: ImportR
 	for (const file of files) {
 		const ref = `${prefix}${file.path}@${rev}`;
 		const before = known.get(file.path) ?? [];
-		const facts = configFacts(file.path, file.text);
-		const seen = new Set<string>();
-		const chunks = (facts ?? splitMarkdown(file.text)).map((c) => ({ ...c, content: cleanText(c.content) })).filter((c) => !seen.has(c.content) && seen.add(c.content));
+		const chunks = chunksOf(file.path, file.text);
+		const seen = new Set(chunks.map((c) => c.content));
 		const live = (e: MemoryEntry): boolean => !e.supersededBy && (e.status === "active" || e.status === "proposed");
 		// 被文档新版本取代过的旧话不算「已导入」：文档改回去时要能再提出来；被人改写过的仍算
 		const same = new Set(before.filter((e) => !e.supersededBy || all.get(e.supersededBy)?.source.kind !== "document").map((e) => e.content));

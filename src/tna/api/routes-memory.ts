@@ -1,5 +1,6 @@
 /** 记忆与上下文清单（docs/tna/http-api.md §6）。读写一律经 MemoryService，外加按任务 / 项目可读性过滤 */
 import { TnaError } from "../db.ts";
+import { rankByWords } from "../memory/compiler.ts";
 import { HIDDEN } from "../memory/service.ts";
 import { MEMORY_LAYERS, recordedActor, type ContextManifest, type MemoryEntry } from "../types.ts";
 import type { TnaAppPort } from "./app-port.ts";
@@ -78,10 +79,9 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 	const routes = [
 		route("GET", "/memories", { query: { layer: opt(oneOf(MEMORY_LAYERS)), namespace: opt(str(256)), status: opt(STATUS), q: opt(str(200)) } }, (r) => {
 			const { q, ...filter } = r.query;
-			const needle = q?.toLowerCase();
-			const found = app.memory.list(r.ctx, filter)
-				.filter((e) => needle === undefined || `${e.content}\n${e.subject ?? ""}\n${e.tags.join("\n")}`.toLowerCase().includes(needle));
-			return { memories: views(r, found) };
+			const all = app.memory.list(r.ctx, filter).filter((e) => r.view.memoryVisible(e));
+			// 先按权限过滤再排：看不见的条目连词的稀有度都不该影响结果
+			return { memories: views(r, q === undefined ? all : rankByWords(q, all).map((x) => x.entry)) };
 		}),
 		route("POST", "/memories", {
 			body: obj({

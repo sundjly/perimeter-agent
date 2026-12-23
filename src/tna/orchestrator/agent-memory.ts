@@ -5,7 +5,7 @@
 import { TnaError } from "../db.ts";
 import type { RunTool } from "../agents/bridge.ts";
 import type { ExpandResult } from "../memory/service.ts";
-import type { MemoryLayer, Task } from "../types.ts";
+import type { ManifestItem, MemoryLayer, Task } from "../types.ts";
 import type { ActiveRun, Core } from "./context.ts";
 
 export const MAX_SEARCHES_PER_RUN = 20;
@@ -16,11 +16,11 @@ const MAX_NOTE_CHARS = 2000;
 /** 接成 agent 工具时用的名字与说明；提示词里引用的是同一组名字 */
 export const AGENT_MEMORY_TOOLS = {
 	search: { name: "memory_search", description: "按关键词查本任务可见的记忆（约定、决定、做法）。结果带编号，用到时在报告的 cited 里写明" },
-	expand: { name: "memory_expand", description: "按编号（如 M3）读取一条记忆的全文" },
+	expand: { name: "memory_expand", description: "按编号（如 M3）读取一条记忆的全文；记忆目录里只有标题的条目用它读" },
 	note: { name: "memory_note", description: "记一条本任务的笔记，之后的运行也能看到。不要写密钥" },
 } as const;
 
-export interface AgentMemoryItem { cite: string; layer: MemoryLayer; form: "full" | "summary_with_pointer"; content: string }
+export interface AgentMemoryItem { cite: string; layer: MemoryLayer; form: ManifestItem["form"]; content: string }
 
 export interface AgentMemorySearch {
 	items: AgentMemoryItem[];

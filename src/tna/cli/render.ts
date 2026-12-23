@@ -50,11 +50,13 @@ export const shortId = (id: string): string => (/^task_[0-9a-f]{20}$/.test(id) ?
 const PLUMBING = new Set(["tenantId", "version"]);
 type Json = null | string | number | boolean | Json[] | { [key: string]: Json };
 const scalar = (v: Json): v is null | string | number | boolean => v === null || typeof v !== "object";
+const FORMS: Record<string, string> = { full: "全文", summary_with_pointer: "摘要", index: "只有标题", native: "agent 自己读" };
 const isTime = (key: string, v: Json): v is number => typeof v === "number" && v > 1e12 && v < 1e13 && /(?:^|[a-z])(?:at|since|from|to|until|updated|created|expires)$|At$/i.test(key);
 function show(key: string, v: Json): string {
 	if (v === null) return "-";
 	if (isTime(key, v)) return formatTime(v);
 	if (key === "state" && typeof v === "string") return stateLabel(v);
+	if (key === "form" && typeof v === "string") return ts(FORMS[v] ?? v);
 	return typeof v === "string" ? ts(v) : typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 

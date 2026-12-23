@@ -91,8 +91,10 @@ export function computeMetrics(input: MetricsInput): Metrics {
 		target: "下降 80%", note: `只统计填了归因的返工；另有 ${rework.length - attributed.length} 次未归因`,
 	}));
 
-	const loaded = manifests.filter((m) => inRange(m.compiledAt)).flatMap((m) => m.items);
-	items.push(ratio("memory_cite_rate", "清单条目使用率", loaded.filter((i) => i.usage?.cited).length, loaded.length, "ratio", { target: "≥ 70%", note: "以执行端自报的引用为准；不含无权查看的条目" }));
+	// 目录行只是让 agent 看得见，没展开也没引用的不算装载；agent 自己从仓库读的不归这里管
+	const loaded = manifests.filter((m) => inRange(m.compiledAt)).flatMap((m) => m.items)
+		.filter((i) => i.form !== "native" && (i.form !== "index" || i.opened || i.usage?.cited));
+	items.push(ratio("memory_cite_rate", "清单条目使用率", loaded.filter((i) => i.usage?.cited).length, loaded.length, "ratio", { target: "≥ 70%", note: "分母是装了全文的和被展开读过的，目录行不算；分子是执行端自报引用过的；不含无权查看的条目" }));
 
 	items.push(ratio("escaped_defect_rate", "逃逸缺陷率", accepted.filter((t) => t.escapedDefects > 0).length, accepted.length, "ratio", { target: "不高于基线", note: "只含有人在系统里登记过的缺陷" }));
 	items.push(ratio("auto_accept_share", "零注意力任务占比（策略自动验收）", accepted.filter((t) => t.acceptedBy?.policyId !== undefined).length, accepted.length, "ratio", { target: "50%" }));

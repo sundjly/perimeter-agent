@@ -1,7 +1,7 @@
 import type { SQLInputValue } from "node:sqlite";
 import type { Actor, ContextManifest, Ctx, MemoryEntry, MemoryLayer, RoutingPolicy } from "../types.ts";
 import type { TnaDb } from "../db.ts";
-import type { CompileTask } from "./compiler.ts";
+import type { CompileTask, SourceState } from "./compiler.ts";
 
 export const ERASED = "[已删除]";
 
@@ -34,16 +34,18 @@ export interface ManifestRecord {
 	vectorizerId: string;
 	/** 编译时运行里有没有查询工具（旧清单没有这个字段） */
 	canExpand?: boolean;
+	/** 编译时查到的来源文件现状，回放时原样传入 */
+	sources?: Record<string, SourceState>;
 	/** 编译前已滤掉别的任务与运行的私有条目，回放时要同样滤掉 */
 	scoped?: boolean;
 }
 
-interface StatsRow { memory_id: string; loaded: number; cited: number; removed: number; last_used: number | null }
+interface StatsRow { memory_id: string; loaded: number; cited: number; removed: number; opened: number; last_used: number | null }
 
 const ZERO_STATS: MemoryEntry["stats"] = { loaded: 0, cited: 0, removed: 0 };
 
 const toStats = (r: StatsRow): MemoryEntry["stats"] => ({
-	loaded: r.loaded, cited: r.cited, removed: r.removed, ...(r.last_used === null ? {} : { lastUsedAt: r.last_used }),
+	loaded: r.loaded, cited: r.cited, removed: r.removed, ...(r.opened ? { opened: r.opened } : {}), ...(r.last_used === null ? {} : { lastUsedAt: r.last_used }),
 });
 
 const SCHEMA = `
@@ -78,6 +80,11 @@ CREATE TABLE memory_kept (tenant_id TEXT NOT NULL, memory_id TEXT NOT NULL, acto
 CREATE TABLE memory_notices_done (tenant_id TEXT NOT NULL, notice_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, notice_id)) STRICT;
 `;
 
+const EVIDENCE = `
+ALTER TABLE memory_stats ADD COLUMN opened INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE memory_outdated (tenant_id TEXT NOT NULL, memory_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, memory_id)) STRICT;
+`;
+
 /**
  * 记忆存储：只做租户隔离，不做可见性判断（那是 MemoryService 的事）。
  * 版本表只追加；唯一的例外是 erase。使用次数单独存放，不产生版本。
@@ -92,7 +99,7 @@ export class MemoryStore {
 		this.#promptInUse = promptInUse;
 		// 删除的页要清零，否则硬删除后内容仍留在库文件里
 		db.raw.exec("PRAGMA secure_delete=ON");
-		db.migrate([{ id: "memory-1", sql: SCHEMA }, { id: "memory-2", sql: PROMPTS }, { id: "memory-3", sql: QUALITY }]);
+		db.migrate([{ id: "memory-1", sql: SCHEMA }, { id: "memory-2", sql: PROMPTS }, { id: "memory-3", sql: QUALITY }, { id: "memory-4", sql: EVIDENCE }]);
 	}
 
 	head(tenantId: string): number {
@@ -168,11 +175,11 @@ export class MemoryStore {
 		return this.#hydrate(tenantId, rows);
 	}
 
-	bumpStats(tenantId: string, id: string, d: { loaded?: number; cited?: number; removed?: number; usedAt?: number }): void {
+	bumpStats(tenantId: string, id: string, d: { loaded?: number; cited?: number; removed?: number; opened?: number; usedAt?: number }): void {
 		this.db.run(
-			`INSERT INTO memory_stats (tenant_id, memory_id, loaded, cited, removed, last_used) VALUES (?,?,?,?,?,?)
-			 ON CONFLICT (tenant_id, memory_id) DO UPDATE SET loaded=loaded+excluded.loaded, cited=cited+excluded.cited, removed=removed+excluded.removed, last_used=COALESCE(excluded.last_used, last_used)`,
-			tenantId, id, d.loaded ?? 0, d.cited ?? 0, d.removed ?? 0, d.usedAt ?? null,
+			`INSERT INTO memory_stats (tenant_id, memory_id, loaded, cited, removed, opened, last_used) VALUES (?,?,?,?,?,?,?)
+			 ON CONFLICT (tenant_id, memory_id) DO UPDATE SET loaded=loaded+excluded.loaded, cited=cited+excluded.cited, removed=removed+excluded.removed, opened=opened+excluded.opened, last_used=COALESCE(excluded.last_used, last_used)`,
+			tenantId, id, d.loaded ?? 0, d.cited ?? 0, d.removed ?? 0, d.opened ?? 0, d.usedAt ?? null,
 		);
 	}
 
@@ -225,6 +232,15 @@ export class MemoryStore {
 
 	keptAt(tenantId: string, memoryId: string): number | undefined {
 		return this.db.get<{ at: number }>("SELECT at FROM memory_kept WHERE tenant_id=? AND memory_id=?", tenantId, memoryId)?.at;
+	}
+
+	setOutdated(tenantId: string, memoryId: string, on: boolean): void {
+		if (on) this.db.run("INSERT OR IGNORE INTO memory_outdated (tenant_id, memory_id, at) VALUES (?,?,?)", tenantId, memoryId, this.db.clock.now());
+		else this.db.run("DELETE FROM memory_outdated WHERE tenant_id=? AND memory_id=?", tenantId, memoryId);
+	}
+
+	isOutdated(tenantId: string, memoryId: string): boolean {
+		return this.db.get("SELECT 1 AS ok FROM memory_outdated WHERE tenant_id=? AND memory_id=?", tenantId, memoryId) !== undefined;
 	}
 
 	putManifest(record: ManifestRecord): void {
@@ -280,7 +296,7 @@ export class MemoryStore {
 		const t = ctx.tenantId;
 		this.db.tx(() => {
 			for (const table of ["memory_versions", "memory_current"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND id=?`, t, id);
-			for (const table of ["memory_stats", "memory_idempotency", "memory_restatements", "memory_corrections", "memory_kept"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND memory_id=?`, t, id);
+			for (const table of ["memory_stats", "memory_idempotency", "memory_restatements", "memory_corrections", "memory_kept", "memory_outdated"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND memory_id=?`, t, id);
 			for (const row of this.db.all<{ record: string }>("SELECT record FROM memory_manifests WHERE tenant_id=? AND instr(record, ?) > 0", t, id)) {
 				const record = JSON.parse(row.record) as ManifestRecord;
 				for (const item of record.manifest.items) {

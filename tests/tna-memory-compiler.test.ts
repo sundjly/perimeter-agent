@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { MemoryEntry, MemoryLayer } from "../src/tna/types.ts";
 import {
-	DEFAULT_POLICY, compileContext, estimateTokens, ngramVectorizer, tokenize, type CompileInput,
+	DEFAULT_POLICY, ROUTE_1, compileContext, estimateTokens, ngramVectorizer, tokenize, type CompileInput,
 } from "../src/tna/memory/compiler.ts";
 import { evaluateRouting } from "../src/tna/memory/evaluate.ts";
 import { EVAL_CASES } from "../src/tna/memory/eval-cases.ts";
@@ -104,7 +104,8 @@ test("性能：5000 条编译低于 1.5s", (t) => {
 
 test("评测集：召回与零违例阈值，且优于全量装载基线", (t) => {
 	assert.ok(EVAL_CASES.length >= 12);
-	const report = evaluateRouting(EVAL_CASES, [DEFAULT_POLICY]);
+	// 阈值版的要求。分层版放得下就全装，「不该装」里的无关噪声会装进来，见 tna-memory-tiers
+	const report = evaluateRouting(EVAL_CASES.map((c) => ({ ...c, input: { ...c.input, policy: ROUTE_1 } })), [ROUTE_1]);
 	const [p] = report.policies;
 	t.diagnostic(`routing recall=${p!.recall} violations=${p!.violations.length} tokens=${p!.tokens} cases=${report.cases}`);
 	t.diagnostic(`baseline recall=${report.baseline.recall} violations=${report.baseline.violations.length} tokens=${report.baseline.tokens}`);

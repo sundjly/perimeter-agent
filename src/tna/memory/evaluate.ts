@@ -33,7 +33,8 @@ function score(cases: readonly EvalCase[], version: string, override: (input: Co
 	let wanted = 0;
 	for (const c of cases) {
 		const { manifest } = compileContext({ ...c.input, policy: override(c.input) });
-		const loaded = new Set(manifest.items.map((i) => i.memoryId));
+		// 目录里只有标题的不算装上
+		const loaded = new Set(manifest.items.filter((i) => i.form !== "index").map((i) => i.memoryId));
 		wanted += c.mustInclude.length;
 		for (const memoryId of c.mustInclude) if (!loaded.has(memoryId)) out.missed.push({ case: c.name, memoryId });
 		for (const memoryId of c.mustExclude) if (loaded.has(memoryId)) out.violations.push({ case: c.name, memoryId });

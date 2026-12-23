@@ -196,7 +196,11 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			const task = r.view.task(r.params.id!);
 			const brief = app.tasks.brief(r.ctx, task.id);
 			const waiting = r.view.publicTask(task).waitingOn?.reason;
-			const safe = r.view.scrubFor(task, { ...brief, ...(waiting === undefined ? {} : { waiting }) });
+			const latest = task.manifests.at(-1);
+			// 只数条数，任务看得见就够了
+			const forms = latest === undefined ? [] : app.memory.store.getManifest(r.ctx.tenantId, latest)?.manifest.items.map((i) => i.form) ?? [];
+			const context = { full: forms.filter((f) => f === "full" || f === "summary_with_pointer").length, index: forms.filter((f) => f === "index").length, native: forms.filter((f) => f === "native").length };
+			const safe = r.view.scrubFor(task, { ...brief, ...(waiting === undefined ? {} : { waiting }), ...(forms.length ? { context } : {}) });
 			return { brief: safe, markdown: renderBrief(safe) };
 		}),
 		route("GET", "/tasks/:id/artifacts/:artifactId", {}, (r) => {

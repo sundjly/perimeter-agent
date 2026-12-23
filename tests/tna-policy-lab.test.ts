@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { TnaError } from "../src/tna/db.ts";
-import { DEFAULT_POLICY } from "../src/tna/memory/compiler.ts";
+import { DEFAULT_POLICY, ROUTE_1 } from "../src/tna/memory/compiler.ts";
 import { estimateFirstPass, MIN_ESTIMATE_SAMPLE } from "../src/tna/orchestrator/policy-lab.ts";
 import { alice, as, type Harness, harness } from "./fixtures/tna-fakes.ts";
 
@@ -15,10 +15,12 @@ const root = as("root");
 const code = (c: string) => (err: unknown) => err instanceof TnaError && err.code === c;
 const teach = (h: Harness, content: string) => h.app.writeMemory(olivia, { namespace: "project:web", layer: "project", content, source: { kind: "human_stated", ref: "t", author: "olivia" } }).memory;
 
-async function withHistory(n: number, run: (h: Harness, cited: string) => Promise<void>) {
+async function withHistory(n: number, run: (h: Harness, cited: string) => Promise<void>, policy?: typeof ROUTE_1) {
 	const h = harness();
 	try {
 		await h.app.start();
+		// minScore 只在旧版策略下决定装不装
+		if (policy) h.app.memory.policies.activate(olivia, "web", { ...policy, version: "web-old" }, "旧版");
 		const cited = teach(h, "登录超时要先看网关的连接池设置").id;
 		teach(h, "页面标题用句子大小写");
 		h.executor.script = async (r) => {
@@ -57,7 +59,7 @@ test("对比：同样的历史任务用两套参数各编译一遍，给出差�
 		assert.throws(() => policies.compare(as("mallory"), "web", {}), code("not_found"));
 		assert.throws(() => policies.compare(olivia, "*", {}), code("forbidden"), "全租户的归管理员");
 		assert.throws(() => policies.compare(olivia, "web", { tokenBudget: 5 }), code("invalid_input"));
-	});
+	}, ROUTE_1);
 });
 
 test("切换后新任务的清单记下新版本；回滚回到原来的；全租户策略被项目的盖过", async () => {
@@ -107,7 +109,7 @@ test("命令行：给库文件与参数文件就能离线对比，不改动原�
 			assert.match(out, /现行 100\.0%（2\/2），新策略 0\.0%（0\/2）/);
 			assert.match(out, /估计变化 不给（样本少于 20/);
 			assert.equal(spawnSync(process.execPath, [script, "--policy", join(dir, "p.json")]).status, 2);
-		});
+		}, ROUTE_1);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

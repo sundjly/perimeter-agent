@@ -19,7 +19,7 @@ import type { TnaApp } from "./orchestrator/app.ts";
 import { GitBranchDeliverer } from "./orchestrator/deliverer.ts";
 import { OpenAiModelClient } from "./orchestrator/model-client.ts";
 import type { Executor } from "./orchestrator/ports.ts";
-import { scanRepo } from "./orchestrator/repo-scan.ts";
+import { headFile, scanRepo, workFile } from "./orchestrator/repo-scan.ts";
 import { createTna } from "./orchestrator/wiring.ts";
 import type { WorkspaceGit } from "./orchestrator/workspace-git.ts";
 import { PushService } from "./push/service.ts";
@@ -128,7 +128,11 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 		const catalog = agents && {
 			default: agents.default,
 			list: [
-				...agents.list.map(({ id, name = id, model, planModel, models }) => ({ id, name, ...(model ? { model } : {}), ...(planModel ? { planModel } : {}), ...(models ? { models } : {}) })),
+				...agents.list.map(({ id, name = id, model, planModel, models }) => ({ id, name, ...(model ? { model } : {}), ...(planModel ? { planModel } : {}), ...(models ? { models } : {}) })).map((a, i) => {
+					// 改过设置来源或精简启动的 Claude Code 未必读 CLAUDE.md，当作它什么都不自己读
+					const { kind, args } = agents.list[i]!;
+					return args.some((x) => x === "--bare" || x.startsWith("--setting-sources")) ? a : { ...a, kind };
+				}),
 				...(config.gateway ? [{ id: GATEWAY_AGENT, name: config.gateway.name, ...(config.gateway.model ? { model: config.gateway.model } : {}), remote: true }] : []),
 			],
 		};
@@ -150,6 +154,13 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 				},
 			},
 			...config.scheduler,
+			repoCheckout: (repo, sessionRef) => {
+				const source = config.repos[repo]?.source;
+				if (!source) return undefined;
+				const head = (path: string) => headFile(source, path);
+				const workspace = evidence.workspacePath(sessionRef);
+				return { head, read: workspace ? (path) => workFile(workspace, path) : head };
+			},
 			// 没配 source 的仓库由网关检出，这边没有可读的副本
 			readRepo: (repo) => {
 				const source = config.repos[repo]?.source;

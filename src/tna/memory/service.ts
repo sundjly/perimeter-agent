@@ -4,8 +4,9 @@ import { scanSecrets } from "../../modelgw/secrets.ts";
 import { cleanText, gateWrite, hasAuthority, namespaceOwner, type MemoryAuthority, type MemoryInput } from "./gate.ts";
 import {
 	DEFAULT_POLICY, compileContext, estimateTokens, fenceData, isData, isPenalized, loadForm, neutralize, ngramVectorizer, permissionBlock,
-	renderItem, routeEntries, tokenize, type CompileInput, type CompileResult, type CompileTask, type Vectorizer,
+	rankByWords, renderItem, routeEntries, type CompileInput, type CompileResult, type CompileTask, type SourceState, type Vectorizer,
 } from "./compiler.ts";
+import { sourceStates, type Checkout } from "./importer.ts";
 import { contradiction, CONTRADICTION_TEXT } from "./contradiction.ts";
 import { PolicyStore } from "./policies.ts";
 import { MemoryStore, type ManifestRecord, type MemoryFilter, type MemoryNotice, type PromptInUse } from "./store.ts";
@@ -16,6 +17,8 @@ const UNUSED_AFTER_MS = 90 * 86_400_000;
 const OFTEN_REMOVED = 2;
 const MID_RUN_LIMIT = 5;
 const MAX_STEPS = 20;
+/** 装过这么多次全文仍没被读过、没被引用：请负责人看一眼（不降权、不藏） */
+const UNSEEN_MIN_LOADS = 10;
 
 export interface WriteResult {
 	entry: MemoryEntry;
@@ -55,7 +58,7 @@ export interface ReplayResult {
 
 export interface ReviewQueueItem {
 	entry: MemoryEntry;
-	reason: "long_unused" | "often_removed";
+	reason: "long_unused" | "often_removed" | "no_sign_of_use" | "source_changed";
 }
 
 export interface ExpandResult {
@@ -461,27 +464,43 @@ export class MemoryService {
 
 	// ───────────── 编译与清单 ─────────────
 
-	compileFor(ctx: Ctx, task: CompileTask, run: { runId: string; model?: string }): CompileResult {
+	compileFor(ctx: Ctx, task: CompileTask, run: { runId: string; model?: string; canExpand?: boolean; checkout?: Checkout }): CompileResult {
 		const { kind, id } = ctx.actor;
 		if (kind === "verifier" || (kind === "human" && id !== task.delegator)) throw new TnaError("forbidden", "不能为他人的任务编译记忆");
 		return this.#db.tx(() => {
 			// 别的任务和运行的私有条目本来也装不进来，先滤掉，免得每次编译都替它们打分
 			const entries = scopedTo(this.store.snapshot(ctx.tenantId), task.id, run.runId);
 			const { policy } = this.policies.current(ctx.tenantId, task.project);
+			const canExpand = run.canExpand === undefined ? this.#canExpand : { canExpand: run.canExpand };
+			const sources = this.#sources(ctx.tenantId, entries, run.checkout);
 			const input: CompileInput = {
-				tenantId: ctx.tenantId, manifestId: this.#db.newId("ctx"), task: structuredClone(task), run: { ...run }, entries,
+				tenantId: ctx.tenantId, manifestId: this.#db.newId("ctx"), task: structuredClone(task),
+				run: { runId: run.runId, ...(run.model === undefined ? {} : { model: run.model }) }, entries,
 				removed: this.store.removals(ctx.tenantId, task.id), policy, now: this.#db.clock.now(),
-				snapshot: this.store.head(ctx.tenantId), vectorizer: this.#vectorizer, ...this.#canExpand,
+				snapshot: this.store.head(ctx.tenantId), vectorizer: this.#vectorizer, ...canExpand, ...(sources ? { sources } : {}),
 			};
 			const result = compileContext(input);
 			this.store.putManifest({
-				manifest: result.manifest, task: input.task, removed: [...input.removed], policy, scoped: true, ...this.#canExpand,
+				manifest: result.manifest, task: input.task, removed: [...input.removed], policy, scoped: true, ...canExpand,
 				penalized: entries.filter(isPenalized).map((e) => e.id), vectorizerId: this.#vectorizer.id,
-				...(run.model === undefined ? {} : { model: run.model }),
+				...(run.model === undefined ? {} : { model: run.model }), ...(sources ? { sources } : {}),
 			});
-			for (const item of result.manifest.items) this.store.bumpStats(ctx.tenantId, item.memoryId, { loaded: 1 });
+			for (const item of result.manifest.items) {
+				if (item.form === "full" || item.form === "summary_with_pointer") this.store.bumpStats(ctx.tenantId, item.memoryId, { loaded: 1 });
+			}
 			return result;
 		});
+	}
+
+	/** 来源文件的现状；「已改过」另记一份给清理队列 */
+	#sources(tenantId: string, entries: MemoryEntry[], checkout?: Checkout): Record<string, SourceState> | undefined {
+		if (!checkout) return undefined;
+		const out: Record<string, SourceState> = {};
+		for (const [id, state] of sourceStates(entries, checkout)) {
+			this.store.setOutdated(tenantId, id, state.outdated === true);
+			if (state.outdated || state.native) out[id] = state;
+		}
+		return Object.keys(out).length ? out : undefined;
 	}
 
 	#record(ctx: Ctx, manifestId: string): ManifestRecord {
@@ -537,6 +556,10 @@ export class MemoryService {
 	}
 
 	expand(ctx: Ctx, manifestId: string, cite: string): ExpandResult {
+		return this.#db.tx(() => this.#expand(ctx, manifestId, cite));
+	}
+
+	#expand(ctx: Ctx, manifestId: string, cite: string): ExpandResult {
 		const r = this.#record(ctx, manifestId);
 		const item = r.manifest.items.find((i) => i.cite === cite);
 		const current = item && this.store.get(ctx, item.memoryId);
@@ -544,50 +567,67 @@ export class MemoryService {
 		if (!item || !current || !loaded || !this.#readableForRun(ctx, r, current) || this.store.removals(ctx.tenantId, r.task.id).includes(item.memoryId)) {
 			throw new TnaError("not_found", "引用不存在或已不可读");
 		}
-		const line = renderItem({ cite, layer: loaded.layer, content: loaded.content });
+		if (ctx.actor.kind === "agent" && !item.opened) {
+			this.#opened(ctx.tenantId, item);
+			this.store.putManifest(r);
+		}
+		const line = renderItem({ cite, layer: loaded.layer, content: loaded.content, outdated: item.outdated });
 		return { cite, memoryId: item.memoryId, version: item.version, content: neutralize(loaded.content), rendered: isData(loaded) ? fenceData(line) : line };
 	}
 
 	/** 运行中按查询增量装载，记入同一清单并标记 addedMidRun */
+	#opened(tenantId: string, item: ManifestItem): void {
+		item.opened = true;
+		this.store.bumpStats(tenantId, item.memoryId, { opened: 1, usedAt: this.#db.clock.now() });
+	}
+
 	loadMore(ctx: Ctx, manifestId: string, query: string): { items: ManifestItem[]; sections: CompileResult["sections"] } {
 		return this.#db.tx(() => {
 			const r = this.#record(ctx, manifestId);
 			if (ctx.actor.kind === "verifier" || (ctx.actor.kind === "human" && ctx.actor.id !== r.task.delegator)) throw new TnaError("forbidden", "只有执行端与委派人可以增量装载");
 			const manifest = r.manifest;
-			const wanted = tokenize(query);
-			const present = new Set([...manifest.items.map((i) => i.memoryId), ...this.store.removals(ctx.tenantId, r.task.id)]);
-			const ranked = this.store.snapshot(ctx.tenantId)
-				.filter((e) => !present.has(e.id) && !e.supersededBy && (e.status === "active" || e.status === "proposed") && this.#readableForRun(ctx, r, e))
-				.map((e) => ({ e, hits: [...tokenize(`${e.content}\n${e.subject ?? ""}\n${e.tags.join(" ")}`)].filter((t) => wanted.has(t)).length }))
-				.filter((x) => x.hits > 0)
-				.sort((a, b) => b.hits - a.hits || (a.e.id < b.e.id ? -1 : 1));
+			const removed = new Set(this.store.removals(ctx.tenantId, r.task.id));
+			// 目录里的条目查得到并给全文；已经装了全文的、agent 自己读的不重复给
+			const listed = new Map(manifest.items.map((i) => [i.memoryId, i]));
+			const searchable = this.store.snapshot(ctx.tenantId).filter((e) => {
+				const had = listed.get(e.id);
+				return !removed.has(e.id) && (!had || (had.form === "index" && !had.opened)) && !e.supersededBy
+					&& (e.status === "active" || e.status === "proposed") && this.#readableForRun(ctx, r, e);
+			});
 
 			// 即使首次编译用满了预算，也给运行中装载留四分之一
 			let budget = Math.max(manifest.tokenBudget - manifest.tokensUsed, Math.floor(manifest.tokenBudget / 4));
-			const added: ManifestItem[] = [];
+			const found: ManifestItem[] = [];
 			const instructions: string[] = [];
 			const data: string[] = [];
-			for (const { e, hits } of ranked) {
-				if (added.length >= MID_RUN_LIMIT) break;
-				const { content, form } = loadForm(e, r.policy, r.canExpand);
-				const cite = `M${manifest.items.length + 1}`;
-				const line = renderItem({ cite, layer: e.layer, content });
+			for (const { entry: e, hits } of rankByWords(query, searchable)) {
+				if (found.length >= MID_RUN_LIMIT) break;
+				const had = listed.get(e.id);
+				const loaded = had ? this.store.version(ctx.tenantId, e.id, had.version) ?? e : e;
+				const { content, form } = loadForm(loaded, r.policy, r.canExpand);
+				const cite = had?.cite ?? `M${manifest.items.length + 1}`;
+				const outdated = had?.outdated ?? r.sources?.[e.id]?.outdated;
+				const line = renderItem({ cite, layer: loaded.layer, content, outdated });
 				const tokens = estimateTokens(line);
 				if (tokens > budget) continue;
 				budget -= tokens;
-				const item: ManifestItem = {
-					memoryId: e.id, version: e.version, cite, layer: e.layer, namespace: e.namespace, content, source: e.source,
-					reason: `运行中查询命中 ${hits} 个词`, tokens, form, pinned: false, addedMidRun: true,
-					...(e.confirmedAt === undefined ? {} : { confirmedAt: e.confirmedAt }),
-				};
-				manifest.items.push(item);
+				let item = had;
+				if (!item) {
+					item = {
+						memoryId: e.id, version: e.version, cite, layer: e.layer, namespace: e.namespace, content, source: e.source,
+						reason: `运行中查询命中 ${hits} 个词`, tokens, form, pinned: false, addedMidRun: true,
+						...(e.confirmedAt === undefined ? {} : { confirmedAt: e.confirmedAt }), ...(outdated ? { outdated: true } : {}),
+					};
+					manifest.items.push(item);
+					this.store.bumpStats(ctx.tenantId, e.id, { loaded: 1 });
+				}
 				manifest.tokensUsed += tokens;
-				added.push(item);
+				this.#opened(ctx.tenantId, item);
+				found.push(had ? { ...item, content, form } : item);
 				(isData(e) ? data : instructions).push(line);
-				this.store.bumpStats(ctx.tenantId, e.id, { loaded: 1 });
 			}
-			if (added.length > 0) this.store.putManifest(r);
-			return { items: added, sections: { instructions: instructions.join("\n"), data: data.length ? fenceData(data.join("\n")) : "" } };
+			if (found.length > 0) this.store.putManifest(r);
+			return { items: found, sections: { instructions: instructions.join("\n"), data: data.length ? fenceData(data.join("\n")) : "" } };
 		});
 	}
 
@@ -624,6 +664,7 @@ export class MemoryService {
 		const snapshot = this.store.snapshot(ctx.tenantId, m.memorySnapshot);
 		return {
 			...(r.canExpand === undefined ? {} : { canExpand: r.canExpand }),
+			...(r.sources === undefined ? {} : { sources: r.sources }),
 			tenantId: ctx.tenantId, manifestId: m.id, task: r.task, run: { runId: m.runId, ...(r.model === undefined ? {} : { model: r.model }) },
 			entries: (r.scoped ? scopedTo(snapshot, r.task.id, m.runId) : snapshot).map((e) => ({ ...e, stats: { loaded: penalized.has(e.id) ? Number.MAX_SAFE_INTEGER : 0, cited: 0, removed: 0 } })),
 			removed: r.removed, policy, now: m.compiledAt, snapshot: m.memorySnapshot, vectorizer: this.#vectorizer,
@@ -653,7 +694,8 @@ export class MemoryService {
 		const before = run({ ...input, policy: base });
 		const entries = change.without ? input.entries.filter((e) => !change.without!.includes(e.id)) : input.entries;
 		const after = run({ ...input, policy: change.policy ?? base, entries: [...entries, ...(change.extra ?? [])] });
-		const slim = (m: ContextManifest): SimulatedItem[] => m.items.map((i) => ({ memoryId: i.memoryId, tokens: i.tokens }));
+		// 只比装了全文的：目录行几乎人人有份，算进来就看不出两套参数的差别
+		const slim = (m: ContextManifest): SimulatedItem[] => m.items.filter((i) => i.form === "full" || i.form === "summary_with_pointer").map((i) => ({ memoryId: i.memoryId, tokens: i.tokens }));
 		return {
 			manifestId, before: slim(before), after: slim(after), tokensBefore: before.tokensUsed, tokensAfter: after.tokensUsed,
 			cited: r.manifest.items.filter((i) => i.usage?.cited).map((i) => i.memoryId),
@@ -673,7 +715,7 @@ export class MemoryService {
 		return d.included ? { included: true, detail: d.item.reason } : { included: false, cause: d.cause, detail: d.detail };
 	}
 
-	/** 该清理的项目记忆：长期没人用，或总被剔除 */
+	/** 该清理的项目记忆：总被剔除、来源文件改过、装了很多次没有用过的迹象、长期没人用 */
 	reviewQueue(ctx: Ctx, project: string): ReviewQueueItem[] {
 		if (ctx.actor.kind !== "system" && !(ctx.actor.kind === "human" && this.authority.isProjectOwner(ctx.tenantId, project, ctx.actor.id))) {
 			throw new TnaError("forbidden", "只有项目负责人可以查看清理队列");
@@ -683,6 +725,9 @@ export class MemoryService {
 		return layers.flatMap(([layer, namespace]) => this.list(ctx, { layer, namespace, status: "active" })).flatMap((entry): ReviewQueueItem[] => {
 			if (now - (this.store.keptAt(ctx.tenantId, entry.id) ?? -Infinity) < UNUSED_AFTER_MS) return [];
 			if (entry.stats.removed >= OFTEN_REMOVED) return [{ entry, reason: "often_removed" }];
+			if (this.store.isOutdated(ctx.tenantId, entry.id)) return [{ entry, reason: "source_changed" }];
+			const { loaded, cited, opened = 0 } = entry.stats;
+			if (loaded >= UNSEEN_MIN_LOADS && cited + opened === 0) return [{ entry, reason: "no_sign_of_use" }];
 			if (now - (entry.stats.lastUsedAt ?? entry.confirmedAt ?? entry.createdAt) > UNUSED_AFTER_MS) return [{ entry, reason: "long_unused" }];
 			return [];
 		});

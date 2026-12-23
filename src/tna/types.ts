@@ -570,7 +570,8 @@ export interface MemoryEntry {
 	expiresAt?: number;
 	createdAt: number;
 	updatedAt: number;
-	stats: { loaded: number; cited: number; removed: number; lastUsedAt?: number };
+	/** loaded 只数装过全文的；opened = 运行里被展开或查出来读过（记录到的事实），cited = agent 自称用到 */
+	stats: { loaded: number; cited: number; removed: number; opened?: number; lastUsedAt?: number };
 }
 
 export type ExclusionCause = "permission" | "budget" | "relevance" | "stale" | "user_removed";
@@ -589,11 +590,17 @@ export interface ManifestItem {
 	/** 装载的不是最新版本时必填 */
 	supersededBy?: string;
 	tokens: number;
-	form: "full" | "summary_with_pointer";
+	/** index = 上下文里只有一行标题；native = 没装，agent 自己从仓库文件里读 */
+	form: "full" | "summary_with_pointer" | "index" | "native";
 	pinned: boolean;
 	/** 运行中增量装载 */
 	addedMidRun?: boolean;
 	usage?: { cited: boolean; influencedSteps: string[] };
+	/** 本次运行里被展开或查出来读过 */
+	opened?: boolean;
+	/** 来源文件里已经找不到这句话 */
+	outdated?: boolean;
+	scores?: { score: number; structure: number; keyword: number; vector: number; recency: number };
 }
 
 export interface ExcludedItem {
@@ -631,6 +638,8 @@ export interface RoutingPolicy {
 	fullFormMaxTokens: number;
 	/** 多次装载却从不被引用的条目降权 */
 	usagePenalty: number;
+	/** 有它才分层装载（放得下全装；放不下全文加目录），数值是全文部分占预算的比例。没有 = 按相关度阈值的旧版 */
+	fullShare?: number;
 }
 
 // ───────────────────────────── 审阅 ─────────────────────────────

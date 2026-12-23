@@ -7,6 +7,15 @@ import { button, empty, field, input, lazyBlock, section, select, tag } from "..
 const done = new Map();
 const mem = (id) => encodeURIComponent(id);
 
+/** 用没用到：展开过是记下来的事实，「用到了」是 agent 自己说的，其余只能说没看到迹象 */
+function evidence(i, citedBy) {
+	if (i.form === "native") return tr`agent 自己从仓库读`;
+	const said = i.usage?.cited ? tr`agent 说用到了${i.usage.influencedSteps.length ? tr`，影响：${i.usage.influencedSteps.join(tr`、`)}` : ""}`
+		: citedBy.length ? tr`子任务的 agent 说用到了：${citedBy.join(tr`、`)}` : "";
+	if (i.opened) return said ? tr`展开读过；${said}` : tr`展开读过`;
+	return said || (i.form === "index" ? tr`只列了标题，没展开` : tr`装了全文，没看到用过的迹象`);
+}
+
 function afterChange(ctx, rerun, message) {
 	done.set(ctx.route.id, rerun ? "rerun" : "next");
 	ctx.say(rerun ? tr`已纠正，任务正带着修正后的上下文重跑。` : message);
@@ -40,9 +49,13 @@ function item(ctx, manifest, i, memory, memories, { removed, taskType, citedBy }
 			stale && tag(tr`已过期`, "strong"),
 			outdated && tag(tr`有新版本`, "strong"),
 			i.addedMidRun && tag(tr`运行中追加`),
-			h("span", { className: i.usage?.cited || citedBy.length ? "used" : "hint" }, i.usage?.cited ? tr`被引用${i.usage.influencedSteps.length ? tr`，影响：${i.usage.influencedSteps.join(tr`、`)}` : ""}` : citedBy.length ? tr`被子任务引用：${citedBy.join(tr`、`)}` : tr`本次未引用`)),
+			i.form === "index" && tag(tr`目录`),
+			i.outdated && tag(tr`来源已改`, "strong"),
+			h("span", { className: i.opened || i.usage?.cited || citedBy.length ? "used" : "hint" }, evidence(i, citedBy))),
 		h("p", { className: "memory-content" }, i.content),
 		i.form === "summary_with_pointer" && h("p", { className: "hint" }, tr`这里装的是摘要。`),
+		i.form === "index" && h("p", { className: "hint" }, tr`上下文里只有这一行，全文要 agent 自己展开。`),
+		i.outdated && h("p", { className: "hint" }, tr`导入它的文件里已经找不到这句话，请确认它是否还作数。`),
 		h("dl", { className: "facts" },
 			h("dt", null, tr`来源`), h("dd", null, `${SOURCE_LABELS[i.source.kind] ?? i.source.kind} · ${i.source.ref}${i.source.author ? ` · ${i.source.author}` : ""}`, i.source.quote && h("blockquote", null, i.source.quote)),
 			h("dt", null, tr`为什么带上`), h("dd", null, ts(i.reason)),
@@ -84,7 +97,9 @@ function whySection(ctx, manifest, memories) {
 	const searchKey = `why:${manifest.id}`;
 	const q = ctx.draft(searchKey, "").trim().toLowerCase();
 	const inside = new Set(manifest.items.map((i) => i.memoryId));
-	const matches = q ? memories.filter((m) => !inside.has(m.id) && (m.content.toLowerCase().includes(q) || m.id.toLowerCase() === q)).slice(0, 8) : [];
+	const words = q.split(/\s+/);
+	const score = (m) => (m.id.toLowerCase() === q ? words.length + 1 : words.filter((w) => m.content.toLowerCase().includes(w)).length);
+	const matches = q ? memories.filter((m) => !inside.has(m.id) && score(m) > 0).sort((a, b) => score(b) - score(a)).slice(0, 8) : [];
 	const picked = ctx.draft(`${searchKey}:picked`, "");
 	const res = picked && ctx.lazy(`${searchKey}:${picked}`, () => ctx.api.get(`/manifests/${mem(manifest.id)}/why/${mem(picked)}`));
 	return section(tr`为什么没带上某一条`,
@@ -115,7 +130,7 @@ export const contextView = {
 			h("div", { className: "page-head" },
 				ctx.route.task && button(ctx, tr`← 回任务`, () => ctx.go({ view: "task", id: ctx.route.task }), { kind: "link" }),
 				h("h1", null, tr`上下文清单`),
-				h("span", { className: "hint" }, tr`${task.title} · 带了 ${manifest.items.length} 条 · ${manifest.tokensUsed}/${manifest.tokenBudget} 令牌`)),
+				h("span", { className: "hint" }, tr`${task.title} · 带了 ${manifest.items.filter((i) => i.form !== "native").length} 条 · ${manifest.tokensUsed}/${manifest.tokenBudget} 令牌`)),
 			latest && latest !== manifest.id && h("div", { className: "notice warn" }, tr`这是之前一次运行的清单。`,
 				button(ctx, tr`看最新的`, () => ctx.go({ view: "context", id: latest, task: ctx.route.task }))),
 			changed === "rerun" && h("div", { className: "notice", role: "status" }, tr`任务正在重跑，新一次运行会生成新的清单。`),

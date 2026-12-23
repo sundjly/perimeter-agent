@@ -50,7 +50,7 @@ export const importTab = {
 		const history = async ([f]) => send("/requirements", { file: f.name, format: /\.json$/i.test(f.name) ? "json" : "csv", text: await f.text() });
 		return h("div", null,
 			section(tr`从哪里读`,
-				h("p", { className: "hint" }, tr`会读 README、CONTRIBUTING、AGENTS.md、CLAUDE.md、docs、决策记录，以及检查与测试的配置。可以反复运行：没变的跳过，改过的提议取代旧版本。`),
+				h("p", { className: "hint" }, tr`会读 README、CONTRIBUTING、AGENTS.md、CLAUDE.md、GEMINI.md、Cursor 与 Copilot 的规则文件、docs、决策记录，以及检查与测试的配置。可以反复运行：没变的跳过，改过的提议取代旧版本。`),
 				h("div", { className: "row" },
 					button(ctx, ctx.isBusy("kb:import") ? tr`读取中` : tr`扫描仓库`, () => send("/repos", {}), { kind: "primary", busyKey: "kb:import", key: "kb:scan" }),
 					picker(ctx, tr`上传约定文档`, { accept: ".md,.mdx,.txt,.rst,.adoc,text/*", multiple: true, onFiles: upload, key: "kb:docs" }),

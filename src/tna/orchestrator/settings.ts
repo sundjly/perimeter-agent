@@ -1,5 +1,6 @@
 /** TnaApp 的构造选项与注入点类型。模型相关能力全部以函数注入，编排器不认识任何模型协议。 */
 import type { RouteHistory } from "./attribution.ts";
+import type { Checkout } from "../memory/importer.ts";
 import type { PolicyContext, Verdict } from "../../policy/engine.ts";
 import type { ActionDescriptor } from "../../protocol/types.ts";
 import { TnaError, type TnaDb } from "../db.ts";
@@ -65,7 +66,7 @@ export interface AgentCatalog {
 	 * planModel：出计划用的模型，通常比执行用的强。
 	 * remote：在隔离网关里跑，那边没有记忆工具，也不能逐步批准（L1 改为先批计划）
 	 */
-	list: { id: string; name: string; model?: string; planModel?: string; models?: string[]; remote?: boolean }[];
+	list: { id: string; name: string; model?: string; planModel?: string; models?: string[]; remote?: boolean; kind?: string }[];
 }
 
 export interface TnaAppOptions {
@@ -97,11 +98,13 @@ export interface TnaAppOptions {
 	agentTools?: boolean;
 	/** 冷启动导入：读一个仓库里的约定文档与工具配置 */
 	readRepo?: ReadRepo;
+	/** 运行前看一眼仓库里的说明文件：agent 自己读什么、导入过的规则还在不在。没有它就都照装 */
+	repoCheckout?: (repo: string, sessionRef: string) => Pick<Checkout, "read" | "head"> | undefined;
 	/** 采集截图、性能对比与文档；没有它就如实记成未验证 */
 	evidence?: EvidenceCollector;
 }
 
-type Optional = "agents" | "evidence";
+type Optional = "agents" | "evidence" | "repoCheckout";
 export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOptions, Optional>;
 
 export function withDefaults(options: TnaAppOptions): Settings {

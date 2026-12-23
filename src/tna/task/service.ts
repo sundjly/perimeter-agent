@@ -17,6 +17,8 @@ export interface AggregateProgress {
 }
 
 export interface TaskBrief {
+	/** 最近一次运行的上下文：装了全文、只列标题、agent 自己读的条数 */
+	context?: { full: number; index: number; native: number };
 	taskId: string;
 	title: string;
 	goal: string;
@@ -302,6 +304,7 @@ export function renderBrief(b: TaskBrief): string {
 		...section("判据", b.criteria.map((c) => `[${c.status}] ${c.text}`)),
 		...section("已做决定", b.decisions.map((d) => `${d.question} → ${d.choice}${d.rationale ? `（${d.rationale}）` : ""}`), "tail"),
 		...(b.checkpoint === undefined ? [] : ["", "## 最近进展", clip(b.checkpoint, 600)]),
+		...(b.context === undefined ? [] : ["", `上下文：全文 ${b.context.full} 条，只列标题 ${b.context.index} 条，agent 自己读 ${b.context.native} 条`]),
 		...section("产物", b.artifacts.map((a) => `${a.kind}: ${a.title}${a.uri === undefined ? "" : ` ${a.uri}`}`), "tail"),
 		"",
 	].join("\n");

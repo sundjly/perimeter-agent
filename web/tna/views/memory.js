@@ -12,7 +12,7 @@ const SENSITIVE = "敏感";
 /** 从任务里提炼的候选做法，要评测过才能发布 */
 const SKILL = "技能";
 const RUN_LAYERS = ["task", "working"];
-const QUEUE = labels({ long_unused: "很久没用到", often_removed: "常被人剔除" });
+const QUEUE = labels({ long_unused: "很久没用到", often_removed: "常被人剔除", no_sign_of_use: "装了很多次，没看到用过", source_changed: "来源文件改过，可能过时" });
 const names = (text) => [...new Set(text.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean))];
 const two = (n) => String(n).padStart(2, "0");
 const dayOf = (at) => {
@@ -68,7 +68,7 @@ function row(ctx, m) {
 			m.visibleTo?.length > 0 && tag(tr`只给 ${m.visibleTo.join(tr`、`)} 看`),
 			m.expiresAt !== undefined && tag(m.expiresAt <= Date.now() ? tr`已到有效期` : tr`有效期到 ${dayOf(m.expiresAt)}`, m.expiresAt <= Date.now() ? "strong" : "")),
 		h("p", { className: "memory-content" }, m.content),
-		h("p", { className: "hint" }, tr`${SOURCE_LABELS[m.source.kind] ?? m.source.kind} · ${m.source.ref} · 更新于 ${formatTime(m.updatedAt)} · 引用 ${m.stats.cited}/${m.stats.loaded}`),
+		h("p", { className: "hint" }, tr`${SOURCE_LABELS[m.source.kind] ?? m.source.kind} · ${m.source.ref} · 更新于 ${formatTime(m.updatedAt)} · 装全文 ${m.stats.loaded} 次，展开 ${m.stats.opened ?? 0} 次，agent 说用过 ${m.stats.cited} 次`),
 		m.source.quote && h("blockquote", null, m.source.quote),
 		h("div", { className: "row" },
 			m.status === "proposed" && m.canDecide && m.tags.includes(SKILL) && button(ctx, tr`去技能页评测`, () => ctx.go({ view: "knowledge", id: "skills", task: m.namespace.slice("procedural:".length) }), { kind: "primary" }),

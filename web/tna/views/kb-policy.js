@@ -7,7 +7,7 @@ import { button, empty, field, input, section, tag } from "../ui.js";
 const FROM = labels({ project: "这个项目单独设置的", tenant: "跟随租户的设置", default: "系统缺省" });
 /** 数字框的键 → 策略里的位置 */
 const FIELDS = labels([
-	["tokenBudget", "一次最多装多少 token"], ["fullFormMaxTokens", "单条超过多少 token 就只装摘要"], ["minScore", "低于几分不装"], ["recencyHalfLifeDays", "时效半衰期（天）"], ["usagePenalty", "常装却不用的降多少分"],
+	["tokenBudget", "一次最多装多少 token"], ["fullFormMaxTokens", "单条超过多少 token 就只装摘要"], ["minScore", "低于几分不装"], ["recencyHalfLifeDays", "时效半衰期（天）"], ["usagePenalty", "常装却不用的降多少分（只对旧版策略）"], ["fullShare", "放不下时全文最多占预算几成，其余给目录"],
 	["weights.structure", "权重：结构关系"], ["weights.keyword", "权重：关键词"], ["weights.vector", "权重：语义相近"], ["weights.recency", "权重：时效"], ["weights.pinned", "权重：人置顶"],
 ]);
 const read = (policy, name) => name.split(".").reduce((o, k) => o?.[k], policy);
@@ -78,7 +78,8 @@ export const policyTab = {
 				await ctx.reload();
 			});
 		};
-		const blocked = fresh && result.out.golden.proposed.violations.length > 0;
+			// 与服务端同一口径：只拦比现行装进更多的
+		const blocked = fresh && result.out.golden.proposed.violations.length > result.out.golden.current.violations.length;
 		const custom = history[0]?.policy;
 		return h("div", null,
 			section(tr`现行参数`, h("p", { className: "hint" }, tr`${FROM[from]} · 版本 ${policy.version}。每次运行的上下文清单都记着当时用的版本。`),
@@ -87,7 +88,7 @@ export const policyTab = {
 			result && section(tr`对比结果`,
 				!fresh && h("p", { className: "notice warn" }, tr`参数又改过了，下面是改之前的结果，请重新比。`),
 				comparison(ctx, result.out),
-				blocked && h("p", { className: "notice bad" }, tr`新参数会装进不该装的记忆，不能切换。`),
+				blocked && h("p", { className: "notice bad" }, tr`新参数比现行装进更多不该装的记忆，不能切换。`),
 				!blocked && result.out.golden.proposed.recall < result.out.golden.current.recall && h("p", { className: "notice warn" }, tr`标注样本里该装的，新参数漏掉得更多。`)),
 			(fresh || custom) && section(tr`切换`,
 				field(tr`为什么`, input(ctx, `${key}:note`, { maxLength: 500 })),

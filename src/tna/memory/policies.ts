@@ -29,10 +29,11 @@ export interface PolicyDraft {
 	recencyHalfLifeDays: number;
 	fullFormMaxTokens: number;
 	usagePenalty: number;
+	fullShare?: number;
 }
 
 const LIMITS: Record<Exclude<keyof PolicyDraft, "weights">, readonly [number, number]> = {
-	tokenBudget: [500, 60_000], minScore: [0, 3], recencyHalfLifeDays: [1, 3650], fullFormMaxTokens: [50, 8000], usagePenalty: [0, 1],
+	tokenBudget: [500, 60_000], minScore: [0, 3], recencyHalfLifeDays: [1, 3650], fullFormMaxTokens: [50, 8000], usagePenalty: [0, 1], fullShare: [0, 1],
 };
 const WEIGHTS = ["structure", "keyword", "vector", "recency", "pinned"] as const;
 

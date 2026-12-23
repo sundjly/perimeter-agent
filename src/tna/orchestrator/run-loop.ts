@@ -30,8 +30,10 @@ export const needsPlan = (core: Core, task: Task): boolean =>
 /** 时长与费用超限即停；打断次数只在要再打断人时才算数 */
 export const spendExceeded = (core: Core, task: Task): BudgetDimension[] => core.tasks.checkBudget(task).exceeded.filter((d) => d !== "interrupts");
 
-export function compileManifest(core: Core, task: Task, runId: string, repo: string, model = core.executorOf(task).label) {
+export function compileManifest(core: Core, task: Task, runId: string, repo: string, executor = core.executorOf(task)) {
 	const { intent } = task;
+	const files = executor.remote ? undefined : core.settings.repoCheckout?.(repo, core.sessionOf(task.tenantId, task.id, repo));
+	const kind = core.settings.agents?.list.find((a) => a.id === executor.agent)?.kind;
 	return core.memory.compileFor(core.sys(task.tenantId), {
 		id: task.id, taskType: task.taskType, project: task.project, goal: intent.goal,
 		...(intent.background ? { background: intent.background } : {}),
@@ -39,7 +41,10 @@ export function compileManifest(core: Core, task: Task, runId: string, repo: str
 		constraints: task.contract?.constraints ?? [],
 		namespaces: ["org", `user:${task.ownership.delegator}`, `project:${task.project}`, `procedural:${task.project}`],
 		delegator: task.ownership.delegator, repos: [repo],
-	}, { runId, model });
+	}, {
+		runId, model: executor.label, canExpand: core.settings.agentTools === true && !executor.remote,
+		...(files ? { checkout: { repo, ...files, ...(kind ? { agent: kind } : {}) } } : {}),
+	});
 }
 
 /** 归到本任务、但建任务之后才说的话：撤销归属后自然从提示词里消失 */
@@ -145,7 +150,7 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		const executor = core.executorOf(task, purpose);
 		const compiling = core.trace.begin(task, { kind: "context", name: "编译上下文", runId });
 		syncTaskMemory(core, task, runId);
-		const { manifest, sections } = compileManifest(core, task, runId, repo, executor.label);
+		const { manifest, sections } = compileManifest(core, task, runId, repo, executor);
 		compiling.end("ok", { manifest: manifest.id, items: manifest.items.length, tokens: manifest.tokensUsed, tokenBudget: manifest.tokenBudget });
 		const answers = repair ? [] : unconsumedAnswers(task, state);
 		const prompt = repair ? buildFormatRepairPrompt(repair.reason) : buildPrompt(core, task, state, reason, purpose, sections, answers, base);
