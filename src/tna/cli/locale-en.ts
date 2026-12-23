@@ -209,4 +209,17 @@ Object.assign(SERVER_EN, {
 	"以后 Claude Code 在这个仓库里说做完时，会先查一遍测试，有漏洞就让它自己补一轮，最多拦一次。": "From now on, when Claude Code says it's done in this repository, its tests are checked first. If there are gaps it goes back once to close them.",
 	"注意：没有认出这个仓库的测试命令，在 package.json 的 scripts.test 或 Makefile 的 test 里写上才查得成": "Note: no test command was found in this repository. Add one as scripts.test in package.json or a test target in the Makefile, or nothing can be checked",
 	"不想要了：tna guard --off": "To remove it: tna guard --off",
+
+	// ── 任务 D：认测试命令与帮助 ──
+	"看过这些地方：package.json 里的 test、test:ci、test:unit、unit 脚本和 vitest、jest、mocha、ava 依赖；deno.json；go.mod；Cargo.toml；pytest 配置和 test_*.py；Makefile 和 justfile 里的 test；Gemfile 里的 rspec；phpunit；.NET 测试项目；gradlew；pom.xml；mix.exs": "Looked for: test, test:ci, test:unit or unit scripts and vitest, jest, mocha or ava in package.json; deno.json; go.mod; Cargo.toml; pytest settings and test_*.py files; a test target in a Makefile or justfile; rspec in a Gemfile; phpunit; a .NET test project; gradlew; pom.xml; mix.exs",
+	"查测试靠不靠得住（不用账号和配置，不动你的文件）": "Check the tests (no account or config, your files are not touched)",
+	"测试是通过了，但有没有改测试凑绿、哪些行没人看守": "Were tests bent to go green? Which lines are untested?",
+	"在过去的提交里查同样的问题": "The same check on past commits",
+	"Claude Code 每次说做完时自动查一遍": "Run it each time Claude Code says it is done",
+	"试一试，再用完整的 TNA 派活": "Try it, then hand off work with the full TNA",
+	"示例仓库里练一遍，不用登录": "Practice on a sample repository, no sign-in",
+	"在仓库里启动并打开浏览器；也可以写 tna start": "Start in a repository and open the browser (tna start)",
+	"交办一件事": "Hand off a task",
+	"验收成果": "Accept the work",
+	"tna help --all 列出全部命令，tna help <名字> 看细节": "tna help --all lists every command; tna help <name> for details",
 });

@@ -348,7 +348,7 @@ async function status(home: Home, json: boolean): Promise<number> {
 
 const lines = (list: readonly Command[]): string => table(list.map((c) => [`  ${usage(c)}`, ts(c.help)]));
 
-function help(words: string[]): number {
+function help(words: string[], all = false): number {
 	const found = findCommand(words);
 	const group = words.length ? inGroup(words.join(" ")) : [];
 	if (found && !found.rest.length) {
@@ -362,6 +362,17 @@ function help(words: string[]): number {
 	if (group.length) console.log(`${found ? "\n" : ""}${lines(group)}`);
 	if (found || group.length) return 0;
 	if (words.length) return console.error(ts(`没有这个命令：${words.join(" ")}`)), 2;
+	if (!all) {
+		// 第一次看到的人只需要知道从哪下手；一屏放得下
+		const part = (title: string, rows: [string, string][]) => `${bold(ts(title))}\n${table(rows.map(([use, text]) => [`  ${use}`, ts(text)]))}`;
+		console.log([
+			`${bold("TNA")} ${version()}`,
+			part("查测试靠不靠得住（不用账号和配置，不动你的文件）", [["tna check", "测试是通过了，但有没有改测试凑绿、哪些行没人看守"], ["tna check --history", "在过去的提交里查同样的问题"], ["tna guard", "Claude Code 每次说做完时自动查一遍"]]),
+			part("试一试，再用完整的 TNA 派活", [["tna try", "示例仓库里练一遍，不用登录"], ["tna", "在仓库里启动并打开浏览器；也可以写 tna start"], ["tna delegate <text>", "交办一件事"], ["tna inbox", "现在需要你处理的事"], ["tna review <id>", "看审阅卡"], ["tna accept <id>", "验收成果"]]),
+			ts("tna help --all 列出全部命令，tna help <名字> 看细节"),
+		].join("\n\n"));
+		return 0;
+	}
 	const groups = new Map<string, Command[]>();
 	for (const c of grouped) {
 		const name = c.name.split(" ")[0]!;
@@ -444,7 +455,7 @@ const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; m
 	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
-	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" } }, guard: { off: { type: "boolean" } },
+	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" } }, guard: { off: { type: "boolean" } }, help: { all: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
 };
 
@@ -524,7 +535,7 @@ async function runLocal(command: Command, params: Record<string, string>, global
 	const port = globals.port === undefined ? DEFAULT_PORT : Number(globals.port);
 	if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError("端口不合法");
 	switch (command.name) {
-		case "help": return help((params.command ?? "").split(" ").filter(Boolean));
+		case "help": return help((params.command ?? "").split(" ").filter(Boolean), globals.all === true);
 		case "serve": return await serve(params.file!), 0;
 		case "mcp": {
 			const { McpSetupError, runMcp } = await import("./cli/mcp.ts");
@@ -613,7 +624,7 @@ async function runLocal(command: Command, params: Record<string, string>, global
 
 export async function main(argv: string[]): Promise<number> {
 	if (argv[0] === "--version" || argv[0] === "-v") return console.log(version()), 0;
-	if (argv[0] === "--help" || argv[0] === "-h") return help([]);
+	if (argv[0] === "--help" || argv[0] === "-h") return help([], argv.includes("--all"));
 	try {
 		// 命令名在前、旗标在后；一个词都没有就是「启动」
 		const at = argv.findIndex((a) => a.startsWith("-"));
