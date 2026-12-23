@@ -441,6 +441,8 @@ export class TnaApp implements TnaCommands {
 	#relevel(ctx: Ctx, task: Task, level: AutonomyLevel, reason: string): void {
 		const core = this.#core;
 		const { tenantId, id } = task;
+		const parent = task.relations.parent;
+		if (parent !== undefined) level = messages.lowestAutonomy(level, core.store.get(ctx, parent).contract!.autonomy);
 		const next = core.store.append(ctx, id, [{ type: "autonomy.changed", level, reason }]);
 		const purpose = core.state(tenantId, id).activeRun?.purpose;
 		if (level === "L0" && (next.state === "running" || next.state === "waiting") && !humanExecuted(next) && !isParent(next)) {
@@ -469,7 +471,13 @@ export class TnaApp implements TnaCommands {
 			if (repos.length === 0 && core.project(tenantId, task.project)) repos.push(repoOf(core, task));
 			if (unit.repo !== "*" && !repos.includes(unit.repo)) continue;
 			const level = messages.lowestAutonomy(current, ...repos.map((repo) => core.autonomy.effective(ctx, task.taskType, repo, current)));
-			if (level !== current) this.#relevel(ctx, task, level, `授权收紧：${why}`);
+			if (level === current) continue;
+			this.#relevel(ctx, task, level, `授权收紧：${why}`);
+			// 别的仓库的子任务也不能高过收紧后的父任务
+			for (const child of liveChildren(core, task)) {
+				const own = core.store.get(ctx, child.id);
+				if (!settled(own) && own.contract!.autonomy > level) this.#relevel(ctx, own, level, `授权收紧：${why}`);
+			}
 		}
 	}
 

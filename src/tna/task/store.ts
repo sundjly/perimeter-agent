@@ -235,6 +235,11 @@ export class TaskStore {
 				if (body.contract.autonomy > parent.contract.autonomy) throw new TnaError("forbidden", "继承契约的自主等级不得高于父任务");
 				return;
 			}
+			case "autonomy.changed": {
+				const parentId = task!.relations.parent;
+				if (parentId !== undefined && body.level > this.get(ctx, parentId).contract!.autonomy) throw new TnaError("forbidden", "子任务的自主等级不得高于父任务");
+				return;
+			}
 			case "effect.intended": {
 				const { key, class: cls, argsHash } = body.effect;
 				const prev = this.effect(ctx, taskId, key);

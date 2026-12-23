@@ -90,7 +90,8 @@ export function createChildren(core: Core, parent: Task, plans: SubtaskPlan[]): 
 				constraints: contract.constraints,
 				budget: {
 					timeMin: share(contract.budget.timeMin), costUsd: share(contract.budget.costUsd),
-					interrupts: Math.max(1, Math.floor(share(contract.budget.interrupts))),
+					// 打断额度不切份：所有子任务从父任务的同一份里扣
+					interrupts: contract.budget.interrupts,
 				},
 				autonomy: contract.autonomy,
 				...((plan.executor ?? contract.executor) ? { executor: plan.executor ?? contract.executor } : {}),

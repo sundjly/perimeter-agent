@@ -75,9 +75,17 @@ export class TaskService {
 		const used: [BudgetDimension, number, number][] = [
 			["time", task.usage.activeMs / 60_000, budget.timeMin],
 			["cost", task.usage.costUsd, budget.costUsd],
-			["interrupts", task.interruptsUsed, budget.interrupts],
+			["interrupts", this.#interrupts(task), budget.interrupts],
 		];
 		return { exceeded: used.filter(([, u, limit]) => u >= limit).map(([k]) => k) };
+	}
+
+	/** 子任务共用父任务的打断额度：按整个需求已经打断过几次算 */
+	#interrupts(task: Task): number {
+		const parent = task.relations.parent;
+		if (parent === undefined) return task.interruptsUsed;
+		const ctx: Ctx = { tenantId: task.tenantId, actor: { kind: "system", id: "task-service" } };
+		return this.#children(ctx, parent).reduce((n, t) => n + t.interruptsUsed, this.store.get(ctx, parent).interruptsUsed);
 	}
 
 	enterBudgetWait(ctx: Ctx, id: string, exceeded: BudgetDimension[]): Task {
@@ -111,7 +119,7 @@ export class TaskService {
 		for (const d of this.checkBudget(task).exceeded) {
 			if (d === "time") next.timeMin = Math.max(next.timeMin, task.usage.activeMs / 60_000) + Math.max(1, next.timeMin / 2);
 			else if (d === "cost") next.costUsd = Math.max(next.costUsd, task.usage.costUsd) + Math.max(0.1, next.costUsd / 2);
-			else next.interrupts = Math.max(next.interrupts, task.interruptsUsed) + Math.max(1, Math.ceil(next.interrupts / 2));
+			else next.interrupts = Math.max(next.interrupts, this.#interrupts(task)) + Math.max(1, Math.ceil(next.interrupts / 2));
 		}
 		return next;
 	}
