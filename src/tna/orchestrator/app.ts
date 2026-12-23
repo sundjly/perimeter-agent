@@ -673,6 +673,7 @@ export class TnaApp implements TnaCommands {
 					if (input.commentIds) s.ignoredComments = target.comments.filter((c) => c.status === "open" && !commentIds.includes(c.id)).map((c) => c.id);
 					s.reworked = true;
 					s.selfRetries = s.formatRepairs = 0;
+					delete s.hardened;
 				});
 				if (plain.actor.via === undefined) for (const unit of unitsOf(core, target)) core.autonomy.recordChangeTheme(plain, { ...unit, text: summary, ...(input.theme ? { theme: input.theme } : {}) });
 			}

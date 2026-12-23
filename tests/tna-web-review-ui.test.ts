@@ -81,7 +81,7 @@ describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwri
 		const s = await open({ hash: "#/review/t-pages" });
 		const { page } = s;
 		await page.locator(".verdict.bad", { hasText: "先别接受" }).waitFor();
-		assert.deepEqual((await facts(page)).map((t: string) => t.replace(/^\S+\n/, "")), ["1 项性能变差", "1 项未验证", "2 个画面有变化", "1 条标准全部通过", "独立验证通过"]);
+		assert.deepEqual((await facts(page)).map((t: string) => t.replace(/^\S+\n/, "")), ["1 项性能变差", "1 项未验证", "1 处检查没看住", "2 个画面有变化", "1 条标准全部通过", "独立验证通过"]);
 		// 未验证的和绿勾一样大
 		const size = (cls: string) => page.evaluate((c: string) => {
 			// 在页面里现取：先定位再求值，中间可能正好重绘
@@ -193,6 +193,10 @@ describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwri
 		const perf = page.locator(".perf-row");
 		assert.match(await perf.nth(0).innerText(), /402\.6 KB → 409\.1 KB[\s\S]*在容差 5% 内/);
 		assert.match(await perf.nth(1).innerText(), /820 ms → 990 ms[\s\S]*变差 20\.7%/);
+
+		assert.match(await page.locator(".counter").innerText(), /没有靠改测试凑绿[\s\S]*故意改坏 9 处，检查发现了 8 处[\s\S]*src\/login\.tsx:24/);
+		assert.match(await page.locator(".line.loose").innerText(), /disabled=\{!token\}[\s\S]*改坏了没人发现/);
+		assert.equal(await page.locator(".line.loose").count(), 1);
 
 		const comment = (text: string) => page.locator(".comments li", { hasText: text });
 		assert.match(await comment("别做成灰的").innerText(), /第 2 版处理[\s\S]*提意见时[\s\S]*现在/);

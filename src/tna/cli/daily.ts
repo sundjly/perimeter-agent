@@ -120,10 +120,26 @@ const SECTIONS: Record<string, (card: ReviewCard) => string[]> = {
 		...(c.irreversible.length ? [red(ts(`  不可逆：${c.irreversible.map((e) => label(EFFECT_LABELS, e)).join("、")}`))] : [])],
 	notes: (c) => (["tradeoffs", "rejectedOptions", "uncertainties"] as const).flatMap((k) => (c.agentNotes[k].length ? [dim(`  ${ts({ tradeoffs: "权衡", rejectedOptions: "放弃的做法", uncertainties: "没把握的地方" }[k])}`), list(c.agentNotes[k])] : [])),
 	changes: (c) => [...c.changeGroups.flatMap((g) => [`  ${bold(text(g.intent))}`, ...(g.summary ? [`    ${text(g.summary)}`] : []), ...g.files.map((f) => `    ${clean(f)}`)]), dim(`  tna diff ${shortId(c.taskId)}`)],
+	proof: (c) => counterLines(c),
 	verifier: (c) => [`  ${label(VERIFIER_LABELS, c.verifier?.conclusion ?? "unavailable")}${c.verifier ? dim(`  ${clean(c.verifier.model)}`) : ""}`, ...(c.verifier?.findings ?? []).map((f) => `  ${f.severity === "blocker" ? red("✗") : f.severity === "warn" ? yellow("!") : "·"} ${text(f.text)}`)],
 };
+/** 反证：检查没看住的行直接列出来 */
+function counterLines(card: ReviewCard): string[] {
+	return card.evidence.flatMap(({ counter: c }) => {
+		if (!c) return [];
+		if (c.skipped !== undefined) return [dim(`  ${ts(`这次没有做反证：${c.skipped}`)}`)];
+		return [
+			...(c.old ? [`  ${c.old === "pass" ? green("✓") : red("✗")} ${ts(c.old === "pass" ? "改动前的检查放到新代码上照样通过，没有靠改测试凑绿" : "改动前的检查放到新代码上不通过")}`] : []),
+			...(c.fresh ? [`  ${c.fresh === "fail" ? green("✓") : yellow("!")} ${ts(c.fresh === "fail" ? "新测试放到旧代码上会失败，认得出这次改动" : "新测试放到旧代码上也能通过，看不出它测到了什么")}`] : []),
+			...(c.tried ? [`  ${c.missed.length ? yellow("!") : green("✓")} ${ts(`把新代码故意改坏 ${c.tried} 处，检查发现了 ${c.caught} 处`)}`] : []),
+			...c.missed.map((m) => `    ${clean(m.path)}:${m.line}  ${dim("-")} ${clean(m.from)}  ${dim("+")} ${clean(m.to)}`),
+			...c.dropped.map((m) => `    ${clean(m.path)}  ${dim("-")} ${clean(m.from)}`),
+		];
+	});
+}
 const section = (card: ReviewCard, id: string): string => {
 	const lines = SECTIONS[id]?.(card) ?? [];
+	if (id === "proof") return lines.length ? [heading("检查管不管用"), ...lines].join("\n") : "";
 	return [heading(label(BLOCK_LABELS, id)), ...(lines.length ? lines : [ts("  没有")])].join("\n");
 };
 
@@ -149,7 +165,10 @@ const review: Handler = async (c) => {
 		console.log(`${heading("几个 agent 各做了一份")}\n${table(card.rivals.map((r) => [`  ${r.taskId === card.taskId ? cyan("▸") : " "} ${shortId(r.taskId)}`, clean(r.executor), stateLabel(r.state),
 			r.state === "in_review" ? `${label(VERIFIER_LABELS, r.verifier ?? "unavailable")} · ${r.passed}/${r.total} · ${r.risk ?? ""}` : "", formatUsd(r.costUsd)]))}`);
 	}
-	for (const id of Object.keys(SECTIONS)) console.log(section(card, id));
+	for (const id of Object.keys(SECTIONS)) {
+		const said = section(card, id);
+		if (said) console.log(said);
+	}
 	if (card.evidence.length) console.log(`${heading("证据")}\n${table(card.evidence.map((e) => [`  ${e.ok === false ? "✗" : "✓"} ${e.id}`, e.kind, ts(e.title)]))}`);
 	const open = card.comments.filter((x) => x.status === "open");
 	if (open.length) console.log(`${heading("留言")}\n${table(open.map((x) => [`  ${x.id}`, x.text]))}`);

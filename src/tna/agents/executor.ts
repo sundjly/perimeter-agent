@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import type { AuditInput } from "../../audit/log.ts";
 import { TnaError } from "../db.ts";
 import { costOf } from "../orchestrator/model-client.ts";
+import type { Fork } from "../evidence/counter.ts";
 import type { ExecResult, Executor, RunHandle, RunHooks, RunOutcome, RunSpec, WorkBase, WorkspaceDiff } from "../orchestrator/ports.ts";
 import type { CommandPolicy } from "../orchestrator/settings.ts";
 import { ID, SessionGone, type SessionRecord, Store, sweepOnce, WorkspaceGit } from "../orchestrator/workspace-git.ts";
@@ -19,6 +20,7 @@ import { runAcp } from "./acp.ts";
 import { Bridge, type RunTool } from "./bridge.ts";
 import { claudeAction, type HookInput, runClaude } from "./claude.ts";
 import { runCodex } from "./codex.ts";
+import { openFork, sweepForks } from "./fork.ts";
 import { AGENT_CONFIG_ROOTS, RunGuard } from "./guard.ts";
 import { runPi, SPILL } from "./pi.ts";
 import { processIdentity, runShell, stopGroup, TIMEOUT_CODE } from "./proc.ts";
@@ -509,6 +511,7 @@ export class AgentExecutor implements Executor {
 
 	constructor(config: AgentExecutorConfig) {
 		sweepOnce();
+		for (const name of sweepForks()) void config.boxes?.existing(`counter/${name}`).remove();
 		if (!config.agents.some((a) => a.id === config.defaultAgent) && !config.remotes?.[config.defaultAgent]) throw new TnaError("invalid_input", `没有配置默认 agent：${config.defaultAgent}`);
 		this.#config = config;
 		const stateDir = resolve(config.stateDir ?? `${resolve(config.workspaceRoot)}.tna-state`);
@@ -558,6 +561,19 @@ export class AgentExecutor implements Executor {
 		}
 		const result = await runShell(command, workspace, timeoutMs, { box: opened?.box });
 		return { ...result, timedOut: result.code === TIMEOUT_CODE };
+	}
+
+	/** 副本与验收命令在同一种环境里：开了沙箱就另开一个，装一遍依赖 */
+	fork(sessionRef: string, signal: AbortSignal): Promise<Fork> {
+		const { boxes, repos } = this.#config;
+		return openFork(this.workspacePath(sessionRef), signal, boxes && (async (dir, name) => {
+			const { box } = await boxes.open(`counter/${name}`, { mounts: [dir] });
+			const setup = repos[this.git.session(sessionRef).repo]?.setup;
+			const done = setup ? await runShell(setup, dir, SETUP_TIMEOUT_MS, { box, signal }) : undefined;
+			if (!done || done.code === 0) return box;
+			await box.remove();
+			throw new Error(`准备副本的沙箱失败（${setup}）`);
+		}));
 	}
 
 	async #openBox(sessionRef: string, use: string, kit?: string): Promise<{ box: Box; fresh: boolean } | undefined> {

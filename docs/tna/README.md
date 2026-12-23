@@ -231,7 +231,7 @@ tna verify-export tna-export-2026-01-31.ndjson
 | `models.drafter` / `attribution` | 可省；`baseUrl`、`tokenEnv`、`model`、`prices`、`stream`、`timeoutMs` |
 | `models.verifier.different` | 必填，模型必须与执行模型不同；`same` 可省 |
 | `webhooks.<名>` | `secretEnv`（值至少 16 字符）、`tenant`、`project`、`kind`（`generic` 缺省、`github`、`linear`、`alertmanager`、`sentry`） |
-| `scheduler` | `slots`、`interruptLimit`、`askLimit`（归属拿不准时每人每天最多问几次，缺省 5）、`requireTwoPeople`、`checkTimeoutMs`、`modelTimeoutMs`、`sweepMs` |
+| `scheduler` | `slots`、`interruptLimit`、`askLimit`（归属拿不准时每人每天最多问几次，缺省 5）、`requireTwoPeople`、`checkTimeoutMs`、`modelTimeoutMs`、`counterMs`（每次提交花多久故意改坏代码、看检查发现不发现，缺省 60000，0 = 关）、`sweepMs` |
 | `billing` | 可省。`currency`、`seatPrice`、`pointPrice`、`monthlyBudget`、`alertAt`、`hourlyRateUsd`（人工时薪） |
 | `outbound` | 可省，不写就没有出站 webhook。`hosts`（精确主机名）、`signingKeyEnv`（值至少 32 字符）、`allowPrivate` |
 | `schedules[]` | `id`、`tenant`、`project`、`title`、`everyMinutes` 或 `daily` + `timeZone` |

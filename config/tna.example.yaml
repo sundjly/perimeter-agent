@@ -86,6 +86,7 @@ scheduler:
   interruptLimit: 10       # 每人每天的打断上限；个人只能再往下调
   askLimit: 5              # 归属拿不准时每人每天最多问几次，超出后默认新建任务
   requireTwoPeople: false
+  counterMs: 60000         # 每次提交最多花多久故意改坏代码，看检查发现不发现；0 = 不做
 
 tenants:
   - id: acme

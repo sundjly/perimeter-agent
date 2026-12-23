@@ -5,6 +5,7 @@
  * 不放行为，不引用网关 / durable / HTTP 的任何类型。改动这里等于改动三个模块的合同，
  * 需同步 docs/tna/technical-design.md。
  */
+import type { CounterInfo } from "./evidence/counter.ts";
 import type { PerfInfo, Region, ReproInfo, ShotInfo, Viewport } from "./evidence/ports.ts";
 
 // ───────────────────────────── 通用 ─────────────────────────────
@@ -168,7 +169,7 @@ export interface ArtifactRef {
 
 export interface EvidenceRef {
 	id: string;
-	kind: "test_result" | "screenshot" | "log" | "verifier" | "perf" | "repro" | "human_note";
+	kind: "test_result" | "screenshot" | "log" | "verifier" | "perf" | "repro" | "counter" | "human_note";
 	title: string;
 	ok?: boolean;
 	criterionIds: string[];
@@ -187,6 +188,8 @@ export interface EvidenceRef {
 	perf?: PerfInfo;
 	/** 仅 repro */
 	repro?: ReproInfo;
+	/** 仅 counter：反证的结果 */
+	counter?: CounterInfo;
 }
 
 /** Agent 的取舍，或人对决策请求的批复 */
@@ -438,7 +441,7 @@ export type TaskEventBody =
 	| { type: "task.created"; kind: Task["kind"]; taskType: string; project: string; title: string; intent: Task["intent"]; ownership: Ownership; parent?: string; dependsOn?: string[] }
 	| { type: "contract.drafted"; draft: ContractDraft }
 	| { type: "contract.confirmed"; contract: Contract; scope: Scope; size?: RequirementSize; subtasks: SubtaskPlan[]; inheritedFrom?: string; tookMs?: number }
-	| { type: "run.started"; runId: string; manifestId: string; model: string; reason: "first" | "changes" | "self_check_failed" | "context_corrected" | "upstream_changed" | "recovered" | "resumed" }
+	| { type: "run.started"; runId: string; manifestId: string; model: string; reason: "first" | "changes" | "self_check_failed" | "checks_weak" | "context_corrected" | "upstream_changed" | "recovered" | "resumed" }
 	| { type: "plan.updated"; plan: PlanStep[] }
 	| { type: "checkpoint.saved"; checkpoint: CheckpointRef }
 	| { type: "decision.recorded"; decision: Decision }

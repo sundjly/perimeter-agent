@@ -4,10 +4,11 @@
  *
  * 用户与记忆提供的文字一律中和围栏记号，不能伪造段落边界或报告块。
  */
+import { type CounterInfo, loosened } from "../evidence/counter.ts";
 import { TnaError } from "../db.ts";
 import type { Task } from "../types.ts";
 
-export type RunReason = "first" | "changes" | "self_check_failed" | "context_corrected" | "upstream_changed" | "recovered" | "resumed";
+export type RunReason = "first" | "changes" | "self_check_failed" | "checks_weak" | "context_corrected" | "upstream_changed" | "recovered" | "resumed";
 
 export interface RunPromptInput {
 	task: Pick<Task, "id" | "title" | "taskType" | "project" | "intent" | "contract">;
@@ -62,6 +63,7 @@ const REASONS: Record<RunReason, string> = {
 	first: "首次执行。",
 	changes: "审阅要求修改。按下面的意见返工。",
 	self_check_failed: "系统运行判据未通过。按下面的失败信息修复。",
+	checks_weak: "判据都通过了，但有些地方改坏了也没有检查会发现。按下面的说明补上测试。",
 	context_corrected: "人纠正了上下文。以本提示词里的工作记忆为准，重新检查并修正已做的工作。",
 	upstream_changed: "前一个子任务的内容变了，你的工作区已经换到它的新成果上。看清它改了什么，把你的部分改到仍然成立。",
 	recovered: "上一次运行中断。先检查工作区现状，再从中断处继续，不要重复已完成的改动。",
@@ -156,4 +158,15 @@ export function buildFormatRepairPrompt(reason: string): string {
 \`\`\`tna-report
 {"status":"done|decision|blocked","summary":"…"}
 \`\`\``;
+}
+
+/** 交给 agent 自己先补一轮的说明 */
+export function counterFeedback(c: CounterInfo): string {
+	return [
+		"检查都通过了，但系统反过来验证了检查本身，发现这些漏洞：",
+		...c.missed.map((m) => `- ${m.path}:${m.line}  「${m.from.slice(0, 200)}」改成「${m.to.slice(0, 200) || "（删掉）"}」，检查照样通过`),
+		...loosened(c).map((m) => `- ${m.path} 里原来的「${m.from.slice(0, 200)}」在新代码上还能通过，却被删掉或改写了：恢复它`),
+		...c.idle.map((p) => `- ${p} 没有被检查跑到：把它弄坏，检查照样通过`),
+		"补上能发现它们的测试。只动测试；实现本身有错才改实现，不要为了凑测试去改它。确实不影响行为、不值得测的，在自陈的 uncertainties 里写明是哪一行、为什么。",
+	].join("\n");
 }

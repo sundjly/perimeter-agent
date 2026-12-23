@@ -28,7 +28,7 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 
 1. **You manage tasks, not sessions.** A task holds its contract, progress, evidence and feedback. Sessions and agents can be replaced underneath it, so you can move a half-finished task to another agent. One requirement can span several repositories, run in dependency order and come back as one review. *The price: it's a poor fit for thinking out loud with an agent.*
 2. **"Done" is agreed before work starts.** TNA drafts the goal, acceptance criteria, constraints and budget, and you confirm them. *The price: a short read before anything runs.*
-3. **The agent that did the work doesn't grade it.** TNA runs the checkable criteria itself, then a different model verifies the result. The review puts the verdict first and says plainly what nobody verified. You can't accept until you've opened the sections that matter. *The price: extra time and tokens on every task.*
+3. **The agent that did the work doesn't grade it.** TNA runs the checkable criteria itself, then puts the checks to the test: it runs your original tests against the new code, and breaks the new code on purpose to see which lines no test is watching. The agent gets one round to close the gaps, and you see only what's left. Then a different model verifies the result. The review puts the verdict first and says plainly what nobody verified. You can't accept until you've opened the sections that matter. *The price: extra time and tokens on every task.*
 4. **Your attention has a budget.** You're interrupted only for real choices, each with options, consequences and a recommendation. There's a daily limit per person, and the rest waits for a digest. *The price: some answers wait longer than they would in a chat.*
 5. **One policy covers every agent, and it asks by default.** Pushing or running infrastructure commands waits for you. Reading credentials and editing CI config are denied. Decisions go into a hash-chained audit log. *The price: you'll see approvals that a full-access agent would skip.*
 6. **Trust is earned and can be taken back.** Changes you keep accepting become a proposal to auto-accept that kind of change. You grant it, and irreversible actions are never included. Memory works the same way: every run lists what it used and why, and you can correct it in one click. *The price: it starts out cautious and needs a history before it speeds up.*
@@ -41,7 +41,7 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 |---|---|---|---|
 | You manage | Tasks with a contract, in one inbox | Conversation threads | Worktrees with agents in chats or terminals, plus bots |
 | "Done" means | Each agreed criterion has evidence that TNA collected | The agent finishes its turn, then you review | The agent or worker [reports that it's done](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx), then you review |
-| Who checks | TNA runs the checks, then a different model verifies | You, using diffs and PR checks. A [workflow script](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) (Labs) can add steps | You, using diffs and PR checks. You can assign a second agent |
+| Who checks | TNA runs the checks, [checks the checks](#checking-the-checks), then a different model verifies | You, using diffs and PR checks. A [workflow script](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) (Labs) can add steps | You, using diffs and PR checks. You can assign a second agent |
 | Default permissions | Policy decides. Risky actions stop and wait | [Full access](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md), with three stricter modes | [Approval prompts bypassed](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/supported.mdx), can be switched to manual |
 | Who enforces them | One policy file for every agent | Each provider, [with differences](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md#provider-differences) | Each agent. [Orca passes the mode on](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/security.mdx) |
 | Audit | Hash-chained log, exportable | [Activity log](https://github.com/pingdotgg/t3code/blob/main/docs/user/activity-log.md) in each thread | [Agents feed](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/activity.mdx) |
@@ -76,6 +76,20 @@ Others worth knowing: [Paradev](https://github.com/paradevai/paradev) (formerly 
 3. **Do something else.** You're interrupted only for real choices, each with options, consequences and a recommendation. There's a daily limit per person, and the rest goes into a digest.
 4. **Review on one screen.** A verdict per criterion, before and after screenshots, the independent check, the reasons for the risk level, and what wasn't verified. Accept low-risk work in bulk.
 5. **Ship.** Push a branch, or open a GitHub pull request and follow its CI. A release always takes two confirmations from a person.
+
+## Checking the checks
+
+Agents write their own tests now, so a green check mark proves less than it used to. After your checks pass, TNA works in a copy of the workspace and asks three more questions:
+
+| TNA does this | It catches |
+|---|---|
+| Runs your **original tests** on the new code | Tests that were bent to go green, or a test script replaced with `true` |
+| Runs the **new tests** on the old code | New tests that would pass without the change |
+| **Breaks the new code on purpose**, line by line | Lines you'd have to read yourself, because no test is watching them |
+
+Gaps go back to the agent once, so it adds the missing tests. Whatever is left is marked on the exact line of the diff. When the original tests still pass and none of them were weakened, touching a test file no longer counts as high risk on its own.
+
+Mutation testing isn't new. What TNA does with it is decide how much of your attention a change needs. It takes up to a minute per submission, and it won't run if your checks take over five minutes. Some harmless edits get flagged, and passing still doesn't mean bug-free. [Design and limits](docs/tna/technical-design.md) (in Chinese).
 
 ## Desktop and phone
 

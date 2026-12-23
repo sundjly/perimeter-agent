@@ -29,6 +29,12 @@ export function formatRatio(ratio) {
 }
 
 export const slower = (card) => card.evidence.filter((e) => e.kind === "perf" && e.ok === false);
+export const counters = (card) => card.evidence.filter((e) => e.kind === "counter" && e.counter);
+/** 改动里哪几行改坏了也没有检查发现：`路径:行号` → 改法 */
+export const unguarded = (card, repo) => new Map(counters(card).filter((e) => repo === undefined || e.counter.repo === repo).flatMap((e) => e.counter.missed.map((m) => [`${m.path}:${m.line}`, m])));
+/** 要求补测试时预填的话 */
+export const testsWanted = (card) => [tr`这些地方改坏了也没有检查会发现，请补上测试：`, ...counters(card).flatMap(({ counter }) => [
+	...(counter.old === "pass" ? counter.dropped : []).map((m) => tr`- ${m.path}：恢复被删改的断言「${m.from}」`), ...counter.missed.map((m) => tr`- ${m.path}:${m.line}「${m.from}」`)])].join("\n").slice(0, 4000);
 const blocked = (card) => card.verifier?.findings.some((f) => f.severity === "blocker") ?? false;
 
 /** 第一屏的事实，坏的在前、要人判断的其次、通过的最后；tone 决定样子，三种一样醒目 */
@@ -42,11 +48,16 @@ export function cardFacts(card) {
 	const pairs = shotPairs(card).filter((p) => p.diffRatio !== undefined);
 	const perf = card.evidence.filter((e) => e.kind === "perf");
 	const worse = slower(card).length;
+	const proofs = counters(card).filter((e) => e.counter.skipped === undefined).map((e) => e.counter);
+	const loose = proofs.reduce((n, c) => n + c.missed.length + (c.old === "pass" ? c.dropped.length : 0), 0);
+	const tried = proofs.reduce((n, c) => n + c.tried, 0);
 	if (card.irreversible.length > 0) add("bad", "risk", tr`含不可逆操作`);
 	if (failed > 0) add("bad", "criteria", tr`${failed} 条标准没通过`);
 	if (v === "fail" || blocked(card)) add("bad", "verifier", tr`独立验证没通过`);
 	if (worse > 0) add("bad", "changes", tr`${worse} 项性能变差`);
 	if (card.unverified.length > 0) add("ask", "unverified", tr`${card.unverified.length} 项未验证`);
+	if (proofs.some((c) => c.old === "fail")) add("ask", "changes", tr`旧检查不认这次改动`);
+	if (loose > 0) add("ask", "changes", tr`${loose} 处检查没看住`);
 	if (judge > 0) add("ask", "criteria", tr`${judge} 条标准要你判断`);
 	if (v === "mixed" && !blocked(card)) add("ask", "verifier", tr`独立验证有异议`);
 	if (v === "unavailable") add("ask", "verifier", tr`没有独立验证`);
@@ -54,6 +65,7 @@ export function cardFacts(card) {
 	if (moved > 0) add("ask", "changes", tr`${moved} 个画面有变化`);
 	if (passed > 0) add("ok", "criteria", failed + judge === 0 ? tr`${passed} 条标准全部通过` : tr`${passed} 条标准通过`);
 	if (v === "pass" && !blocked(card)) add("ok", "verifier", tr`独立验证通过`);
+	if (tried > 0 && loose === 0) add("ok", "changes", tr`改坏 ${tried} 处，检查全都发现了`);
 	if (card.unverified.length === 0) add("ok", "unverified", tr`没有未验证项`);
 	if (pairs.length > 0 && moved === 0) add("ok", "changes", tr`画面没有可见变化`);
 	if (perf.length > 0 && worse === 0) add("ok", "changes", tr`性能没有变差`);

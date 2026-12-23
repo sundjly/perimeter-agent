@@ -428,7 +428,7 @@ export function contractProblem(task, form) {
 
 // ── 事件时间线 ────────────────────────────────────────
 
-const RUN_REASON = labels({ first: "首次运行", changes: "按意见返工", self_check_failed: "自检未过，重试", context_corrected: "上下文已纠正，重跑", upstream_changed: "前一个子任务变了，换到新成果上重做", recovered: "故障后恢复", resumed: "继续执行" });
+const RUN_REASON = labels({ first: "首次运行", changes: "按意见返工", self_check_failed: "自检未过，重试", checks_weak: "检查有漏洞，补上测试", context_corrected: "上下文已纠正，重跑", upstream_changed: "前一个子任务变了，换到新成果上重做", recovered: "故障后恢复", resumed: "继续执行" });
 const EVENTS = {
 	"task.created": (b) => tr`创建任务：${b.title}`,
 	"contract.drafted": () => tr`起草了契约`,

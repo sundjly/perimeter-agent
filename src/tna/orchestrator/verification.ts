@@ -1,7 +1,10 @@
 /** 自检、独立验证与风险评估（技术方案 §6.3、§6.4）。没有副作用，重启后整段重做。 */
+import { counterCheck, type CounterInfo, fixable, loosened } from "../evidence/counter.ts";
 import { SHOTS_GAP } from "../evidence/ports.ts";
-import { assessRisk, MISSING_SHOTS, RISK_ORDER, type RiskInput } from "../review/risk.ts";
+import { parseDiff } from "../review/diff.ts";
+import { assessRisk, classifyFile, matchesCriteriaFile, MISSING_SHOTS, RISK_ORDER, type RiskInput } from "../review/risk.ts";
 import type { Span } from "../trace/store.ts";
+import { counterFeedback } from "./prompt.ts";
 import type { Criterion, EvidenceRef, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
 import { autoDecide } from "./acceptance.ts";
 import { clip, type Core, type Driver, errorText, humanExecuted, type Submission } from "./context.ts";
@@ -65,6 +68,7 @@ interface Check {
 	timedOut?: boolean;
 	evidence: EvidenceRef;
 	output: string;
+	ms?: number;
 }
 
 async function runCheck(core: Core, driver: Driver, submission: Submission, criterion: Criterion): Promise<Check> {
@@ -83,11 +87,12 @@ async function runCheck(core: Core, driver: Driver, submission: Submission, crit
 		return make("needs_judgment", `策略不放行此命令，未执行：${verdict.rule}（${verdict.reason}）`, { ok: false });
 	}
 	driver.busy = true;
+	const started = Date.now();
 	try {
 		const result = await core.settings.executor.exec(core.sessionOf(tenantId, taskId, submission.repo), command, core.settings.checkTimeoutMs);
 		const passed = result.code === 0 && !result.timedOut;
 		const check = make(passed ? "pass" : "fail", `${result.stdout}\n${result.stderr}${result.timedOut ? "\n（超时）" : ""}`, { kind: "test_result", ok: passed, exitCode: result.code });
-		return { ...check, exitCode: result.code, timedOut: result.timedOut };
+		return { ...check, exitCode: result.code, timedOut: result.timedOut, ms: Date.now() - started };
 	} catch (err) {
 		return make("needs_judgment", `命令无法执行：${errorText(err)}`, { ok: false });
 	} finally {
@@ -135,6 +140,15 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		return;
 	}
 
+	const counter = diff && worthCounter(core, diff, checks) && await span.child({ kind: "check", name: "反证：检查管不管用" })
+		.run(() => counterReport(core, driver, submission, diff, checks), (c) => ({ status: c ? "ok" : "cancelled", ...(c ? { attrs: { tried: c.tried, caught: c.caught, ...(c.skipped ? { reason: c.skipped } : {}) } } : {}) }));
+	task = current(core, driver);
+	if (!task) return;
+	if (counter && fixable(counter) && !state.hardened && !humanExecuted(task)) {
+		strengthen(core, tenantId, taskId, checks, counter);
+		return;
+	}
+
 	const results = (task.contract?.criteria ?? []).map((criterion) => {
 		const check = checks.find((c) => c.criterion.id === criterion.id);
 		return { criterionId: criterion.id, status: check?.status ?? "needs_judgment" as const, evidenceRefs: check ? [check.evidence.id] : [] };
@@ -161,14 +175,14 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	}
 	unverified.push(...gathered.unverified, ...gathered.failures);
 
-	const evidence = [...checks.map((c) => c.evidence), ...gathered.evidence];
+	const evidence = [...checks.map((c) => c.evidence), ...(counter ? [counterRef(core, submission, counter)] : []), ...gathered.evidence];
 	const assessed: Task = {
 		...task,
 		// 上一版的截图之类不能替这一版作证
 		evidence: [...task.evidence.filter((e) => e.runId === undefined || e.runId === submission.runId), ...evidence],
 		contract: task.contract && { ...task.contract, criteria: task.contract.criteria.map((c, i) => ({ ...c, status: results[i]!.status, evidenceRefs: results[i]!.evidenceRefs })) },
 	};
-	const input = riskInput(core, assessed, submission.repo, diff);
+	const input = { ...riskInput(core, assessed, submission.repo, diff), ...(counter ? { counter } : {}) };
 	// 大 diff 的分析是同步计算，前后各让一次事件循环
 	await new Promise<void>((r) => setImmediate(r));
 	if (!current(core, driver)) return;
@@ -270,6 +284,68 @@ function retry(core: Core, tenantId: string, taskId: string, checks: Check[], fa
 			s.selfRetries++;
 			s.nextReason = "self_check_failed";
 			s.feedback = feedback;
+			delete s.submission;
+		});
+	});
+}
+
+/** 检查跑一次就要这么久的仓库，反证等不起 */
+const SLOW_CHECKS_MS = 5 * 60_000;
+const COUNTER_TOTAL_MS = 20 * 60_000;
+
+const worthCounter = (core: Core, diff: WorkspaceDiff, checks: Check[]): boolean =>
+	core.settings.executor.fork !== undefined && core.settings.counterMs > 0 && !diff.truncated && checks.length > 0 && checks.every((c) => c.status === "pass")
+	&& diff.files.some((p) => classifyFile(p) !== "doc");
+
+/** 做不成的写明原因，风险照旧按「没有证明」算 */
+async function counterReport(core: Core, driver: Driver, submission: Submission, diff: WorkspaceDiff, checks: Check[]): Promise<CounterInfo | undefined> {
+	const { executor, counterMs, checkTimeoutMs } = core.settings;
+	if (!executor.fork) return undefined;
+	const { repo } = submission;
+	const skipped = (why: string): CounterInfo => ({ repo, checks: [], dropped: [], idle: [], unreached: [], tried: 0, caught: 0, missed: [], left: 0, held: [], live: false, skipped: clip(why, 300) });
+	const commands = [...new Set(checks.map((c) => c.criterion.command!))];
+	driver.busy = true;
+	try {
+		const files = parseDiff(diff.text);
+		const once = checks.reduce((n, c) => n + (c.ms ?? 0), 0);
+		if (once > SLOW_CHECKS_MS) return skipped(`检查跑一次要 ${Math.round(once / 60_000)} 分钟，太慢`);
+		const signal = AbortSignal.any([driver.cancel.signal, AbortSignal.timeout(COUNTER_TOTAL_MS)]);
+		const used = criteriaCommandFiles(commands);
+		const fork = await executor.fork(core.sessionOf(driver.tenantId, driver.taskId, repo), signal);
+		try {
+			return {
+				repo, ...await counterCheck({
+					files, commands, fork, signal, budgetMs: counterMs, commandMs: checkTimeoutMs,
+					isCheck: (p) => used.some((e) => matchesCriteriaFile(e, repo, p)),
+					isTest: (p) => classifyFile(p) === "test", isInert: (p) => classifyFile(p) === "doc",
+				}),
+			};
+		} finally {
+			await fork.close();
+		}
+	} catch (err) {
+		return driver.dead ? undefined : skipped(errorText(err));
+	} finally {
+		driver.busy = false;
+	}
+}
+
+const counterRef = (core: Core, submission: Submission, counter: CounterInfo): EvidenceRef => ({
+	id: core.newId("ev"), kind: "counter", title: "反证：检查管不管用", criterionIds: [], collectedBy: "system", runId: submission.runId, counter,
+});
+
+/** 缺口先让 agent 自己补一轮，不拿去占人的注意力；补完还在的才交给人 */
+function strengthen(core: Core, tenantId: string, taskId: string, checks: Check[], counter: CounterInfo): void {
+	const n = counter.missed.length + counter.idle.length + loosened(counter).length;
+	core.tx(() => {
+		core.append(tenantId, core.sys(tenantId).actor, taskId,
+			...[...checks.map((c) => c.evidence), counterRef(core, core.state(tenantId, taskId).submission!, counter)].map((evidence): TaskEventBody => ({ type: "evidence.attached", evidence })),
+			{ type: "self_check.failed", reason: `检查通过了，但反证找出 ${n} 处漏洞，先让 agent 补上测试` },
+		);
+		core.update(tenantId, taskId, (s) => {
+			s.hardened = true;
+			s.nextReason = "checks_weak";
+			s.feedback = counterFeedback(counter);
 			delete s.submission;
 		});
 	});

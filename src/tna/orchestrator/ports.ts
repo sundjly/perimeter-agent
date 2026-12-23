@@ -1,6 +1,7 @@
 /**
  * 编排器依赖的端口（技术方案 §3）。只放类型：编排器不认识网关协议、模型 HTTP 或 git。
  */
+import type { Fork } from "../evidence/counter.ts";
 import type { ReconcileResult, EffectIo } from "../task/effects.ts";
 import type { Usage } from "../types.ts";
 
@@ -135,6 +136,8 @@ export interface Executor {
 	relays?(repo: string): boolean;
 	/** 把工作区里的改动搬到新起点上，返回有冲突的文件（里面留着冲突标记） */
 	rebase?(sessionRef: string, base: WorkBase | null): Promise<string[]>;
+	/** 开一份工作区的副本，反证在里面做；没有这个方法 = 不做反证 */
+	fork?(sessionRef: string, signal: AbortSignal): Promise<Fork>;
 	/** 终结会话并删除工作区；此后该 sessionRef 不可再用 */
 	release(sessionRef: string): Promise<void>;
 }

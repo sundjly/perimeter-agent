@@ -67,6 +67,8 @@ export interface OrchState {
 	repair?: { reason: string; purpose: ActiveRun["purpose"]; messageIds: string[]; answered?: string[] };
 	formatRepairs: number;
 	selfRetries: number;
+	/** 反证找出的缺口已经让 agent 自己补过一轮 */
+	hardened?: boolean;
 	lost: number;
 	seq: number;
 	activeRun?: ActiveRun;

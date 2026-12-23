@@ -85,7 +85,7 @@ export interface ServerConfig {
 	models: { drafter?: ModelSource; attribution?: ModelSource; verifier: { same?: ModelSource; different: ModelSource[] } };
 	scheduler: {
 		slots?: number; interruptLimit?: number; askLimit?: number; requireTwoPeople?: boolean;
-		checkTimeoutMs?: number; modelTimeoutMs?: number; sweepMs?: number;
+		checkTimeoutMs?: number; modelTimeoutMs?: number; counterMs?: number; sweepMs?: number;
 	};
 	tenants: TenantConfig[];
 	/** 仓库 id → 本地 source（全局唯一） */
@@ -703,7 +703,7 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	const s = root.optNode("scheduler");
 	const scheduler: ServerConfig["scheduler"] = {};
 	if (s) {
-		const ints = [["slots", 1], ["interruptLimit", 0], ["askLimit", 0], ["checkTimeoutMs", 1000], ["modelTimeoutMs", 1000], ["sweepMs", 100]] as const;
+		const ints = [["slots", 1], ["interruptLimit", 0], ["askLimit", 0], ["checkTimeoutMs", 1000], ["modelTimeoutMs", 1000], ["counterMs", 0], ["sweepMs", 100]] as const;
 		for (const [key, min] of ints) {
 			const value = s.optInt(key, min);
 			if (value !== undefined) scheduler[key] = value;

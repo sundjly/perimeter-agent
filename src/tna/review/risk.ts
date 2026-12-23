@@ -4,9 +4,10 @@
  */
 import { IRREVERSIBLE_EFFECTS, type EffectClass, type RiskAssessment, type RiskLevel, type Task, type VerifierReport } from "../types.ts";
 import { analyzeCommand, type CommandHit, destructiveCode, destructiveSql, destructiveSqlAll } from "./commands.ts";
+import { counterGaps, type CounterInfo, vouches } from "../evidence/counter.ts";
 import { type DiffFile, parseDiff } from "./diff.ts";
 
-export const ENGINE_VERSION = "risk-1";
+export const ENGINE_VERSION = "risk-2";
 export const RISK_ORDER: Readonly<Record<RiskLevel, number>> = { R0: 0, R1: 1, R2: 2, R3: 3 };
 
 export interface RiskThresholds {
@@ -27,6 +28,8 @@ export interface RiskInput {
 	knownExtensions: string[];
 	/** 判据命令涉及的文件：路径、`repo:路径`、以 / 结尾的目录或带 * 的通配 */
 	criteriaCommandFiles: string[];
+	/** 反证的结果：能证明改过的检查没有变松，改了测试就不再等于「通过结论不可靠」 */
+	counter?: CounterInfo;
 	thresholds?: Partial<RiskThresholds>;
 }
 
@@ -189,7 +192,7 @@ function inScope(task: Task, repo: string, path: string): boolean {
 	});
 }
 
-function matchesCriteriaFile(entry: string, repo: string, path: string): boolean {
+export function matchesCriteriaFile(entry: string, repo: string, path: string): boolean {
 	const e = (entry.startsWith(`${repo}:`) ? entry.slice(repo.length + 1) : entry).replace(/^\.\//, "");
 	if (e.endsWith("/")) return path.startsWith(e);
 	if (!e.includes("*")) return path === e || path.startsWith(`${e}/`);
@@ -241,6 +244,7 @@ function analyze(input: RiskInput): RiskAssessment {
 
 	const known = new Set(input.knownExtensions.map((e) => e.replace(/^\./, "").toLowerCase()));
 	const machine = (task.contract?.criteria ?? []).filter((c) => c.check === "machine");
+	const { counter } = input;
 	const uncovered = new Set<string>();
 	let fileCount = 0;
 	let changedLines = 0;
@@ -254,7 +258,7 @@ function analyze(input: RiskInput): RiskAssessment {
 			inspectFile(file, out);
 			for (const p of paths) {
 				if (!inScope(task, repo, p)) raise(`超出授权范围的改动：${repo}:${p}`);
-				if (input.criteriaCommandFiles.some((e) => matchesCriteriaFile(e, repo, p))) {
+				if (input.criteriaCommandFiles.some((e) => matchesCriteriaFile(e, repo, p)) && !(counter?.repo === repo && vouches(counter) && counter.checks.includes(p) && classifyFile(p) === "test")) {
 					raise(`改动了判据涉及的文件：${p}`);
 					out.unverified.add(`判据涉及的文件被本次改动修改，通过结论不可靠：${p}`);
 				}
@@ -267,6 +271,8 @@ function analyze(input: RiskInput): RiskAssessment {
 			}
 		}
 	}
+	if (counter?.skipped === undefined && counter?.old === "fail") raise("改动前的检查放到新代码上不通过：要看清是需求变了，还是改了检查凑过去的");
+	for (const gap of counter ? counterGaps(counter) : []) out.unverified.add(gap);
 	for (const repo of uncovered) out.unverified.add(`仓库 ${repo} 的源码改动没有任何机器判据覆盖`);
 	const shots = task.evidence.filter((e) => e.kind === "screenshot" && e.collectedBy !== "agent");
 	if (ui && !(shots.some((e) => e.phase === "before") && shots.some((e) => e.phase === "after"))) {

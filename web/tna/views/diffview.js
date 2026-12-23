@@ -3,6 +3,7 @@ import { groupByIntent, mergeIdentical, parseUnifiedDiff } from "../diff.js";
 import { h } from "../dom.js";
 import { labels, tr } from "../i18n.js";
 import { CAUSE_LABELS } from "../model.js";
+import { unguarded } from "../review-model.js";
 import { button, input, lazyBlock, select, tag } from "../ui.js";
 
 const CHUNK = 300;
@@ -73,13 +74,14 @@ function fileBody(ctx, card, file, key, addComment) {
 	if (file.binary) return h("p", { className: "hint" }, tr`二进制文件，无法在这里显示。`);
 	const limit = ctx.draft(`${key}:limit`, CHUNK);
 	const rows = [];
+	const loose = unguarded(card, file.repo);
 	let shown = 0;
 	for (const [hi, hunk] of file.hunks.entries()) {
 		if (shown >= limit) break;
 		rows.push(h("div", { className: "hunk" }, hunk.header));
 		for (const [li, line] of hunk.lines.entries()) {
 			if (shown++ >= limit) break;
-			rows.push(lineRow(ctx, card, file, `${key}:${hi}:${li}`, line, addComment));
+			rows.push(lineRow(ctx, card, file, `${key}:${hi}:${li}`, line, addComment, line.kind === "add" && loose.get(`${file.path}:${line.newLine}`)));
 		}
 	}
 	return h("div", { className: "file-body" },
@@ -91,7 +93,7 @@ function fileBody(ctx, card, file, key, addComment) {
 		}, { kind: "quiet", key: `${key}:more` }));
 }
 
-function lineRow(ctx, card, file, key, line, addComment) {
+function lineRow(ctx, card, file, key, line, addComment, loose) {
 	const number = line.newLine ?? line.oldLine;
 	const comments = card.comments.filter((c) => file.artifactIds.includes(c.anchor?.artifactId) && c.anchor.path === file.path
 		&& c.anchor.line === number && (c.anchor.quote === undefined || c.anchor.quote === quoteOf(line)));
@@ -99,11 +101,12 @@ function lineRow(ctx, card, file, key, line, addComment) {
 	// 手机上行号太小点不准，整行都能点
 	const narrow = window.matchMedia("(max-width: 640px)").matches;
 	const toggle = () => addComment && window.getSelection()?.isCollapsed !== false && ctx.setOpen(key, !open);
-	const row = h("div", { className: `line ${line.kind}`, on: { click: toggle } },
+	const row = h("div", { className: `line ${line.kind}${loose ? " loose" : ""}`, on: { click: toggle } },
 		narrow || !addComment ? h("span", { className: "lineno" }, number)
 			: h("button", { type: "button", className: "lineno", ariaLabel: tr`评论第 ${number} 行`, ariaExpanded: String(open), data: { key } }, number),
 		h("span", { className: "sign" }, SIGN[line.kind]),
-		h("code", null, line.text));
+		h("code", null, line.text),
+		loose && h("span", { className: "loose-note", title: loose.to ? tr`改成「${loose.to}」，检查照样通过` : tr`删掉它，检查照样通过` }, tr`改坏了没人发现`));
 	if (!open && comments.length === 0) return row;
 	const textKey = `${key}:text`;
 	return h("div", null, row,

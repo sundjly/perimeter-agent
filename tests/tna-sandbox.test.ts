@@ -101,6 +101,22 @@ describe("在 Docker Sandboxes 里跑 agent", () => {
 		}
 	});
 
+	it("反证的副本另开一个沙箱，只挂副本，同样先准备；用完删掉，工作区不动", async () => {
+		const { executor, boxes, workspace } = setup("echo ready > prepared.txt");
+		assert.equal((await executor.start(spec("r1", [{ write: "b.txt" }, { say: "ok" }]), hooks()).result).kind, "completed");
+		const before = boxes().length;
+		const fork = await executor.fork("s1", new AbortController().signal);
+		assert.equal(fork.sandboxed, true);
+		const mine = boxes().find((b) => b.mounts.some((m) => m.includes("tna-counter-")))!;
+		assert.ok(mine && mine.mounts.every((m) => !m.startsWith(workspace)), "真正的工作区不挂进去");
+		await fork.write("b.txt", "broken");
+		const r = await fork.exec("cat b.txt prepared.txt && echo $SANDBOX_NAME", 5000);
+		assert.match(r.stdout, /^broken\s*ready\n\S+/);
+		await fork.close();
+		assert.equal(boxes().length, before);
+		assert.notEqual(readFileSync(join(workspace, "b.txt"), "utf8"), "broken");
+	});
+
 	it("验收命令在另一个沙箱里跑，agent 碰不到它；准备命令两边各跑一次；释放时全部删掉", async () => {
 		const { executor, boxes } = setup("echo $SANDBOX_NAME >> .git/prepared");
 		assert.equal((await executor.start(spec("r1", [{ write: "b.txt" }, { say: "ok" }]), hooks()).result).kind, "completed");

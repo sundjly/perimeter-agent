@@ -1,6 +1,16 @@
 /** 证据包与审阅体验的英文，并入 locale-en.js；写法见那里的说明。 */
 
 export const UI_REVIEW_EN = {
+	"检查管不管用": "Do the checks actually work?", "这次没有做反证：{0}": "Checks weren't put to the test this time: {0}", "（删掉）": "(deleted)", "旧断言": "Old assertion",
+	"改动前的检查放到新代码上不通过：看看是需求变了，还是改了检查凑过去的": "The original checks fail on the new code. Did the requirement change, or were the checks bent to pass?", "旧检查不认这次改动": "Original checks reject this change", "改动前的检查放到新代码上照样通过，没有靠改测试凑绿": "The original checks still pass on the new code, so no test was bent to go green",
+	"有 {0} 条还能通过的旧断言被删改了": "{0} old {0|assertion that still passes was|assertions that still pass were} removed or changed",
+	"新测试放到旧代码上会失败，认得出这次改动": "The new tests fail on the old code, so they do detect this change", "新测试放到旧代码上也能通过，看不出它测到了什么": "The new tests also pass on the old code, so it's unclear what they test",
+	"把新代码故意改坏 {0} 处，检查发现了 {1} 处": "Broke the new code on purpose in {0} {0|place|places}; the checks caught {1}", "整份弄坏检查也照样通过：{0}": "Checks still pass with the whole file broken: {0}",
+	"没有被检查跑到的测试：{0}": "Tests the checks never ran: {0}", "检查没看住的地方": "Where the checks weren't watching", "时间到了，还有 {0} 处没试。": "Time ran out with {0} {0|place|places} left to try. ",
+	"{0} 会动文件或联网，没有沙箱时不故意改坏。": "{0} touches files or the network, so it isn't broken on purpose without a sandbox.", "让它补上测试": "Ask for the missing tests",
+	"这些地方改坏了也没有检查会发现，请补上测试：": "Breaking these goes unnoticed by every check. Please add tests:", "- {0}：恢复被删改的断言「{1}」": "- {0}: restore the assertion “{1}”", "- {0}:{1}「{2}」": "- {0}:{1} “{2}”",
+	"{0} 处检查没看住": "{0} {0|spot|spots} no check watches", "改坏 {0} 处，检查全都发现了": "Broke {0} {0|place|places}, checks caught all", "改成「{0}」，检查照样通过": "Checks still pass with it changed to “{0}”", "删掉它，检查照样通过": "Checks still pass with it deleted", "改坏了没人发现": "no check watches this",
+	"检查有漏洞，补上测试": "Checks had gaps, adding tests",
 	"再找几个各做一份（可选）": "Have others do it too (optional)", "同一份契约，互相看不见，各自检查、各自独立验证。你接受其中一份，其余的自动取消。每多一份，预算多用一份。": "Same contract, no peeking, each checked and verified on its own. Accept one and the rest are cancelled. Every extra one uses its own budget.",
 	"确认，{0} 份一起开工": "Confirm and start all {0}", "独立验证{0}": "Independent verification: {0}", "标准 {0}/{1} 通过": "{0}/{1} criteria passed", "改 {0} 个文件": "{0} {0|file|files} changed", "正在看": "You're here", "看这份": "Open", "各做的几份": "Same task, several agents", "按证据排序。接受其中一份，其余的自动取消。": "Strongest evidence first. Accept one and the rest are cancelled.", "另一个 agent 按同一份契约也做一份": "Another agent is doing the same contract",
 	"错在哪": "What's wrong", "标准没通过：{0}": "Criterion failed: {0}", "用这些理由打回": "Send back with this", "还有 {0} 条，见独立验证": "{0} more under Independent verification",
@@ -52,6 +62,14 @@ export const UI_REVIEW_EN = {
 };
 
 export const SERVER_REVIEW_EN = {
+	"拷贝工作区失败：{0}": "couldn't copy the workspace: {0}", "路径不合法：{0}": "invalid path: {0}", "路径经过软链接：{0}": "the path goes through a symlink: {0}", "不是普通的文本文件：{0}": "not a plain text file: {0}",
+	"同样的检查在副本里原样跑就没通过": "the same checks fail in an untouched copy", "有的检查文件倒不回改动前的样子": "some check files couldn't be put back the way they were",
+	"还能通过的断言被删掉或改写了：{0} 原第 {1} 行": "Assertions that still pass were removed or changed: {0}, original lines {1}", "故意改坏也没有检查发现：{0} 第 {1} 行": "Breaking these lines goes unnoticed: {0}, lines {1}",
+	"整份弄坏了检查照样通过：{0}": "Checks still pass with the whole file broken: {0}", "这些测试没有被检查跑到：{0}": "Tests the checks never ran: {0}",
+	"新写的测试在改动前的代码上也能通过，看不出它测到了这次改动": "The new tests also pass on the old code, so they may not test this change",
+	"准备副本的沙箱失败（{0}）": "couldn't set up the copy's sandbox ({0})", "反证：检查管不管用": "Putting the checks to the test", "检查跑一次要 {0} 分钟，太慢": "one run of the checks takes {0} {0|minute|minutes}, too slow",
+	"检查通过了，但反证找出 {0} 处漏洞，先让 agent 补上测试": "Checks passed, but putting them to the test found {0} {0|gap|gaps}. The agent is adding tests first",
+	"改动前的检查放到新代码上不通过：要看清是需求变了，还是改了检查凑过去的": "The original checks fail on the new code: find out whether the requirement changed or the checks were bent to pass",
 	"没有开启推送": "Push notifications aren't turned on", "这个部署没有开启活预览": "Live previews aren't turned on in this deployment", "只有待审阅的任务能开活预览": "Only tasks waiting for review can have a live preview", "只有 HTML 方案稿需要打开": "Only HTML mockups need opening",
 	"浏览器意外退出": "the browser quit unexpectedly", "浏览器启动超时": "the browser took too long to start", "页面打不开：{0}": "the page wouldn't open: {0}", "页面加载超时": "the page took too long to load", "已中止": "stopped", "截图过大": "the screenshot is too large",
 	"工作区内容已经不是送审的那一份": "The workspace no longer matches what was submitted", "这个仓库没有配置预览": "This repo has no preview set up", "策略不放行配置里的预览命令": "Policy blocks the configured preview command",

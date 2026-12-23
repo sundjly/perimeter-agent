@@ -4,12 +4,12 @@ import { tr, ts } from "../i18n.js";
 import {
 	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
 } from "../model.js";
-import { anchorLabel, answer, cardFacts, deepReview, quoteFate, reviewQueue, stoppers } from "../review-model.js";
+import { anchorLabel, answer, cardFacts, deepReview, quoteFate, reviewQueue, stoppers, testsWanted } from "../review-model.js";
 import { button, checkbox, empty, field, heading, input, lazyBlock, riskChip, select, tag } from "../ui.js";
 import { diffView, loadDiffs } from "./diffview.js";
 import { shippedLine } from "./release.js";
 import { documentsView, loadDocument } from "./documents.js";
-import { copyText, liveView, perfView, reproView } from "./proof.js";
+import { copyText, counterView, liveView, perfView, reproView } from "./proof.js";
 import { regionFate, shotsView } from "./shots.js";
 import { revealNotice } from "./kb-calibration.js";
 
@@ -137,6 +137,7 @@ function changesBlock(ctx, card, children, addComment) {
 		body: () => [
 			card.batch && batchSummary(ctx, card, children),
 			shotsView(ctx, card, addComment),
+			counterView(ctx, card, card.actions.includes("request_changes") && (() => askChanges(ctx, card, testsWanted(card)))),
 			perfView(card, (e) => evidenceItem(ctx, card, e, true)),
 			documentsView(ctx, card, files, addComment),
 			diffs.parts.length > 0 ? diffView(ctx, card, children, diffs, addComment)
@@ -425,19 +426,22 @@ function rivalsView(ctx, card) {
 		card.state === "in_review" && h("p", { className: "hint" }, tr`按证据排序。接受其中一份，其余的自动取消。`));
 }
 
+/** 打开「要求修改」并预填 */
+function askChanges(ctx, card, words) {
+	const key = `changes:${card.taskId}`;
+	// 人已经写了的不覆盖
+	if (!ctx.draft(key, "").trim()) ctx.setDraft(key, words);
+	ctx.setDraft(`panel:${card.taskId}`, "changes");
+	ctx.afterRender(() => document.querySelector("#view .panel textarea")?.focus());
+	ctx.render();
+}
+
 const SHOWN = 3;
 /** 错在哪直接写在第一屏；多半就是要打回的理由，一键带进修改要求 */
 function wrong(ctx, card) {
 	const list = stoppers(card);
 	if (list.length === 0) return null;
-	const sendBack = () => {
-		const key = `changes:${card.taskId}`;
-		// 人已经写了的不覆盖
-		if (!ctx.draft(key, "").trim()) ctx.setDraft(key, list.length === 1 ? list[0] : list.map((t) => `- ${t}`).join("\n"));
-		ctx.setDraft(`panel:${card.taskId}`, "changes");
-		ctx.afterRender(() => document.querySelector("#view .panel textarea")?.focus());
-		ctx.render();
-	};
+	const sendBack = () => askChanges(ctx, card, list.length === 1 ? list[0] : list.map((t) => `- ${t}`).join("\n"));
 	return h("div", { className: "wrong" },
 		h("ul", { ariaLabel: tr`错在哪` }, list.slice(0, SHOWN).map((t) => h("li", null, t))),
 		h("div", { className: "row" },

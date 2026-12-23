@@ -133,6 +133,7 @@ ConfirmRequest = {
 - 卡住的交付：收件箱条目带 `InboxItem.delivery?: { repo, status: "conflict"|"failed"|"manual" }`（`manual` = 查不清推没推出去）。只对已验收任务；重试从不强推。
 - `delivery/retry` 最多等 10 秒（不超过处理超时的一半）。`pending: false` 表示这次尝试已结束，是否成功看收件箱里该条目还在不在（成功的同时有 `delivery.recorded` 事件与 `task.delivery` 记录）；`pending: true` 表示推送仍在后台进行，结果从收件箱和事件流得知，重复提交不会并发推送。
 - 评论锚点 `anchor`：`{ artifactId, path?, line?, quote? }` 指 diff 的一行；`selector: "block:N"` 加 `quote` 指文档第 N 段（从 0 数）；`region: { x, y, w, h }`（0–1，相对图片宽高）加 `viewport` 指截图上的一块，此时 `artifactId` 填截图证据的 id。位置会原样写进返工提示词。处理过的评论带 `addressedIn`（在第几次提交里处理的）。
+- 证据 `kind: "counter"` 是反证的结果（没有正文）：`counter: { repo, old?, fresh?: "pass"|"fail", dropped[], idle[], unreached[], tried, caught, missed: { path, line, from, to }[], left, held[], live, skipped? }`；有 `skipped` 时其余不作数。
 - 证据除测试与截图外还有 `kind: "perf"`（`perf: { before?, after, unit, changePct?, better, tolerancePct }`，变差超过容差时 `ok: false`）与 `kind: "repro"`（没有正文，`repro` 里是起点、分支、要跑的命令和预览地址）。截图的 `shot: { path, viewport, diffRatio?, changed? }` 里 `diffRatio: 0` 表示没有可见变化。改过的文档全文是 `kind: "document"` 的产物。
 - `delivery/abandon` 表示人已经自己处理掉了：不再尝试，原因记进任务日志；正在尝试时返回 409 `conflict`。
 

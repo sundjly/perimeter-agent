@@ -2,6 +2,9 @@
 import { SERVER_EN } from "../../../web/tna/locale-en.js";
 
 Object.assign(SERVER_EN, {
+	"这次没有做反证：{0}": "Checks weren't put to the test this time: {0}", "把新代码故意改坏 {0} 处，检查发现了 {1} 处": "Broke the new code on purpose in {0} {0|place|places}; the checks caught {1}",
+	"检查管不管用": "Do the checks actually work?", "改动前的检查放到新代码上照样通过，没有靠改测试凑绿": "The original checks still pass on the new code, so no test was bent to go green", "改动前的检查放到新代码上不通过": "The original checks fail on the new code",
+	"新测试放到旧代码上会失败，认得出这次改动": "The new tests fail on the old code, so they do detect this change", "新测试放到旧代码上也能通过，看不出它测到了什么": "The new tests also pass on the old code, so it's unclear what they test",
 	"没有找到能用的编码 agent。选一种，再运行一次 tna：": "No usable coding agent found. Pick one of these, then run tna again:",
 	"  tna key openrouter    用自带的 pi：存一把 API 密钥就行，也可以用 anthropic、openai、google 等": "  tna key openrouter    Use the built-in pi agent with an API key. anthropic, openai, google and others work too",
 	"排在 {0} 后面": "after {0}", "草案已经拆好了子任务：用 --assign 换谁来做，或用 --subtasks 整个重写": "The draft is already split. Use --assign to change who does what, or --subtasks to rewrite it",

@@ -184,3 +184,19 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin-right: 4px;
 	.viewer { width: 100vw; max-height: 100dvh; margin: auto 0 0; border-radius: 18px 18px 0 0; }
 	.crumb { margin-bottom: -4px; }
 }
+
+/* ── 反证 ── */
+.counter { margin-bottom: var(--s4); }
+.counter ul { margin: 0 0 var(--s2); padding: 0; list-style: none; }
+.counter-facts li { display: flex; gap: var(--s2); padding: var(--s1) 0; }
+.counter-mark { flex: none; width: 1em; font-weight: 700; text-align: center; }
+.counter-facts .good .counter-mark { color: var(--pass); }
+.counter-facts .unsure .counter-mark { color: var(--needs); }
+.counter-facts .wrong-way .counter-mark { color: var(--r3); }
+.counter-spots li { display: flex; flex-wrap: wrap; gap: 0 var(--s3); padding: var(--s1) 0; border-top: 1px solid var(--line); font-size: 13px; }
+.counter-spots del, .counter-spots ins { display: block; font-family: var(--mono); font-size: 12px; text-decoration: none; overflow-wrap: anywhere; }
+.counter-spots del::before { content: "- "; }
+.counter-spots ins::before { content: "+ "; }
+.counter-spots del { color: var(--muted); }
+.line.loose { box-shadow: inset 3px 0 0 var(--needs); }
+.loose-note { margin-left: var(--s4); padding: 0 var(--s2); border-radius: 4px; background: var(--surface); font-size: 11px; color: var(--needs); }

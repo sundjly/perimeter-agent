@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { TnaDb, TnaError, sha256 } from "../../src/tna/db.ts";
 import { TnaApp } from "../../src/tna/orchestrator/app.ts";
 import type { ProjectConfig, TenantConfig } from "../../src/tna/orchestrator/commands.ts";
+import type { Fork } from "../../src/tna/evidence/counter.ts";
 import type { DeliverInput, Deliverer, ExecResult, Executor, ReconcileResult, RunHandle, RunHooks, RunOutcome, RunSpec, WorkBase, WorkspaceDiff } from "../../src/tna/orchestrator/ports.ts";
 import type { DraftRequest, RouteFn, TnaAppOptions, VerifyRequest } from "../../src/tna/orchestrator/settings.ts";
 import type { ContractDraft, Ctx, Task, VerifierReport } from "../../src/tna/types.ts";
@@ -83,6 +84,8 @@ export class FakeExecutor implements Executor {
 	relay = (_repo: string): boolean => true;
 	rebases: { sessionRef: string; tree: string | null }[] = [];
 	conflicts: string[] = [];
+	/** 给了才做反证 */
+	fork?: Executor["fork"];
 	/** 审批在网关侧已经过期 */
 	approvalsGone = false;
 	active = 0;
@@ -171,6 +174,20 @@ export class FakeExecutor implements Executor {
 		return { text, files, baseCommit: "base", headCommit: "head", tree: sha256(text), truncated: this.truncated };
 	}
 
+	/** 内存里的副本：passes 看着文件内容决定检查过不过 */
+	forkWith(passes: (read: (path: string) => string) => boolean): void {
+		this.fork = async (sessionRef) => {
+			const files = new Map(this.workspaces.get(sessionRef));
+			const fork: Fork = {
+				sandboxed: true,
+				read: async (p) => files.get(p) ?? null,
+				write: async (p, text) => { if (text === null) files.delete(p); else files.set(p, text); },
+				exec: async () => ({ code: passes((p) => files.get(p) ?? "") ? 0 : 1, stdout: "", stderr: "", timedOut: false }),
+				close: async () => {},
+			};
+			return fork;
+		};
+	}
 	relays(repo: string): boolean {
 		return this.relay(repo);
 	}

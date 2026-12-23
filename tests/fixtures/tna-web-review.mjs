@@ -102,6 +102,7 @@ function tasks(db, now) {
 			shot("s-hb", "before", "/", [1280, 800], "home"), shot("s-ha", "after", "/", [1280, 800], "home", { diffRatio: 0 }),
 			perf("p-size", "包体积", true, { unit: "B", before: 412_300, after: 418_900, changePct: 1.6 }),
 			perf("p-lcp", "登录页首屏", false, { unit: "ms", before: 820, after: 990, changePct: 20.7 }),
+			{ id: "c-pages", kind: "counter", title: "反证：检查管不管用", criterionIds: [], collectedBy: "system", runId: "r-2", counter: { repo: "web-shop", checks: ["test/login.test.tsx"], old: "pass", fresh: "fail", dropped: [], idle: [], unreached: [], tried: 9, caught: 8, missed: [{ path: "src/login.tsx", line: 24, from: "<Submit disabled={!token} />", to: "<Submit disabled={token} />" }], left: 0, held: [], live: true } },
 			{ id: "r-pages", kind: "repro", title: "怎么自己验证", criterionIds: [], collectedBy: "system", runId: "r-2", repro: { repo: "web-shop", base: "4f1c2ab9d0e7", branch: "tna/t-pages", checks: ["npm test", "npm run test:e2e"], setup: "npm ci", preview: { command: "npm run dev -- --port 4173", urls: ["http://127.0.0.1:4173/login"] } } },
 		],
 		risk: { ...base.risk, level: "R1", reasons: ["改到了界面"], unverified: ["没有在 Safari 里看过"] },

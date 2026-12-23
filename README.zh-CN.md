@@ -28,7 +28,7 @@ npx tna-cli try
 
 1. **你管的是任务，不是会话。** 契约、进度、证据、打回意见都挂在任务上，底下的会话和 agent 可以换，做到一半也能交给另一个 agent 接着做。一个需求可以跨几个仓库，按依赖顺序推进，最后合成一次审阅。*代价：不适合和 agent 边聊边想。*
 2. **先说好怎样算做完，再动手。** TNA 起草目标、验收标准、约束和预算，由你确认。*代价：开工前要先花点时间看一遍。*
-3. **干活的 agent 不给自己打分。** 机器能查的标准由 TNA 亲自运行，再由另一个模型复核。审阅页先给结论，没有验证到的部分写在明处；必看的内容没看完，接受按钮不会亮。*代价：每个任务多花一些时间和 token。*
+3. **干活的 agent 不给自己打分。** 机器能查的标准由 TNA 亲自运行，然后反过来验证检查本身：拿原来的测试跑新代码，再把新代码故意改坏，看哪几行没有测试看着。漏洞先让 agent 补一轮，你只看剩下的。最后由另一个模型复核。审阅页先给结论，没有验证到的部分写在明处；必看的内容没看完，接受按钮不会亮。*代价：每个任务多花一些时间和 token。*
 4. **你的注意力有预算。** 只有真正要你选的才会打断你，每个问题都带选项、后果和推荐。每人每天有打断上限，其余的并进摘要。*代价：有些问题会比在聊天里答得晚。*
 5. **一份策略管所有 agent，默认先问。** 推送、动基础设施的命令要等你批；读凭据、改 CI 配置直接拒绝。每次裁决都记进哈希链审计。*代价：你会看到一些「完全放行」的 agent 不会问的审批。*
 6. **信任靠积累，随时收回。** 你反复接受的同类改动，会变成一条「以后自动验收」的提议，由你授权；不可逆的动作永远不在内。记忆也是这样：每次运行用了哪些、为什么用都列得出来，一次点击就能纠正。*代价：刚开始偏谨慎，用出记录之后才会越来越省事。*
@@ -41,7 +41,7 @@ npx tna-cli try
 |---|---|---|---|
 | 你管理的是 | 带契约的任务，汇总在一个收件箱 | 对话线程 | 工作树（里面是对话或终端里的 agent），另有 Bot |
 | 怎样算做完 | 事先约定的每条标准都有 TNA 取得的证据 | agent 这一轮结束，然后你来审 | agent 或 worker [自己报告完成](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx)，然后你来审 |
-| 谁来查 | TNA 跑检查，再由另一个模型复核 | 你，看 diff 和 PR 检查；可以写[工作流脚本](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md)（实验功能）加步骤 | 你，看 diff 和 PR 检查；可以自己再派一个 agent |
+| 谁来查 | TNA 跑检查，[再验证检查本身](#检查本身也要查)，最后由另一个模型复核 | 你，看 diff 和 PR 检查；可以写[工作流脚本](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md)（实验功能）加步骤 | 你，看 diff 和 PR 检查；可以自己再派一个 agent |
 | 默认权限 | 由策略裁决，有风险的停下来等你 | [完全放行](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md)，另有三档更严的 | [跳过审批提示](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/supported.mdx)，可改成手动 |
 | 谁来执行权限 | 一份策略文件管所有 agent | 各家 agent 自己执行，[行为有差异](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md#provider-differences) | 各家 agent 自己执行，[Orca 只传递模式](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/security.mdx) |
 | 审计 | 哈希链日志，可导出 | 每个线程里的[活动记录](https://github.com/pingdotgg/t3code/blob/main/docs/user/activity-log.md) | [Agent 动态](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/activity.mdx) |
@@ -76,6 +76,20 @@ npx tna-cli try
 3. **去忙别的。** 只有真正要你选的才会打断你，每个问题都带选项、后果和推荐；每人每天有打断上限，超出的并进摘要。
 4. **一屏审阅。** 逐条验收结论、改动前后截图、独立验证结论、风险理由，没验证到的部分写在明处。低风险的可以批量接受。
 5. **交付。** 推出一个分支，或在 GitHub 上开 PR、看 CI；上线永远要人确认两次。
+
+## 检查本身也要查
+
+现在测试也是 agent 自己写的，绿勾能证明的东西变少了。检查通过之后，TNA 会在工作区的副本里再问三件事：
+
+| TNA 这样做 | 能抓到什么 |
+|---|---|
+| 拿**原来的测试**跑新代码 | 改测试凑绿，或者把测试命令换成 `true` |
+| 拿**新测试**跑旧代码 | 不做这次改动也能通过的「新测试」 |
+| **故意改坏新代码**，一行一行来 | 没有测试看着、只能靠你自己读的那几行 |
+
+有漏洞先退给 agent 补一轮测试，补完还剩的标在 diff 的那一行上。原来的测试照样通过、也没有被削弱时，动过测试文件不再单凭这一点就算高风险。
+
+变异测试不是新东西，TNA 拿它来决定一次改动需要你花多少注意力。每次提交最多多花一分钟；检查跑一次超过五分钟的仓库不做。它会误报一些无害的改法，全部通过也不等于没有缺陷。[设计与局限](docs/tna/technical-design.md)。
 
 ## 桌面和手机应用
 

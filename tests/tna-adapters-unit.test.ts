@@ -406,7 +406,7 @@ describe("独立验证", () => {
 	test("换个 agent 或供应商跑同一个模型不算独立", () => {
 		for (const [a, b, same] of [
 			["default", "reviewer", false], ["m", "m", true], ["acme/m1", "acme/m2", false], ["x/deepseek-v4", "y/deepseek-v4", true],
-			["claude/sonnet", "claude/opus", false], ["claude", "claude/opus", true], ["claude", "codex", false], ["claude/sonnet", "codex", false],
+			["claude/sonnet", "claude/opus", false], ["claude", "claude/opus", true], ["acme/m1", "zeta/n1", false], ["claude", "codex", false], ["claude/sonnet", "codex", false],
 			["codex/deepseek/v4", "opencode/openrouter/deepseek/v4", true],
 		] as const) assert.equal(sameModel(a, b), same, `${a} vs ${b}`);
 	});
