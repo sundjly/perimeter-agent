@@ -344,6 +344,11 @@ export class TaskStore {
 		return task;
 	}
 
+	/** 那一刻（含）为止的最后一条任务内序号；那时任务还不存在则为 0 */
+	seqAt(ctx: Ctx, taskId: string, time: number): number {
+		return this.#db.get<{ n: number }>("SELECT COALESCE(MAX(seq), 0) AS n FROM tna_task_events WHERE tenant_id=? AND task_id=? AND at<=?", ctx.tenantId, taskId, time)!.n;
+	}
+
 	#fold(events: TaskEvent[]): Task | undefined {
 		let task: Task | undefined;
 		for (const e of events) task = applyEvent(task, e);

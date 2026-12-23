@@ -77,6 +77,7 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 |---|---|---|
 | `GET /tasks?project=&state=a,b&parent=&kind=&limit=&before=` | — | `{ tasks: TaskSummary[], next?: string }` |
 | `GET /tasks/:id` | — | `{ task: Task, summary: TaskSummary, draftHash?: string, progress?: AggregateProgress, rollup?: { activeMs, costUsd, interruptsUsed, decisions }, children: TaskSummary[] }`（`rollup`：有子任务时，父子合计；`draftHash`：当前契约草案的标识） |
+| `GET /tasks/:id?at=` | 事件序号，或带时区的 ISO 时间 | `{ task, history: { seq, time, version, readOnly: true } }`：按事件重放出当时的任务；只读，权限同现查；那时任务还不存在返回 404。命令行 `tna show <id> --at <…>` |
 | `GET /tasks/:id/events?from=` | — | `{ events: TaskEvent[] }` |
 | `GET /tasks/:id/brief` | — | `{ brief: TaskBrief, markdown: string }`：`nextStep` 写明谁做什么；含不确定、取舍、按意图的改动、验证与风险、成果位置、返工原因；`context` 是最近一次运行装了全文、只列标题、agent 自己读的条数；`markdown` 约一页 |
 | `GET /tasks/:id/artifacts/:artifactId` | — | `text/plain`，强制 `nosniff`、`Content-Disposition: attachment`；正文超过 1 MiB（截图 8 MiB）时截断并带 `X-Truncated: 1`；父任务路径也能取到可见的直接子任务的产物，同号不同内容返回 409 |

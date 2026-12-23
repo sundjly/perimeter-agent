@@ -53,6 +53,20 @@ export function messageView(view: View, result: MessageResult) {
 	};
 }
 
+/** 不带时区的时间会按服务器本地理解，宁可拒绝 */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+
+/** 重放出的历史快照：只有任务本身，不带现在的进度、子任务与可据以操作的摘要 */
+function pastTask(app: TnaAppPort, view: View, current: Task, at: string) {
+	const seqGiven = /^[1-9]\d{0,14}$/.test(at) ? Number(at) : undefined;
+	const time = seqGiven === undefined && ISO_TIME.test(at) ? Date.parse(at) : undefined;
+	if (seqGiven === undefined && (time === undefined || Number.isNaN(time))) invalid("at", "要给事件序号或带时区的 ISO 时间");
+	const seq = Math.min(current.version, seqGiven ?? app.store.seqAt(view.ctx, current.id, time!));
+	if (seq === 0) throw notFound();
+	const past = app.store.at(view.ctx, current.id, seq);
+	return { task: view.publicTask(past), history: { seq, time: app.store.events(view.ctx, current.id, seq)[0]!.at, version: current.version, readOnly: true as const } };
+}
+
 /** 只由看得见的子任务构成的聚合进度 */
 /** 子任务里花掉的预算和做过的决定，在父任务上看合计 */
 function rollupOf(view: View, task: Task, children: Task[]) {
@@ -177,8 +191,9 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 		route("GET", "/tasks", {
 			query: { project: opt(ID), state: opt(stateList), parent: opt(ID), kind: opt(oneOf(["task", "requirement"])), limit: opt(intText(1, 200)), before: opt(ID) },
 		}, (r) => listTasks(app, r)),
-		route("GET", "/tasks/:id", {}, (r) => {
+		route("GET", "/tasks/:id", { query: { at: opt(str(40)) } }, (r) => {
 			const task = r.view.task(r.params.id!);
+			if (r.query.at !== undefined) return pastTask(app, r.view, task, r.query.at);
 			const children = readableChildren(r.view, task);
 			return {
 				task: r.view.publicTask(task), summary: r.view.summary(task),

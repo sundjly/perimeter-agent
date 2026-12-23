@@ -147,6 +147,16 @@ describe("对着真的服务", () => {
 		assert.deepEqual([none.code, none.err.trim()], [1, "对象不存在或无权查看"]);
 	});
 
+	test("show --at：给出当时的样子并标明只读，不带任何下一步命令", async () => {
+		const task = createTask(h.app, "alice", "alpha", "回放");
+		toReview(h.app, task.id);
+		const { code, out, err } = await run("alice", ["show", task.id, "--at", "1"]);
+		assert.equal(code, 0, err);
+		assert.match(out, /历史快照（只读）：第 1 \/ \d+ 条事件/);
+		assert.match(out, /草稿 · alpha/);
+		assert.doesNotMatch(out, /tna (review|confirm|decide)/);
+	});
+
 	test("验收：没点名看过必看的区块就不放行；不可逆的要两次", async () => {
 		const task = createTask(h.app, "alice", "alpha", "删库");
 		toReview(h.app, task.id, { risk: "R3" });

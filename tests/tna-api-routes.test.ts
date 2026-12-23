@@ -368,6 +368,26 @@ describe("各接口的正常路径", () => {
 		assert.ok((await h.call("carol", "GET", `/tasks/${blockedByMe.id}`)).text.includes("SECRET-DOWNSTREAM"));
 	});
 
+	test("回放到某个时点：序号或时间，只读且权限与现查相同", async () => {
+		const { h } = w;
+		const task = createTask(h.app, "alice", "alpha", "回放用", { dependsOn: [w.secret] });
+		confirmed(h.app, task.id);
+		const events = h.app.store.events(HUMAN("alice"), task.id);
+		const at = async (value: string | number, who = "alice") => h.call(who, "GET", `/tasks/${task.id}?at=${encodeURIComponent(value)}`);
+		const first = (await at(1)).body;
+		assert.deepEqual([first.task.state, first.task.version, first.history.seq, first.history.readOnly, first.history.version], ["draft", 1, 1, true, events.length]);
+		assert.equal(first.history.time, events[0]!.at);
+		assert.deepEqual([first.draftHash, first.children, first.summary], [undefined, undefined, undefined]);
+		assert.ok(!JSON.stringify(first).includes(w.secret), "历史快照同样抹掉看不见的任务");
+		const byTime = (await at(new Date(events.at(-1)!.at).toISOString())).body;
+		assert.deepEqual([byTime.task.state, byTime.history.seq], ["ready", events.length]);
+		assert.equal((await at(999)).body.history.seq, events.length);
+		assert.equal((await at("2000-01-01T00:00:00Z")).status, 404);
+		for (const bad of ["0", "昨天", "2026-01-01T10:00:00", "1.5", ""]) assert.equal((await at(bad)).status, 400, bad);
+		assert.equal((await h.call("alice", "GET", `/tasks/${w.secret}?at=1`)).status, 404);
+		assert.equal(h.app.store.events(HUMAN("alice"), task.id).length, events.length);
+	});
+
 	test("翻页跳过看不见的任务", async () => {
 		const { h } = w;
 		const seen: string[] = [];

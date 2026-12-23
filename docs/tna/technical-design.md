@@ -89,6 +89,8 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 | `release.proposed` → `release.checked` → `release.confirmed` ×2 → `release.finished` | `releases[]`（每仓库一条，挂在顶层任务） | 确认只能由人做，且针对看到的那次检查与提交；重新检查使先前的确认作废；`requireTwoPeople` 时两次必须是不同的人 |
 | `release.recorded { repo, at, ref, by }` | `releasedAt`（最晚的一次） | 有发布命令的以命令成功为准，否则以 PR 合并为准；子任务都上线后父任务才记 |
 
+任意时点可重放：`GET /tasks/:id?at=`（序号或带时区的时间）返回当时的任务投影，只读，权限与现查相同。编排状态与记忆不随之回放。
+
 ### 4.2 存储与并发
 
 - `task_events(tenant_id, task_id, seq, gseq, at, actor, body, prev_hash, hash)`，只追加，由触发器禁止 UPDATE 和 DELETE；每任务一条哈希链。

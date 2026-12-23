@@ -106,9 +106,22 @@ function taskText({ task, progress, children }: TaskReply): string {
 	return lines.join("\n");
 }
 
+/** 历史快照：不给任何可以照着敲的命令 */
+function pastText({ task, history }: { task: TaskView; history: { seq: number; time: number; version: number } }): string {
+	const lines = [
+		yellow(ts(`历史快照（只读）：第 ${history.seq} / ${history.version} 条事件，${formatTime(history.time)}`)),
+		`${bold(clean(task.title))}  ${dim(task.id)}`, `${stateLabel(task.state)} · ${clean(task.project)} · ${formatUsd(task.usage.costUsd)}`,
+	];
+	if (task.intent.goal !== task.title) lines.push("", clean(task.intent.goal));
+	if (task.contract) lines.push("", ts(`自主等级：${label(AUTONOMY_LABELS, task.contract.autonomy)}`), ...task.contract.criteria.map((x) => `  ${text(x.text)}  ${dim(criterionLabel(x.status))}`));
+	if (task.waitingOn) lines.push("", `${yellow("!")} ${text(task.waitingOn.reason)}`);
+	for (const r of openDecisions(task)) lines.push("", `${yellow("?")} ${text(r.question)}`, list(r.options.map((o) => o.label)));
+	return lines.join("\n");
+}
+
 const show: Handler = async (c) => {
-	const out = (await c.client.json("GET", taskPath(c.call.params.id!))) as TaskReply;
-	if (!raw(c, out)) console.log(taskText(out));
+	const out = (await c.client.json("GET", taskPath(c.call.params.id!), { query: c.call.query })) as TaskReply & { history?: { seq: number; time: number; version: number } };
+	if (!raw(c, out)) console.log(out.history ? pastText({ task: out.task, history: out.history }) : taskText(out));
 };
 
 // ── 审阅卡 ──
