@@ -15,13 +15,14 @@ import { costOf } from "../orchestrator/model-client.ts";
 import type { Fork } from "../evidence/counter.ts";
 import type { ExecResult, Executor, RunHandle, RunHooks, RunOutcome, RunSpec, WorkBase, WorkspaceDiff } from "../orchestrator/ports.ts";
 import type { CommandPolicy } from "../orchestrator/settings.ts";
+import { mask } from "../trace/store.ts";
 import { ID, SessionGone, type SessionRecord, Store, sweepOnce, WorkspaceGit } from "../orchestrator/workspace-git.ts";
 import { runAcp } from "./acp.ts";
 import { Bridge, type RunTool } from "./bridge.ts";
 import { claudeAction, type HookInput, runClaude } from "./claude.ts";
 import { runCodex } from "./codex.ts";
 import { openFork, sweepForks } from "./fork.ts";
-import { AGENT_CONFIG_ROOTS, RunGuard } from "./guard.ts";
+import { AGENT_CONFIG_ROOTS, isReadOnlyCommand, RunGuard } from "./guard.ts";
 import { runPi, SPILL } from "./pi.ts";
 import { processIdentity, runShell, stopGroup, TIMEOUT_CODE } from "./proc.ts";
 import { BOX_HOME, type Box, Boxes, kitOf } from "./sandbox.ts";
@@ -418,7 +419,10 @@ class AgentRun implements RunHandle {
 		this.#asked.add(callId);
 		this.#touch();
 		const shown = this.#describe(guard, action);
-		const verdict = guard.judge(action);
+		let verdict = guard.judge(action);
+		if (verdict.decision === "allow" && action.command && this.spec.ran?.includes(mask(action.command))) {
+			verdict = { decision: "require_approval", rule: "already-ran", reason: "中断前的运行里这条命令已经执行成功，再执行一次会重复它的外部效果" };
+		}
 		const label = clip(`${shown.tool}: ${shown.command ?? shown.path ?? ""}`, 300);
 		if (action.kind !== "meta" && action.kind !== "tna") {
 			this.#tools.set(callId, action);
@@ -428,7 +432,7 @@ class AgentRun implements RunHandle {
 			this.#call(() => this.#hooks.onStep?.({ kind: "tool", phase: "start", callId, ...shown }));
 			this.#call(() => this.#hooks.onProgress(label));
 		}
-		if (verdict.decision === "allow") return { allow: true };
+		if (verdict.decision === "allow") return this.#intend(callId);
 		if (verdict.decision === "deny") {
 			const denial = { ...shown, rule: verdict.rule, reason: verdict.reason };
 			this.#tools.delete(callId);
@@ -437,10 +441,24 @@ class AgentRun implements RunHandle {
 			return { allow: false, message: `策略拒绝（${verdict.rule}）：${verdict.reason}。不要换写法重试；确实需要的话，在最终报告里说明原因交给人决定。` };
 		}
 		const grant = action.kind === "write" ? `${verdict.rule}\0${shown.path}` : undefined;
-		if (grant && this.#granted.has(grant)) return { allow: true };
+		if (grant && this.#granted.has(grant)) return this.#intend(callId);
 		const answer = await this.#ask(callId, shown, label, verdict.reason, verdict.rule);
-		if (answer.allow && grant) this.#granted.add(grant);
-		return answer;
+		if (!answer.allow) return answer;
+		if (grant) this.#granted.add(grant);
+		return this.#intend(callId);
+	}
+
+	/** 先记下打算做什么再放行：中断后才说得出哪些做过、哪些不知道做没做 */
+	#intend(callId: string): Authorization {
+		this.#effect(callId);
+		return this.#stop ? { allow: false, message: "这次运行已经结束" } : { allow: true };
+	}
+
+	#effect(callId: string, ok?: boolean): void {
+		const action = this.#tools.get(callId);
+		if (!action || (action.kind !== "bash" && action.kind !== "write") || (action.command && isReadOnlyCommand(action.command))) return;
+		const command = action.kind === "bash";
+		this.#call(() => this.#hooks.onEffect?.({ callId, command, action: command ? action.command! : `${action.tool}: ${(action.paths ?? []).join("、")}`, ...(ok === undefined ? {} : { ok }) }));
 	}
 
 	#ask(callId: string, shown: { command?: string; path?: string }, label: string, reason: string, rule: string): Promise<Authorization> {
@@ -472,6 +490,7 @@ class AgentRun implements RunHandle {
 	#toolEnd(callId: string, ok: boolean): void {
 		const action = this.#tools.get(callId);
 		if (!action) return;
+		this.#effect(callId, ok);
 		this.#tools.delete(callId);
 		const command = action.command;
 		const tool = action.kind === "bash" ? "bash" : action.tool;

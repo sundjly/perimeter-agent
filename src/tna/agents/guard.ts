@@ -220,6 +220,24 @@ export function isReadOnlyCommand(command: string): boolean {
 	return !opaque && parts.length > 0 && parts.every((p) => p.writes.every((w) => w === "/dev/null") && readsOnly(p.words));
 }
 
+const LOCAL_GIT = new Set(["add", "commit", "checkout", "restore", "reset", "rm", "mv", "apply", "stash", "switch", "branch", "merge", "tag"]);
+const LOCAL_CHECK = /^((npm|pnpm|yarn)( run)? (test|lint|typecheck|check)|node --test|tsc|pytest|go (test|vet)|cargo (test|check))( |$)/;
+
+/** 效果只落在工作区里的命令：中断后可以直接接着做。认不出来的一律当有外部效果 */
+export function confinedToWorkspace(command: string, checks: readonly string[] = []): boolean {
+	if (checks.includes(command)) return true;
+	const { parts, opaque } = lexCommand(command);
+	return !opaque && parts.length > 0 && parts.every((p) => {
+		// /dev/tcp 之类是网络连接
+		if (p.writes.some((w) => w.startsWith("/dev/") && w !== "/dev/null")) return false;
+		if (readsOnly(p.words)) return true;
+		const [name, sub] = p.words;
+		if (name === "git") return LOCAL_GIT.has(sub ?? "");
+		if (name === "sed") return !p.words.some((w) => /(^|;)\s*e(\s|$)|\/[a-z]*e[a-z]*$/.test(w));
+		return (name !== undefined && (WRITERS.has(name) && name !== "rsync" || name === "sleep")) || LOCAL_CHECK.test(p.words.join(" "));
+	});
+}
+
 /** Codex 有时把补丁塞进 shell：从补丁头里取出要改的文件 */
 export function patchTargets(text: string): string[] {
 	return [...text.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].map((m) => m[1]!.trim());

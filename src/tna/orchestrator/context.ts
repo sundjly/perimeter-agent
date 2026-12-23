@@ -175,6 +175,10 @@ ALTER TABLE tna_orch_approvals ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tna_orch_approvals ADD COLUMN reported INTEGER NOT NULL DEFAULT 0;
 `;
 
+const JOURNAL = `
+CREATE TABLE tna_orch_journal (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT NOT NULL, call_id TEXT NOT NULL, action TEXT NOT NULL, command INTEGER NOT NULL, outside INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY (tenant_id, task_id, run_id, call_id)) STRICT;
+`;
+
 export const L0_WAIT = "自主等级为 L0，agent 不执行；请接管或调高等级";
 
 export const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
@@ -243,7 +247,7 @@ export class Core {
 		this.pace = new PaceMonitor(db);
 		this.focus = new FocusStore(db);
 		this.trace = new TraceStore(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, TASK_MEMORY_MIGRATION]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, TASK_MEMORY_MIGRATION]);
 		this.templates = new Templates(this);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
 		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));

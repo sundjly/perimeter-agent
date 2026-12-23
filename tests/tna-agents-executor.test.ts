@@ -289,3 +289,29 @@ writeFileSync(${JSON.stringify(out)},JSON.stringify({tna,list:await call("tools/
 		assert.equal(outcome.kind === "failed" && outcome.sessionGone, true);
 	});
 });
+
+describe("工具调用流水", () => {
+	for (const kind of ["claude", "codex", "acp"] as const) {
+		it(`${kind}：放行前报意图、结束后报结果；只读不报；做过的外部命令原样再来要人批`, async () => {
+			const { executor, workspace } = setup({ kind });
+			const effects: string[] = [];
+			const r = recorder({ onEffect: (e) => void effects.push(`${e.command ? e.action : "写"}|${e.ok ?? "意图"}`) });
+			const charge = "node -e 'require(\"fs\").appendFileSync(\"side.log\",\"c\")'";
+			const handle = executor.start(spec("r1", [{ bash: "cat a.txt" }, { bash: "echo two >> a.txt" }, { bash: charge }, { say: "完成" }], { ran: [charge] }), r.hooks);
+			await until(() => r.approvals.length === 1);
+			assert.ok(!existsSync(join(workspace, "side.log")));
+			await handle.resolveApproval(r.approvals[0]!.approvalId, false, "ann");
+			await handle.result;
+			assert.deepEqual(effects, ["echo two >> a.txt|意图", "echo two >> a.txt|true"]);
+			assert.ok(!existsSync(join(workspace, "side.log")));
+		});
+	}
+
+	it("记不下来就不执行", async () => {
+		const { executor, workspace } = setup();
+		const r = recorder({ onEffect: () => { throw new Error("库写不进去"); } });
+		const outcome = await executor.start(spec("r1", [{ bash: "echo two >> a.txt" }, { say: "完成" }]), r.hooks).result;
+		assert.equal(outcome.kind, "failed");
+		assert.equal(readFileSync(join(workspace, "a.txt"), "utf8"), "one\n");
+	});
+});

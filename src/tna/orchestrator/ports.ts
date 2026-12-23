@@ -47,6 +47,8 @@ export interface RunSpec {
 	stepApproval?: boolean;
 	/** 还剩多少预算，超了由 agent 自己停 */
 	maxCostUsd?: number;
+	/** 中断前已经执行成功、有外部效果的命令（打过码）：原样再来要人批 */
+	ran?: readonly string[];
 }
 
 export interface ApprovalRequest {
@@ -90,6 +92,8 @@ export interface RunHooks {
 	/** 有人（不是超时）在执行端批复了这个审批 */
 	onApprovalAnswered?(approvalId: string): void;
 	onProgress(text: string): void;
+	/** 放行了一个会改东西的调用（执行之前，不带 ok），以及它的结果。记不下来就不放行 */
+	onEffect?(effect: { callId: string; action: string; command: boolean; ok?: boolean }): void;
 	onStep?(step: RunStep): void;
 }
 

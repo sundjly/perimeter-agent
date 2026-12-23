@@ -5,6 +5,7 @@
 ## 未发布
 
 - `tna guard` 再装一个会话开始钩子：本机 TNA 在运行时，你自己开的 Claude Code 会话（新开、续接、清空、压缩之后）也带上这个项目记下的记忆，并留一份清单，用 `tna context show` 看、`tna context remove` 剔除、`tna context open` 读全文。`--no-memory` 不装。旧安装再运行一次 `tna guard` 即可。只接了 Claude Code。
+- 本机 agent 中断后续跑时，提示词里写明哪些命令做过、哪些不知道做没做。有外部效果又没记到结果的命令先问人；做过的原样再来要人批。只管得到先来问过策略的调用。
 - `tna guard` 多装一个提问钩子，把你交代的话记在本仓库的 `.git` 里；退回 agent 时先引用那句话。`--no-prompts` 不记。旧安装再运行一次 `tna guard` 即可。
 - `tna check --stats`：最近查了几轮、几轮不用你管、几轮没查成。
 - 修：agent 自己先运行过 `tna check`，收工钩子就放行动过手脚的改动。

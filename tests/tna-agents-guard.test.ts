@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { PolicyEngine } from "../src/policy/engine.ts";
-import { type GuardOptions, isReadOnlyCommand, lexCommand, RunGuard, unwrapShell } from "../src/tna/agents/guard.ts";
+import { confinedToWorkspace, type GuardOptions, isReadOnlyCommand, lexCommand, RunGuard, unwrapShell } from "../src/tna/agents/guard.ts";
 
 const root = mkdtempSync(join(tmpdir(), "tna-guard-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -110,4 +110,14 @@ it("词法：引号、转义、操作符", () => {
 	]);
 	assert.equal(unwrapShell(`/bin/bash -lc 'echo ok > b.txt'`), "echo ok > b.txt");
 	assert.equal(unwrapShell(`bash -c 'a' ; rm x`), `bash -c 'a' ; rm x`);
+});
+
+it("中断后能不能直接接着做：只有认得出效果落在工作区里的命令才算", () => {
+	for (const command of ["echo charged >> side.log", "cat > a.txt <<'EOF'\nx\nEOF", "sed -i 's/a/b/' x.ts && git add -A && git commit -m ok", "rm -rf build; mkdir build", "npm test", "cd web && pnpm run lint"]) {
+		assert.equal(confinedToWorkspace(command), true, command);
+	}
+	for (const command of ["curl -X POST https://x", "git push", "git -c core.x=y commit", "npm publish", "npm run deploy", "sh -c 'echo x'", "node pay.js", "./echo x", "sudo rm x", "A=1 rm x", "echo x > /dev/tcp/host/80", "rsync a host:b", "echo $(curl x)", "find . -delete"]) {
+		assert.equal(confinedToWorkspace(command), false, command);
+	}
+	assert.equal(confinedToWorkspace("make check", ["make check"]), true);
 });

@@ -25,6 +25,7 @@ import { Learning } from "./learning.ts";
 import * as messages from "./messages.ts";
 import { rerunAffected, restartRun } from "./rerun.ts";
 import { askDecision, deliverApprovals, needsPlan, repoOf, resolveSkipped, sameMessages, sweepRunTime } from "./run-loop.ts";
+import { clearJournal, settleUnknown } from "./journal.ts";
 import { pump } from "./scheduler.ts";
 import { type TnaAppOptions, withDefaults } from "./settings.ts";
 import { createChildren, narrow, planSubtasks, reopenParent } from "./subtasks.ts";
@@ -359,6 +360,7 @@ export class TnaApp implements TnaCommands {
 					notes.push(`${s.poisoned ? "上一次运行发给模型的内容被拒绝" : "原来的会话或工作区无法恢复"}。工作区已重置，之前的改动都丢失了，请从头做。`);
 					delete s.poisoned;
 					delete s.sessionGone;
+					clearJournal(core, plain.tenantId, taskId, "workspace");
 				}
 				s.feedback = notes.filter(Boolean).join("\n");
 			});
@@ -611,6 +613,10 @@ export class TnaApp implements TnaCommands {
 			}
 			core.tasks.resolveDecision(plain, taskId, requestId, option, note);
 			if (requestId.startsWith("blocked") && option === 1) core.store.append(plain, taskId, [{ type: "task.cancelled", reason: "agent 受阻后选择停止" }]);
+			if (requestId.startsWith("unsettled")) {
+				if (option === 2) core.store.append(plain, taskId, [{ type: "task.cancelled", reason: "无法确认中断时的操作是否生效，选择停止" }]);
+				else settleUnknown(core, plain.tenantId, taskId, option === 0);
+			}
 			if (requestId.startsWith("skipped")) resolveSkipped(core, plain.tenantId, taskId, option);
 			const { heldQuestion, nextReason } = core.state(plain.tenantId, taskId);
 			if (request.kind === "budget" && option === 0 && heldQuestion) {

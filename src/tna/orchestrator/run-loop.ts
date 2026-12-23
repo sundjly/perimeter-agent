@@ -4,6 +4,7 @@ import type { BudgetDimension } from "../task/service.ts";
 import { IRREVERSIBLE_EFFECTS, type ChangeGroup, type DecisionRequest, type Task, type TaskEventBody } from "../types.ts";
 import { type ActiveRun, approversOf, clip, type Core, type Driver, errorText, type OrchState, writableRepos } from "./context.ts";
 import { anchorText, captureOptions } from "./evidence.ts";
+import { clearJournal, journal, journalNote, ranOutside, recordEffect } from "./journal.ts";
 import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
 import { type AgentReport, parseReport } from "./report.ts";
@@ -102,7 +103,9 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 	].filter(Boolean).join("\n");
 	const prior = [task.checkpoints.at(-1)?.summary, state.progress].filter(Boolean).join("\n");
 	const { intent } = task;
+	const ran = journalNote(journal(core, task.tenantId, task.id));
 	const input = {
+		...(ran ? { ran } : {}),
 		task: {
 			id: task.id, title: task.title, taskType: task.taskType, project: task.project,
 			intent: { goal: intent.goal, ...(intent.background ? { background: intent.background } : {}), utteranceRefs: [] },
@@ -162,6 +165,11 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 			core.tasks.enterBudgetWait(core.sys(tenantId), id, exceeded);
 			return undefined;
 		}
+		const unknown = journal(core, tenantId, id).filter((e) => e.outside && e.status === "started");
+		if (unknown.length > 0) {
+			askUnknown(core, started, runId, unknown.map((e) => clip(e.action, 200)));
+			return undefined;
+		}
 		const run: ActiveRun = {
 			runId, repo, executor, sessionRef: core.sessionOf(tenantId, id, repo), manifestId: manifest.id, purpose, approvers: approversOf(task),
 			promptBlob: core.memory.store.linkPrompt(tenantId, manifest.id, core.settings.db.putBlob(tenantId, prompt)),
@@ -192,6 +200,7 @@ export function launchRun(core: Core, tenantId: string, taskId: string): void {
 			prompt: Buffer.from(prompt!.bytes).toString("utf8"), approvers: run.approvers,
 			...(executor.agent ? { agent: executor.agent } : {}), ...(executor.model ? { agentModel: executor.model } : {}),
 			...(run.base === undefined ? {} : { base: run.base }),
+			...(run.purpose === "work" ? { ran: ranOutside(journal(core, tenantId, taskId)) } : {}),
 			readOnly: run.purpose === "plan", stepApproval: task.contract?.autonomy === "L1",
 			...(task.contract ? { maxCostUsd: Math.max(0, task.contract.budget.costUsd - task.usage.costUsd) } : {}),
 		};
@@ -263,6 +272,7 @@ function hooksFor(core: Core, driver: Driver, trace: RunTrace): RunHooks {
 			core.update(tenantId, taskId, (s) => { s.progress = clip(text, 500); });
 		},
 		onStep: (step) => { if (live()) trace.step(step); },
+		onEffect: (effect) => { if (live()) recordEffect(core, core.store.get(core.sys(tenantId), taskId), runId, effect); },
 	};
 }
 
@@ -457,6 +467,8 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 	if (!current(core, driver)) return;
 	core.tx(() => {
 		const fresh = current(core, driver)!;
+		// 正常结束的运行自己交代过做了什么，流水只为中断服务
+		clearJournal(core, tenantId, taskId);
 		writeBack(core, fresh, run, report);
 		const agent = core.agent(fresh).actor;
 		const bodies: TaskEventBody[] = [{
@@ -511,11 +523,24 @@ function writeBack(core: Core, task: Task, run: ActiveRun, report: AgentReport):
 	}
 }
 
-function ask(core: Core, task: Task, run: ActiveRun, request: Pick<DecisionRequest, "kind" | "question" | "options" | "recommended" | "timeout">, prefix: string): void {
+function ask(core: Core, task: Task, run: Pick<ActiveRun, "runId">, request: Pick<DecisionRequest, "kind" | "question" | "options" | "recommended" | "timeout">, prefix: string): void {
 	core.append(task.tenantId, core.agent(task).actor, task.id, {
 		type: "decision.requested",
 		request: { ...request, id: core.newId(prefix), taskId: task.id, runId: run.runId, createdAt: core.now(), status: "open" },
 	});
+}
+
+/** 有外部效果、又不知道做没做的命令：让人定，不能闷头重来 */
+function askUnknown(core: Core, task: Task, runId: string, commands: string[]): void {
+	ask(core, task, { runId }, {
+		kind: "choice", question: clip(`运行中断时这些有外部效果的命令没有记到结果，可能已经生效：${commands.join("；")}。怎么办？`, 1000),
+		options: [
+			{ label: "已经生效，不要重做", consequence: "agent 接着做，原样再执行需要你批准" },
+			{ label: "确认没有生效，可以重做", consequence: "agent 接着做，需要时重新执行" },
+			{ label: "停止任务", consequence: "任务取消，已产出的内容保留" },
+		],
+		recommended: 0, timeout: { afterMin: PLAN_TIMEOUT_MIN, defaultOption: "keep_waiting" },
+	}, "unsettled");
 }
 
 export function askDecision(core: Core, task: Task, run: ActiveRun, decision: Pick<DecisionRequest, "question" | "options" | "recommended">): void {
