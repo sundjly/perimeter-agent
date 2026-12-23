@@ -1,7 +1,7 @@
 /** 上下文被纠正后的重跑（技术方案 §5.3）与撤销归属后的撤回。 */
 import { ERASED } from "../memory/store.ts";
 import { HIDDEN } from "../memory/service.ts";
-import type { Actor, Ctx, Task, TaskEventBody } from "../types.ts";
+import type { Actor, Ctx, ManifestItem, Task, TaskEventBody } from "../types.ts";
 import { clip, type Core, type Correction, humanExecuted, isParent } from "./context.ts";
 import { liveChildren } from "./acceptance.ts";
 import { reopenParent } from "./subtasks.ts";
@@ -26,28 +26,39 @@ function holding(core: Core, task: Task, ids: ReadonlySet<string>) {
 	return id === undefined ? undefined : { id, items: items(id).filter((i) => ids.has(i.memoryId)) };
 }
 
+/** 展开读过，或报告里说用过 */
+export const used = (i: ManifestItem): boolean => i.opened === true || i.usage?.cited === true;
+
 /**
- * 这条记忆影响过该任务当前的结果吗：条目在当前清单里，并且运行还在进行（它正拿着这条），
- * 或者本任务某次运行的报告引用过它。人指着这个任务动手的（forced），装过就算，不看 agent 自述。
+ * 这条记忆影响过该任务当前的结果吗。rerun = 用过，或人就是指着这个任务动手的（forced，装过就算，不看 agent 自述）；
+ * watch = 正在跑、装着它，但看不出和手上的事有关：放得下时清单里什么都有，不能改一条就把所有任务打断，
+ * 等这次运行结束看它到底用没用；no = 没装，或做完了也没用过。
  */
-function influenced(core: Core, task: Task, ids: ReadonlySet<string>, forced: boolean): boolean {
+function influenced(core: Core, task: Task, ids: ReadonlySet<string>, forced: boolean): "no" | "watch" | "rerun" {
 	const found = holding(core, task, ids);
-	if (!found) return false;
-	if (forced) return true;
-	if (found.id !== task.manifests.at(-1)) return false;
+	if (!found) return "no";
+	if (forced) return "rerun";
+	if (found.id !== task.manifests.at(-1)) return "no";
+	if (task.manifests.some((m) => core.memory.store.getManifest(task.tenantId, m)?.manifest.items.some((i) => ids.has(i.memoryId) && used(i)))) return "rerun";
 	const { activeRun, repair } = core.state(task.tenantId, task.id);
-	if (activeRun || repair) return true;
-	return task.manifests.some((m) => core.memory.store.getManifest(task.tenantId, m)?.manifest.items.some((i) => ids.has(i.memoryId) && i.usage?.cited));
+	if (!activeRun && !repair) return "no";
+	// 没有分数的清单是旧策略按相关度挑出来的，装着就算有关
+	return found.items.some((i) => i.pinned || !i.scores || i.scores.keyword > 0) ? "rerun" : "watch";
 }
 
 /** 记下错在哪一条，下一次运行的提示词要说清。只存编号，正文彻底删除时不会在这里留一份 */
-export function noteCorrections(core: Core, task: Task, ids: ReadonlySet<string>, source = task): void {
+export function noteCorrections(core: Core, task: Task, ids: ReadonlySet<string>, source = task, late = false): void {
 	const found = holding(core, source, ids);
 	if (!found) return;
 	core.update(task.tenantId, task.id, (s) => {
 		const kept = (s.corrections ?? []).filter((c) => !ids.has(c.memoryId));
-		s.corrections = [...kept, ...found.items.map((i) => ({ memoryId: i.memoryId, manifestId: found.id }))];
+		s.corrections = [...kept, ...found.items.map((i) => ({ memoryId: i.memoryId, manifestId: found.id, ...(late ? { late: true as const } : {}) }))];
 	});
+}
+
+/** 运行期间改掉的条目，这次运行到底用了没有：用了就要带着更正再跑一轮 */
+export function usedLate(core: Core, tenantId: string, corrections: readonly Correction[] = []): boolean {
+	return corrections.some((c) => c.late && core.memory.store.getManifest(tenantId, c.manifestId)?.manifest.items.some((i) => i.memoryId === c.memoryId && used(i)));
 }
 
 /** 在途的更正写成给 agent 看的话。读不到原文（收紧了可见范围、已删除）就不写 */
@@ -79,8 +90,11 @@ export function rerunAffected(core: Core, actor: Actor, tenantId: string, memory
 	for (const listed of tasks) {
 		// 前面的任务可能已经把它（父任务）改了状态
 		const task = core.store.get(ctx, listed.id);
-		if (isParent(task) || humanExecuted(task) || !["running", "waiting", "verifying", "in_review", "changes_requested"].includes(task.state) || !influenced(core, task, ids, forced.has(task.id))) continue;
-		noteCorrections(core, task, ids);
+		if (isParent(task) || humanExecuted(task) || !["running", "waiting", "verifying", "in_review", "changes_requested"].includes(task.state) ) continue;
+		const hit = influenced(core, task, ids, forced.has(task.id));
+		if (hit === "no") continue;
+		noteCorrections(core, task, ids, task, hit === "watch");
+		if (hit === "watch") continue;
 		switch (task.state) {
 			case "running": case "waiting": case "changes_requested":
 				restartRun(core, tenantId, task.id, "context_corrected");

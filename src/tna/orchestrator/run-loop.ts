@@ -11,7 +11,7 @@ import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromp
 import { type AgentReport, parseReport } from "./report.ts";
 import { RunTrace } from "./run-trace.ts";
 import { type Base, baseFor, upstreamOf, workBase } from "./stack.ts";
-import { correctionNotes } from "./rerun.ts";
+import { correctionNotes, usedLate } from "./rerun.ts";
 import { standingInstructions, syncTaskMemory } from "./task-memory.ts";
 import { AGENT_DECISION_TIMEOUT_MIN, MAX_COMMANDS_PER_TASK, MAX_LOST_RUNS, PLAN_TIMEOUT_MIN } from "./settings.ts";
 
@@ -233,6 +233,8 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 			s.activeRun = run;
 			s.consumed = [...new Set([...s.consumed ?? [], ...given])];
 			delete s.freshSession;
+			// 这次的提示词里已经写明了
+			for (const c of s.corrections ?? []) delete c.late;
 		});
 		return run;
 	});
@@ -534,6 +536,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		// 正常结束的运行自己交代过做了什么，流水只为中断服务
 		clearJournal(core, tenantId, taskId);
 		writeBack(core, fresh, run, report);
+		const late = usedLate(core, tenantId, core.state(tenantId, taskId).corrections);
 		const agent = core.agent(fresh).actor;
 		const bodies: TaskEventBody[] = [{
 			type: "checkpoint.saved",
@@ -552,11 +555,12 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			s.answered = [...new Set([...s.answered, ...(run.answered ?? [])])];
 			delete s.replayHistory;
 			delete s.overflowed;
-			if (run.purpose === "work" && report.status === "done") delete s.corrections;
+			if (run.purpose === "work" && report.status === "done" && !late) delete s.corrections;
 			delete s.moved;
 		});
 		// 运行期间又有人补充了话：这份结果没有考虑它，带上再跑一轮
 		if (report.status === "done" && !sameMessages(core, fresh, run.messageIds)) core.update(tenantId, taskId, (s) => { s.nextReason = "changes"; });
+		else if (report.status === "done" && late) core.update(tenantId, taskId, (s) => { s.nextReason = "context_corrected"; });
 		else if (report.status === "decision") askDecision(core, fresh, run, decision!);
 		else if (report.status === "blocked" && report.wait) enterWait(core, fresh, run, report.summary, report.wait);
 		else if (report.status === "blocked") askBlocked(core, fresh, run, report.summary);

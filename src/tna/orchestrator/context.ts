@@ -62,7 +62,8 @@ export interface Submission {
 }
 
 /** 人指出错了的一条记忆，和它进过的那份清单 */
-export interface Correction { memoryId: string; manifestId: string }
+/** late = 运行期间改的，正在跑的这次没看到；看不出它用过，先不打断 */
+export interface Correction { memoryId: string; manifestId: string; late?: true }
 
 /** 任务事件表达不了、但重启后必须还在的编排状态 */
 export interface OrchState {

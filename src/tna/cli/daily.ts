@@ -351,7 +351,7 @@ function recallText(r: RecallView): string {
 	};
 	return [
 		...(r.causeText ? [`  ${dim(clean(r.causeText))}`] : []),
-		...group("cited", red("✗"), (n) => `${n} 个任务的 agent 自述用过它`),
+		...group("cited", red("✗"), (n) => `${n} 个任务的 agent 读过或说用过它`),
 		...group("loaded", "·", (n) => `${n} 个任务装过它，没有用过的迹象`),
 		...(r.hiddenTasks ? [`  · ${ts(`另有 ${r.hiddenTasks} 个任务你看不到`)}`] : []),
 		...(r.learned.length ? [`  ${yellow("!")} ${ts(`${r.learned.length} 条记忆是从受影响的任务里学到的：`)}`, ...r.learned.map((l) => `      ${l.memoryId} ${ts(l.demoted ? "已退回待确认" : "请看一眼")} ${dim(clean(l.content))}`)] : []),

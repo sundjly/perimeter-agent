@@ -6,13 +6,14 @@ import { TnaError } from "../db.ts";
 import { hasAuthority } from "../memory/gate.ts";
 import type { Ctx, InboxItem, MemoryEntry, Task, TaskState } from "../types.ts";
 import { clip, type Core, isParent } from "./context.ts";
+import { used } from "./rerun.ts";
 
 /** 「学到的记忆 → 用过它的任务」最多传这么多层；没走完要说出来 */
 export const RECALL_DEPTH = 4;
 
 export type RecallCause = { kind: "memory"; memoryId: string } | { kind: "defect"; taskId: string };
 export interface RecallResolution { action: "fine" | "fix" | "rerun"; by: string; at: number; fixTaskId?: string }
-/** cited = agent 自己在报告里说用过；loaded = 进过清单，没有用过的迹象 */
+/** cited = 展开读过，或 agent 在报告里说用过；loaded = 内容进过上下文，没有用过的迹象 */
 export interface RecallTask { taskId: string; strength: "cited" | "loaded"; depth: number; via: string[]; resolved?: RecallResolution }
 export interface RecallLearned { memoryId: string; taskId: string; demoted: boolean }
 export interface Recall {
@@ -103,7 +104,10 @@ function walk(core: Core, tenantId: string, cause: RecallCause): Pick<Recall, "t
 				if (cause.kind === "defect" && taskId === cause.taskId) continue;
 				const task = core.store.find(ctx, taskId);
 				if (!task || task.state === "cancelled" || isParent(task)) continue;
-				const cited = record.manifest.items.some((i) => i.memoryId === memoryId && i.usage?.cited);
+				const items = record.manifest.items.filter((i) => i.memoryId === memoryId);
+				// 目录里只列了一行、没展开过，内容没进过上下文
+				if (!items.some((i) => i.form !== "index" || used(i))) continue;
+				const cited = items.some(used);
 				const hit = tasks.get(taskId) ?? { taskId, strength: "loaded" as const, depth, via: [] };
 				if (!hit.via.includes(memoryId)) hit.via.push(memoryId);
 				if (cited) hit.strength = "cited";
@@ -117,7 +121,10 @@ function walk(core: Core, tenantId: string, cause: RecallCause): Pick<Recall, "t
 }
 
 const hasCorrection = (core: Core, tenantId: string, taskId: string, ids: readonly string[]): boolean =>
-	core.state(tenantId, taskId).corrections?.some((c) => ids.includes(c.memoryId)) === true;
+	core.state(tenantId, taskId).corrections?.some((c) => !c.late && ids.includes(c.memoryId)) === true;
+/** 正在跑、看不出用过：运行结束时用过就自动重跑，不用人看 */
+const watched = (core: Core, tenantId: string, taskId: string, ids: readonly string[]): boolean =>
+	core.state(tenantId, taskId).corrections?.some((c) => c.late && ids.includes(c.memoryId)) === true;
 
 /**
  * 建或并入这个起因的追回记录（同一起因只有一条）。须在事务内、重跑之后调用。
@@ -132,6 +139,7 @@ export function openRecall(core: Core, ctx: Ctx, cause: RecallCause, wrong: bool
 	const deep = wrong || old?.wrong === true;
 	const tasks = found.tasks.flatMap((t): RecallTask[] => {
 		const task = core.store.get(core.sys(tenantId), t.taskId);
+		if (!before.has(t.taskId) && watched(core, tenantId, t.taskId, t.via)) return [];
 		const rerun = task.state !== "accepted" && hasCorrection(core, tenantId, t.taskId, t.via);
 		const kept = before.get(t.taskId)?.resolved ?? (rerun ? { action: "rerun" as const, by: "orchestrator", at: now } : undefined);
 		// 从今以后不适用：只把装过、没有自动重跑、还没验收的交给人看
@@ -225,7 +233,7 @@ export function recallInbox(core: Core, ctx: Ctx): InboxItem[] {
 		if (!first) return [];
 		const cited = open.filter((t) => t.strength === "cited").length;
 		const why = r.cause.kind === "defect" ? "一个任务逃逸了缺陷" : r.wrong ? "一条记忆被指出是错的" : "一条记忆不再适用";
-		const ask = cited > 0 ? `${why}：${cited} 个任务的 agent 自述用过相关记忆，逐个过一下`
+		const ask = cited > 0 ? `${why}：${cited} 个任务的 agent 读过或说用过相关记忆，逐个过一下`
 			: open.length > 0 ? `${why}：${open.length} 个任务装过相关记忆，看看要不要紧`
 			: `${why}：${pending.length} 条从受影响任务里学到的记忆待复核`;
 		return [{

@@ -17,7 +17,7 @@ Object.assign(SERVER_EN, {
 	"这些区块要先看：{0}\n在终端里运行 tna accept {1} 逐条确认；脚本里用 --inspected 点名，会记为没查看就接受": "Read these sections first: {0}\nRun tna accept {1} in a terminal to confirm them one by one. Scripts name them with --inspected, and the accept is recorded as not viewed",
 	"验证意见说错了：标为误报，那条标准回到由你判断": "A verifier finding is wrong: mark it a false alarm and judge the criterion yourself",
 	"验收于 {0}（{1}）": "accepted {0} by {1}", "仍然没问题": "Still fine", "已开修复任务": "Fix task opened", "带着更正重跑": "Rerun with the correction",
-	"{0} 个任务的 agent 自述用过它": "{0} {0|task says it|tasks say they} used it (the agent's own word)", "{0} 个任务装过它，没有用过的迹象": "{0} {0|task|tasks} had it in context, with no sign of use",
+	"{0} 个任务的 agent 读过或说用过它": "{0} {0|task|tasks} opened it or said they used it", "{0} 个任务装过它，没有用过的迹象": "{0} {0|task|tasks} had it in context, with no sign of use",
 	"另有 {0} 个任务你看不到": "{0} more {0|task|tasks} you can't see", "{0} 条记忆是从受影响的任务里学到的：": "{0} {0|memory was|memories were} learned from affected tasks:",
 	"已退回待确认": "back to needs review", "请看一眼": "please check", "另有 {0} 条记忆你看不到": "{0} more {0|memory|memories} you can't see",
 	"靠这些任务攒出的自动验收授权仍生效：{0} · {1}（要收回用 tna grant rollback）": "An auto-accept grant earned with these tasks is still active: {0} · {1} (withdraw it with tna grant rollback)",

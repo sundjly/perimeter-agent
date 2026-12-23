@@ -72,6 +72,45 @@ describe("从任务的清单里纠正：没自述引用也重跑", () => {
 	});
 });
 
+describe("正在跑的任务：和它无关的条目改了不打断", () => {
+	const OTHER = "移动端发版要提前两天通知客服";
+	/** 跑到一半时改掉那条，再按 rest 收尾；返回跑了几次 */
+	const during = async (h: Harness, content: string, rest: (run: FakeRun, cite: string) => ReturnType<typeof silent>): Promise<{ rerun: boolean; id: string; recall?: string }> => {
+		const memory = rule(h, content);
+		let out: { rerun: boolean; recall?: string } | undefined;
+		h.executor.script = async (run) => {
+			run.write("src/a.ts", run.spec.runId);
+			const cite = new RegExp(`\\[(M\\d+)\\] \\([^\\n]*${content}`).exec(run.spec.prompt)?.[1] ?? "";
+			if (out) return run.complete({});
+			out = h.app.correctMemory(owner, memory, `${content}（作废）`, { was: "wrong" });
+			return rest(run, cite);
+		};
+		const id = await h.run("修复登录超时");
+		return { ...out!, id };
+	};
+
+	test("没用过：接着跑完，不重跑也不惊动人", async (h) => {
+		const { rerun, id, recall } = await during(h, OTHER, async (run) => run.complete({}));
+		assert.equal(rerun, false);
+		assert.equal(h.task(id).state, "in_review");
+		assert.equal(h.task(id).runs, 1);
+		assert.equal(recall, undefined);
+	});
+
+	test("结束时说用过它：带着更正再跑一轮才交", async (h) => {
+		const { id } = await during(h, OTHER, async (run, cite) => run.complete({ cited: [{ cite }] }));
+		assert.equal(h.task(id).runs, 2);
+		assert.match(prompt(h, 1), /上下文更正[^\n]*作废/);
+		assert.equal(h.task(id).submissions, 1);
+	});
+
+	test("和手上的事有关的：当场重开", async (h) => {
+		const { rerun, id } = await during(h, "修复登录超时要用旧版埋点规范 v1", async (run) => run.complete({}));
+		assert.equal(rerun, true);
+		assert.equal(h.task(id).runs, 2);
+	});
+});
+
 /** 只有点到了那条规矩才自述引用 */
 const citing = async (run: FakeRun) => {
 	run.write("src/a.ts", run.spec.runId);
@@ -103,7 +142,7 @@ describe("追回错过的结论", () => {
 		const out = h.app.staleMemory(owner, memory, undefined, { was: "wrong" });
 		assert.ok(out.recall);
 		assert.equal(recalls(h).length, 1);
-		assert.match(recalls(h)[0]!.ask, /自述/);
+		assert.match(recalls(h)[0]!.ask, /读过或说用过/);
 		const view = h.app.recall(owner, out.recall);
 		assert.deepEqual(view.tasks.map((t) => [t.taskId, t.strength]).sort(), [[used, "cited"], [later, "cited"], [loaded, "loaded"]].sort());
 		assert.ok(view.tasks.find((t) => t.taskId === later)!.via.includes(learned.id), "经由学到的记忆传过来");
@@ -224,13 +263,13 @@ describe("长任务与超长对话", () => {
 			return run.complete({});
 		};
 		const id = await h.run("修复登录超时");
-		for (let i = 0; i < 420; i++) {
+		for (let i = 0; i < 170; i++) {
 			const { version } = h.app.card(alice, id);
-			h.app.requestChanges(alice, id, { expectedVersion: version, summary: `第${i}轮意见：边界情况${i}要处理，${"细节说明".repeat(12)}`, commentIds: [], cause: "execution" });
+			h.app.requestChanges(alice, id, { expectedVersion: version, summary: `第${i}轮意见：边界情况${i}要处理，${"细节说明".repeat(30)}`, commentIds: [], cause: "execution" });
 			await h.idle();
 		}
 		assert.equal(h.task(id).state, "in_review");
-		assert.ok(h.executor.specs.at(-1)!.prompt.includes("边界情况419要"));
+		assert.ok(h.executor.specs.at(-1)!.prompt.includes("边界情况169要"));
 		assert.equal(h.task(id).comments.filter((c) => c.text.includes("放不下")).length, 1);
 	});
 

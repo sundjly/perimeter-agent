@@ -15,7 +15,7 @@ function taskRow(ctx, recall, t) {
 	const accepted = t.state === "accepted";
 	return h("li", { className: "memory-item", data: { task: t.taskId } },
 		h("div", { className: "memory-head" },
-			tag(t.strength === "cited" ? tr`agent 自述用过` : tr`装过，没有用过的迹象`, t.strength === "cited" ? "strong" : ""),
+			tag(t.strength === "cited" ? tr`agent 读过或说用过` : tr`装过，没有用过的迹象`, t.strength === "cited" ? "strong" : ""),
 			tag(stateLabel(t.state)),
 			t.depth > 1 && tag(tr`经由学到的记忆传过来`),
 			button(ctx, t.title, () => ctx.go({ view: "task", id: t.taskId }), { kind: "link", key: `${key}:open` })),

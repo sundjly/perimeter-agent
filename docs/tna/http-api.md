@@ -182,7 +182,7 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
 | `POST /memories/:id/correct` | `{ content, manifestId?, was? }` | `{ memory, superseded?, rerun: boolean, recall? }` |
 | `POST /memories/:id/stale` | `{ replacementId?, manifestId?, was? }` | `{ memory, rerun: boolean, recall? }` |
 | `POST /memories/:id/recall` | — | `{ recall? }`；要能对这条记忆拍板 |
-| `GET /recalls/:id` | — | `RecallView`：受影响任务（`cited` = agent 自述用过，`loaded` = 装过）、学到的记忆、看不见的个数、是否截断 |
+| `GET /recalls/:id` | — | `RecallView`：受影响任务（`cited` = agent 展开读过或说用过，`loaded` = 内容进过上下文）、学到的记忆、看不见的个数、是否截断 |
 | `POST /recalls/:id` | `{ taskId, action: "fine"\|"fix" }` | `RecallView`；要能操作该任务；访问令牌不可用 |
 | `DELETE /memories/:id` | — | `{}`；记着自己原话的条目，作者可删，负责人会收到通知 |
 | `GET /memories/export` | — | `{ owner, entries, history }` |
