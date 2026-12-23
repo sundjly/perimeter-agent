@@ -149,7 +149,8 @@ try {
 	} else {
 		// Windows 上 agent 跑不了，服务端本身可以：直接起生产入口给应用连
 		remote = spawn(process.execPath, [join(here, "scripts/smoke-server.js"), String(port), dir], { stdio: "inherit" });
-		await until("第二台启动", () => fetch(`http://127.0.0.1:${port}/auth/config`).then((r) => r.ok, () => false));
+		// 端口先通，配对码后写：等文件，不等端口
+		await until("第二台启动", () => existsSync(join(dir, "pairing.json")));
 	}
 	// 不在一个网络里的样子：第二台只连着中转，不开放端口
 	if (POSIX) {
@@ -220,6 +221,8 @@ try {
 	app = undefined;
 	console.log("桌面应用走通了");
 } catch (err) {
+	// 先说原因：后面取现场、清理都可能再出错
+	console.error(err);
 	const log = join(dir, "profile/tna.log");
 	if (existsSync(log)) console.error(readFileSync(log, "utf8").split("\n").slice(-30).join("\n"));
 	for (const [i, page] of (app?.windows() ?? []).entries()) {
@@ -232,5 +235,10 @@ try {
 	remote?.kill();
 	relay?.kill();
 	await new Promise((r) => setTimeout(r, 1000));
-	rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+	try {
+		rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+	} catch (err) {
+		// Windows 上浏览器的后台进程放手慢：临时目录没删掉不算应用的错，也不能盖住真正的错误
+		console.error(`临时目录没删掉：${err.message}`);
+	}
 }

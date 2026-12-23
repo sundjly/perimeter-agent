@@ -1,6 +1,6 @@
 /** Windows 冒烟用的第二台服务器：不跑任务，只让桌面应用有处可连。用法：node smoke-server.js <端口> <目录>；配对码写进 <目录>/pairing.json */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [port, dir] = process.argv.slice(2);
@@ -28,5 +28,7 @@ const relay = createRelay({ webRoot: join(server, "../../relay/public") });
 await new Promise((done) => relay.listen(0, "127.0.0.1", done));
 await post("/remote/relay", { url: `http://127.0.0.1:${relay.address().port}` });
 await post("/remote", { mode: "relay" });
-writeFileSync(join(dir, "pairing.json"), JSON.stringify(await post("/devices/pairings", {})));
+// 写完再改名：等着它的一方不会读到半个文件
+writeFileSync(join(dir, "pairing.tmp"), JSON.stringify(await post("/devices/pairings", {})));
+renameSync(join(dir, "pairing.tmp"), join(dir, "pairing.json"));
 console.log(`第二台：${runtime.url}`);
