@@ -3,6 +3,7 @@
  * 什么做过了、什么不知道做没做；一次运行正常结束就清掉。只管得到会先来问策略的本机 agent。
  */
 import { confinedToWorkspace } from "../agents/guard.ts";
+import { repeatable } from "../review/accounted.ts";
 import type { Task } from "../types.ts";
 import { mask } from "../trace/store.ts";
 import { clip, type Core } from "./context.ts";
@@ -19,7 +20,8 @@ export function recordEffect(core: Core, task: Task, runId: string, effect: Para
 		return;
 	}
 	const checks = (task.contract?.criteria ?? []).flatMap((c) => c.command ?? []);
-	const outside = effect.command && !confinedToWorkspace(effect.action, checks);
+	// 装依赖、构建这类重跑无害，中断后不拿它们打扰人
+	const outside = effect.command && !confinedToWorkspace(effect.action, checks) && !repeatable(effect.action);
 	db.run("INSERT OR REPLACE INTO tna_orch_journal (tenant_id, task_id, run_id, call_id, action, command, outside, status) VALUES (?,?,?,?,?,?,?,'started')",
 		task.tenantId, task.id, runId, effect.callId, mask(effect.action), Number(effect.command), Number(outside));
 }

@@ -2,7 +2,7 @@
  * 引擎说得清「做了什么」的命令：只读、打印、构建、测试、本地版本控制、装依赖。
  * 清单之外的一律算看不出来：任务要让人看一眼，但不因此算不可逆。
  */
-import { base, headIndex, parseShell, positionals } from "./commands.ts";
+import { analyzeCommand, base, headIndex, parseShell, positionals } from "./commands.ts";
 import { chdir, type RepoFiles, scriptBody, scriptRef } from "./scripts.ts";
 
 const words = (s: string): Set<string> => new Set(s.split(/\s+/).filter(Boolean));
@@ -193,4 +193,12 @@ export function unaccounted(command: string, depth = 0, files?: RepoFiles, cwd =
 		if (out.length >= 20) break;
 	}
 	return out;
+}
+
+/** 说得清、但碰的是别处的服务或进程：做两遍可能不一样 */
+const ELSEWHERE = words("gh curl wget docker podman nerdctl kubectl oc helm terraform tofu terragrunt aws gcloud az vercel psql mysql mariadb sqlite3 clickhouse-client redis-cli brew apt apt-get rails openssl kill pkill push");
+
+/** 中断后可以放心重跑的命令：装依赖、构建、检查、测试。拿不准就不算 */
+export function repeatable(command: string): boolean {
+	return unaccounted(command).length === 0 && analyzeCommand(command).length === 0 && !command.split(/[\s;|&()`$"'=]+/).some((w) => ELSEWHERE.has(base(w)));
 }

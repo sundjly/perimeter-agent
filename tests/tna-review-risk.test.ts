@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { analyzeCommand } from "../src/tna/review/commands.ts";
 import { EVAL_CASES } from "../src/tna/review/eval-cases.ts";
 import { baselineInput, evaluateRisk } from "../src/tna/review/evaluate.ts";
-import { unaccounted } from "../src/tna/review/accounted.ts";
+import { repeatable, unaccounted } from "../src/tna/review/accounted.ts";
 import { aggregateRisk, assessRisk, readScripts, RISK_ORDER, type RiskInput } from "../src/tna/review/risk.ts";
 
 const level = (commands: string[] = [], files: { path: string; added: string[] }[] = []) => assessRisk(baselineInput(commands, files)).level;
@@ -288,4 +288,10 @@ test("看着只读、实际替人再跑一条命令或把内容带出去的写�
 		"fd -e log", "git log --oneline", "git -c user.name=x commit -m y", "git push --dry-run", "sed -n '1,20p' x", "curl http://localhost:3000/?k=$(date +%s)", "npm install lodash", "npm init -y",
 		"psql -c 'select count(*) from t where lower(a) in (1)'", "tar czf out.tgz src",
 	]) assert.deepEqual(unaccounted(command), [], command);
+});
+
+test("中断后可以放心重跑的只有装依赖、构建、检查；碰别处服务的不算", () => {
+	for (const command of ["npm install", "npm ci && npm run build", "pnpm run typecheck", "pip install -r requirements.txt", "npx vitest run", "cargo build", "make lint", "go mod tidy", "git fetch origin"]) assert.ok(repeatable(command), command);
+	for (const command of ["git push origin feature/x", "gh pr create --fill", "gh pr comment 1 -b x", "curl https://example.com/hook", "npm publish", "npm run deploy", "docker compose up -d", "node pay.js", "npx vercel ls",
+		"npm install && ./charge.sh", "echo $(gh pr create)", "aws s3 ls", "psql -c 'select 1'", "terraform apply"]) assert.ok(!repeatable(command), command);
 });
