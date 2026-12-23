@@ -59,6 +59,9 @@ export interface Submission {
 	unverified: string[];
 }
 
+/** 人指出错了的一条记忆，和它进过的那份清单 */
+export interface Correction { memoryId: string; manifestId: string }
+
 /** 任务事件表达不了、但重启后必须还在的编排状态 */
 export interface OrchState {
 	nextReason?: RunReason;
@@ -81,6 +84,8 @@ export interface OrchState {
 	poisoned?: boolean;
 	/** 会话或工作区已经无法恢复 */
 	sessionGone?: boolean;
+	/** 还没有一次做完的运行看过的更正 */
+	corrections?: Correction[];
 	/** 换了全新会话，下一轮要带上历次人工决定与修改意见 */
 	replayHistory?: boolean;
 	/** agent 声明过几次外部等待 */

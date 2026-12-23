@@ -11,6 +11,7 @@ import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromp
 import { type AgentReport, parseReport } from "./report.ts";
 import { RunTrace } from "./run-trace.ts";
 import { type Base, baseFor, upstreamOf, workBase } from "./stack.ts";
+import { correctionNotes } from "./rerun.ts";
 import { syncTaskMemory } from "./task-memory.ts";
 import { AGENT_DECISION_TIMEOUT_MIN, MAX_COMMANDS_PER_TASK, MAX_LOST_RUNS, PLAN_TIMEOUT_MIN } from "./settings.ts";
 
@@ -96,6 +97,7 @@ function actionableComments(core: Core, task: Task, state: OrchState) {
 function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason, purpose: ActiveRun["purpose"], sections: RunPromptInput["sections"], answers: DecisionRequest[], base: Base | undefined): string {
 	const feedback = [
 		...(state.retracted ?? []).map((text) => `下面这段话当初归错了任务，已经撤销。把工作区和计划里只因它而做的改动拿掉；任务目标、验收标准和其他补充说明要求的保持不变：${text}`),
+		...correctionNotes(core, task, state.corrections ?? []),
 		state.feedback,
 		...actionableComments(core, task, state).map((c) => `评论（${c.by}）：${c.text}${anchorText(c.anchor)}`),
 		...attachedMessages(core, task).map((m) => m.ofParent
@@ -180,6 +182,8 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 			answered: repair?.answered ?? answers.map((a) => a.id),
 		};
 		const given = [...run.messageIds, ...actionableComments(core, task, state).map((c) => c.id)];
+		// 更正里引了旧条目的原文：它被彻底删除时，这份提示词也得删
+		for (const c of state.corrections ?? []) core.memory.store.linkPrompt(tenantId, c.manifestId, run.promptBlob);
 		core.update(tenantId, id, (s) => {
 			s.activeRun = run;
 			s.consumed = [...new Set([...s.consumed ?? [], ...given])];
@@ -488,6 +492,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			// 只记真正写进过提示词的答复
 			s.answered = [...new Set([...s.answered, ...(run.answered ?? [])])];
 			delete s.replayHistory;
+			if (run.purpose === "work" && report.status === "done") delete s.corrections;
 			delete s.moved;
 		});
 		// 运行期间又有人补充了话：这份结果没有考虑它，带上再跑一轮

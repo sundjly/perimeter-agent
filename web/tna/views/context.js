@@ -79,7 +79,7 @@ function item(ctx, manifest, i, memory, memories, { removed, taskType, citedBy }
 				const content = ctx.draft(`${key}:content`, memory.content).trim();
 				if (!content || content === memory.content) return ctx.say(tr`内容没有变化`, "bad");
 				return run(async () => {
-					const { rerun } = await ctx.api.write(`/memories/${mem(i.memoryId)}/correct`, { content });
+					const { rerun } = await ctx.api.write(`/memories/${mem(i.memoryId)}/correct`, { content, manifestId: manifest.id });
 					ctx.clearDraft(`${key}:content`);
 					afterChange(ctx, rerun, tr`已纠正，下次运行生效。`);
 				});
@@ -88,7 +88,7 @@ function item(ctx, manifest, i, memory, memories, { removed, taskType, citedBy }
 			field(tr`换成哪一条（可选）`, select(ctx, `${key}:replacement`, [["", tr`没有替代`], ...memories.filter((m) => m.id !== i.memoryId && m.status === "active").map((m) => [m.id, m.content.slice(0, 60)])])),
 			button(ctx, tr`确定标过期`, () => run(async () => {
 				const replacementId = ctx.draft(`${key}:replacement`, "");
-				const { rerun } = await ctx.api.write(`/memories/${mem(i.memoryId)}/stale`, replacementId ? { replacementId } : {});
+				const { rerun } = await ctx.api.write(`/memories/${mem(i.memoryId)}/stale`, { manifestId: manifest.id, ...(replacementId ? { replacementId } : {}) });
 				afterChange(ctx, rerun, tr`已标为过期。`);
 			}), { kind: "primary", busyKey })));
 }

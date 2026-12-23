@@ -129,14 +129,16 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 		}),
 		route("POST", "/memories/:id/confirm", {}, (r) => ({ memory: r.view.memoryView(app.confirmMemory(r.ctx, r.view.memory(r.params.id!).id).memory) })),
 		route("POST", "/memories/:id/reject", {}, (r) => ({ memory: r.view.memoryView(app.memory.reject(r.ctx, r.view.memory(r.params.id!).id)) })),
-		route("POST", "/memories/:id/correct", { body: obj({ content: CONTENT }) }, (r) => {
-			const out = app.correctMemory(r.ctx, r.view.memory(r.params.id!).id, r.body.content);
+		route("POST", "/memories/:id/correct", { body: obj({ content: CONTENT, manifestId: opt(ID) }) }, (r) => {
+			const { content, ...at } = r.body;
+			const out = app.correctMemory(r.ctx, r.view.memory(r.params.id!).id, content, at);
 			return { ...out, memory: r.view.memoryView(out.memory) };
 		}),
-		route("POST", "/memories/:id/stale", { body: obj({ replacementId: opt(ID) }) }, (r) => {
+		route("POST", "/memories/:id/stale", { body: obj({ replacementId: opt(ID), manifestId: opt(ID) }) }, (r) => {
 			const { id } = r.view.memory(r.params.id!);
 			if (r.body.replacementId !== undefined) r.view.memory(r.body.replacementId);
-			const out = app.staleMemory(r.ctx, id, r.body.replacementId);
+			const { replacementId, ...at } = r.body;
+			const out = app.staleMemory(r.ctx, id, replacementId, at);
 			return { ...out, memory: r.view.memoryView(out.memory) };
 		}),
 		route("DELETE", "/memories/:id", {}, (r) => {

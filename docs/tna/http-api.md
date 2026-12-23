@@ -179,8 +179,8 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
 | `POST /memories` | `{ layer, namespace, content, subject?, tags?, visibleTo?, summary?, expiresAt? }` | `{ memory: MemoryView, superseded? }` |
 | `GET /memories/:id/history` | — | `{ versions: MemoryEntry[] }` |
 | `POST /memories/:id/confirm` · `/reject` | — | `{ memory }` |
-| `POST /memories/:id/correct` | `{ content }` | `{ memory, superseded?, rerun: boolean }` |
-| `POST /memories/:id/stale` | `{ replacementId? }` | `{ memory, rerun: boolean }` |
+| `POST /memories/:id/correct` | `{ content, manifestId? }` | `{ memory, superseded?, rerun: boolean }` |
+| `POST /memories/:id/stale` | `{ replacementId?, manifestId? }` | `{ memory, rerun: boolean }` |
 | `DELETE /memories/:id` | — | `{}` |
 | `GET /memories/export` | — | `{ owner, entries, history }` |
 | `GET /memories/notices` | — | `{ notices: MemoryNotice[] }` |
@@ -198,7 +198,7 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
 
 清单条目的 `form`：`full`、`summary_with_pointer`、`index`（上下文里只有一行标题）、`native`（没装，agent 自己从仓库文件读，`tokens=0`）。`opened`＝本次运行里展开或查出来读过；`usage.cited`＝agent 在报告里说用到了；`outdated`＝来源文件里已经没有这句话；`scores` 是打分明细。清理队列的 `reason`：`often_removed`、`source_changed`、`no_sign_of_use`、`long_unused`。指标 `memory_cite_rate` 的分母是装了全文、被展开或被引用的条目（目录行与 `native` 不算），分子是 agent 自称引用的。
 
-`MemoryView = MemoryEntry & { canDecide: boolean }`。`rerun=true` 表示这条记忆影响过当前结果，任务已带着修正后的上下文重跑。经 `/confirm` 或 `POST /memories` 同主题新写取代旧条目时同样重跑（响应不带 `rerun`）。任务层记忆只有能操作该任务的人能生效、确认、置顶、标过期，其他人写入或纠正只成为提议。
+`MemoryView = MemoryEntry & { canDecide: boolean }`。`rerun=true` 表示有任务带着修正后的上下文重跑。带 `manifestId` = 人是在那个任务的清单上动手的：能操作该任务时，它装过这一条就重跑，不看 agent 自述引用。经 `/confirm` 或 `POST /memories` 同主题新写取代旧条目时同样重跑（响应不带 `rerun`）。任务层记忆只有能操作该任务的人能生效、确认、置顶、标过期，其他人写入或纠正只成为提议。
 
 ## 7. 治理与度量
 

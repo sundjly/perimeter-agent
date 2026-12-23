@@ -46,6 +46,12 @@ export interface TenantConfig {
 	projects: ProjectConfig[];
 }
 
+export interface CorrectionContext {
+	/** 人是在这份清单上动的手：它所属的任务装过就重做 */
+	manifestId?: string;
+}
+export interface MemoryChange { memory: MemoryEntry; superseded?: string; rerun: boolean }
+
 export interface MessageInput {
 	text: string;
 	project?: string;
@@ -172,8 +178,8 @@ export interface TnaCommands {
 	spotCheck(ctx: Ctx, taskId: string, pass: boolean, note?: string): Task;
 
 	/** 纠正类操作：影响过当前结果的任务会带着修正后的上下文重跑，返回 rerun=true */
-	correctMemory(ctx: Ctx, memoryId: string, content: string): { memory: MemoryEntry; superseded?: string; rerun: boolean };
-	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string): { memory: MemoryEntry; rerun: boolean };
+	correctMemory(ctx: Ctx, memoryId: string, content: string, at?: CorrectionContext): MemoryChange;
+	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string, at?: CorrectionContext): { memory: MemoryEntry; rerun: boolean };
 	removeFromManifest(ctx: Ctx, manifestId: string, memoryId: string): { rerun: boolean };
 
 	resolveProposal(ctx: Ctx, proposalId: string, confirm: boolean, content?: string): PolicyProposal;

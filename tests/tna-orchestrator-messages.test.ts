@@ -148,7 +148,8 @@ it("纠正引用过的记忆：待审阅的任务带着新内容重做", async (
 it("纠正运行中任务拿着的记忆：中止后重开", async (h) => {
 	const memory = fact(h, "修复登录超时要改网关配置");
 	h.executor.script = async (run) => {
-		if (run.spec.prompt.includes("改网关配置")) await run.onAbort;
+		// 不按提示词里有没有旧内容判断：更正说明会点名那条旧的
+		if (h.executor.starts.length === 1) await run.onAbort;
 		return citing(run);
 	};
 	const id = await h.delegate("修复登录超时");
@@ -188,7 +189,9 @@ it("没被引用过的记忆被纠正不触发重跑；从清单移除引用过�
 	assert.equal(h.app.removeFromManifest(alice, manifest, other).rerun, true);
 	await h.idle();
 	assert.equal(h.task(second).state, "in_review", h.task(second).failure?.reason);
-	assert.doesNotMatch(h.executor.specs.at(-1)!.prompt, /支付网关/);
+	// 旧内容只出现在「上下文更正」那一行里，不再作为记忆装载
+	assert.deepEqual(h.executor.specs.at(-1)!.prompt.split("\n").filter((l) => l.includes("支付网关")).map((l) => l.slice(0, 5)), ["上下文更正"]);
+	assert.ok(!h.app.memory.manifest(alice, h.task(second).manifests.at(-1)!).items.some((i) => i.memoryId === other));
 	assert.equal(h.task(id).state, "in_review");
 });
 
