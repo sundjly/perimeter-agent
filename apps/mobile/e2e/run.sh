@@ -38,7 +38,7 @@ flow() {
 		adb logcat -d > logcat.txt || true
 		# 应用闪退的堆栈单独有一份
 		adb logcat -b crash -d | cut -c1-300 | tail -60 || true
-		grep -E " (chromium|cr_|ReactNativeJS|ReactNative|WebView|DEBUG|ActivityManager: (ANR|Process .* has died))|io.github.sundjly.tna.*(died|ANR)" logcat.txt | cut -c1-400 | tail -60 || true
+		grep -E " (chromium|cr_|ReactNativeJS|ReactNative|WebView|DEBUG|ActivityManager: (ANR|Process .* has died))|(ActivityManager|ActivityTaskManager|PackageManager|AndroidRuntime).*io.github.sundjly.tna" logcat.txt | cut -c1-400 | tail -60 || true
 	else
 		xcrun simctl io booted screenshot failed.png || true
 		xcrun simctl spawn booted log show --last 5m --predicate 'process == "TNA"' > app.log 2>&1 || true

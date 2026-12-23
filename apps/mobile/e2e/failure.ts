@@ -21,3 +21,11 @@ for (const name of readdirSync(dir, { recursive: true }) as string[]) {
 	}
 }
 console.log(lines.length ? `── 失败时的界面 ──\n${lines.slice(0, 200).join("\n")}` : `没有找到失败时的界面：${(readdirSync(dir, { recursive: true }) as string[]).join(" ")}`);
+
+// 还没走到断言就停下的（驱动断开、应用启动不了），界面层级里没有，原因只在 Maestro 自己的日志里
+for (const name of readdirSync(dir, { recursive: true }) as string[]) {
+	if (!/(^|\/)maestro\.log$/.test(name)) continue;
+	const log = readFileSync(join(dir, name), "utf8").split("\n").filter(Boolean);
+	const why = log.filter((l) => /\b(ERROR|WARN|FAILED)\b|Exception|Caused by|StatusRuntime/.test(l));
+	console.log(`── ${name} ──\n${[...why.slice(-40), "…… 最后几行", ...log.slice(-25)].map((l) => l.slice(0, 400)).join("\n")}`);
+}
