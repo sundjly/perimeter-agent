@@ -38,6 +38,7 @@ const finding = (severity: "warn" | "blocker", criterionId?: string): Partial<Ve
 });
 
 it("阻断意见把那条标准判为被推翻，意见就是它的证据，第一句话说清什么定了胜负", async (h) => {
+	h.executor.proven();
 	draftWith(h);
 	h.verifyResult = () => finding("blocker", "c2");
 	const id = await h.run();
