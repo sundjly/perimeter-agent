@@ -348,6 +348,8 @@ export class TnaApp implements TnaCommands {
 				delete s.repair;
 				delete s.submission;
 				delete s.heldQuestion;
+				delete s.overflowed;
+				delete s.freshSession;
 				const renew = s.poisoned || s.sessionGone;
 				s.nextReason = renew || task.runs === 0 ? "first" : "resumed";
 				const notes = [s.feedback, `上一次运行失败后，人要求重试：${reason}`];

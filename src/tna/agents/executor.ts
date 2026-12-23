@@ -303,6 +303,10 @@ class AgentRun implements RunHandle {
 			},
 		});
 		try {
+			if (spec.freshConversation) {
+				delete session.conversations[agentId];
+				save();
+			}
 			result = await attempt(session.conversations[agentId]);
 			if (result.kind === "failed" && result.resumeLost && !this.#stop) {
 				// 会话记录被用户清掉了：工作区还在，换新会话从当前状态接着做

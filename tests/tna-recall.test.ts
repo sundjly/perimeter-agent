@@ -4,9 +4,9 @@ import { describe, it } from "node:test";
 import { alice, as, type FakeRun, type Harness, harness } from "./fixtures/tna-fakes.ts";
 
 const owner = as("olivia");
-const test = (name: string, fn: (h: Harness) => Promise<void>): void => {
+const test = (name: string, fn: (h: Harness) => Promise<void>, options: Parameters<typeof harness>[0] = {}): void => {
 	it(name, async () => {
-		const h = harness();
+		const h = harness(options);
 		await h.app.start();
 		try {
 			await fn(h);
@@ -198,5 +198,67 @@ describe("追回错过的结论", () => {
 		assert.throws(() => h.app.actRecall(as("wendy"), recall, { taskId: view.tasks[0]!.taskId, action: "fine" }), /只有委派人/);
 		assert.throws(() => h.app.recall(as("olivia", "t2"), recall), /不存在/);
 		assert.throws(() => h.app.recallMemory(as("wendy"), memory), /无权/);
+	});
+});
+
+describe("长任务与超长对话", () => {
+	test("八十轮意见，每一条都还在下一次运行的提示词里", async (h) => {
+		h.executor.script = async (run) => {
+			run.write("src/a.ts", run.spec.runId);
+			return run.complete({ summary: "本轮做了很多改动。".repeat(100) });
+		};
+		const id = await h.run("修复登录超时");
+		for (let i = 0; i < 80; i++) {
+			const { version } = h.app.card(alice, id);
+			h.app.requestChanges(alice, id, { expectedVersion: version, summary: `第${i}轮意见：边界情况${i}要处理，${"细节说明".repeat(30)}`, commentIds: [], cause: "execution" });
+			await h.idle();
+		}
+		const last = h.executor.specs.at(-1)!.prompt;
+		assert.deepEqual(Array.from({ length: 80 }, (_, i) => i).filter((i) => !last.includes(`边界情况${i}要`)), []);
+		assert.equal(h.task(id).comments.filter((c) => c.text.includes("放不下")).length, 0);
+	});
+
+	test("意见多到实在放不下：任务上说一次少带了多少，不悄悄丢", async (h) => {
+		h.executor.script = async (run) => {
+			run.write("src/a.ts", run.spec.runId);
+			return run.complete({});
+		};
+		const id = await h.run("修复登录超时");
+		for (let i = 0; i < 420; i++) {
+			const { version } = h.app.card(alice, id);
+			h.app.requestChanges(alice, id, { expectedVersion: version, summary: `第${i}轮意见：边界情况${i}要处理，${"细节说明".repeat(12)}`, commentIds: [], cause: "execution" });
+			await h.idle();
+		}
+		assert.equal(h.task(id).state, "in_review");
+		assert.ok(h.executor.specs.at(-1)!.prompt.includes("边界情况419要"));
+		assert.equal(h.task(id).comments.filter((c) => c.text.includes("放不下")).length, 1);
+	});
+
+	test("第一次报对话超长：同一工作区换新会话再试，再超长才算失败", async (h) => {
+		let n = 0;
+		h.executor.script = async (run) => {
+			run.write("src/a.ts", "做到一半");
+			return ++n === 1 ? { kind: "failed", reason: "API Error: prompt is too long" } : run.complete({});
+		};
+		const id = await h.run("修复登录超时");
+		assert.equal(h.task(id).state, "in_review", JSON.stringify(h.task(id).failure));
+		const [first, second] = h.executor.specs;
+		assert.equal(first!.freshConversation, undefined);
+		assert.equal(second!.freshConversation, true);
+		assert.equal(second!.sessionRef, first!.sessionRef, "工作区不换");
+		assert.match(second!.prompt, /新会话/);
+		assert.match(second!.prompt, /修复登录超时/);
+
+		h.executor.script = async () => ({ kind: "failed", reason: "prompt is too long" });
+		const again = await h.run("修复登录超时的提示文案");
+		assert.equal(h.task(again).state, "failed");
+		assert.equal(h.task(again).runs, 2);
+	}, { agentTools: true });
+
+	test("执行端开不了新会话的（网关），超长照旧算失败", async (h) => {
+		h.executor.script = async () => ({ kind: "failed", reason: "prompt is too long" });
+		const id = await h.run("修复登录超时");
+		assert.equal(h.task(id).state, "failed");
+		assert.equal(h.task(id).runs, 1);
 	});
 });

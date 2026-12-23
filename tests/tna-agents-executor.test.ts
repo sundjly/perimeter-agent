@@ -117,6 +117,13 @@ for (const kind of ["claude", "codex", "acp"] as const) {
 			}
 			if (kind === "acp") assert.ok(Math.abs(first.sum("costUsd") + second.sum("costUsd") - 0.02) < 1e-9);
 		});
+		it("要求开新会话时不续接，工作区照旧", async () => {
+			const { executor, log } = setup({ kind });
+			await executor.start(spec("r1", [{ write: "b.txt" }, { say: "a" }]), recorder().hooks).result;
+			await executor.start(spec("r2", [{ say: "b" }], { freshConversation: true }), recorder().hooks).result;
+			assert.equal(log().at(-1)!.args.includes("--resume"), false);
+			assert.deepEqual((await executor.diff("s1")).files, ["b.txt"]);
+		});
 		it("旧会话找不到时换新会话接着做", async () => {
 			const { executor, make } = setup({ kind, env: { FAKE_LOST_SESSION: "1" } });
 			await executor.start(spec("r1", [{ write: "b.txt" }, { say: "a" }]), recorder().hooks).result;

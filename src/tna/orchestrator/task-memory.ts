@@ -32,12 +32,12 @@ interface Decided { key: string; line: string; short: string; author: string; qu
 const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
 const failureKey = (s: string): string => flat(s).toLowerCase().replace(/\d+/g, "#").slice(0, 200);
 
-/** 人作过的决定与修改意见，按时间先后；同一个问题只留最后一次的答复 */
-function decisionsOf(task: Task, events: readonly TaskEvent[]): Decided[] {
+/** 人作过的决定与修改意见，按时间先后；同一个问题只留最后一次的答复。delegated = 连代人作的决定也算 */
+function decisionsOf(task: Task, events: readonly TaskEvent[], delegated = false): Decided[] {
 	const skip = new Set(task.decisionRequests.filter((r) => r.kind === "step_approval" || r.kind === "budget").map((r) => r.id));
 	const out = new Map<string, Decided & { at: number }>();
 	for (const d of task.decisions) {
-		if (d.by.kind !== "human" || skip.has(d.requestId ?? "")) continue;
+		if ((d.by.kind !== "human" && !(delegated && d.by.onBehalfOf !== undefined)) || skip.has(d.requestId ?? "")) continue;
 		const question = flat(d.question);
 		const why = d.rationale ? `（${clip(flat(d.rationale), 160)}）` : "";
 		out.delete(question);
@@ -50,7 +50,8 @@ function decisionsOf(task: Task, events: readonly TaskEvent[]): Decided[] {
 	for (const e of events) {
 		if (e.body.type !== "changes.requested" || e.actor.kind !== "human") continue;
 		const text = flat(e.body.summary);
-		out.set(`changes:${e.seq}`, { key: `changes:${e.seq}`, at: e.at, author: e.actor.id, quote: clip(text, 500), line: `审阅意见：${clip(text, 400)}`, short: `审阅意见：${clip(text, 80)}` });
+		const comments = e.body.commentIds.flatMap((id) => task.comments.find((c) => c.id === id && c.status !== "withdrawn")?.text ?? []).map(flat);
+		out.set(`changes:${e.seq}`, { key: `changes:${e.seq}`, at: e.at, author: e.actor.id, quote: clip(text, 500), line: `审阅意见：${[clip(text, 400), ...comments.map((c) => clip(c, 400))].join("；")}`, short: `审阅意见：${clip(text, 80)}` });
 	}
 	return [...out.values()].sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : 1));
 }
@@ -66,6 +67,14 @@ function failuresOf(events: readonly TaskEvent[]): { key: string; text: string; 
 		seen.set(key, { key, text: clip(flat(reason), 300), times });
 	}
 	return [...seen.values()].slice(-MAX_FAILURES);
+}
+
+/** 仍然有效的人的指示，最后说的在后。人从任务记忆里删掉或改过的不算 */
+export function standingInstructions(core: Core, task: Task): { line: string; quote: string; changes: boolean }[] {
+	const ctx = core.sys(task.tenantId);
+	const dropped = new Set(core.settings.db.all<{ key: string; memory_id: string }>("SELECT key, memory_id FROM tna_task_memory WHERE tenant_id=? AND task_id=? AND memory_id IS NOT NULL AND folded=0", task.tenantId, task.id)
+		.filter((r) => core.memory.store.get(ctx, r.memory_id)?.status !== "active").map((r) => r.key));
+	return decisionsOf(task, core.store.events(ctx, task.id), true).filter((d) => !dropped.has(d.key)).map((d) => ({ line: d.line, quote: d.quote, changes: d.key.startsWith("changes:") }));
 }
 
 /** 汇总按先后切块：块一旦写满就不再变，之后只有最后一块会更新 */

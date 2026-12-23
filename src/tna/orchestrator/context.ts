@@ -35,6 +35,7 @@ export interface ActiveRun {
 	messageIds: string[];
 	/** 提示词里带了哪些决策答复 */
 	answered?: string[];
+	freshSession?: boolean;
 }
 
 /** 运行做完了但有步骤没人批复：结果先扣着等人决定 */
@@ -91,6 +92,12 @@ export interface OrchState {
 	replayHistory?: boolean;
 	/** agent 声明过几次外部等待 */
 	waits?: number;
+	/** 对话超长换过一次新会话；再超长就算失败 */
+	overflowed?: boolean;
+	/** 下一次运行开新的 agent 会话，工作区不换 */
+	freshSession?: boolean;
+	/** 历次指示放不下已经在任务上说过 */
+	historyDropped?: boolean;
 	/** 打断额度用完时扣下的 agent 提问 */
 	heldQuestion?: { run: ActiveRun; decision: Pick<DecisionRequest, "question" | "options" | "recommended"> };
 	/** 要求修改时没有勾选的评论 */

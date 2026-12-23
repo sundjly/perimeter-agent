@@ -12,7 +12,7 @@ import { type AgentReport, parseReport } from "./report.ts";
 import { RunTrace } from "./run-trace.ts";
 import { type Base, baseFor, upstreamOf, workBase } from "./stack.ts";
 import { correctionNotes } from "./rerun.ts";
-import { syncTaskMemory } from "./task-memory.ts";
+import { standingInstructions, syncTaskMemory } from "./task-memory.ts";
 import { AGENT_DECISION_TIMEOUT_MIN, MAX_COMMANDS_PER_TASK, MAX_LOST_RUNS, PLAN_TIMEOUT_MIN } from "./settings.ts";
 
 export function repoOf(core: Core, task: Task): string {
@@ -71,21 +71,20 @@ function unconsumedAnswers(task: Task, state: OrchState): DecisionRequest[] {
 		&& (r.status === "resolved" || r.status === "expired") && r.resolution && !state.answered.includes(r.id));
 }
 
-const MAX_HISTORY_CHARS = 8000;
+/** 历次指示占提示词的字节上限，放不下整个提示词时逐档收紧 */
+const HISTORY_BYTES = [20_000, 8000, 2000, 0];
+const HISTORY_FULL = 12;
 
-/** 换了全新会话后，历史只能靠提示词带过去 */
-function humanHistory(core: Core, task: Task): string {
-	const skip = new Set(task.decisionRequests.filter((r) => r.kind === "step_approval" || r.kind === "budget").map((r) => r.id));
-	const decisions = task.decisions.filter((d) => (d.by.kind === "human" || d.by.onBehalfOf !== undefined) && !skip.has(d.requestId ?? ""))
-		.map((d) => `决定：${d.question} → ${d.choice}${d.rationale ? `（${d.rationale}）` : ""}`);
-	const changes = core.store.events(core.sys(task.tenantId), task.id).flatMap((e) => (e.body.type !== "changes.requested" ? [] : [
-		[`修改意见：${e.body.summary}`, ...e.body.commentIds.flatMap((id) => task.comments.find((c) => c.id === id && c.status !== "withdrawn")?.text ?? [])].join("\n"),
-	]));
-	const lines = [...decisions, ...changes];
-	// 全部带上会随任务变长而放不下；更早的已在任务记忆的汇总里
-	let room = MAX_HISTORY_CHARS;
-	const kept = lines.length - lines.findLastIndex((l) => (room -= l.length + 1) < 0) - 1;
-	return kept >= lines.length ? lines.join("\n") : ["（更早的决定见工作记忆）", ...lines.slice(lines.length - Math.max(1, kept))].join("\n");
+/** 全部带上；放不下先把早的缩短，再放不下才丢最早的，丢了几条如实返回 */
+function fitHistory(lines: readonly string[], max: number): { text: string; dropped: number } {
+	let out: string[] = [];
+	for (const short of [400, 80, 40]) {
+		out = lines.map((l, i) => (i < lines.length - HISTORY_FULL ? clip(l, short) : l));
+		if (Buffer.byteLength(out.join("\n")) <= max) return { text: out.join("\n"), dropped: 0 };
+	}
+	let used = 0;
+	const from = out.findLastIndex((l) => (used += Buffer.byteLength(l) + 1) > max) + 1;
+	return { text: out.slice(from).join("\n"), dropped: from };
 }
 
 /** 未处理评论里只有能操作任务的人写的、且没被要求修改的人略过的，才交给 agent */
@@ -122,14 +121,59 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 			})),
 		} : {}),
 		...(base || state.moved ? { base: { ...(base ? { title: base.task.title } : {}), moved: state.moved === true } } : {}),
-		...(state.replayHistory ? { history: humanHistory(core, task) } : {}),
 		...(feedback ? { feedback } : {}),
 		...(reason !== "first" && prior ? { priorSummary: prior } : {}),
 		...(core.settings.agentTools && !core.executorOf(task).remote ? { memoryTools: true } : {}),
 	};
-	if (purpose === "plan") return buildPlanPrompt(input);
 	const approved = task.plan.length > 0 && planApproved(task) ? task.plan.map((p) => `- ${p.text}`).join("\n") : "";
-	return buildRunPrompt({ ...input, reason, ...(approved ? { approvedPlan: approved } : {}) });
+	const build = (history: string): string => {
+		const all = history ? { ...input, history } : input;
+		return purpose === "plan" ? buildPlanPrompt(all) : buildRunPrompt({ ...all, reason, ...(approved ? { approvedPlan: approved } : {}) });
+	};
+	if (task.runs === 0 && !state.replayHistory) return build("");
+	return withHistory(core, task, state.replayHistory === true, build);
+}
+
+/**
+ * 仍然有效的指示每一条都要到下一次运行：清单和反馈里没带到的补进历次指示里。
+ * 换了全新会话时整份都带。
+ */
+function withHistory(core: Core, task: Task, all: boolean, build: (history: string) => string): string {
+	const standing = standingInstructions(core, task);
+	const wanted = new Set<number>(all ? standing.keys() : []);
+	let prompt = build("");
+	for (;;) {
+		const before = wanted.size;
+		standing.forEach((d, i) => {
+			if (!prompt.includes(d.line) && !(d.changes && prompt.includes(d.quote))) wanted.add(i);
+		});
+		if (wanted.size === 0 || (wanted.size === before && !all)) return prompt;
+		const lines = standing.flatMap((d, i) => (wanted.has(i) ? [d.line] : []));
+		for (const max of HISTORY_BYTES) {
+			const fitted = fitHistory(lines, max);
+			try {
+				prompt = build(fitted.text);
+			} catch (err) {
+				if (max === 0 || !(err instanceof TnaError && err.code === "invalid_input")) throw err;
+				continue;
+			}
+			if (fitted.dropped > 0) noteDropped(core, task, fitted.dropped);
+			break;
+		}
+		// 补进历史可能挤掉资料段里原本带着的几条，再查一遍
+		if (wanted.size === before) return prompt;
+		all = false;
+	}
+}
+
+function noteDropped(core: Core, task: Task, dropped: number): void {
+	if (core.state(task.tenantId, task.id).historyDropped) return;
+	core.update(task.tenantId, task.id, (s) => { s.historyDropped = true; });
+	const { actor } = core.sys(task.tenantId);
+	core.append(task.tenantId, actor, task.id, {
+		type: "comment.added",
+		comment: { id: core.newId("cmt"), at: core.now(), by: actor.id, text: `这个任务的历次意见太多，提示词放不下：最早的 ${dropped} 条没有带给 agent。要保留的请再说一次，或另开任务`, status: "open" },
+	});
 }
 
 /** 记下 run.started 与本次运行的全部输入；返回 undefined = 预算已超，转入等待 */
@@ -180,6 +224,7 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 			// 只重写报告块的运行沿用原运行带过的内容
 			messageIds: repair?.messageIds ?? attachedMessages(core, task).map((m) => m.id),
 			answered: repair?.answered ?? answers.map((a) => a.id),
+			...(state.freshSession ? { freshSession: true } : {}),
 		};
 		const given = [...run.messageIds, ...actionableComments(core, task, state).map((c) => c.id)];
 		// 更正里引了旧条目的原文：它被彻底删除时，这份提示词也得删
@@ -187,6 +232,7 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		core.update(tenantId, id, (s) => {
 			s.activeRun = run;
 			s.consumed = [...new Set([...s.consumed ?? [], ...given])];
+			delete s.freshSession;
 		});
 		return run;
 	});
@@ -206,6 +252,7 @@ export function launchRun(core: Core, tenantId: string, taskId: string): void {
 			...(executor.agent ? { agent: executor.agent } : {}), ...(executor.model ? { agentModel: executor.model } : {}),
 			...(run.base === undefined ? {} : { base: run.base }),
 			...(run.purpose === "work" ? { ran: ranOutside(journal(core, tenantId, taskId)) } : {}),
+			...(run.freshSession ? { freshConversation: true as const } : {}),
 			readOnly: run.purpose === "plan", stepApproval: task.contract?.autonomy === "L1",
 			...(task.contract ? { maxCostUsd: Math.max(0, task.contract.budget.costUsd - task.usage.costUsd) } : {}),
 		};
@@ -413,6 +460,8 @@ function redeliver(core: Core, driver: Driver, approvalId: string, err: unknown)
  * 修好后重试不该丢掉整个工作区
  */
 const REJECTED = /dlp_block|^413\b|context_length_exceeded|context[ _]window|maximum context length|prompt is too long|request_too_large/i;
+/** 其中只是对话太长的：换个新会话就能接着做，工作区不用动 */
+const OVERFLOW = /^413\b|context_length_exceeded|context[ _]window|maximum context length|prompt is too long|request_too_large/i;
 
 async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promise<void> {
 	const { tenantId, taskId } = driver;
@@ -436,6 +485,16 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			delete s.activeRun;
 		});
 		if (state.lost > MAX_LOST_RUNS) core.fail(tenantId, taskId, `连续接不回运行：${outcome.reason}`);
+		return;
+	}
+	if (outcome.kind === "failed" && OVERFLOW.test(outcome.reason) && !outcome.reason.includes("dlp_block") && !core.state(tenantId, taskId).overflowed && !core.executorOf(task).remote) {
+		core.update(tenantId, taskId, (s) => {
+			s.overflowed = s.freshSession = s.replayHistory = true;
+			s.nextReason = "recovered";
+			s.feedback = [s.feedback, "上一个会话的对话太长，接不下去了，这是一个新会话。工作区里是已经做了的改动：先看 git status 和 git diff，接着做。"].filter(Boolean).join("\n");
+			delete s.activeRun;
+			delete s.repair;
+		});
 		return;
 	}
 	if (outcome.kind !== "completed") {
@@ -492,6 +551,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			// 只记真正写进过提示词的答复
 			s.answered = [...new Set([...s.answered, ...(run.answered ?? [])])];
 			delete s.replayHistory;
+			delete s.overflowed;
 			if (run.purpose === "work" && report.status === "done") delete s.corrections;
 			delete s.moved;
 		});

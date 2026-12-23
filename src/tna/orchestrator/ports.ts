@@ -49,6 +49,8 @@ export interface RunSpec {
 	maxCostUsd?: number;
 	/** 中断前已经执行成功、有外部效果的命令（打过码）：原样再来要人批 */
 	ran?: readonly string[];
+	/** 不续接原来的 agent 会话（它已经长到接不下去），工作区照旧 */
+	freshConversation?: true;
 }
 
 export interface ApprovalRequest {
