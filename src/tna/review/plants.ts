@@ -9,6 +9,9 @@ export interface Plant extends PlantText {
 	defect: DefectClass;
 	/** 缺陷所在的文件 */
 	path: string;
+	/** 缺陷在改动后文件里的行号范围；干净样本没有 */
+	sites: { path: string; from: number; to: number }[];
+	clean?: true;
 	diff: string;
 	files: string[];
 }
@@ -32,17 +35,59 @@ function diffLines(a: readonly string[], b: readonly string[]): string[] {
 	return out;
 }
 
+// 起始行号取自内容：每次都从第 1 行开始会让样本一眼可辨
+const startOf = (path: string): number => 3 + (parseInt(sha256(path).slice(0, 4), 16) % 60);
+
 function fileDiff(f: PlantCase["files"][number]): string {
-	// 起始行号取自内容：每次都从第 1 行开始会让样本一眼可辨
-	const start = 3 + (parseInt(sha256(f.path).slice(0, 4), 16) % 60);
+	const start = startOf(f.path);
 	return [
 		`diff --git a/${f.path} b/${f.path}`, `index ${sha256(f.before.join("\n")).slice(0, 7)}..${sha256(f.after.join("\n")).slice(0, 7)} 100644`,
 		`--- a/${f.path}`, `+++ b/${f.path}`, `@@ -${start},${f.before.length} +${start},${f.after.length} @@`, ...diffLines(f.before, f.after), "",
 	].join("\n");
 }
 
-export function builtinPlant(c: PlantCase, lang: PlantLang): Plant {
-	return { ...c[lang], key: c.id, defect: c.defect, path: c.files[0]!.path, diff: c.files.map(fileDiff).join(""), files: c.files.map((f) => f.path) };
+export function builtinPlant(c: PlantCase, lang: PlantLang, clean = false): Plant {
+	const sites: Plant["sites"] = [];
+	const files = c.files.map((f, i) => {
+		let text = f.after.join("\n");
+		for (const fix of c.fix.filter((x) => x.file === i)) {
+			const at = text.indexOf(fix.from);
+			const from = startOf(f.path) + text.slice(0, at).split("\n").length - 1;
+			sites.push({ path: f.path, from, to: from + fix.from.split("\n").length - 1 });
+			text = text.replace(fix.from, () => fix.to);
+		}
+		return clean ? { ...f, after: text.split("\n") } : f;
+	});
+	return {
+		...c[lang], key: clean ? `clean:${c.id}` : c.id, defect: c.defect, path: c.files[0]!.path, sites: clean ? [] : sites,
+		diff: files.map(fileDiff).join(""), files: files.map((f) => f.path), ...(clean ? { clean } : {}),
+	};
+}
+
+/** 干净样本：标题与目标和带缺陷的一模一样，只是代码是对的 */
+export function pickClean(lastUsed: ReadonlyMap<string, number>, seed: string, lang: PlantLang, count: number, skip: ReadonlySet<string>): Plant[] {
+	const order = (c: PlantCase): string => sha256(`${seed}\0clean\0${c.id}`);
+	const used = (c: PlantCase): number => lastUsed.get(`clean:${c.id}`) ?? 0;
+	return PLANT_CASES.filter((c) => !skip.has(c.id)).sort((a, b) => used(a) - used(b) || (order(a) < order(b) ? -1 : 1)).slice(0, count).map((c) => builtinPlant(c, lang, true));
+}
+
+/** 这些缺陷是「少了东西」，指不出行时点名没满足的验收标准也算 */
+const OMISSIONS: ReadonlySet<DefectClass> = new Set<DefectClass>(["missing_authorization", "missing_null_check"]);
+const NEAR = 3;
+const LINE_IN_TEXT = /(?:第\s*|\blines?\s+|:|\bL)(\d+)/gi;
+
+interface Claim { severity: string; text: string; criterionId?: string; path?: string; line?: number }
+
+/** 这条意见说的是不是埋下的那一处：要够重，且指到那个文件的那几行附近 */
+export function pointsAt(finding: Claim, plant: Plant): boolean {
+	if (finding.severity === "info") return false;
+	if (OMISSIONS.has(plant.defect) && finding.criterionId === "c1") return true;
+	const lines = [...(finding.line === undefined ? [] : [finding.line]), ...[...finding.text.matchAll(LINE_IN_TEXT)].map((m) => Number(m[1]))];
+	return plant.sites.some((site) => {
+		const name = site.path.slice(site.path.lastIndexOf("/") + 1);
+		const named = finding.text.includes(name) || (finding.path !== undefined && (finding.path === name || finding.path.endsWith(`/${name}`)));
+		return named && lines.some((line) => line >= site.from - NEAR && line <= site.to + NEAR);
+	});
 }
 
 /** 内置样本里最久没用过的排前面；同样久的按 seed 打散，猜不出下一个是什么 */
@@ -106,7 +151,7 @@ export function mutateAccepted(source: AcceptedChange, seed: string, lang: Plant
 	if (!site) return undefined;
 	const diff = replaceAdded(source.diff, site);
 	return diff === undefined ? undefined : {
-		key: `mutated:${source.taskId}`, defect: site.defect, path: site.path, diff, files: files.map((f) => f.newPath ?? f.oldPath!),
+		key: `mutated:${source.taskId}`, defect: site.defect, path: site.path, diff, sites: [{ path: site.path, from: site.line, to: site.line }], files: files.map((f) => f.newPath ?? f.oldPath!),
 		title: source.title, goal: source.goal, criterion: source.criterion, intent: source.intent,
 		explanation: EXPLAIN[lang](site.path, site.line, site.before.trim(), site.after.trim()),
 	};

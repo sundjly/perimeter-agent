@@ -52,6 +52,8 @@ export interface VerifyRequest {
 	executorModel: string;
 	/** 预风险 */
 	risk: RiskLevel;
+	/** 只用同模型那一档（校准用） */
+	only?: "same";
 	signal?: AbortSignal;
 }
 export type VerifyFn = (request: VerifyRequest, meter: Meter) => Promise<VerifierReport>;
@@ -82,6 +84,8 @@ export interface TnaAppOptions {
 	draft: DraftFn;
 	route: RouteFn;
 	verify: VerifyFn;
+	/** 独立与同模型两档验证器都配了：同模型那档另行校准 */
+	calibrateSameModel?: boolean;
 	policy: CommandPolicy;
 	slots?: number;
 	interruptLimit?: number;
@@ -106,7 +110,7 @@ export interface TnaAppOptions {
 	evidence?: EvidenceCollector;
 }
 
-type Optional = "agents" | "evidence" | "repoCheckout";
+type Optional = "agents" | "evidence" | "repoCheckout" | "calibrateSameModel";
 export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOptions, Optional>;
 
 export function withDefaults(options: TnaAppOptions): Settings {

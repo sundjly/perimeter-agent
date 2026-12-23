@@ -79,9 +79,10 @@ export function createTna(options: CreateTnaOptions): TnaApp {
 
 	const check: VerifyFn = (request, meter) => {
 		const same = metered(models.verifier?.same, meter);
-		const different = [models.verifier?.different ?? []].flat().map((c) => metered(c, meter)!);
+		const different = request.only === "same" ? [] : [models.verifier?.different ?? []].flat().map((c) => metered(c, meter)!);
 		return verify({ ...request, ...timeout, clients: { ...(same ? { same } : {}), different }, now: options.db.clock.now() });
 	};
 
-	return new TnaApp({ ...rest, draft, route, verify: check });
+	const calibrateSameModel = Boolean(models.verifier?.same) && [models.verifier?.different ?? []].flat().length > 0;
+	return new TnaApp({ ...rest, draft, route, verify: check, ...(calibrateSameModel ? { calibrateSameModel } : {}) });
 }

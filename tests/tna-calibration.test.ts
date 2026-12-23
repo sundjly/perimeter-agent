@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTnaServer } from "../src/tna/api/server.ts";
 import { TnaError } from "../src/tna/db.ts";
-import { PLANT_TTL_DAYS, VERIFIER_SAMPLES } from "../src/tna/orchestrator/calibration.ts";
+import { PLANT_TTL_DAYS, VERIFIER_CLEAN, VERIFIER_SAMPLES } from "../src/tna/orchestrator/calibration.ts";
 import { parseDiff } from "../src/tna/review/diff.ts";
 import { DEFECTS, PLANT_CASES } from "../src/tna/review/plant-cases.ts";
-import { builtinPlant, mutateAccepted, pickBuiltin } from "../src/tna/review/plants.ts";
+import { builtinPlant, mutateAccepted, pickBuiltin, pointsAt } from "../src/tna/review/plants.ts";
 import { alice, as, type Harness, harness, tenants } from "./fixtures/tna-fakes.ts";
 
 const olivia = as("olivia");
@@ -63,28 +63,57 @@ test("由历史改动变异：只改坏一行、说得出改了哪里、结果�
 	assert.equal(mutateAccepted(from("不是 diff"), "s", "zh"), undefined);
 });
 
-test("验证器校准：把带缺陷的 diff 直接交给验证器，结果进检出率；没跑成不算漏检", async () => {
+test("验证器校准：指得出埋在哪才算发现；干净样本拦了算误报；没跑成不算", async () => {
 	await withApp(async (h) => {
 		const { calibration } = h.app.learning;
-		let n = 0;
-		h.verifyResult = () => ([
-			{ conclusion: "fail" as const, findings: [{ severity: "blocker" as const, text: "条件写反了" }] },
-			{ conclusion: "pass" as const, findings: [] },
-			{ conclusion: "unavailable" as const, findings: [] },
-		][n++]!);
+		h.verifyResult = () => {
+			const { diffs, goal } = h.verifications.at(-1)!;
+			const sample = PLANT_CASES.find((c) => c.zh.goal === goal)!;
+			const clean = builtinPlant(sample, "zh", true).diff === diffs[0]!.text;
+			// 「什么都没看」式的回答：说有问题，却指不出在哪
+			return clean ? { conclusion: "pass", findings: [] } : { conclusion: "fail", findings: [{ severity: "blocker", text: "我什么都没看" }] };
+		};
 		const headBefore = h.app.store.headSeq("t1");
-		assert.deepEqual(calibration.start(olivia, "web", { verifier: true, humans: false }), { verifier: VERIFIER_SAMPLES, humans: 0 });
+		assert.deepEqual(calibration.start(olivia, "web", { verifier: true, humans: false }), { verifier: VERIFIER_SAMPLES + VERIFIER_CLEAN, humans: 0 });
 		await h.idle();
-		assert.equal(h.verifications.length, 3);
+		assert.equal(h.verifications.length, VERIFIER_SAMPLES + VERIFIER_CLEAN);
 		assert.ok(h.verifications.every((v) => v.diffs[0]!.text.startsWith("diff --git") && !JSON.stringify(v).includes("explanation")), "不能把答案一起给它");
 		const out = calibration.verifierRuns(olivia, "web");
-		assert.deepEqual([out.total, out.detected, out.runs.length], [2, 1, 3]);
-		assert.equal(h.app.pace.detectionRate(olivia, "verifier").rate, 0.5);
+		assert.deepEqual([out.total, out.detected, out.cleanTotal, out.falseAlarms], [VERIFIER_SAMPLES, 0, VERIFIER_CLEAN, 0]);
+		assert.equal(h.app.pace.detectionRate(olivia, "verifier").rate, 0);
 		assert.equal(h.app.store.headSeq("t1"), headBefore, "没有任何任务事件");
 		const grant = h.app.autonomy.listGrants(olivia).find((g) => g.repo === "site")!;
 		assert.equal(grant.status, "downgraded");
 		assert.match(grant.statusReason!, /^校准未检出：/);
 	});
+});
+
+test("指到埋点那几行才算发现；逐条说有问题的验证器在干净样本上记误报；同模型另算", async () => {
+	for (const c of PLANT_CASES) for (const lang of ["zh", "en"] as const) {
+		const p = builtinPlant(c, lang);
+		assert.equal(p.sites.length, c.fix.length, c.id);
+		assert.notEqual(builtinPlant(c, lang, true).diff, p.diff, c.id);
+		for (const site of p.sites) {
+			assert.ok(pointsAt({ severity: "warn", text: "x", path: site.path, line: site.from }, p), c.id);
+			assert.ok(!pointsAt({ severity: "info", text: "x", path: site.path, line: site.from }, p));
+			assert.ok(!pointsAt({ severity: "blocker", text: "x", path: site.path, line: site.to + 20 }, p));
+			assert.ok(!pointsAt({ severity: "blocker", text: "x", path: "src/other.ts", line: site.from }, p));
+		}
+		assert.equal(pointsAt({ severity: "blocker", text: "没做到", criterionId: "c1" }, p), c.defect === "missing_authorization" || c.defect === "missing_null_check", c.id);
+	}
+	const h = harness({ calibrateSameModel: true });
+	try {
+		await h.app.start();
+		h.verifyResult = () => ({ conclusion: "mixed", findings: [{ severity: "warn", text: "可能有问题" }] });
+		h.app.learning.calibration.start(olivia, "web", { verifier: true, humans: false });
+		await h.idle();
+		assert.equal(h.verifications.filter((v) => v.only === "same").length, VERIFIER_SAMPLES + VERIFIER_CLEAN);
+		const out = h.app.learning.calibration.verifierRuns(olivia, "web");
+		assert.deepEqual([out.detected, out.falseAlarms, out.same!.total, out.same!.falseAlarms], [0, VERIFIER_CLEAN, VERIFIER_SAMPLES, VERIFIER_CLEAN]);
+		assert.equal(h.app.pace.detectionRate(olivia, "verifier").total, VERIFIER_SAMPLES);
+	} finally {
+		await h.close();
+	}
 });
 
 test("人的校准：本人在收件箱里看到它，接受即漏检，当场揭晓；别人看不见，不留任务痕迹", async () => {
@@ -255,5 +284,23 @@ test("经接口：埋点与真任务走同一套地址；揭晓只在作出决�
 		} finally {
 			await server.close();
 		}
+	});
+});
+
+test("升级前量的验证器结果留着但不计数，没跑完的作废", async () => {
+	await withApp(async (h) => {
+		const { db } = h;
+		// 退回到旧表结构，写一条旧判法的结果，再让迁移跑一遍
+		db.raw.exec("ALTER TABLE tna_calibrations DROP COLUMN rule; ALTER TABLE tna_calibrations DROP COLUMN track");
+		db.run("DELETE FROM tna_migrations WHERE id='orch-calibration-2'");
+		for (const [id, status] of [["task_old", "detected"], ["task_open", "open"]]) db.run(
+			"INSERT INTO tna_calibrations (tenant_id, id, project, task_type, repo, subject, plant_key, defect, plant, comments, status, created_at) VALUES ('t1',?,'web','bug-fix','site','verifier','logic-coupon','logic_inversion',?,'[]',?,1)",
+			id!, JSON.stringify(builtinPlant(PLANT_CASES[0]!, "zh")), status!);
+		h.app.pace.plantOutcome({ tenantId: "t1", actor: { kind: "system", id: "s" } }, { taskId: "task_old", reviewer: "verifier", detected: true });
+		await h.crash();
+		await h.restart();
+		const out = h.app.learning.calibration.verifierRuns(olivia, "web");
+		assert.deepEqual([out.total, out.detected, out.runs.map((r) => [r.id, r.status, r.oldRule]).sort()], [0, 0, [["task_old", "detected", true], ["task_open", "void", true]]]);
+		assert.equal(h.app.pace.detectionRate(olivia, "verifier").total, 0);
 	});
 });

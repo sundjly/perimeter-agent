@@ -7,7 +7,7 @@
 import { sha256, TnaError } from "../db.ts";
 import { buildCard, checkInspection } from "../review/card.ts";
 import { DEFECTS, type DefectClass } from "../review/plant-cases.ts";
-import { mutateAccepted, pickBuiltin, type Plant, type PlantLang } from "../review/plants.ts";
+import { mutateAccepted, pickBuiltin, type Plant, type PlantLang, pickClean, pointsAt } from "../review/plants.ts";
 import { ENGINE_VERSION } from "../review/risk.ts";
 import type { Contract, Ctx, InboxItem, ReviewCard, ReviewComment, Task } from "../types.ts";
 import type { ProjectConfig } from "./commands.ts";
@@ -35,7 +35,15 @@ export interface CalibrationReveal {
 	at: number;
 }
 
-export interface VerifierRun { id: string; defect: DefectClass; title: string; mutated: boolean; status: "open" | "detected" | "missed" | "void"; model?: string; costUsd: number; detail?: string; at: number }
+export interface VerifierRun {
+	id: string; defect: DefectClass; title: string; mutated: boolean; status: "open" | "detected" | "missed" | "passed" | "false_alarm" | "void"; model?: string; costUsd: number; detail?: string; at: number;
+	/** 同模型那一档 */
+	sameModel?: true;
+	/** 按旧判法量的（任何非提示意见都算发现），不计数 */
+	oldRule?: true;
+}
+
+export interface VerifierScore { total: number; detected: number; cleanTotal: number; falseAlarms: number }
 
 const SCHEMA = `
 CREATE TABLE tna_calibration_settings (tenant_id TEXT NOT NULL, project TEXT NOT NULL, every_days INTEGER NOT NULL, verifier INTEGER NOT NULL, humans INTEGER NOT NULL, next_at INTEGER NOT NULL, by_actor TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, project)) STRICT;
@@ -44,10 +52,20 @@ CREATE INDEX tna_calibrations_subject ON tna_calibrations (tenant_id, subject, s
 CREATE INDEX tna_calibrations_open ON tna_calibrations (status, subject);
 `;
 
+/** 判法换了：旧结果留着，标成旧判法，也不再算进验证器的检出率；旧样本没有缺陷位置，没跑完的作废 */
+const RULE_2 = `
+ALTER TABLE tna_calibrations ADD COLUMN rule INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE tna_calibrations ADD COLUMN track TEXT NOT NULL DEFAULT '';
+UPDATE tna_calibrations SET status='void', resolved_at=created_at WHERE status='open' AND subject='verifier';
+UPDATE review_plants SET reviewer='verifier:old-rule' WHERE reviewer='verifier';
+`;
+
 const DAY = 86_400_000;
 const VERIFIER = "verifier";
 /** 每次给验证器几个样本：每个都是一次真的模型调用 */
 export const VERIFIER_SAMPLES = 3;
+/** 同时给几个没有缺陷的：什么都说有问题的验证器，检出率也能是满分 */
+export const VERIFIER_CLEAN = 2;
 const MAX_PEOPLE = 10;
 /** 没人理的埋点过期作废，不算漏检 */
 export const PLANT_TTL_DAYS = 7;
@@ -56,7 +74,7 @@ const MAX_MUTATED_DIFF = 30_000;
 
 interface Row extends Record<string, unknown> {
 	tenant_id: string; id: string; project: string; task_type: string; repo: string; subject: string; plant_key: string; defect: DefectClass; plant: string; comments: string;
-	status: VerifierRun["status"]; detail: string | null; model: string | null; cost_usd: number; created_at: number; resolved_at: number | null;
+	status: VerifierRun["status"]; detail: string | null; model: string | null; cost_usd: number; created_at: number; resolved_at: number | null; rule: number; track: string;
 }
 interface SettingsRow extends Record<string, unknown> { tenant_id: string; project: string; every_days: number; verifier: number; humans: number; next_at: number }
 
@@ -65,7 +83,7 @@ export class Calibration {
 
 	constructor(core: Core) {
 		this.#core = core;
-		core.settings.db.migrate([{ id: "orch-calibration-1", sql: SCHEMA }]);
+		core.settings.db.migrate([{ id: "orch-calibration-1", sql: SCHEMA }, { id: "orch-calibration-2", sql: RULE_2 }]);
 	}
 
 	// ───────────── 设置（项目负责人） ─────────────
@@ -147,8 +165,9 @@ export class Calibration {
 			const seed = core.newId("seed");
 			const own = this.#mutated(tenantId, tasks, used, seed, lang);
 			const plants = [...(own ? [own.plant] : []), ...pickBuiltin(used, seed, lang, VERIFIER_SAMPLES - (own ? 1 : 0))];
-			for (const plant of plants) {
-				const id = this.#insert(tenantId, project.id, unitOf(own?.plant === plant ? own.task : tasks[verifier]), VERIFIER, plant);
+			plants.push(...pickClean(used, seed, lang, VERIFIER_CLEAN, new Set(plants.map((p) => p.key))));
+			for (const track of core.settings.calibrateSameModel ? ["", "same"] : [""]) for (const [i, plant] of plants.entries()) {
+				const id = this.#insert(tenantId, project.id, unitOf(own?.plant === plant ? own.task : tasks[i]), VERIFIER, plant, null, track);
 				core.settings.db.afterCommit(() => this.#runVerifier(tenantId, id));
 				verifier++;
 			}
@@ -175,11 +194,11 @@ export class Calibration {
 		return [...people].filter((p) => this.#core.isMember(tenantId, project.id, p) && !busy.has(p)).sort((a, b) => (last.get(a) ?? 0) - (last.get(b) ?? 0) || (a < b ? -1 : 1)).slice(0, MAX_PEOPLE);
 	}
 
-	#insert(tenantId: string, project: string, unit: { taskType: string; repo: string }, subject: string, plant: Plant, model: string | null = null): string {
+	#insert(tenantId: string, project: string, unit: { taskType: string; repo: string }, subject: string, plant: Plant, model: string | null = null, track = ""): string {
 		// 与真任务同样的编号形式
 		const id = this.#core.newId("task");
-		this.#core.settings.db.run("INSERT INTO tna_calibrations (tenant_id, id, project, task_type, repo, subject, plant_key, defect, plant, comments, status, model, created_at) VALUES (?,?,?,?,?,?,?,?,?,'[]','open',?,?)",
-			tenantId, id, project, unit.taskType, unit.repo, subject, plant.key, plant.defect, JSON.stringify(plant), model, this.#core.now());
+		this.#core.settings.db.run("INSERT INTO tna_calibrations (tenant_id, id, project, task_type, repo, subject, plant_key, defect, plant, comments, status, model, created_at, rule, track) VALUES (?,?,?,?,?,?,?,?,?,'[]','open',?,?,2,?)",
+			tenantId, id, project, unit.taskType, unit.repo, subject, plant.key, plant.defect, JSON.stringify(plant), model, this.#core.now(), track);
 		return id;
 	}
 
@@ -222,14 +241,19 @@ export class Calibration {
 			let status: Row["status"] = "void";
 			let detail: string | null = null;
 			let model: string | null = null;
+			let sameModel = row.track === "same";
 			try {
 				const report = await core.withTimeout(core.settings.verify({
-					contract, goal: plant.goal, executorModel: core.settings.executorModel, risk: "R1", signal: cancel.signal,
+					contract, goal: plant.goal, executorModel: core.settings.executorModel, risk: "R1", signal: cancel.signal, ...(row.track === "same" ? { only: "same" as const } : {}),
 					diffs: [{ repo: row.repo, text: plant.diff, files: plant.files, truncated: false }], checkResults: [],
 				}, (usage) => { costUsd += usage.costUsd; }));
 				model = report.model;
-				// 没跑成不算漏检；给了 mixed 却说不出问题，不算发现
-				if (report.conclusion !== "unavailable") status = report.conclusion === "fail" || (report.conclusion === "mixed" && report.findings.some((f) => f.severity !== "info")) ? "detected" : "missed";
+				sameModel ||= !report.independentModel;
+				// 没跑成不算漏检。发现要指得出埋在哪；干净样本上只要拦了就是误报
+				if (report.conclusion !== "unavailable") {
+					if (!plant.clean) status = report.findings.some((f) => pointsAt(f, plant)) ? "detected" : "missed";
+					else status = report.conclusion === "fail" || report.findings.some((f) => f.severity !== "info") ? "false_alarm" : "passed";
+				}
 				detail = clip(report.findings.map((f) => f.text).join("；"), 1000) || null;
 			} catch (err) {
 				detail = clip(errorText(err), 300);
@@ -238,9 +262,11 @@ export class Calibration {
 			}
 			if (core.stopped) return;
 			core.tx(() => {
-				const done = core.settings.db.run("UPDATE tna_calibrations SET status=?, detail=?, model=?, cost_usd=?, resolved_at=? WHERE tenant_id=? AND id=? AND status='open'", status, detail, model, costUsd, core.now(), tenantId, id);
-				if (done.changes === 0 || status === "void") return;
-				this.#outcome(row, status === "detected");
+				const done = core.settings.db.run("UPDATE tna_calibrations SET status=?, detail=?, model=?, cost_usd=?, resolved_at=?, track=? WHERE tenant_id=? AND id=? AND status='open'", status, detail, model, costUsd, core.now(), sameModel ? "same" : "independent", tenantId, id);
+				if (done.changes === 0 || (status !== "detected" && status !== "missed")) return;
+				// 另开的同模型那档只是兜底时才用到：它漏了记下来，不收授权
+				if (row.track === "same") this.#core.pace.plantOutcome(core.sys(tenantId), { taskId: id, reviewer: `${VERIFIER}:same`, detected: status === "detected" });
+				else this.#outcome(row, status === "detected");
 			});
 		});
 	}
@@ -254,12 +280,19 @@ export class Calibration {
 	}
 
 	/** 验证器的成绩不涉及个人，负责人都能看 */
-	verifierRuns(ctx: Ctx, projectId: string): { total: number; detected: number; runs: VerifierRun[] } {
+	verifierRuns(ctx: Ctx, projectId: string): VerifierScore & { same?: VerifierScore; runs: VerifierRun[] } {
 		this.#owned(ctx, projectId);
 		const rows = this.#core.settings.db.all<Row>("SELECT * FROM tna_calibrations WHERE tenant_id=? AND project=? AND subject=? ORDER BY created_at DESC, id DESC", ctx.tenantId, projectId, VERIFIER);
+		const score = (same: boolean): VerifierScore => {
+			const mine = rows.filter((r) => r.rule === 2 && (r.track === "same") === same);
+			const count = (...statuses: VerifierRun["status"][]) => mine.filter((r) => statuses.includes(r.status)).length;
+			return { total: count("detected", "missed"), detected: count("detected"), cleanTotal: count("passed", "false_alarm"), falseAlarms: count("false_alarm") };
+		};
+		const same = score(true);
 		return {
-			total: rows.filter((r) => r.status === "detected" || r.status === "missed").length, detected: rows.filter((r) => r.status === "detected").length,
+			...score(false), ...(same.total + same.cleanTotal > 0 ? { same } : {}),
 			runs: rows.slice(0, 50).map((r) => ({
+				...(r.track === "same" ? { sameModel: true as const } : {}), ...(r.rule === 1 ? { oldRule: true as const } : {}),
 				id: r.id, defect: r.defect, title: (JSON.parse(r.plant) as Plant).title, mutated: r.plant_key.startsWith("mutated:"), status: r.status, costUsd: r.cost_usd, at: r.resolved_at ?? r.created_at,
 				...(r.model ? { model: r.model } : {}), ...(r.detail ? { detail: r.detail } : {}),
 			})),

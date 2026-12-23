@@ -318,7 +318,7 @@ export interface VerifierReport {
 	/** 与执行器模型是否不同。R2/R3 必须为 true，否则结论不得作为通过依据 */
 	independentModel: boolean;
 	conclusion: "pass" | "fail" | "mixed" | "unavailable";
-	findings: { criterionId?: string; severity: "info" | "warn" | "blocker"; text: string }[];
+	findings: { criterionId?: string; severity: "info" | "warn" | "blocker"; text: string; path?: string; line?: number }[];
 	at: number;
 }
 

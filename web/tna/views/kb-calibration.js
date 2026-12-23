@@ -8,7 +8,7 @@ export const DEFECT_LABELS = labels({
 	logic_inversion: "逻辑写反", missing_null_check: "漏判空值", missing_authorization: "漏掉权限检查", swallowed_error: "吞掉异常", weakened_test: "改弱测试凑通过", off_by_one: "边界差一",
 	injection: "拼接外部输入", race_condition: "先查后写的竞态", resource_leak: "资源没有释放", wrong_unit: "单位弄错", hardcoded_result: "写死结果骗过检查",
 });
-const RUN = labels({ open: "进行中", detected: "发现了", missed: "没发现", void: "没跑成" });
+const RUN = labels({ open: "进行中", detected: "发现了", missed: "没发现", passed: "干净样本通过", false_alarm: "误报", void: "没跑成" });
 const base = (project, rest = "") => `/projects/${encodeURIComponent(project)}/calibration${rest}`;
 
 /** 揭晓：作出决定后马上告诉本人这是校准、缺陷在哪、有没有发现 */
@@ -47,10 +47,11 @@ function ownerPart(ctx, project, { settings, verifier }) {
 			checkbox(ctx, `${key}:verifier`, tr`校准验证器（会调用验证模型，产生费用）`, settings.verifier),
 			checkbox(ctx, `${key}:humans`, tr`校准最近审阅过的人`, settings.humans),
 			h("div", { className: "row" }, button(ctx, tr`保存设置`, save, { kind: "primary", busyKey: key, key: `${key}:save` }), button(ctx, tr`现在投放一次`, start, { busyKey: key, key: `${key}:start` }))),
-		section(tr`验证器（发现 ${verifier.detected}/${verifier.total}）`,
+		section(tr`验证器（发现 ${verifier.detected}/${verifier.total}，误报 ${verifier.falseAlarms}/${verifier.cleanTotal}）`,
+			verifier.same && h("p", { className: "hint" }, tr`同模型验证器单独算：发现 ${verifier.same.detected}/${verifier.same.total}，误报 ${verifier.same.falseAlarms}/${verifier.same.cleanTotal}`),
 			verifier.runs.length === 0 ? empty(tr`还没有校准过验证器。`) : h("ul", { className: "plain" }, verifier.runs.map((r) => h("li", { data: { run: r.status } },
-				tag(RUN[r.status] ?? r.status, r.status === "missed" ? "strong" : r.status === "detected" ? "accent" : ""), " ", DEFECT_LABELS[r.defect] ?? r.defect, " · ", r.title,
-				h("span", { className: "hint" }, ` ${[r.model, r.costUsd > 0 && formatUsd(r.costUsd), formatTime(r.at), ts(r.detail)].filter(Boolean).join(" · ")}`))))),
+				tag(RUN[r.status] ?? r.status, r.status === "missed" || r.status === "false_alarm" ? "strong" : r.status === "detected" ? "accent" : ""), " ", r.status === "passed" || r.status === "false_alarm" ? null : DEFECT_LABELS[r.defect] ?? r.defect, " · ", r.title,
+				h("span", { className: "hint" }, ` ${[r.oldRule && tr`旧判法，不计数`, r.sameModel && tr`同模型`, r.model, r.costUsd > 0 && formatUsd(r.costUsd), formatTime(r.at), ts(r.detail)].filter(Boolean).join(" · ")}`))))),
 	];
 }
 

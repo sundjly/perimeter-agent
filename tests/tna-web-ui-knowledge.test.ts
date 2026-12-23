@@ -346,9 +346,11 @@ describe("TNA 界面：项目知识、记忆治理与校准", { skip: chromium ?
 		await s.page.getByLabel("校准最近审阅过的人").uncheck();
 		h.verifyResult = () => ({ conclusion: "fail" as const, findings: [{ severity: "blocker" as const, text: "条件写反了" }] });
 		await s.click("现在投放一次");
-		await s.flash(/验证器 3 次/);
+		await s.flash(/验证器 5 次/);
 		await h.idle();
-		await s.view.locator('[data-run="detected"]').first().waitFor();
+		// 说不出在哪不算发现，干净样本上拦了算误报
+		await s.view.locator('[data-run="missed"]').first().waitFor();
+		await s.view.locator('[data-run="false_alarm"]').first().waitFor();
 		await s.page.getByLabel("校准最近审阅过的人").check();
 		await s.page.getByLabel(/^校准验证器/).uncheck();
 		await s.page.getByLabel(/^隔几天投放一次/).fill("14");
