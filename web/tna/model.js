@@ -142,7 +142,7 @@ export function verdictView(card) {
 	const clean = card.criteria.length > 0 && card.criteria.every((c) => c.status === "pass")
 		&& card.unverified.length === 0 && card.verifier?.conclusion === "pass"
 		&& !card.verifier.findings.some((f) => f.severity === "blocker") && (card.risk === "R0" || card.risk === "R1");
-	let text = (card.verdictParts ?? [card.verdictLine]).map((s) => ts(String(s))).join(tr`。`);
+	let text = (card.verdictParts ?? [card.verdictLine]).map((s) => ts(String(s)).replace(/[。.]$/, "")).join(tr`。`);
 	if (card.unverified.length > 0 && !String(card.verdictLine).includes("未验证")) text += tr`，${card.unverified.length} 项未验证`;
 	return { text, tone: clean ? "ok" : "plain" };
 }

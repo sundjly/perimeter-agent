@@ -205,5 +205,5 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin-right: 4px;
 .verdict-next { flex-basis: 100%; margin: 0; padding-left: 18px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .finding { margin: var(--s1) 0 var(--s2); padding-left: var(--s3); border-left: 3px solid var(--r3); }
 .finding p { margin: 0 0 var(--s1); }
-.finding input { flex: 1; min-width: 12ch; }
+.finding input { flex: 1 1 100%; min-width: 0; }
 .finding.dismissed { border-left-color: var(--line); }

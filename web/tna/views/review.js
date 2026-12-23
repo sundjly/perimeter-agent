@@ -96,20 +96,23 @@ function evidenceItem(ctx, card, e, bare) {
 
 const statusTag = (status) => h("span", { className: `status status-${toneOf(status, ["pass", "fail", "needs_judgment", "pending"])}` }, criterionLabel(status));
 
+/** 挡着这条标准的只有验证方的意见时，是「被推翻」，不是哪个检查没过 */
+const liveAgainst = (card, c) => card.evidence.filter((e) => c.evidenceRefs.includes(e.id) && e.ok === false && !e.dismissed);
+const refuted = (card, c) => c.status === "fail" && liveAgainst(card, c).length > 0 && liveAgainst(card, c).every((e) => e.kind === "verifier");
+const criterionTag = (card, c) => (refuted(card, c) ? h("span", { className: "status status-fail" }, tr`被推翻`) : statusTag(c.status));
+
 function criteriaBlock(ctx, card, version) {
 	const passed = card.criteria.filter((c) => c.status === "pass").length;
 	return block(ctx, card, "criteria", {
 		defaultOpen: true,
 		extra: h("span", { className: "hint" }, tr`${passed}/${card.criteria.length} 通过`),
-		peek: () => h("ul", { className: "criteria compact" }, card.criteria.map((c) => h("li", null, statusTag(c.status), h("span", { className: "clamp" }, ts(c.text))))),
+		peek: () => h("ul", { className: "criteria compact" }, card.criteria.map((c) => h("li", null, criterionTag(card, c), h("span", { className: "clamp" }, ts(c.text))))),
 		body: () => [
 			card.criteria.length === 0 ? empty(tr`这个任务没有验收标准。`) : h("ul", { className: "criteria" }, card.criteria.map((c) => {
 				const evidence = card.evidence.filter((e) => e.phase === undefined && (c.evidenceRefs.includes(e.id) || e.criterionIds.includes(c.id)));
-				const against = evidence.filter((e) => e.ok === false && !e.dismissed);
-				const refuted = c.status === "fail" && against.length > 0 && against.every((e) => e.kind === "verifier");
 				const findings = evidence.filter((e) => e.kind === "verifier");
 				const rest = evidence.filter((e) => e.kind !== "verifier");
-				return h("li", null, refuted ? h("span", { className: "status status-fail" }, tr`被推翻`) : statusTag(c.status), h("div", null,
+				return h("li", null, criterionTag(card, c), h("div", null,
 					h("p", null, ts(c.text)),
 					findings.map((e) => findingItem(ctx, card, version, e)),
 					rest.length > 0 && h("ul", { className: "evidence" }, rest.map((e) => evidenceItem(ctx, card, e)))));
@@ -506,10 +509,17 @@ function wrong(ctx, card, said) {
 	// 结论里引过原话的不再列，打回时照样带上
 	const extra = list.filter((t) => !said || !t.endsWith(said));
 	const sendBack = () => askChanges(ctx, card, list.length === 1 ? list[0] : list.map((t) => `- ${t}`).join("\n"));
+	const disputed = card.criteria.filter((c) => refuted(card, c)).flatMap((c) => liveAgainst(card, c))[0];
+	const dispute = () => {
+		ctx.setOpen(`dismiss:${disputed.id}`, true);
+		jump(ctx, card, "criteria");
+		ctx.render();
+	};
 	return h("div", { className: "wrong" },
 		extra.length > 0 && h("ul", { ariaLabel: tr`错在哪` }, extra.slice(0, SHOWN).map((t) => h("li", null, t))),
 		h("div", { className: "row" },
 			card.actions.includes("request_changes") && button(ctx, tr`用这些理由打回`, sendBack, { key: "send-back" }),
+			card.state === "in_review" && disputed && button(ctx, tr`这条说错了`, dispute, { kind: "link", key: "dispute" }),
 			extra.length > SHOWN && h("span", { className: "hint" }, tr`还有 ${extra.length - SHOWN} 条，见独立验证`)));
 }
 
