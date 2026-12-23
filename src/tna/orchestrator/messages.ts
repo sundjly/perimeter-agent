@@ -180,8 +180,9 @@ export function routeHistory(core: Core, ctx: Ctx): RouteHistory {
 		const was = guess.action === "attach" ? title(guess.taskId) : undefined;
 		const now = row.action === "attached" ? title(record.taskId) : undefined;
 		if ((guess.action === "attach" && !was) || (row.action === "attached" && !now)) continue;
-		const routedAs = was ? `归到任务「${was}」` : guess.action === "new" ? "新建任务" : guess.action === "chat" ? "当作闲聊" : "反问归到哪";
-		const shouldBe = now ? `归到任务「${now}」` : row.action === "created" ? "新建任务" : "撤销了，上面的判断不对";
+		// 给模型看的，用它回答时的动作名
+		const routedAs = was ? `attach: ${was}` : guess.action;
+		const shouldBe = now ? `attach: ${now}` : row.action === "created" ? "new" : "undone";
 		if (routedAs !== shouldBe) corrections.push({ message: record.text, routedAs, shouldBe });
 	}
 	return { recent, ...(last ? { last } : {}), corrections };
@@ -478,7 +479,7 @@ export function pendingAsks(core: Core, ctx: Ctx): InboxItem[] {
 		];
 		const question = `「${clip(record.text, 200)}」归到哪个任务？`;
 		return [{
-			id: `route:${id}`, category: "decision" as const, taskId: first.id, title: clip(record.text.split("\n")[0]!, 80), project: first.project, blocking: 0, score: 4, ask: question, since: at, digestible: false,
+			id: `route:${id}`, category: "decision" as const, taskId: first.id, title: clip(record.text.split("\n")[0]!, 80), project: first.project, blocking: 0, score: 4, ask: question, since: at, digestible: false, routes: record.pending.options,
 			decision: {
 				id, taskId: first.id, kind: "choice" as const, question, options, recommended: 0,
 				timeout: { afterMin: ASK_TIMEOUT_MIN, defaultOption: options.length - 1 }, createdAt: at, status: "open" as const,

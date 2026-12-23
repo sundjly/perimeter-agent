@@ -61,7 +61,7 @@ function answer(text: string): Step[] {
 	const purpose = /^\[tna:(\w+)\]/.exec(text)?.[1];
 	if (purpose === undefined) return perform(text, read);
 	const data = text.slice(text.indexOf("\n\n") + 2);
-	return [{ say: JSON.stringify(purpose === "drafter" ? draft(data) : purpose === "verifier" ? verify(data) : { taskId: null }) }];
+	return [{ say: JSON.stringify(purpose === "drafter" ? draft(data) : purpose === "verifier" ? verify(data) : {}) }];
 }
 
 const lines = createInterface({ input: process.stdin });

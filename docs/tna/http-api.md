@@ -59,6 +59,8 @@ MessageResult = {
 
 `taskId` 给定时直接归入，不做判断。`action=ask` 时前端让人在 `options` 与「新任务」之间选，再调 `reassign`。
 
+`ask` 没人回答时也在 `GET /inbox` 里：`id` 为 `route:<messageId>`，`category: "decision"`，`routes` 是前几个决策选项对应的任务 id（其后一项是新任务），`decision.timeout` 到了按新任务处理。回答：`POST /decisions/<taskId>/<messageId>/resolve { option }`，或照常调 `reassign`。已回答再答回 409。
+
 `newTask` 建任务要有项目：依次取 `project`、消息自带的项目、本人最近任务的项目；都没有且不止一个项目时回 400 `invalid_input`「请指明项目」，前端让人选一个再发。闲聊判断（`chat`）也可以这样改成任务。
 
 ## 4. 任务

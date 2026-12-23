@@ -312,12 +312,14 @@ npm run tna:load
 ## 离线评测
 
 ```bash
-npm run tna:eval                        # 归属判断、风险引擎
+npm run tna:eval                        # 归属判断（不调模型）、风险引擎
+npm run tna:eval -- --model claude      # 另用模型跑归属独立样本（真的调用模型）；也可给 codex 或配置文件路径
+npm run tna:eval -- /var/lib/tna/tna.sqlite --history [--actor <id>] [--model claude]   # 用你改过的归属给归属判断打分
 npm run tna:eval -- /var/lib/tna/tna.sqlite   # 另加记忆编译回放
 npm run tna:eval -- /var/lib/tna/tna.sqlite --policy change.json --project shop [--tenant default]   # 另加装载策略对比
 ```
 
-归属准确率（阈值 95%）和风险引擎 R3 召回 / 精度（100% / 95%）用合成标注样本，不代表真实流量。给了库文件时把每份上下文清单重新编译，必须逐份一致；库文件只复制不改动，含已彻底删除记忆的清单跳过。报告带样本量，任一项不达标退出码 1。阈值在 `scripts/tna-eval.ts` 开头。`change.json` 只写要改的参数，如 `{"tokenBudget": 9000}`；命令只比较，切换要在界面里做。
+归属准确率（阈值 95%）和风险引擎 R3 召回 / 精度（100% / 95%）用合成标注样本，不代表真实流量。归属的两份设闸样本是**开发样本**（调规则时看着的）；独立样本只报告、不设闸。`--history` 默认不打印消息原文，`--show-text` 才打印；它用任务现在的标题重建当时的候选，是近似值。给了库文件时把每份上下文清单重新编译，必须逐份一致；库文件只复制不改动，含已彻底删除记忆的清单跳过。报告带样本量，任一项不达标退出码 1。阈值在 `scripts/tna-eval.ts` 开头。`change.json` 只写要改的参数，如 `{"tokenBudget": 9000}`；命令只比较，切换要在界面里做。
 
 ## 测试
 

@@ -95,7 +95,7 @@ describe("kill -9 与恢复", { concurrency: false, timeout: 90_000 }, () => {
 		const tokens = (of: any[]) => of.reduce((s, e) => s + e.body.usage.inputTokens, 0);
 		// mock 每次回复 100 个输入 token：执行的用量带 runId，起草与验证的不带
 		assert.equal(tokens(records.filter((e) => e.body.runId)), 100 * modelCalls, "执行用量既没漏记也没重复记");
-		assert.ok(tokens(records.filter((e) => !e.body.runId)) <= 100 * (calls("drafter", goal).length + 1), "起草与验证的用量不重复记");
+		assert.ok(tokens(records.filter((e) => !e.body.runId)) <= 100 * (calls("drafter", goal).length + calls("attribution", goal).length + 1), "起草、归属与验证的用量不重复记");
 		assert.equal((await detail(id)).usage.inputTokens, tokens(records));
 		assert.equal(count(list, "review.ready"), 1);
 		assert.equal(count(list, "work.submitted"), 1);

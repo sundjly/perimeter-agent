@@ -315,7 +315,7 @@ it("改过的归属作为例子交给下一次判断", async (h) => {
 		return { action: "chat", reason: "r" };
 	};
 	await say(h, "好");
-	assert.deepEqual(seen!.corrections, [{ message: "金额那里再改改", routedAs: "归到任务「修复登录超时」", shouldBe: "归到任务「结算页金额不刷新」" }]);
+	assert.deepEqual(seen!.corrections, [{ message: "金额那里再改改", routedAs: "attach: 修复登录超时", shouldBe: "attach: 结算页金额不刷新" }]);
 	assert.equal(seen!.last, b);
 	assert.ok(seen!.recent[b]!.includes("金额那里再改改"));
 });

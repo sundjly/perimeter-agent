@@ -553,6 +553,7 @@ export function foldEvents(events) {
 export const inboxRoute = (item) =>
 	item.category === "review" ? { view: "review", id: item.taskId }
 		: item.id.startsWith("contract:") ? { view: "contract", id: item.taskId }
+			: item.id.startsWith("route:") ? { view: "inbox" }
 			: item.id.startsWith("template:") ? { view: "knowledge", id: "templates", task: item.project }
 				: { view: "task", id: item.taskId };
 
@@ -566,7 +567,8 @@ const SETTLED = ["accepted", "cancelled", "failed"];
 export function sidebarGroups(tasks, items, project = "") {
 	const byId = new Map(tasks.map((t) => [t.id, t]));
 	const asked = new Map();
-	for (const item of items) if (item.category !== "notice" && !asked.has(item.taskId)) asked.set(item.taskId, item);
+	// 「归到哪」挂在候选任务上只为过权限，不代表那个任务在等人
+	for (const item of items) if (item.category !== "notice" && !item.id.startsWith("route:") && !asked.has(item.taskId)) asked.set(item.taskId, item);
 	const mine = (x) => !project || x.project === project;
 	const rest = tasks.filter((t) => !asked.has(t.id) && !t.parent && mine(t)).sort((a, b) => b.updatedAt - a.updatedAt);
 	return {

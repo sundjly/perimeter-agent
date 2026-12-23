@@ -275,6 +275,11 @@ const inbox: Handler = async (c) => {
 	const items = [...out.items, ...out.digest];
 	if (!items.length) return say("没有等你处理的事");
 	console.log(table(items.map((i) => [cyan(shortId(i.taskId)), categoryLabel(i.category), i.since > 1e12 ? formatDuration(Date.now() - i.since) : "", ts(i.ask), i.title])));
+	for (const { decision, routes, ask } of items) {
+		if (!routes || !decision) continue;
+		console.log(`\n${ts(ask)}`);
+		for (const [i, o] of decision.options.entries()) console.log(`  ${ts(o.label)}  ${cyan(`tna message reassign ${decision.id} ${routes[i] ? `--task-id ${routes[i]}` : "--new-task"}`)}`);
+	}
 	console.log(`\n→ ${cyan(`tna show ${shortId(items[0]!.taskId)}`)}`);
 };
 

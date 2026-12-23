@@ -1,6 +1,9 @@
 /**
  * 离线回放评测（`npm run tna:eval [-- <tna.sqlite>]`）：归属判断、风险引擎、记忆编译回放。
  * 前两项用合成标注样本，数字不代表真实流量；给了库文件时，把库里每份上下文清单重新编译并比对。
+ * 归属判断的两份「开发样本」是调规则时看着的，只防退步；「独立样本」先于代码提交、不用来调，只报告不设闸。
+ * `--model claude|codex|<tna.json>` 让独立样本和历史重放走模型（会真的调用模型、花钱）。
+ * `--history`（要给库文件）：用人改过的归属给归属判断打分，默认不打印消息原文，`--show-text` 才打印。
  * 再给 `--policy <change.json> --project <id> [--tenant <id>]`，就拿新的路由参数把该项目的历史任务重编译一遍，和现行策略比。
  * 任一项低于阈值以 1 退出。库文件只读：先复制一份再打开，运行中的服务的库也可以直接给。
  */
@@ -14,7 +17,11 @@ import { EVAL_CASES as ROUTING_CASES } from "../src/tna/memory/eval-cases.ts";
 import { evaluateRouting } from "../src/tna/memory/evaluate.ts";
 import { makePolicy } from "../src/tna/memory/policies.ts";
 import { MemoryService } from "../src/tna/memory/service.ts";
-import { decide, scoreAttribution } from "../src/tna/orchestrator/attribution.ts";
+import { AgentModelClient } from "../src/tna/agents/model-client.ts";
+import { type AttributionDecision, type AttributionInput, type AttributionProject, decide, routeAttribution, scoreAttribution } from "../src/tna/orchestrator/attribution.ts";
+import { OpenAiModelClient } from "../src/tna/orchestrator/model-client.ts";
+import type { ModelClient, Usage } from "../src/tna/orchestrator/ports.ts";
+import { loadServerConfig, type ModelSource, type ServerConfig } from "../src/tna/server-config.ts";
 import type { OrchState } from "../src/tna/orchestrator/context.ts";
 import { comparePolicies, type PolicyChange } from "../src/tna/orchestrator/policy-lab.ts";
 import { EVAL_CASES } from "../src/tna/review/eval-cases.ts";
@@ -63,6 +70,134 @@ function risk(): void {
 	check("风险引擎 R3 精度", hit, predicted, THRESHOLDS.r3Precision, [], `n=${predicted}`);
 }
 
+interface Judge { model: ModelClient; config?: ServerConfig }
+
+/** claude / codex 用本机登录的命令行；其余当配置文件，取它的 models.attribution */
+function judge(spec: string): Judge {
+	if (spec === "claude" || spec === "codex") {
+		return { model: new AgentModelClient({ id: spec, name: spec, kind: spec, command: spec, args: [], passEnv: [], env: {} }, spec === "claude" ? "haiku" : undefined) };
+	}
+	const config = loadServerConfig(resolve(spec));
+	const source: ModelSource | undefined = config.models.attribution;
+	if (!source) throw new Error("配置里没有归属判断用的模型");
+	const model = "agent" in source ? new AgentModelClient(config.agents!.list.find((a) => a.id === source.agent)!, source.model) : new OpenAiModelClient(source);
+	return { model, config };
+}
+
+interface Labelled { id: string; text: string; category: string; input: AttributionInput; expect: { action: string; taskId?: string } }
+
+async function score(cases: Labelled[], by: Judge | undefined, showText: boolean): Promise<string[]> {
+	const spent: Usage[] = [];
+	const model: ModelClient | undefined = by && {
+		id: by.model.id,
+		complete: async (request) => {
+			const result = await by.model.complete(request);
+			spent.push(result.usage);
+			return result;
+		},
+	};
+	let right = 0, wrongAttach = 0, swallowed = 0, asked = 0, answered = 0;
+	const confusion = new Map<string, number>();
+	const categories = new Map<string, [number, number]>();
+	const wrong: string[] = [];
+	for (const c of cases) {
+		const routed = await routeAttribution(c.input, { ...ROUTING, ...(model ? { model } : {}) });
+		const got: AttributionDecision = routed.decision;
+		const taskId = got.action === "attach" ? got.taskId : undefined;
+		const ok = got.action === c.expect.action && (got.action !== "attach" || taskId === c.expect.taskId);
+		if (routed.byModel) answered++;
+		if (ok) right++;
+		if (taskId !== undefined && taskId !== c.expect.taskId) wrongAttach++;
+		if (got.action === "chat" && c.expect.action !== "chat") swallowed++;
+		if (got.action === "ask") asked++;
+		const cell = `${c.expect.action}→${got.action}`;
+		confusion.set(cell, (confusion.get(cell) ?? 0) + 1);
+		const tally = categories.get(c.category) ?? [0, 0];
+		categories.set(c.category, [tally[0] + (ok ? 1 : 0), tally[1] + 1]);
+		if (!ok) wrong.push(`${c.id}：应为 ${c.expect.action} ${c.expect.taskId ?? ""}，实为 ${got.action} ${taskId ?? ""}${showText ? `「${c.text}」` : ""}`);
+	}
+	const share = (x: number) => (cases.length ? `${percent(x / cases.length)}（${x}/${cases.length}）` : "无样本");
+	const tokens = spent.reduce((n, u) => n + u.inputTokens + u.outputTokens + u.cacheReadTokens, 0);
+	return [
+		`  n=${cases.length}  准确率 ${share(right)}  并错任务 ${share(wrongAttach)}  请求被当闲聊 ${share(swallowed)}  反问 ${share(asked)}`,
+		`  花费 $${spent.reduce((n, u) => n + u.costUsd, 0).toFixed(4)}，${tokens} token${by ? `；模型 ${by.model.id}，答了 ${answered}/${cases.length}，其余退回规则` : "（没有调模型）"}`,
+		`  混淆（应为→实为）：${[...confusion].sort().map(([k, n]) => `${k} ${n}`).join("，")}`,
+		...(categories.size > 1 ? [`  按类：${[...categories].map(([k, [a, b]]) => `${k} ${a}/${b}`).join("，")}`] : []),
+		...wrong.slice(0, 20).map((w) => `    ${w}`),
+	];
+}
+
+interface Sample {
+	now: number;
+	projects: AttributionProject[];
+	tasks: { id: string; project: string; taskType: string; title: string; goal: string; state: Task["state"]; delegator: string; updatedAgoMin: number; messages?: string[] }[];
+	cases: { category?: string; text: string; actor: string; replyTo?: string; last?: string; expect: { action: string; taskId?: string } }[];
+}
+
+const taskLike = (t: { id: string; project: string; taskType: string; title: string; goal: string; state: Task["state"]; delegator: string; updatedAt: number }): Task => ({
+	...t, intent: { goal: t.goal, utteranceRefs: [] }, ownership: { delegator: t.delegator, reviewers: [], executor: "agent:m", watchers: [] },
+	relations: { children: [], dependsOn: [], related: [] },
+}) as unknown as Task;
+
+async function independent(by: Judge | undefined): Promise<string[]> {
+	const data = JSON.parse(readFileSync(join(import.meta.dirname, "../tests/fixtures/tna-attribution-independent.json"), "utf8")) as Sample;
+	const tasks = data.tasks.map((t) => taskLike({ ...t, updatedAt: data.now - t.updatedAgoMin * 60_000 }));
+	const recent = Object.fromEntries(data.tasks.flatMap((t) => (t.messages?.length ? [[t.id, t.messages]] : [])));
+	const cases = data.cases.map((c, i): Labelled => ({
+		id: `#${i + 1}`, text: c.text, category: c.category ?? "", expect: c.expect,
+		input: { text: c.text, actor: c.actor, tasks, now: data.now, projects: data.projects, ...(c.replyTo ? { replyTo: c.replyTo } : {}), history: { recent, ...(c.last ? { last: c.last } : {}) } },
+	}));
+	// 合成样本的原文本来就在仓库里
+	return [`独立样本（${by ? "带模型" : "不调模型"}，只报告，不设闸）`, ...await score(cases, by, true)];
+}
+
+interface Row { id: string; actor: string; at: number; action: string; data: string }
+interface Stored { text: string; taskId?: string; createdTaskId?: string; corrected?: true; guess?: { action: string; taskId?: string } }
+
+/** 人改过的就是标注。任务按发话当时重建：标题和目标取现在的，属于近似 */
+async function history(db: TnaDb, by: Judge | undefined, filter: { tenant: string; actor?: string; showText: boolean }): Promise<string[]> {
+	const store = new TaskStore(db);
+	const all = store.list({ tenantId: filter.tenant, actor: { kind: "system", id: "eval" } });
+	const rows = db.all<Row>("SELECT id, actor, at, action, data FROM tna_orch_messages WHERE tenant_id=? ORDER BY at, rowid", filter.tenant)
+		.filter((r) => filter.actor === undefined || r.actor === filter.actor)
+		.map((r) => ({ ...r, record: JSON.parse(r.data) as Stored }));
+	const configured = by?.config?.tenants.find((t) => t.id === filter.tenant)?.projects;
+	const projects: AttributionProject[] = configured ?? [...new Set(all.map((t) => t.project))]
+		.map((id) => ({ id, name: id, aliases: [], taskTypes: [...new Set(all.filter((t) => t.project === id).map((t) => t.taskType))] }));
+
+	const judged = rows.filter((r) => r.record.guess && r.action !== "ask");
+	const confusion = new Map<string, number>();
+	for (const r of judged) {
+		const moved = r.record.corrected ? "改过" : "没改";
+		const cell = `判为 ${r.record.guess!.action}，最后 ${r.action}（${moved}）`;
+		confusion.set(cell, (confusion.get(cell) ?? 0) + 1);
+	}
+	const corrected = judged.filter((r) => r.record.corrected);
+	const out = [`你的历史（租户 ${filter.tenant}${filter.actor ? `，${filter.actor}` : ""}）：系统判断过 ${judged.length} 条，人改过 ${corrected.length} 条`,
+		...[...confusion].sort().map(([k, n]) => `  ${k}：${n}`)];
+
+	const cases: Labelled[] = [];
+	let skipped = 0;
+	for (const r of corrected) {
+		const before = rows.filter((x) => x.actor === r.actor && x.at < r.at && x.record.taskId && x.action !== "undone");
+		const tasks = all
+			.filter((t) => t.createdAt <= r.at && t.id !== r.record.createdTaskId && !t.relations.parent && !((t.state === "accepted" || t.state === "cancelled") && t.updatedAt < r.at))
+			.map((t) => taskLike({
+				id: t.id, project: t.project, taskType: t.taskType, title: t.title, goal: t.intent.goal, state: "running", delegator: t.ownership.delegator,
+				updatedAt: before.findLast((x) => x.record.taskId === t.id)?.at ?? t.createdAt,
+			}));
+		const expect = r.action === "created" ? { action: "new" } : r.action === "attached" && tasks.some((t) => t.id === r.record.taskId) ? { action: "attach", taskId: r.record.taskId! } : undefined;
+		// 撤销的不知道正确答案；并到后来才建的任务上，当时也归不到
+		if (!expect) { skipped++; continue; }
+		const recent: Record<string, string[]> = {};
+		for (const x of before) (recent[x.record.taskId!] ??= []).push(x.record.text);
+		const last = before.at(-1)?.record.taskId;
+		cases.push({ id: r.id, text: r.record.text, category: "", expect, input: { text: r.record.text, actor: r.actor, tasks, now: r.at, projects, history: { recent, ...(last ? { last } : {}) } } });
+	}
+	return [...out, `用现在的归属判断重放改过的 ${cases.length} 条${skipped ? `（另有 ${skipped} 条没有确定答案，跳过）` : ""}，都是当时容易错的，分数会偏低`,
+		...await score(cases, by, filter.showText)];
+}
+
 interface Wanted { change: PolicyChange; tenant: string; project: string }
 const notes: string[] = [];
 
@@ -90,7 +225,7 @@ function routing(db: TnaDb, memory: MemoryService, { change, tenant, project }: 
 	);
 }
 
-function replay(file: string, wanted?: Wanted): void {
+async function replay(file: string, wanted?: Wanted, after?: (db: TnaDb) => Promise<void>): Promise<void> {
 	const dir = mkdtempSync(join(tmpdir(), "tna-eval-"));
 	try {
 		const copy = join(dir, "copy.sqlite");
@@ -123,6 +258,7 @@ function replay(file: string, wanted?: Wanted): void {
 				}
 			}
 			if (wanted) routing(db, memory, wanted);
+			await after?.(db);
 			check("记忆编译回放一致（你给的库）", same, rows.length - erased, THRESHOLDS.replayIdentical, different, `n=${rows.length - erased}${erased ? `（另有 ${erased} 份含已删除记忆，跳过）` : ""}`);
 		} finally {
 			db.close();
@@ -133,12 +269,12 @@ function replay(file: string, wanted?: Wanted): void {
 }
 
 const usage = (why: string): never => {
-	console.error(`${why}\n用法：npm run tna:eval -- [<tna.sqlite>] [--policy <change.json> --project <id> [--tenant <id>]]`);
+	console.error(`${why}\n用法：npm run tna:eval -- [<tna.sqlite>] [--policy <change.json> --project <id> [--tenant <id>]]\n      [--model claude|codex|<tna.json>] [--history [--actor <id>] [--show-text]]`);
 	process.exit(2);
 };
 const args = (() => {
 	try {
-		return parseArgs({ allowPositionals: true, options: { policy: { type: "string" }, project: { type: "string" }, tenant: { type: "string", default: "default" } } });
+		return parseArgs({ allowPositionals: true, options: { policy: { type: "string" }, project: { type: "string" }, tenant: { type: "string", default: "default" }, model: { type: "string" }, history: { type: "boolean" }, actor: { type: "string" }, "show-text": { type: "boolean" } } });
 	} catch (err) {
 		return usage(err instanceof Error ? err.message : String(err));
 	}
@@ -157,10 +293,24 @@ if (args.values.policy !== undefined) {
 		usage(`读不了策略文件：${err instanceof Error ? err.message : String(err)}`);
 	}
 }
-attribution("调参样本", "tna-attribution-cases.json");
-attribution("对照样本", "tna-attribution-holdout.json");
+attribution("开发样本一", "tna-attribution-cases.json");
+attribution("开发样本二", "tna-attribution-holdout.json");
 risk();
-if (file) replay(file, wanted);
+let by: Judge | undefined;
+if (args.values.model !== undefined) {
+	try {
+		by = judge(args.values.model);
+	} catch (err) {
+		usage(`读不了模型配置：${err instanceof Error ? err.message : String(err)}`);
+	}
+}
+if (args.values.history && !file) usage("--history 需要给库文件");
+const routingReport = [...await independent(undefined), ...by ? await independent(by) : []];
+if (file) {
+	await replay(file, wanted, args.values.history ? async (db) => {
+		notes.push(...await history(db, by, { tenant: args.values.tenant, showText: args.values["show-text"] ?? false, ...(args.values.actor ? { actor: args.values.actor } : {}) }));
+	} : undefined);
+}
 
 console.log("\nTNA 离线回放评测");
 console.log("归属与风险两项是合成标注样本，只说明在这些样本上的表现，不代表真实流量。\n");
@@ -169,5 +319,6 @@ for (const r of results) {
 	for (const line of r.detail.slice(0, 20)) console.log(`          ${line}`);
 }
 if (!file) console.log("跳过    记忆编译回放：没有给库文件（npm run tna:eval -- <tna.sqlite>）");
-for (const line of notes) console.log(line);
+console.log("");
+for (const line of [...routingReport, ...notes]) console.log(line);
 process.exit(results.some((r) => r.ok === false) ? 1 : 0);

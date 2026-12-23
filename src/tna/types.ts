@@ -707,6 +707,8 @@ export interface InboxItem {
 	ask: string;
 	since: number;
 	decision?: DecisionRequest;
+	/** 有这个字段 = 归属反问：前几个决策选项对应的任务，之后那项是新任务 */
+	routes?: string[];
 	/** 有这个字段 = 需要人处理的交付：可重试或放弃 */
 	delivery?: { repo: string; status: "conflict" | "failed" | "manual" };
 	release?: { repo: string; status: Release["status"] };
