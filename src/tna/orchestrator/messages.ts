@@ -497,7 +497,7 @@ export function answerAsk(core: Core, ctx: Ctx, messageId: string, option: numbe
 	if (ctx.actor.kind !== "human" || !pending) return undefined;
 	const answered = core.once(ctx, "answerAsk", { messageId, option }, (plain) => {
 		if (read()!.action !== "ask") throw new TnaError("conflict", "这个问题已经回答过了");
-		if (option > pending.options.length) throw new TnaError("invalid_input", "没有这个选项");
+		if (!Number.isInteger(option) || option < 0 || option > pending.options.length) throw new TnaError("invalid_input", "没有这个选项");
 		const taskId = pending.options[option];
 		const { result, created } = reassign(core, plain, messageId, taskId === undefined ? { newTask: true } : { taskId });
 		return { taskId: result.taskId!, created };

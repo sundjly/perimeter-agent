@@ -2,7 +2,7 @@
  * 离线回放评测（`npm run tna:eval [-- <tna.sqlite>]`）：归属判断、风险引擎、记忆编译回放。
  * 前两项用合成标注样本，数字不代表真实流量；给了库文件时，把库里每份上下文清单重新编译并比对。
  * 归属判断的两份「开发样本」是调规则时看着的，只防退步；「独立样本」先于代码提交、不用来调，只报告不设闸。
- * `--model claude|codex|<tna.json>` 让独立样本和历史重放走模型（会真的调用模型、花钱）。
+ * `--model claude|codex|claude/<模型>|<tna.json>` 让独立样本和历史重放走模型（会真的调用模型、花钱）。
  * `--history`（要给库文件）：用人改过的归属给归属判断打分，默认不打印消息原文，`--show-text` 才打印。
  * 再给 `--policy <change.json> --project <id> [--tenant <id>]`，就拿新的路由参数把该项目的历史任务重编译一遍，和现行策略比。
  * 任一项低于阈值以 1 退出。库文件只读：先复制一份再打开，运行中的服务的库也可以直接给。
@@ -70,12 +70,14 @@ function risk(): void {
 	check("风险引擎 R3 精度", hit, predicted, THRESHOLDS.r3Precision, [], `n=${predicted}`);
 }
 
+const AT_ONCE = 4;
 interface Judge { model: ModelClient; config?: ServerConfig }
 
-/** claude / codex 用本机登录的命令行；其余当配置文件，取它的 models.attribution */
+/** claude / codex 用本机登录的命令行，斜杠后面可以指定模型；其余当配置文件，取它的 models.attribution */
 function judge(spec: string): Judge {
-	if (spec === "claude" || spec === "codex") {
-		return { model: new AgentModelClient({ id: spec, name: spec, kind: spec, command: spec, args: [], passEnv: [], env: {} }, spec === "claude" ? "haiku" : undefined) };
+	const [, kind, named] = /^(claude|codex)(?:\/(.+))?$/.exec(spec) ?? [];
+	if (kind === "claude" || kind === "codex") {
+		return { model: new AgentModelClient({ id: kind, name: kind, kind, command: kind, args: [], passEnv: [], env: {} }, named ?? (kind === "claude" ? "sonnet" : undefined)) };
 	}
 	const config = loadServerConfig(resolve(spec));
 	const source: ModelSource | undefined = config.models.attribution;
@@ -100,8 +102,14 @@ async function score(cases: Labelled[], by: Judge | undefined, showText: boolean
 	const confusion = new Map<string, number>();
 	const categories = new Map<string, [number, number]>();
 	const wrong: string[] = [];
-	for (const c of cases) {
-		const routed = await routeAttribution(c.input, { ...ROUTING, ...(model ? { model } : {}) });
+	// 命令行模型每次都要冷启动，排队问太慢；同时太多又会挤到超时
+	const answers: Awaited<ReturnType<typeof routeAttribution>>[] = [];
+	let next = 0;
+	await Promise.all(Array.from({ length: model ? AT_ONCE : 1 }, async () => {
+		for (let i = next++; i < cases.length; i = next++) answers[i] = await routeAttribution(cases[i]!.input, { ...ROUTING, ...(model ? { model } : {}) });
+	}));
+	for (const [i, c] of cases.entries()) {
+		const routed = answers[i]!;
 		const got: AttributionDecision = routed.decision;
 		const taskId = got.action === "attach" ? got.taskId : undefined;
 		const ok = got.action === c.expect.action && (got.action !== "attach" || taskId === c.expect.taskId);
@@ -139,8 +147,8 @@ const taskLike = (t: { id: string; project: string; taskType: string; title: str
 	relations: { children: [], dependsOn: [], related: [] },
 }) as unknown as Task;
 
-async function independent(by: Judge | undefined): Promise<string[]> {
-	const data = JSON.parse(readFileSync(join(import.meta.dirname, "../tests/fixtures/tna-attribution-independent.json"), "utf8")) as Sample;
+async function independent(name: string, file: string, by: Judge | undefined): Promise<string[]> {
+	const data = JSON.parse(readFileSync(join(import.meta.dirname, "../tests/fixtures", file), "utf8")) as Sample;
 	const tasks = data.tasks.map((t) => taskLike({ ...t, updatedAt: data.now - t.updatedAgoMin * 60_000 }));
 	const recent = Object.fromEntries(data.tasks.flatMap((t) => (t.messages?.length ? [[t.id, t.messages]] : [])));
 	const cases = data.cases.map((c, i): Labelled => ({
@@ -148,7 +156,7 @@ async function independent(by: Judge | undefined): Promise<string[]> {
 		input: { text: c.text, actor: c.actor, tasks, now: data.now, projects: data.projects, ...(c.replyTo ? { replyTo: c.replyTo } : {}), history: { recent, ...(c.last ? { last: c.last } : {}) } },
 	}));
 	// 合成样本的原文本来就在仓库里
-	return [`独立样本（${by ? "带模型" : "不调模型"}，只报告，不设闸）`, ...await score(cases, by, true)];
+	return [`${name}（${by ? "带模型" : "不调模型"}，只报告，不设闸）`, ...await score(cases, by, true)];
 }
 
 interface Row { id: string; actor: string; at: number; action: string; data: string }
@@ -269,7 +277,7 @@ async function replay(file: string, wanted?: Wanted, after?: (db: TnaDb) => Prom
 }
 
 const usage = (why: string): never => {
-	console.error(`${why}\n用法：npm run tna:eval -- [<tna.sqlite>] [--policy <change.json> --project <id> [--tenant <id>]]\n      [--model claude|codex|<tna.json>] [--history [--actor <id>] [--show-text]]`);
+	console.error(`${why}\n用法：npm run tna:eval -- [<tna.sqlite>] [--policy <change.json> --project <id> [--tenant <id>]]\n      [--model claude|codex|claude/<模型>|<tna.json>] [--history [--actor <id>] [--show-text]]`);
 	process.exit(2);
 };
 const args = (() => {
@@ -305,7 +313,10 @@ if (args.values.model !== undefined) {
 	}
 }
 if (args.values.history && !file) usage("--history 需要给库文件");
-const routingReport = [...await independent(undefined), ...by ? await independent(by) : []];
+const routingReport: string[] = [];
+for (const [name, set] of [["独立样本", "tna-attribution-independent.json"], ["盲测样本", "tna-attribution-blind.json"]] as const) {
+	routingReport.push(...await independent(name, set, undefined), ...by ? await independent(name, set, by) : []);
+}
 if (file) {
 	await replay(file, wanted, args.values.history ? async (db) => {
 		notes.push(...await history(db, by, { tenant: args.values.tenant, showText: args.values["show-text"] ?? false, ...(args.values.actor ? { actor: args.values.actor } : {}) }));

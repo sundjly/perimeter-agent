@@ -77,7 +77,7 @@ describe("TNA 服务端配置", () => {
 		assert.deepEqual(config.agents!.list[0], { id: "claude", kind: "claude", command: "claude", args: [], passEnv: [], env: {}, model: "sonnet", fastModel: "haiku" });
 		assert.equal(config.agents!.default, "claude");
 		assert.equal(config.agents!.workspaceRoot, join(dir, "ws"));
-		assert.deepEqual(config.models, { verifier: { different: [{ agent: "oc" }], same: { agent: "claude" } }, drafter: { agent: "claude", model: "haiku" }, attribution: { agent: "claude", model: "haiku" } });
+		assert.deepEqual(config.models, { verifier: { different: [{ agent: "oc" }], same: { agent: "claude" } }, drafter: { agent: "claude", model: "haiku" }, attribution: { agent: "claude" } });
 		assert.deepEqual(load((c) => { local(c); c.tenants[0].projects[0].executor = { agent: "oc" }; }).tenants[0]!.projects[0]!.executor, { agent: "oc" });
 		rejects("agents.list[0].kind", /claude/, (c) => { local(c); c.agents.list[0].kind = "x"; });
 		rejects("agents.list[1].command", /缺失/, (c) => { local(c); delete c.agents.list[1].command; });

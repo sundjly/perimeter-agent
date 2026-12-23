@@ -686,12 +686,13 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 		different = [only];
 	}
 	const same = v?.optNode("same");
-	const optional = (key: string): ModelSource | undefined => {
+	const optional = (key: string, fallback: ModelSource | undefined): ModelSource | undefined => {
 		const n = m?.optNode(key);
-		return n ? endpoint(n) : borrowed;
+		return n ? endpoint(n) : fallback;
 	};
-	const drafter = optional("drafter");
-	const attribution = optional("attribution");
+	const drafter = optional("drafter", borrowed);
+	// 归错一次要人来收拾，比模型贵得多：不用便宜的那个
+	const attribution = optional("attribution", main && { agent: main.id });
 	const models: ServerConfig["models"] = {
 		verifier: { different, ...(same ? { same: endpoint(same) } : main ? { same: { agent: main.id } } : {}) },
 		...(drafter ? { drafter } : {}),
