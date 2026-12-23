@@ -270,6 +270,7 @@ export const UI_EN = {
 
 /** 服务端生成的文案：错误、风险原因、收件箱标题、事件说明。键要和 src/tna 里的原文一致，句式里的 {n} 可以是任何内容 */
 export const SERVER_EN = {
+	"不可逆或高风险操作：{0}": "irreversible or high-risk: {0}", "命中拒绝规则：{0}": "denied by policy rule: {0}", "策略求值失败，按拒绝处理：{0}": "the policy couldn't be evaluated, so this was denied: {0}",
 	...SERVER_REVIEW_EN,
 	...SERVER_DEVICES_EN,
 	...SERVER_CONFIG_EN,

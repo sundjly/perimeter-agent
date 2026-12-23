@@ -146,6 +146,8 @@ test("服务端文案：句式、拼接、嵌套；人写的话原样返回", ()
 		["预算超限（时长、费用），是否追加？", "Over budget (time, cost). Raise it?"],
 		["budget.timeMin 必须是 0 到 100 之间的数", "budget.timeMin must be a number from 0 to 100"],
 		["依赖的「登录页」已重新提交，本结果基于旧版", "“登录页”, which this depends on, was submitted again, and this result is based on the old version"],
+		["执行这一步（拦下原因：不可逆或高风险操作：git tag*）", "Run this step (stopped because: irreversible or high-risk: git tag*)"],
+		["命中拒绝规则：git push*", "denied by policy rule: git push*"],
 		["执行者没有提供自陈（取舍与不确定点）（仓库：web-admin、web-help）", "The executor gave no notes on trade-offs or uncertainty (repository: web-admin, web-help)"],
 	] as const) assert.equal(say(zh), en);
 	for (const human of ["所有测试都通过", "把验证码改成 6 位；重试别超过 3 次", "先看日志，再决定", "", "plain text"]) assert.equal(say(human), human);
