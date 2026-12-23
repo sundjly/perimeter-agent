@@ -54,7 +54,7 @@ export function delegateBar(ctx) {
 			task && select(ctx, toKey, [["this", tr`发给这个任务`], ["auto", tr`交办别的事`]], { initial: "this", ariaLabel: tr`发给谁` }),
 			!direct && [
 				select(ctx, "delegate:project", [["", tr`项目自动判断`], ...ctx.projects.map((p) => [p.id, p.name])], { initial: fallback, ariaLabel: tr`项目` }),
-				select(ctx, "delegate:kind", [["", tr`类型自动`], ["task", tr`任务`], ["requirement", tr`需求`]], { ariaLabel: tr`类型` }),
+				select(ctx, "delegate:kind", [["", tr`类型自动`], ["task", tr`单个任务`], ["requirement", tr`需求`]], { ariaLabel: tr`类型` }),
 			],
 			h("span", { className: "hint keys" }, tr`回车发送，Shift+回车换行`),
 			voiceButton(ctx, "delegate:text"),

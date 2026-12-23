@@ -1,6 +1,6 @@
 name: Apps
 
-# 桌面应用在三个系统上真的打包、真的打开走一遍；发布流程用同一套，只多了签名
+# 桌面与手机应用都真的打包、真的打开走一遍；发布流程用同一套，只多了签名
 on:
   pull_request:
     paths: [apps/**, src/tna/**, web/tna/**, scripts/build-package.ts, package.json, package-lock.json, .github/workflows/apps.yml]
@@ -18,6 +18,7 @@ concurrency:
 
 env:
   NODE_VERSION: "22.24"
+  MAESTRO_VERSION: 2.8.0
 
 jobs:
   desktop:
@@ -87,3 +88,206 @@ jobs:
             apps/desktop/out/latest*.yml
           if-no-files-found: error
           compression-level: 0
+
+  mobile:
+    name: mobile (checks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/mobile/package-lock.json
+      - run: npm ci
+      - run: node scripts/pi-env-patch.ts apply
+      - run: npm install --no-save --no-package-lock playwright@1.63.0
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm ci
+        working-directory: apps/mobile
+      - run: npm run typecheck
+        working-directory: apps/mobile
+      - run: npm test
+        working-directory: apps/mobile
+      - run: npx expo export --platform web
+        working-directory: apps/mobile
+      - name: Use it in a browser
+        run: node apps/mobile/scripts/preview.ts shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-mobile-browser
+          path: shots
+
+  android:
+    name: mobile (Android)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/mobile/package-lock.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - run: npm ci
+      - run: node scripts/pi-env-patch.ts apply
+      - run: npm ci
+        working-directory: apps/mobile
+      - name: Build
+        working-directory: apps/mobile
+        env:
+          TNA_BUILD_NUMBER: ${{ github.run_number }}
+          TNA_EXPO_PROJECT_ID: ${{ vars.TNA_EXPO_PROJECT_ID }}
+          GOOGLE_SERVICES: ${{ inputs.release && secrets.GOOGLE_SERVICES_JSON || '' }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES" ]; then
+            printf '%s' "$GOOGLE_SERVICES" > "$RUNNER_TEMP/google-services.json"
+            export GOOGLE_SERVICES_JSON="$RUNNER_TEMP/google-services.json"
+          fi
+          npx expo prebuild --platform android --no-install
+          cd android
+          ./gradlew assembleRelease ${{ inputs.release && 'bundleRelease' || '' }} -PreactNativeArchitectures=arm64-v8a,x86_64 --console=plain
+      - name: Install Maestro
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/maestro.zip" "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Use it in an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          script: apps/mobile/e2e/run.sh android apps/mobile/android/app/build/outputs/apk/release/app-release.apk shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-mobile-Android
+          path: shots
+      # 模板自带的签名钥匙是公开的，拿它签的包谁都能冒充升级：没配自己的钥匙就不进发布
+      - name: Sign
+        if: inputs.release
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then echo "::warning::ANDROID_KEYSTORE_BASE64 is not set, so the release has no Android app"; exit 0; fi
+          mkdir -p signed
+          printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
+          out=apps/mobile/android/app/build/outputs
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --out "signed/TNA-${VERSION#v}-android.apk" "$out/apk/release/app-release.apk"
+          jarsigner -keystore "$RUNNER_TEMP/release.jks" -storepass:env KEYSTORE_PASSWORD -signedjar "signed/TNA-${VERSION#v}-android.aab" "$out/bundle/release/app-release.aab" "$KEY_ALIAS"
+          rm "$RUNNER_TEMP/release.jks"
+      - uses: actions/upload-artifact@v4
+        if: inputs.release
+        with:
+          name: mobile-Android
+          path: signed
+          if-no-files-found: ignore
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.release }}
+        with:
+          name: mobile-Android-test-build
+          path: apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          compression-level: 0
+
+  ios:
+    name: mobile (iOS)
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/mobile/package-lock.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Use the newest Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)"
+          xcodebuild -version
+          xcrun simctl list devices available | head -40
+      - run: npm ci
+      - run: node scripts/pi-env-patch.ts apply
+      - run: npm ci
+        working-directory: apps/mobile
+      - name: Generate the Xcode project
+        working-directory: apps/mobile
+        env:
+          TNA_BUILD_NUMBER: ${{ github.run_number }}
+          TNA_EXPO_PROJECT_ID: ${{ vars.TNA_EXPO_PROJECT_ID }}
+          APPLE_TEAM_ID: ${{ inputs.release && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          npx expo prebuild --platform ios --no-install
+          cd ios && pod install
+      - name: Build for the simulator
+        working-directory: apps/mobile/ios
+        run: |
+          set -o pipefail
+          xcodebuild -workspace TNA.xcworkspace -scheme TNA -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || { grep -E "error:|BUILD FAILED" "$RUNNER_TEMP/xcodebuild.log" | head -40; tail -60 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+      - name: Install Maestro
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/maestro.zip" "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+      - name: Use it in a simulator
+        run: |
+          device=$(xcrun simctl list devices available -j | node -e 'const { devices } = JSON.parse(require("fs").readFileSync(0)); const all = Object.entries(devices).filter(([os]) => os.includes("iOS")).flatMap(([, list]) => list).filter((d) => /^iPhone/.test(d.name)); console.log(all.at(-1).udid)')
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          apps/mobile/e2e/run.sh ios apps/mobile/ios/build/Build/Products/Release-iphonesimulator/TNA.app shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-mobile-iOS
+          path: shots
+      - name: Upload to TestFlight
+        if: inputs.release
+        env:
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        working-directory: apps/mobile/ios
+        run: |
+          if [ -z "$KEY" ]; then echo "::warning::APP_STORE_CONNECT_KEY is not set, so nothing was sent to TestFlight"; exit 0; fi
+          printf '%s' "$KEY" > "$RUNNER_TEMP/key.p8"
+          auth=(-allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/key.p8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER")
+          xcodebuild -workspace TNA.xcworkspace -scheme TNA -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/TNA.xcarchive" DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Automatic "${auth[@]}" archive > "$RUNNER_TEMP/archive.log" 2>&1 || { tail -80 "$RUNNER_TEMP/archive.log"; exit 1; }
+          printf '%s' '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>method</key><string>app-store-connect</string><key>destination</key><string>upload</string></dict></plist>' > "$RUNNER_TEMP/export.plist"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/TNA.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/export.plist" "${auth[@]}"
+          rm "$RUNNER_TEMP/key.p8"

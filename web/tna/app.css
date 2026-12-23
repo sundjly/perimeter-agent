@@ -277,6 +277,10 @@ fieldset { border: 1px solid var(--line); border-radius: var(--radius); margin: 
 .crumb { color: var(--muted); font-size: 16px; line-height: 1.5; }
 .crumb::after { content: "/"; margin-left: var(--s2); color: var(--line-strong); }
 .crumb + h1 { margin-left: calc(var(--s2) - var(--s3)); }
+/* 手机应用自己有标题、搜索和交办 */
+[data-host="phone"] .stage > header :is([data-do="search"], [data-do="compose"]) { display: none; }
+[data-host="phone"] .crumb + h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+[data-host="phone"] .crumb::after { content: none; }
 .section { margin: var(--s5) 0; }
 .panel { background: var(--sunken); border-radius: var(--radius); padding: var(--s3); margin: var(--s2) 0; }
 .panel.inline { display: inline-block; vertical-align: top; }

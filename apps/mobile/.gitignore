@@ -1,0 +1,8 @@
+node_modules/
+.expo/
+dist/
+ios/
+android/
+*.log
+expo-env.d.ts
+google-services.json

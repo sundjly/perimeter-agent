@@ -33,7 +33,7 @@ export const UI_EN = {
 	"登录 TNA": "Sign in to TNA", "访问令牌": "Access token", "你的名字": "Your name", "进入": "Continue", "用企业凭证登录": "Use a company credential", "企业凭证（只用来登录，不会保存）": "Company credential (used only to sign in, never stored)", "登录": "Sign in", "退出": "Sign out",
 
 	// 导航、搜索
-	"收件箱": "Inbox", "记忆库": "Memory", "驾驶舱": "Cockpit", "上下文清单": "Context manifest", "运行观测": "Observability", "观测": "Observability", "任务": "Tasks", "页面": "Pages", "需要你": "Needs you", "操作": "Actions", "进行中": "In progress", "已结束": "Finished",
+	"收件箱": "Inbox", "记忆库": "Memory", "驾驶舱": "Cockpit", "上下文清单": "Context manifest", "运行观测": "Observability", "观测": "Observability", "任务": "Tasks", "单个任务": "Task", "页面": "Pages", "需要你": "Needs you", "操作": "Actions", "进行中": "In progress", "已结束": "Finished",
 	"跳到内容": "Skip to content", "导航与任务": "Navigation and tasks", "主导航": "Main navigation", "收起侧栏": "Hide sidebar", "收起侧栏（⌘B）": "Hide sidebar (⌘B)", "展开侧栏": "Show sidebar", "展开侧栏（⌘B）": "Show sidebar (⌘B)",
 	"搜索": "Search", "搜索（⌘K）": "Search (⌘K)", "后退": "Back", "前进": "Forward", "这个任务的其他页面": "Other pages of this task",
 	"交办新任务": "New task", "交办新任务（C）": "New task (C)", "记一条记忆": "Add a memory", "这个任务的链路": "This task's trace", "new compose 委派": "new compose delegate 委派", "memory 规范": "memory convention 规范",

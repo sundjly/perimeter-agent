@@ -365,6 +365,7 @@ function toggleSide() {
 function setTitle() {
 	const name = TITLES[route.view] ?? data?.task?.title ?? tr`任务`;
 	document.title = `${waitingCount ? `(${waitingCount}) ` : ""}${name} · TNA`;
+	tellHost({ type: "title", title: name });
 }
 
 /** 从任何一页开始交办：常驻的直接聚焦，其余页弹出来 */
