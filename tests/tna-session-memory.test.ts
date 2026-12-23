@@ -154,9 +154,16 @@ describe("会话开始带上记忆", () => {
 		assert.match(text, /context open <清单编号> <编号>/);
 		assert.doesNotMatch(text, /memory_expand/);
 		assert.match(text, /第 \d+ 条约定/);
+		assert.doesNotMatch(text, /没有列出/);
+		for (let i = 0; i < 120; i++) await add("project:shop", `模块 ${i} 的约定：${"另外的说明".repeat(12)}`);
+		const more = context((await start(source)).out);
+		assert.ok(more.length <= 10_000, String(more.length));
+		const rest = Number(/还有 (\d+) 条放不下、下面没有列出：.*memory list --namespace project:shop --q/.exec(more)?.[1]);
+		const { memories } = (await api("GET", "/memories?namespace=project:shop")).body;
+		assert.ok(rest > 0 && rest < memories.length, String(rest));
 	});
 
-	test("服务卡住：两秒左右放弃，不打印", async () => {
+	test("服务卡住：几秒后放弃，只说这次没带上", async () => {
 		const hung: Server = createServer(() => {});
 		await new Promise<void>((done) => hung.listen(0, "127.0.0.1", done));
 		const stuck = join(dir, "stuck");
@@ -165,8 +172,8 @@ describe("会话开始带上记忆", () => {
 		const out = await start(source, "startup", { TNA_HOME: stuck });
 		hung.closeAllConnections();
 		hung.close();
-		assert.deepEqual([out.code, out.out], [0, ""]);
-		assert.ok(out.ms < 4000, `${out.ms}`);
+		assert.deepEqual([out.code, JSON.parse(out.out)], [0, { systemMessage: "TNA: 服务太忙，这次没带上项目记忆" }]);
+		assert.ok(out.ms < 7000, `${out.ms}`);
 	});
 
 	test("guard 装上开会话的钩子；--no-memory 不装；--off 卸掉；只有旧钩子的安装再运行一次就补上", async () => {

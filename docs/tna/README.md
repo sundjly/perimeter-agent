@@ -85,12 +85,12 @@ tna delegate "给登录接口加上限流"
 
 在仓库里运行 `tna guard`，之后本机 TNA 在运行时，你自己开的 Claude Code 会话会带上这个项目记下的记忆。会话开头的一行提示里有清单编号：`tna context show <清单编号>` 看带了什么，`tna context remove <清单编号> <记忆编号>` 以后不再带。
 
-- TNA 没在运行、仓库没登记、约两秒问不到：什么都不发生。
-- 最多约一万字符（Claude Code 的上限）；放不下的只列标题，agent 用命令打开。
+- TNA 没在运行、仓库没登记：什么都不发生。服务太忙、约四秒问不到：照常开会话，只提示这次没带上。
+- 最多约一万字符（Claude Code 的上限）；放不下的只列标题，agent 用命令打开；标题也放不下的写明还有多少条，agent 用命令搜。
 - 只接本机的 TNA；`tna login` 连的团队服务端不接。只接 Claude Code。
 - 不想要：`tna guard --no-memory`。
 
-钩子按 Claude Code 的公开文档写，用它的输入格式测过，没有在真的 Claude Code 里跑过。
+在真的 Claude Code 2.1 上跑过：同一个问题，服务开着答对，关着答不知道。
 
 ## 运行演示
 

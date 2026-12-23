@@ -277,6 +277,7 @@ Object.assign(SERVER_EN, {
 	"你交代的话只记在本仓库的 .git 里（最近 200 条，不提交、不上传）；不想记：{0} guard --no-prompts": "Your prompts are stored only in this repository's .git (the last 200, never committed or uploaded). To turn that off: {0} guard --no-prompts",
 	"不记你交代的话": "Your prompts are not recorded", "已删掉之前记下的话（.git/tna/asked.jsonl）": "Deleted the prompts recorded earlier (.git/tna/asked.jsonl)",
 	"本机 TNA 在运行时，新开的会话会带上它为这个项目记下的记忆；不想要：{0} guard --no-memory": "While a local TNA is running, new sessions get the memory it holds for this project. To turn that off: {0} guard --no-memory",
+	"服务太忙，这次没带上项目记忆": "The server is busy, so this session starts without project memory",
 	"带进 {0} 条项目记忆；看用了什么：{1} context show {2}": "Loaded {0} project memory items. See which: {1} context show {2}",
 	"--days 要是 1 到 3650 之间的整数": "--days must be a whole number from 1 to 3650",
 	"最近 {0} 天没有记录。运行 {1} guard，之后 Claude Code 每次改完代码收工都会记一笔": "Nothing recorded in the last {0} {0|day|days}. Run {1} guard, and each time Claude Code finishes after changing code it is recorded",

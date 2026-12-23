@@ -6,7 +6,7 @@ import type { Core } from "./context.ts";
 import { buildSessionContext, sessionExpand } from "./prompt.ts";
 
 /** Claude Code 对钩子给的上下文封顶一万字符，超出的只留开头；留出说明的位置 */
-const MAX_CHARS = 9200;
+const MAX_CHARS = 9000;
 
 export interface SessionInput extends Identity {
 	session: string;
@@ -34,7 +34,7 @@ export function sessionMemory(core: Core, ctx: Ctx, input: SessionInput): Sessio
 		id: ownSessionTask(hit.project, actor), taskType: "session", project: hit.project, goal: "", criteria: [], constraints: [],
 		namespaces: ["org", `user:${actor}`, `project:${hit.project}`, `procedural:${hit.project}`], delegator: actor, repos: [hit.repo],
 	}, {
-		runId: `session:${input.session}`, canExpand: true, maxChars: MAX_CHARS - 2 * input.run.length,
+		runId: `session:${input.session}`, canExpand: true, maxChars: MAX_CHARS - 3 * input.run.length,
 		expandWith: sessionExpand(input.run),
 		...(files ? { checkout: { repo: hit.repo, ...files, agent: "claude" } } : {}),
 	});
@@ -43,6 +43,6 @@ export function sessionMemory(core: Core, ctx: Ctx, input: SessionInput): Sessio
 	const count = manifest.items.filter((i) => i.form !== "native").length;
 	return {
 		manifestId: manifest.id, count,
-		text: buildSessionContext(input.run, manifest.id, body),
+		text: buildSessionContext(input.run, manifest.id, body, { count: manifest.excludedCounts.budget + manifest.excludedCounts.relevance, namespace: `project:${hit.project}` }),
 	};
 }

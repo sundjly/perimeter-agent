@@ -175,5 +175,6 @@ export function counterFeedback(c: CounterInfo): string {
 
 /** 人自己开的会话没有 memory 工具，读全文走命令行 */
 export const sessionExpand = (run: string): string => `\`${run} context open <清单编号> <编号>\``;
-export const buildSessionContext = (run: string, manifestId: string, body: string): string =>
-	`以下是 TNA 里为本项目记下的内容，清单编号 ${manifestId}。人问起用了什么：\`${run} context show ${manifestId}\`；不要某条：\`${run} context remove ${manifestId} <memoryId>\`。\n\n${body}`;
+export const buildSessionContext = (run: string, manifestId: string, body: string, rest: { count: number; namespace: string }): string =>
+	`以下是 TNA 里为本项目记下的内容，清单编号 ${manifestId}。人问起用了什么：\`${run} context show ${manifestId}\`；不要某条：\`${run} context remove ${manifestId} <memoryId>\`。${
+		rest.count > 0 ? `\n还有 ${rest.count} 条放不下、下面没有列出：下面找不到要用的约定时，先用 \`${run} memory list --namespace ${rest.namespace} --q <关键词>\` 搜，再下结论。` : ""}\n\n${body}`;
