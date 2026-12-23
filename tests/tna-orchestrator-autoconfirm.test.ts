@@ -106,3 +106,11 @@ test("事件里提到高风险的事：最多 L2，先批计划", async () => {
 		await h.close();
 	}
 });
+
+test("网页改存模板不丢自动开工的规则；填得不对当场说", async () => {
+	const { templateRequest } = (await import(new URL("../web/tna/views/kb-templates.js", import.meta.url).href)) as { templateRequest(form: object): { body?: TemplateBody; problem?: string } };
+	const form = { name: "修构建", criteria: [{ key: "0", text: "测试通过", check: JSON.stringify(["", "test"]) }], constraints: "", timeMin: "", costUsd: "", interrupts: "", autonomy: "L3", subtasks: [], autoSources: "ci\n schedule.nightly \nci", autoLimit: "" };
+	assert.deepEqual(templateRequest(form).body!.autoConfirm, { sources: ["ci", "schedule.nightly"], dailyLimit: 5 });
+	assert.equal("autoConfirm" in templateRequest({ ...form, autoSources: "" }).body!, false);
+	for (const wrong of [{ autoSources: "c i" }, { autoLimit: "0" }, { criteria: [{ key: "0", text: "好看", check: "human" }] }]) assert.ok(templateRequest({ ...form, ...wrong }).problem);
+});
