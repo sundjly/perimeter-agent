@@ -13,6 +13,8 @@
 - agent 自己会读的 `CLAUDE.md` / `AGENTS.md` 内容不重复装；来源文件改过的标出可能过时。
 - 冷启动导入增加 `.cursorrules`、`.cursor/rules/*.mdc`、`GEMINI.md`（`.github/copilot-instructions.md` 原来就读）。
 - 记忆查询按词、不限顺序。
+- `tna check` 每查完写一张收据，最后一行给出编号。`tna receipt` 看它，`--md` 贴进 PR；`tna receipt verify` 核对有没有被改过、覆不覆盖现在的内容，`--rerun` 在同一棵树上重跑。格式见 [docs/receipt.zh.md](docs/receipt.zh.md)。GitHub Action 的运行摘要里带上收据。
+- 问过一次的「?」可以答一次：`tna check --ok "为什么"` 认下列出的测试改动，记进 `.tna/approved.jsonl`。同一处反复认过，会提议一条 `--trust` 规则。只能人在终端里做；认过的照样列出来。CI 里 PR 自己带来的认可默认不让检查变绿。
 
 ## 1.0.0
 

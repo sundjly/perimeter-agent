@@ -263,6 +263,10 @@ accepted ─▶ 交付分支（账本）─▶ 记忆写回 ─▶ 策略提议
 - `guard` 写的是 `.claude/settings.local.json` 里的 Stop 钩子，用 `decision: "block"` 把问题交回去。`stop_hook_active` 为真时不再拦，只告诉人还剩什么；查过的内容按树对象记在 `.git/tna-check.json`，没再改就不重查。只有未推送的新提交才算这一轮的，拉下来的不算。查不成从不拦。`guard --off` 之后文件里什么都不剩、又没进 git 的，一并删掉。
 - 提示里教人敲的命令与安装方式一致：npx 运行的说 `npx tna-cli …`。
 - 与任务里的反证不同：旧检查不通过时也会退给 agent 一次，要求它恢复测试或逐条说明为什么期望变了，因为这时没有契约和人工审阅兜底。
+- 收据（`evidence/receipt.ts`、`cli/receipt.ts`，格式见 [`docs/receipt.md`](../receipt.md)）：`check` 每给出一次结果写一张（`--demo` 除外；`guard` 不写），放在 `git rev-parse --git-path tna` 下（每个工作树各一份，目录 0700、文件 0600）。查过的树对象也存在那里，`receipt verify --rerun` 靠它重建。拷副本后再收一次树，对不上就把靠运行得出的结论记为 `unproven`。写不了收据不影响检查。
+- 认可与规则（`evidence/approval.ts`、`cli/approve.ts`）：`--ok`、`--trust`、`--untrust` 要求标准输入和输出都是终端并确认 `y/N`，没有旁路。一行算数的条件：起点提交里原样就有（本机取起点与默认分支的合并基点，CI 取起点本身），或本机 `tna/here.jsonl` 记着它的编号与内容哈希（CI 不看）。CI 里其余的只列出、不算数，除非起点提交的 `.tna/policy.json` 写了 `"ci": "accept-approvals"`。一行认可盖一处改动；逐处按全部 `bentTests` 结果对（反证引擎只留 20 处，这里不用它的截断值）。
+- 原测试在新代码上通不过时，认过的几处之外测试里的别的改动（`counter.ts` 的 `loosening`，加上测试配置与清单的改动）按文件各列一项 `changed`，也要认：否则认过一次之后，后续没有断言行的改动会跟着过关。全部认完才不再算通不过。
+- 规则只放行“抹掉写死的值后前后一模一样、且没有放宽”的 `value`，原测试仍能通过时不用规则。规则与认可都只影响是否算动了手脚，结论里照样列出，`guard` 同样认。`.tna/approved.jsonl` 与 `policy.json` 本身不算被查的改动，也不让工作区算“有改动”。
 
 ### 6.4 独立验证
 
