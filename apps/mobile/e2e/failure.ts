@@ -13,7 +13,7 @@ const walk = (node: Node, depth: number): void => {
 	for (const child of node.children ?? []) walk(child, depth + 1);
 };
 for (const name of readdirSync(dir, { recursive: true }) as string[]) {
-	if (!/commands-.*\.json$/.test(name)) continue;
+	if (!/commands[^/]*\.json$/.test(name)) continue;
 	const steps = JSON.parse(readFileSync(join(dir, name), "utf8")) as { metadata?: { status?: string; hierarchy?: Node; error?: { hierarchyRoot?: Node } } }[];
 	for (const step of steps) {
 		const root = step.metadata?.error?.hierarchyRoot ?? step.metadata?.hierarchy;

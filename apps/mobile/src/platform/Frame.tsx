@@ -39,7 +39,9 @@ export function Frame({ page, background, onMessage, onReady, onError }: FramePr
 			onLoadEnd={inline ? undefined : onReady} onError={({ nativeEvent }) => onError(nativeEvent.description)}
 			onHttpError={({ nativeEvent }) => { if (nativeEvent.statusCode >= 500) onError(`HTTP ${nativeEvent.statusCode}`); }}
 			onContentProcessDidTerminate={gone} onRenderProcessGone={gone}
-			allowsBackForwardNavigationGestures={false} setSupportMultipleWindows={false} allowFileAccess={false} originWhitelist={["http://*", "https://*"]} webviewDebuggingEnabled={__DEV__} pullToRefreshEnabled={!inline} decelerationRate="normal"
+			allowsBackForwardNavigationGestures={false} setSupportMultipleWindows={false} allowFileAccess={false} originWhitelist={["http://*", "https://*"]} webviewDebuggingEnabled={__DEV__} pullToRefreshEnabled={!inline}
+			// 就是 "normal"。写成文字安卓会闪退：它不换算，原生那边只收数字
+			decelerationRate={0.998}
 		/>
 	);
 }

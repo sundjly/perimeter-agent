@@ -26,6 +26,8 @@ flow() {
 	if [ "$platform" = android ]; then
 		adb shell dumpsys webviewupdate | grep -i current || true
 		adb logcat -d > logcat.txt || true
+		# 应用闪退的堆栈单独有一份
+		adb logcat -b crash -d | cut -c1-300 | tail -60 || true
 		grep -E " (chromium|cr_|ReactNativeJS|ReactNative|WebView|DEBUG|ActivityManager: (ANR|Process .* has died))|io.github.sundjly.tna.*(died|ANR)" logcat.txt | cut -c1-400 | tail -60 || true
 	else
 		xcrun simctl io booted screenshot failed.png || true
