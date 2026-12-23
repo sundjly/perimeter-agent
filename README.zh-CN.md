@@ -80,7 +80,19 @@ npx tna-cli try
 npx tna-cli guard
 ```
 
-这会在 `.claude/settings.local.json` 里加一个收工钩子和一个提问钩子，只影响你这台电脑。提问钩子把最近 200 句话记在本仓库的 `.git` 里，退回去时好引用你要的是什么；`guard --no-prompts` 不装它。`npx tna-cli check --stats` 看有几轮不用你管。测试被动了手脚，Claude Code 会回去一次，恢复它们或者说清为什么。没有测试看着的行只告诉你，不拦；想连这些也拦，安装时加 `--strict`。同一轮最多拦一次，同一份改动不重复查。`npx tna-cli guard --off` 卸掉。用别的 agent，就让它收工前运行 `npx tna-cli check --for-agent`。
+这会在 `.claude/settings.local.json` 里加收工、提问、会话开始三个钩子，只影响你这台电脑。本机 TNA 在运行、又认得这个仓库时，新会话会带上 TNA 为这个项目记下的记忆；没在运行就什么都不做，`--no-memory` 不装它。提问钩子把最近 200 句话记在本仓库的 `.git` 里，退回去时好引用你要的是什么；`guard --no-prompts` 不装它。`npx tna-cli check --stats` 看有几轮不用你管。测试被动了手脚，Claude Code 会回去一次，恢复它们或者说清为什么。没有测试看着的行只告诉你，不拦；想连这些也拦，安装时加 `--strict`。同一轮最多拦一次，同一份改动不重复查。`npx tna-cli guard --off` 卸掉。用别的 agent，就让它收工前运行 `npx tna-cli check --for-agent`。
+
+拦下来之后真的有用吗？让 Sonnet 和 Haiku 各改一次运费规则，两个都顺手改了旧断言。被退回后，Haiku 把没必要改的那条恢复了，Sonnet 逐条说明了为什么期望值要变，都没有为了凑测试去改实现。只各试过一次。
+
+### 留一张收据
+
+每次查完都会写一张收据，记下查的是哪一份代码、跑了什么、结论是什么。代码一变，它就不再算数。
+
+```bash
+npx tna-cli receipt --md
+```
+
+贴进 PR，别人用 `tna receipt verify` 能看出它有没有被改过、覆不覆盖现在的代码，加 `--rerun` 就重跑一遍。改测试是你要的，就在终端里用 `tna check --ok "为什么"` 认下，同一处不再问第二次。[格式](docs/receipt.zh.md)
 
 ### 用在 PR 上
 
@@ -107,11 +119,11 @@ jobs:
 同时开十个 agent 已经不难了。难的是把要什么交代清楚，以及知道交回来的东西对不对。TNA 就围绕这两件事设计。每个选择都有代价，一并写在后面。
 
 1. **你管的是任务，不是会话。** 契约、进度、证据、打回意见都挂在任务上，底下的会话和 agent 可以换，做到一半也能交给另一个 agent 接着做。一个需求可以跨几个仓库，按依赖顺序推进，最后合成一次审阅。*代价：不适合和 agent 边聊边想。*
-2. **先说好怎样算做完，再动手。** TNA 起草目标、验收标准、约束和预算，由你确认。*代价：开工前要先花点时间看一遍。*
+2. **先说好怎样算做完，再动手。** TNA 起草目标、验收标准、约束和预算，由你确认。「不动某个目录」「不新增依赖」这类约束，提交时由程序对着改动核对；核对不了的会写明只是嘱咐。*代价：开工前要先花点时间看一遍。*
 3. **干活的 agent 不给自己打分。** 机器能查的标准由 TNA 亲自运行，然后反过来验证检查本身：拿原来的测试跑新代码，再把新代码故意改坏，看哪几行没有测试看着。漏洞先让 agent 补一轮，你只看剩下的。最后由另一个模型复核。审阅页先给结论，没有验证到的部分写在明处；必看的内容没看完，接受按钮不会亮。*代价：每个任务多花一些时间和 token。*
 4. **你的注意力有预算。** 只有真正要你选的才会打断你，每个问题都带选项、后果和推荐。每人每天有打断上限，其余的并进摘要。*代价：有些问题会比在聊天里答得晚。*
 5. **一份策略管所有 agent，默认先问。** 推送、动基础设施的命令要等你批；读凭据、改 CI 配置直接拒绝。每次裁决都记进哈希链审计。*代价：你会看到一些「完全放行」的 agent 不会问的审批。*
-6. **信任靠积累，随时收回。** 你反复接受的同类改动，会变成一条「以后自动验收」的提议，由你授权；不可逆的动作永远不在内。记忆也是这样：每次运行用了哪些、为什么用都列得出来，一次点击就能纠正。*代价：刚开始偏谨慎，用出记录之后才会越来越省事。*
+6. **信任靠积累，随时收回。** 你反复接受的同类改动，会变成一条「以后自动验收」的提议，由你授权；不可逆的动作永远不在内。记忆也是这样：每次运行用了哪些、为什么用都列得出来，一次点击就能纠正；发现某条原来就错了，还能列出用过它的已验收任务，逐个决定要不要返工。*代价：刚开始偏谨慎，用出记录之后才会越来越省事。*
 
 ## 和 T3 Code、Orca 的对比
 
@@ -125,7 +137,7 @@ jobs:
 | 默认权限 | 由策略裁决，有风险的停下来等你 | [完全放行](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md)，另有三档更严的 | [跳过审批提示](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/supported.mdx)，可改成手动 |
 | 谁来执行权限 | 一份策略文件管所有 agent | 各家 agent 自己执行，[行为有差异](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md#provider-differences) | 各家 agent 自己执行，[Orca 只传递模式](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/security.mdx) |
 | 审计 | 哈希链日志，可导出 | 每个线程里的[活动记录](https://github.com/pingdotgg/t3code/blob/main/docs/user/activity-log.md) | [Agent 动态](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/activity.mdx) |
-| 记忆 | 个人、项目、组织分层，带来源、有效期和审批 | 交给各 agent 自己 | 交给各 agent 自己；[Bot 用 Markdown 记忆](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx) |
+| 记忆 | 个人、项目、组织分层，带来源、有效期和审批；错的能追回用过它的任务 | 交给各 agent 自己 | 交给各 agent 自己；[Bot 用 Markdown 记忆](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx) |
 | 隔离 | 每个任务一份克隆；可选本机[微型虚拟机](#用-docker-sandboxes-隔离) | 每个线程可用独立工作树 | 工作树；可选在你的云账号里[每个工作区一台虚拟机](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) |
 | 跨仓库 | 按依赖拆成子任务，合成一次审阅 | [一个线程覆盖多个仓库](https://github.com/pingdotgg/t3code/blob/main/docs/user/multi-repo-projects.md) | [一个任务目录覆盖多个仓库](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/model/multi-repo-projects.mdx) |
 | 几个 agent 做同一件事 | 拆成几步，一步一个 agent，后一步接着前一步的代码做；也可以同一份契约各做一份，你接受其中一份。每一步、每一份 TNA 都检查和复核 | [子 agent 分担不同部分](https://github.com/pingdotgg/t3code/blob/main/docs/user/subagents.md) | [协调者把活拆开派出去](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx) |
@@ -269,7 +281,7 @@ npm ci && npm test
 npm run tna:demo
 ```
 
-演示用模拟模型跑一整个跨仓库需求，不需要网络和凭据。设计见 [technical-design.md](docs/tna/technical-design.md)；底层的 Perimeter 网关（可独立部署的沙箱化 agent 运行时）见 [gateway.md](docs/gateway.md)。
+演示用模拟模型跑一整个跨仓库需求，不需要网络和凭据。设计见 [technical-design.md](docs/tna/technical-design.md)，做到了哪一步、哪些还没量过见 [PRD 对照](docs/tna/prd-coverage.md)；底层的 Perimeter 网关（可独立部署的沙箱化 agent 运行时）见 [gateway.md](docs/gateway.md)。
 
 ## 许可证
 

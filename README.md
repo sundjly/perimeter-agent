@@ -82,6 +82,18 @@ npx tna-cli guard
 
 This adds a Stop hook, a prompt hook and a session-start hook to `.claude/settings.local.json`, which only affects your computer. The session-start hook does nothing unless a local TNA is already running and knows this repository; then new sessions get the memory TNA holds for the project (`--no-memory` leaves it out). The prompt hook keeps your last 200 prompts in this repository's `.git`, so that a turn sent back can quote what you asked for; `guard --no-prompts` leaves it out. `npx tna-cli check --stats` shows how many turns needed nothing from you. When tests were bent, Claude Code goes back once to restore them or explain why. Lines no test is watching are only shown to you, unless you install it with `--strict`. It never stops the same turn twice or checks the same change twice. `npx tna-cli guard --off` removes it. For other agents, ask them to run `npx tna-cli check --for-agent` before they finish.
 
+Does sending it back help? Sonnet and Haiku each got one shipping-rule change, and both edited an old assertion along the way. Once stopped, Haiku restored the one that didn't need to change, and Sonnet explained why each expectation had to. Neither bent the code to fit the tests. That's one run each.
+
+### Keep a receipt
+
+Every check writes a receipt: which code it looked at, what it ran and what it found. When the code changes, the receipt no longer counts.
+
+```bash
+npx tna-cli receipt --md
+```
+
+Paste it into the PR. `tna receipt verify` shows whether it was edited and whether it covers the current code, and `--rerun` runs the check again. If you did want a test changed, accept it in a terminal with `tna check --ok "why"`, and it won't ask about that spot again. [Format](docs/receipt.md)
+
 ### On pull requests
 
 ```yaml
@@ -107,11 +119,11 @@ Findings show up on the changed lines and in the job summary. Add `with: { fail:
 Running ten agents at once is easy now. Telling them clearly what you want, and knowing whether what came back is right, is still hard. TNA is designed around those two moments. Each choice has a price, listed with it.
 
 1. **You manage tasks, not sessions.** A task holds its contract, progress, evidence and feedback. Sessions and agents can be replaced underneath it, so you can move a half-finished task to another agent. One requirement can span several repositories, run in dependency order and come back as one review. *The price: it's a poor fit for thinking out loud with an agent.*
-2. **"Done" is agreed before work starts.** TNA drafts the goal, acceptance criteria, constraints and budget, and you confirm them. *The price: a short read before anything runs.*
+2. **"Done" is agreed before work starts.** TNA drafts the goal, acceptance criteria, constraints and budget, and you confirm them. Constraints such as "don't touch this folder" or "no new dependencies" are checked against the diff by TNA itself, and the ones it can't check are labeled as advice. *The price: a short read before anything runs.*
 3. **The agent that did the work doesn't grade it.** TNA runs the checkable criteria itself, then puts the checks to the test: it runs your original tests against the new code, and breaks the new code on purpose to see which lines no test is watching. The agent gets one round to close the gaps, and you see only what's left. Then a different model verifies the result. The review puts the verdict first and says plainly what nobody verified. You can't accept until you've opened the sections that matter. *The price: extra time and tokens on every task.*
 4. **Your attention has a budget.** You're interrupted only for real choices, each with options, consequences and a recommendation. There's a daily limit per person, and the rest waits for a digest. *The price: some answers wait longer than they would in a chat.*
 5. **One policy covers every agent, and it asks by default.** Pushing or running infrastructure commands waits for you. Reading credentials and editing CI config are denied. Decisions go into a hash-chained audit log. *The price: you'll see approvals that a full-access agent would skip.*
-6. **Trust is earned and can be taken back.** Changes you keep accepting become a proposal to auto-accept that kind of change. You grant it, and irreversible actions are never included. Memory works the same way: every run lists what it used and why, and you can correct it in one click. *The price: it starts out cautious and needs a history before it speeds up.*
+6. **Trust is earned and can be taken back.** Changes you keep accepting become a proposal to auto-accept that kind of change. You grant it, and irreversible actions are never included. Memory works the same way: every run lists what it used and why, and you can correct it in one click. If a memory turns out to have been wrong all along, TNA lists the accepted tasks that used it, and you decide which to redo. *The price: it starts out cautious and needs a history before it speeds up.*
 
 ## Compared with T3 Code and Orca
 
@@ -125,7 +137,7 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 | Default permissions | Policy decides. Risky actions stop and wait | [Full access](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md), with three stricter modes | [Approval prompts bypassed](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/supported.mdx), can be switched to manual |
 | Who enforces them | One policy file for every agent | Each provider, [with differences](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md#provider-differences) | Each agent. [Orca passes the mode on](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/security.mdx) |
 | Audit | Hash-chained log, exportable | [Activity log](https://github.com/pingdotgg/t3code/blob/main/docs/user/activity-log.md) in each thread | [Agents feed](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/activity.mdx) |
-| Memory | Personal, project and organization layers with sources, expiry and approval | Left to each agent | Left to each agent. [Bots keep Markdown memory](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx) |
+| Memory | Personal, project and organization layers with sources, expiry and approval. A wrong one can be traced to the tasks that used it | Left to each agent | Left to each agent. [Bots keep Markdown memory](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx) |
 | Isolation | A clone per task. Optional local [microVM](#isolation-with-docker-sandboxes) per task | Optional worktree per thread | Worktree. Optional [VM per workspace](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) in your cloud account |
 | Several repositories | Subtasks by dependency, one review | [One thread across repositories](https://github.com/pingdotgg/t3code/blob/main/docs/user/multi-repo-projects.md) | [One task folder across repositories](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/model/multi-repo-projects.mdx) |
 | Several agents on one task | Split it into steps, one agent each, where a later step builds on the code of the one before. Or let each do its own version and accept one. TNA checks and verifies every step and version | [Subagents split up the work](https://github.com/pingdotgg/t3code/blob/main/docs/user/subagents.md) | [A coordinator hands out separate tasks](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx) |
@@ -269,7 +281,7 @@ npm ci && npm test
 npm run tna:demo
 ```
 
-The demo runs a whole multi-repo requirement with a mock model, with no network or credentials. The underlying Perimeter gateway, a sandboxed agent runtime you can deploy on its own, is described in [docs/gateway.md](docs/gateway.md) (Chinese).
+[What is done, what is not, and what has not been measured](docs/tna/prd-coverage.md) (Chinese) goes through the product requirements one by one. The demo runs a whole multi-repo requirement with a mock model, with no network or credentials. The underlying Perimeter gateway, a sandboxed agent runtime you can deploy on its own, is described in [docs/gateway.md](docs/gateway.md) (Chinese).
 
 ## License
 

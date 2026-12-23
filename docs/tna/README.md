@@ -2,6 +2,8 @@
 
 人按任务委派、确认验收契约、回答决策、审阅结果；agent 在后台执行。TNA 是控制面：任务状态、记忆、审阅与调度在这里，代码由一个列表里的 agent 执行：本机装好的 Claude Code、Codex、OpenCode 等，自带的 pi，以及可选的 Perimeter 网关。设计见 [technical-design.md](technical-design.md)，接口见 [http-api.md](http-api.md)，桌面与手机应用见 [apps.md](apps.md)。
 
+做到了哪一步、哪些没做到、哪些还没量过：[PRD 对照](prd-coverage.md)。
+
 ## 用本机的编码 agent
 
 在 git 仓库里运行 `npx tna-cli`（装好后命令是 `tna`）。第一次会找出已登录的 agent、认出测试命令，在 `~/.tna` 生成配置，再打开带登录信息的地址。登录后换成 30 天的会话 cookie，刷新不用重新登录。
