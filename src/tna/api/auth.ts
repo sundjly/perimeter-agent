@@ -66,8 +66,8 @@ function cookie(req: IncomingMessage, name: string): string | undefined {
 }
 
 const bearer = (req: IncomingMessage): string | undefined => /^Bearer ([^\s]+)$/.exec(req.headers.authorization ?? "")?.[1];
-/** 设备通道的请求：来自另一个端口，只认设备凭证 */
-export type Channel = "main" | "remote";
+/** remote：来自另一个端口；tunnel：端到端加密隧道里解出来的。两种都只认设备凭证 */
+export type Channel = "main" | "remote" | "tunnel";
 const unauthenticated = () => new HttpError(401, "unauthenticated", "请先登录");
 
 export class Gate {
@@ -218,7 +218,7 @@ export class Gate {
 		const config = this.config;
 		const credential = bearer(req);
 		// 设备通道只认设备：共享令牌、自报身份、访问令牌都不能从外面用
-		if (channel === "remote" || (credential !== undefined && looksLikeDevice(credential))) {
+		if (channel !== "main" || (credential !== undefined && looksLikeDevice(credential))) {
 			const caller = this.#device(req, write);
 			if (!caller) throw unauthenticated();
 			return caller;

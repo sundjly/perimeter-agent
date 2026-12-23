@@ -5,7 +5,11 @@ import { createServer, type IncomingMessage, type Server as HttpServer, type Ser
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { createTask, DEMO, type Harness, harness } from "../../../tests/tna-api-fixture.test.ts";
-import { allowed, base64url, findAddress, proofOf } from "../src/core/address.ts";
+import { createRelay } from "../../../src/tna/relay/server.ts";
+import { createTunnelFetch, toBase64url as base64url, webSuite } from "../../../web/tna/tunnel.js";
+import { isRelay, isTunnel, parseTarget } from "../../desktop/src/links.js";
+import { nobleSuite } from "../src/core/suite.ts";
+import { allowed, findAddress, proofOf } from "../src/core/address.ts";
 import { Connection } from "../src/core/connection.ts";
 import { pair } from "../src/core/pair.ts";
 import { findItem, freshItems, Store, waitingCount } from "../src/core/store.ts";
@@ -69,7 +73,7 @@ test("配对：换来凭证，记下所有地址；缺码、连不上、码不�
 	assert.equal(server.name, "书房");
 	assert.deepEqual([...server.urls].sort(), ["http://127.0.0.1:1", h.base, "https://tna.example.test"].sort());
 	await assert.rejects(pair({ urls: [h.base] }, PHONE, fetch), /还差配对码/);
-	await assert.rejects(pair({ urls: ["http://127.0.0.1:1"], code: "ABCDE-FGHJK" }, PHONE, fetch), /同一个 Wi-Fi/);
+	await assert.rejects(pair({ urls: ["http://127.0.0.1:1"], code: "ABCDE-FGHJK" }, PHONE, fetch), /睡着了/);
 	await assert.rejects(pair({ urls: [h.base], code: "ABCDE-FGHJK" }, PHONE, fetch), /不对或已经过期/);
 });
 
@@ -170,12 +174,82 @@ test("没网时交办先排队，重启也不丢；连上后只发一次；被�
 test("内嵌网页用一次性的码登录；凭证不出现在地址里", async () => {
 	const { server, credential } = await pair({ urls: [h.base], code: await code() }, PHONE, fetch);
 	const c = connect({ ...server, urls: [h.base] }, credential);
-	const url = await c.webUrl("#/inbox");
+	const url = await c.webPage("#/inbox") as string;
 	assert.ok(!url.includes("tna_dev_"));
 	const res = await fetch(url, { redirect: "manual" });
 	assert.equal(res.status, 303);
 	assert.equal(res.headers.get("location"), "/tna/#/inbox");
 	assert.match(res.headers.get("set-cookie")!, /^tna_device_/);
+});
+
+test("不在同一个网络就自动走中转：换得过去也换得回来，网页版装成一页带走", async () => {
+	const relay = createRelay({ webRoot: "." });
+	servers.push(relay);
+	await new Promise<void>((done) => relay.listen(0, "127.0.0.1", done));
+	const at = `http://127.0.0.1:${(relay.address() as AddressInfo).port}`;
+	const use = async (body: object, path = "") => (await (await fetch(`${h.base}/api/v1/remote${path}`, { method: "POST", headers: admin, body: JSON.stringify(body) })).json()) as { port?: number; addresses: string[]; relay: { state: string } };
+	await use({ mode: "network" });
+	const status = await use({ url: at }, "/relay");
+	assert.equal(status.relay.state, "online");
+	const issued = await (await fetch(`${h.base}/api/v1/devices/pairings`, { method: "POST", headers: { ...admin, "x-actor": "alice" } })).json() as { link: string };
+	const target = parseTarget(issued.link)!;
+	const viaRelay = target.urls.find(isRelay)!;
+	const direct = `e2e:http://127.0.0.1:${status.port}#${viaRelay.split("#")[1]}`;
+	const tunnel = createTunnelFetch({ suite: nobleSuite((n) => crypto.getRandomValues(new Uint8Array(n))), WebSocket }) as unknown as typeof fetch & { close(): void };
+	const used: string[] = [];
+	const both = ((url: string, init?: RequestInit) => {
+		used.push(url.split(":")[0]!);
+		return (isTunnel(url.split("/", 3).join("/")) ? tunnel : fetch)(url, init);
+	}) as typeof fetch;
+	const { server, credential } = await pair({ ...target, urls: [viaRelay] }, PHONE, both);
+	assert.ok(server.urls.includes(viaRelay));
+	assert.ok(!server.urls.some((u) => u.startsWith("http:")), "有加密的走法就不留明文地址");
+	const storage = memory();
+	const c = connect({ ...server, urls: [direct, viaRelay] }, credential, { fetch: both, storage });
+	c.start();
+	await until("直连", () => c.snapshot().status === "live");
+	assert.equal(c.snapshot().url, direct, "能直连就不绕路");
+
+	// 离开家：局域网那个端口够不着了
+	await use({ mode: "relay" });
+	await until("改走中转", () => c.snapshot().url === viaRelay && c.snapshot().status === "live", 15_000);
+	used.length = 0;
+	const page = await c.webPage("#/inbox") as { html: string; baseUrl: string };
+	assert.equal(page.baseUrl, `${at}/tna/`);
+	assert.ok(!page.html.includes("tna_dev_") && page.html.includes("/tna/app.js"));
+	assert.deepEqual([...new Set(used)], ["relay"]);
+	assert.ok(await storage.get(`server.${server.id}.app`));
+
+	// 电脑睡着：中转上没有它了，如实说连不上；醒来自己接着连
+	await use({ mode: "off" });
+	await until("说连不上", () => c.snapshot().status === "offline", 8_000);
+	await use({ mode: "relay" });
+	await until("又连上", () => c.snapshot().status === "live", 15_000);
+
+	// 回到家：网络一变就重新找，又走直连
+	const back = await use({ mode: "network" });
+	assert.equal(back.port, status.port, "端口不变");
+	c.networkChanged();
+	await until("换回直连", () => c.snapshot().url === direct && c.snapshot().status === "live", 15_000);
+	c.stop();
+	tunnel.close();
+	await use({}, "/relay");
+	await use({ mode: "proxy", url: "https://tna.example.test" });
+});
+
+test("noble 与 WebCrypto 算出来的一样", async () => {
+	const web = webSuite();
+	const noble = nobleSuite((n) => crypto.getRandomValues(new Uint8Array(n)));
+	const [a, b] = [await web.generate(), await noble.generate()];
+	const shared = await web.agree(a.secret, b.pub);
+	assert.deepEqual(await noble.agree(b.secret, a.pub), shared);
+	const [salt, info] = [new Uint8Array(16).fill(1), new Uint8Array([1, 2])];
+	const key = await web.hkdf(shared, salt, info, 32);
+	assert.deepEqual(await noble.hkdf(shared, salt, info, 32), key);
+	const iv = new Uint8Array(12);
+	const sealed = await (await noble.cipher(key)).seal(iv, info);
+	assert.deepEqual(await (await web.cipher(key)).open(iv, sealed), info);
+	await assert.rejects(noble.agree(b.secret, new Uint8Array(65).fill(4)));
 });
 
 test("在电脑上移除后：说明被移除，不再重连", async () => {

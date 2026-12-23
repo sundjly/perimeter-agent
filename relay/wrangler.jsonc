@@ -1,0 +1,11 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "tna-relay",
+	"main": "worker.js",
+	"compatibility_date": "2026-06-01",
+	"workers_dev": true,
+	"assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
+	"durable_objects": { "bindings": [{ "name": "TUNNEL", "class_name": "Tunnel" }] },
+	// 免费套餐也能用的那种 Durable Object；这里不往里存任何东西
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tunnel"] }]
+}

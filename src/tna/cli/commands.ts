@@ -149,7 +149,8 @@ const GROUPS: Row[] = [
 	["device list", "GET /devices", "配对过的手机与设备", "Paired phones and other devices"],
 	["device remove <id>", "POST /devices/:id/revoke", "移除一台设备，它马上就连不上了", "Remove a device; it loses access right away"],
 	["remote", "GET /remote", "手机能不能连到这台电脑，用哪些地址", "Whether phones can reach this computer, and at which addresses"],
-	["remote set <mode>", "POST /remote", "打开或关掉手机访问：network（同一网络）、proxy（只走 --url 的反向代理）、off", "Turn phone access on or off: network (same network), proxy (only through the reverse proxy at --url), or off"],
+	["remote set <mode>", "POST /remote", "打开或关掉手机访问：network（同一网络）、relay（只经中转）、proxy（只走 --url 的反向代理）、off", "Turn phone access on or off: network (same network), relay (only through the relay), proxy (only through the reverse proxy at --url), or off"],
+	["remote relay [url]", "POST /remote/relay", "人在外面时经这个中转连回来，内容端到端加密；不给地址就是不用了", "Reach this computer from anywhere through this relay, end-to-end encrypted; leave the address out to stop using it"],
 
 	["token list", "GET /tokens", "访问令牌", "Access tokens"],
 	["token create <name>", "POST /tokens", "建访问令牌；只显示一次", "Create an access token; shown only once"],
@@ -184,6 +185,8 @@ const LOCAL: Row[] = [
 	["mcp", "", "让别的 agent 通过 MCP 委派", "Let other agents delegate through MCP"],
 	["serve <file>", "", "按配置文件启动服务端（团队部署）", "Run the server from a configuration file (team deployment)"],
 	["verify-export <file>", "", "离线校验一份导出", "Verify an export offline"],
+	["relay deploy", "", "把中转放进你自己的 Cloudflare 账号（免费套餐就够），并让这台电脑用上它；--domain 用自己的域名", "Put a relay in your own Cloudflare account (the free plan is enough) and connect this computer to it; --domain to use your own domain"],
+	["relay serve", "", "在自己的服务器上跑中转：--port、--host；登记口令放在环境变量 TNA_RELAY_KEY 里", "Run a relay on your own server: --port, --host; put the registration key in the TNA_RELAY_KEY environment variable"],
 	["push-key", "", "生成手机推送用的私钥", "Generate a private key for phone push"],
 	["help [command...]", "", "看帮助", "Show help"],
 ];

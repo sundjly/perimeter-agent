@@ -3,7 +3,7 @@ import * as Haptics from "expo-haptics";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { parseTarget, type Target } from "../../../desktop/src/links.js";
+import { parseTarget, shown, type Target } from "../../../desktop/src/links.js";
 import { tr } from "../../../../web/tna/i18n.js";
 import type { Screens } from "../nav";
 import { Scanner } from "../platform/Scanner";
@@ -92,8 +92,8 @@ export function PairScreen({ route, navigation }: NativeStackScreenProps<Screens
 				{busy ? <View style={{ height: 160, alignItems: "center", justifyContent: "center", gap: 12 }}><ActivityIndicator /><T tone="muted">{tr`正在连接…`}</T></View>
 					: found ? (
 						<View style={{ gap: 12 }}>
-							<T weight="600">{tr`连接到 ${found.name ?? new URL(found.urls[0]!).hostname}？`}</T>
-							<T size={14} tone="muted">{found.urls.join("\n")}</T>
+							<T weight="600">{tr`连接到 ${found.name ?? new URL(shown(found.urls[0]!)).hostname}？`}</T>
+							<T size={14} tone="muted">{found.urls.map(shown).join("\n")}</T>
 							<Button testID="pair-found" kind="primary" title={tr`连接`} onPress={() => void connect(found)} />
 							<Button title={tr`取消`} onPress={() => setFound(undefined)} />
 						</View>

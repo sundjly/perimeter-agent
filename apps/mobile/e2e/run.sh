@@ -12,20 +12,28 @@ stand up "$dir"
 trap 'stand down "$dir" || true' EXIT
 if [ "$platform" = android ]; then
 	adb install -r "$package"
-	link=$(stand link "$dir" 10.0.2.2) # 模拟器眼里的宿主机
+	for port in $(stand ports "$dir"); do adb reverse "tcp:$port" "tcp:$port"; done
 else
 	xcrun simctl install booted "$package"
-	link=$(stand link "$dir")
 fi
+link=$(stand link "$dir")
 cd "$shots"
-if ! maestro test --env "LINK=$link" --debug-output "$shots/debug" "$here/flow.yaml"; then
+flow() {
+	maestro test --env "LINK=$link" --debug-output "$shots/debug" "$here/$1" && return
+	# 截图要登录才下得到，日志里也留一份屏幕上有什么
+	maestro hierarchy 2>/dev/null | grep -oE '"(text|accessibilityText|title)" ?: ?"[^"]+"' | sort -u | head -80 || true
 	if [ "$platform" = android ]; then
 		adb exec-out screencap -p > failed.png || true
-		adb logcat -d -t 2000 > logcat.txt || true
+		adb logcat -d -t 4000 > logcat.txt || true
+		grep -E "chromium|ReactNativeJS|AndroidRuntime" logcat.txt | tail -40 || true
 	else
 		xcrun simctl io booted screenshot failed.png || true
 		xcrun simctl spawn booted log show --last 5m --predicate 'process == "TNA"' > app.log 2>&1 || true
 	fi
 	exit 1
-fi
+}
+flow flow.yaml
 stand check "$dir" in_review
+# 离开家：直连断了，应用自己换到中转
+stand away "$dir"
+flow away.yaml

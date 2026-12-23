@@ -17,6 +17,13 @@ export function vapidFrom(privateKey: string, subject: string): Vapid {
 	return { publicKey: b64(point), key, subject };
 }
 
+/** 本机模式不用配置：第一次启动时生成，存在自己的数据库里。subject 是推送服务出问题时的联系地址，用项目主页，不带用户的信息 */
+export function localVapid(store: { meta(key: string): string | undefined; setMeta(key: string, value: string): void }): Vapid {
+	let key = store.meta("vapid");
+	if (!key) store.setMeta("vapid", key = generateVapidKey());
+	return vapidFrom(key, "https://github.com/sundjly/perimeter-agent");
+}
+
 export function generateVapidKey(): string {
 	const ecdh = createECDH("prime256v1");
 	ecdh.generateKeys();

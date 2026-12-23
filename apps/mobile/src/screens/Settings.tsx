@@ -2,6 +2,7 @@ import Constants from "expo-constants";
 import { useEffect, useState } from "react";
 import { Alert, Linking, Platform, ScrollView, Switch, View } from "react-native";
 import { LANGS, tr } from "../../../../web/tna/i18n.js";
+import { isRelay, shown } from "../../../desktop/src/links.js";
 import type { Snapshot } from "../core/connection.ts";
 import { useGo } from "../nav";
 import { canLock, unlock } from "../platform/lock";
@@ -26,7 +27,7 @@ function ServerCard({ snapshot, last }: { snapshot: Snapshot; last: boolean }) {
 			<View style={{ flex: 1, gap: 2 }}>
 				<T weight="600">{server.name}</T>
 				<View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}><Dot color={color} /><T size={13} tone="muted">{[text, me?.actor].filter(Boolean).join(" · ")}</T></View>
-				{status === "live" && url ? <T size={12} tone="muted" numberOfLines={1}>{url}</T> : null}
+				{status === "live" && url ? <T size={12} tone="muted" numberOfLines={1}>{isRelay(url) ? `${tr`经中转 ${shown(url)}`} · ${tr`端到端加密`}` : shown(url)}</T> : null}
 				<View style={{ flexDirection: "row", gap: 20 }}>
 					{status === "removed" ? <Button kind="link" title={tr`重新配对`} onPress={() => go.navigate("Pair")} /> : <Button kind="link" title={tr`打开完整界面`} onPress={() => go.navigate("Web", { server: server.id, to: "#/cockpit", title: server.name })} />}
 					<Button kind="link" title={tr`移除`} onPress={remove} />

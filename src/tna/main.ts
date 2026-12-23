@@ -23,6 +23,7 @@ import { scanRepo } from "./orchestrator/repo-scan.ts";
 import { createTna } from "./orchestrator/wiring.ts";
 import type { WorkspaceGit } from "./orchestrator/workspace-git.ts";
 import { PushService } from "./push/service.ts";
+import { localVapid } from "./push/webpush.ts";
 import { ConfigError, loadServerConfig, type ModelSource, type ServerConfig } from "./server-config.ts";
 
 export interface TnaRuntime {
@@ -153,7 +154,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 
 		const auth = serverAuth(config);
 		const devices = createDevices(db, auth);
-		const push = new PushService(db, app, config.push ?? {}, { log, devices });
+		const push = new PushService(db, app, config.push ?? (auth.mode === "demo" ? { vapid: localVapid(devices) } : {}), { log, devices });
 		closers.push(() => push.close());
 
 		const server = createTnaServer({

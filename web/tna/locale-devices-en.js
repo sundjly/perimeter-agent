@@ -2,8 +2,15 @@
 export const UI_DEVICES_EN = {
 	"iPhone 或 iPad": "iPhone or iPad", "安卓手机": "Android phone", "Windows 电脑": "Windows computer", "Linux 电脑": "Linux computer", "手机浏览器": "Browser",
 	"局域网": "Local network", "公开地址": "Public address",
-	"手机与设备": "Phones and devices", "让手机连到这台电脑": "Let phones reach this computer", "只接受同一 Wi-Fi 或 Tailscale 里、配对过的设备。这台电脑睡着时连不上": "Only paired devices on the same Wi-Fi or Tailscale can connect. They can't connect while this computer is asleep",
-	"在外面也要用": "Use it away from home", "两边都装上 Tailscale 最省事：同一条配对在家里和外面都能用，流量全程加密。": "The easiest way is Tailscale on both ends. One pairing then works at home and away, and all traffic is encrypted.",
+	"手机与设备": "Phones and devices", "让手机连到这台电脑": "Let phones reach this computer", "只接受配对过的设备。这台电脑睡着时连不上": "Only paired devices can connect. They can't connect while this computer is asleep",
+	"在外面也要用": "Use it away from home", "用 Tailscale 或自己的域名": "Use Tailscale or your own domain", "两边都装上 Tailscale 就行，同一条配对在家里和外面都能用。": "Install Tailscale on both ends. One pairing then works at home and away.",
+	"连上了": "Connected", "添加到主屏幕后，它像应用一样打开，有事等你时手机会响。": "Add TNA to your Home Screen. It opens like an app and notifies you when something needs you.", "添加到主屏幕": "Add to Home Screen", "先在浏览器里用": "Use in the browser for now", "像应用一样打开，页面关着也能收到推送": "Opens like an app and gets notifications even when it's closed",
+	"中转": "Relay", "已连上中转 {0}。手机在同一网络时直连，不在时自动走它。": "Connected to the relay at {0}. Your phone connects directly on the same network and switches to the relay when it isn't.", "正在连接中转 {0}…": "Connecting to the relay at {0}…", "中转没有连上：{0}": "The relay isn't connected: {0}",
+	"内容端到端加密，中转看不到。": "Everything is end-to-end encrypted. The relay can't read it.", "手机不装应用也能用：扫码后在浏览器里打开。": "You don't need the app: scan the code and open TNA in your phone's browser.", "不用中转了": "Stop using the relay",
+	"电脑主动连到一个中转，手机在哪都能连回来。内容端到端加密，中转看不到。": "This computer connects out to a relay, so your phone can reach it from anywhere. Everything is end-to-end encrypted. The relay can't read it.",
+	"在这台电脑的终端里运行下面这条命令，它会把中转放进你自己的 Cloudflare 账号（免费套餐就够），并自动连上：": "Run this command in a terminal on this computer. It puts a relay in your own Cloudflare account (the free plan is enough) and connects to it:",
+	"已经有中转了": "I already have a relay", "中转地址": "Relay address", "登记口令（中转设了才要填）": "Registration key (only if the relay has one)", "用这个中转": "Use this relay",
+	"中转还没连上，这个二维码现在只能在同一网络里用。": "The relay isn't connected yet, so this QR code only works on the same network for now.",
 	"有自己的 https 地址（反向代理或 tailscale serve），把它转到本机的 {0} 端口，再填在这里。": "If you have your own https address (a reverse proxy or tailscale serve), forward it to port {0} on this computer and enter it here.",
 	"只走这个地址，不对局域网开放": "Use only this address, not the local network",
 	"配对二维码": "Pairing QR code", "用手机相机或 TNA 应用扫一扫。10 分钟内有效，只能用一次。": "Scan it with your phone's camera or the TNA app. It works once and expires in 10 minutes.", "应用里手动输入：": "Or type this in the app: ",
@@ -13,6 +20,9 @@ export const UI_DEVICES_EN = {
 	"配对后这台设备会以你的身份登录，能审阅和验收。在电脑上随时可以移除它。": "Once paired, this device is signed in as you and can review and accept work. You can remove it from your computer at any time.",
 };
 export const SERVER_DEVICES_EN = {
+	"还没有设置中转的地址": "No relay address is set yet", "中转地址必须是 https，且只到域名为止": "The relay address must be https and end at the domain",
+	"另一台用同一份数据的 TNA 连着这个中转": "Another TNA using the same data is connected to this relay", "中转的登记口令不对": "The relay's registration key is wrong", "中转没有应答": "The relay didn't respond", "中转拒绝了连接": "The relay refused the connection",
+	"中转返回 {0}，这个地址可能不是中转": "The address returned {0}. It may not be a relay", "连不上中转：{0}": "Can't reach the relay: {0}", "这个中转太旧，请升级": "This relay is too old. Upgrade it", "和中转的连接断了，正在重连": "The connection to the relay dropped. Reconnecting",
 	"试错太多，请一分钟后再试": "Too many wrong attempts. Try again in a minute", "配对码不对或已经过期，请在电脑上重新生成": "That pairing code is wrong or has expired. Create a new one on your computer", "设备名称为空、过长或含有特殊字符": "The device name is empty, too long, or has special characters",
 	"配对的设备太多，请先移除不用的": "Too many paired devices. Remove the ones you don't use", "这台设备已经移除过": "This device was already removed", "推送地址格式不对": "The push address isn't valid",
 	"这个部署本来就能从外面访问，不需要打开": "This deployment is already reachable from outside, so there's nothing to turn on", "公开地址必须是 https，且只到域名为止": "The public address must be https and end at the domain", "走反向代理时要填它的 https 地址": "Enter the https address of your reverse proxy",

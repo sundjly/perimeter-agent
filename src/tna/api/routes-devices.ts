@@ -1,7 +1,8 @@
 /** 手机与桌面应用：配对、移除、远程访问开关、原生推送登记（docs/tna/http-api.md §13） */
 import { TnaError } from "../db.ts";
 import { machineName } from "../devices/network.ts";
-import { REMOTE_MODES, type RemoteAccess } from "../devices/remote.ts";
+import { parseAddress } from "../../../web/tna/tunnel.js";
+import { REMOTE_MODES, type RemoteAccess, type RemoteStatus } from "../devices/remote.ts";
 import type { Device, Devices } from "../devices/store.ts";
 import type { TnaAppPort } from "./app-port.ts";
 import { HttpError, notFound } from "./http.ts";
@@ -10,10 +11,21 @@ import { obj, oneOf, opt, str } from "./schema.ts";
 
 type Request = Pick<ApiRequest, "caller" | "ctx">;
 
-/** 手机相机扫了直接开网页，应用里扫了直接配对：两边认的是同一条链接 */
-export function pairingLink(urls: readonly string[], code: string, name: string): string {
-	const params = new URLSearchParams([["c", code.replace("-", "")], ...urls.slice(1, 4).map((u) => ["u", u]), ["n", name]]);
-	return `${urls[0]}/pair#${params}`;
+/**
+ * 手机相机扫了直接开网页，应用里扫了直接配对：两边认的是同一条链接。
+ * 中转带网页版时用它的 https 地址打头，人在外面也扫得开；k 是端到端加密的钥匙，只在 # 后面，不会发给任何服务器。
+ */
+export function pairingLink(status: Pick<RemoteStatus, "routes" | "relay" | "addresses">, code: string, name: string): string {
+	const direct = status.routes.filter((r) => r.kind !== "relay").map((r) => r.url);
+	const relay = status.routes.find((r) => r.kind === "relay")?.url;
+	const web = relay !== undefined && status.relay?.web === true;
+	const head = web || direct.length === 0 ? relay! : direct[0]!;
+	const key = status.addresses.map((a) => parseAddress(a)?.key).find(Boolean);
+	const params = new URLSearchParams([
+		["c", code.replace("-", "")], ...(key ? [["k", key]] : []), ...(relay === undefined ? [] : [["r", head === relay ? "" : relay]]),
+		...direct.filter((u) => u !== head).slice(0, 3).map((u) => ["u", u]), ["n", name],
+	]);
+	return `${head}/pair#${params}`;
 }
 
 export function deviceRoutes(app: TnaAppPort, devices: Devices, remote: RemoteAccess): Route[] {
@@ -38,12 +50,13 @@ export function deviceRoutes(app: TnaAppPort, devices: Devices, remote: RemoteAc
 		}),
 		route("POST", "/devices/pairings", {}, (r) => {
 			notFromDevice(r);
-			const { mode, routes, error } = remote.status();
-			const urls = routes.map((x) => x.url);
+			const status = remote.status();
+			const { mode, error } = status;
+			const urls = status.routes.map((x) => x.url);
 			if (urls.length === 0) throw new TnaError("invalid_transition", error ? `手机访问没有开起来：${error}` : mode === "off" ? "先打开手机访问，再配对" : "这台电脑没有连着局域网或 Tailscale，手机连不过来；连上网络再配对");
 			const { code, expiresAt } = devices.offer(r.ctx);
 			const name = machineName();
-			return { code, expiresAt, link: pairingLink(urls, code, name), urls, name };
+			return { code, expiresAt, link: pairingLink(status, code, name), urls, name };
 		}),
 		route("POST", "/devices/:id/revoke", {}, (r) => {
 			devices.revoke(r.ctx, own(r, r.params.id!).id);
@@ -57,13 +70,18 @@ export function deviceRoutes(app: TnaAppPort, devices: Devices, remote: RemoteAc
 			devices.clearPushOf(r.ctx.tenantId, self(r).id);
 			return {};
 		}),
-		route("POST", "/session/web", {}, (r) => ({ code: devices.webCode(self(r).id) })),
+		route("POST", "/session/web", { query: { for: opt(oneOf(["home-screen"])) } }, (r) => ({ code: devices.webCode(self(r).id, r.query.for !== undefined) })),
 
 		route("GET", "/remote", {}, () => remote.status()),
 		route("POST", "/remote", { body: obj({ mode: oneOf(REMOTE_MODES), url: opt(str(300, 0)) }) }, (r) => {
 			notFromDevice(r);
 			requireAdmin(r);
 			return remote.set(r.body);
+		}),
+		route("POST", "/remote/relay", { body: obj({ url: opt(str(300, 0)), key: opt(str(200, 0)) }) }, (r) => {
+			notFromDevice(r);
+			requireAdmin(r);
+			return remote.setRelay(r.body);
 		}),
 	];
 }

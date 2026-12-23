@@ -100,7 +100,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	const enterprise = new Enterprise(db, app.store, options.tenants, options.enterprise, log);
 	const devices = options.devices ?? createDevices(db, options.auth);
 	const gate = new Gate(options.auth, options.allowedOrigins, enterprise.tokens, devices);
-	const remote = new RemoteAccess(devices, () => serve("remote"), { log, ...(options.auth.mode === "production" ? { origins: options.allowedOrigins ?? [] } : {}) });
+	const remote = new RemoteAccess(devices, () => serve("remote"), () => serve("tunnel"), { log, ...(options.auth.mode === "production" ? { origins: options.allowedOrigins ?? [] } : {}) });
 	const webhooks = new Webhooks(app, options.hooks ?? {}, now, options.integrations);
 	const scheduler = new Scheduler(db, app, options.schedules ?? [], log);
 	const stream = new StreamHub(app, { ...STREAM_LIMITS, ...options.stream }, log);
@@ -270,14 +270,14 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	async function login(req: IncomingMessage, res: ServerResponse, url: URL, label: { route: string }, channel: Channel): Promise<void> {
 		if (req.method !== "GET") throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: "GET" });
 		label.route = url.pathname;
-		if (url.pathname === "/auth/config") return sendJson(res, 200, { oidc: gate.oidc !== undefined, ...(channel === "remote" ? { pairing: true } : {}) });
+		if (url.pathname === "/auth/config") return sendJson(res, 200, { oidc: gate.oidc !== undefined, ...(channel === "main" ? {} : { pairing: true }) });
 		if (!gate.oidc) throw notFound();
 		const { location, cookies } = url.pathname === "/auth/oidc/login" ? await gate.oidc.begin(url.searchParams.get("return")) : await gate.oidc.finish(req, url.searchParams, sessionCookie);
 		res.writeHead(303, { location, "set-cookie": cookies }).end();
 	}
 
 	const secure = (): boolean => options.auth.mode === "production" || remote.proxied;
-	const identity = () => ({ id: devices.serverId, name: machineName(), urls: remote.status().routes.map((r) => r.url) });
+	const identity = () => ({ id: devices.serverId, name: machineName(), urls: remote.status().addresses });
 
 	/** 配对、认人、给内嵌网页登录：都发生在设备有会话之前 */
 	async function deviceAuth(req: IncomingMessage, res: ServerResponse, url: URL, label: { route: string }): Promise<void> {
@@ -314,7 +314,8 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		res.setHeader("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
 		// 路由器把端口映射到公网、或手机流量绕回来的，到这里为止
 		if (channel === "remote" && !isPrivate(req.socket.remoteAddress ?? "")) throw new HttpError(403, "forbidden", "只接受同一网络里的设备");
-		if (!(channel === "remote" ? remoteHostOk(req.headers.host, remote.hosts) : gate.hostOk(req))) throw new HttpError(421, "forbidden", "请求的 Host 不被接受");
+		// 隧道里的 Host 是解密的那一段填的
+		if (channel !== "tunnel" && !(channel === "remote" ? remoteHostOk(req.headers.host, remote.hosts) : gate.hostOk(req))) throw new HttpError(421, "forbidden", "请求的 Host 不被接受");
 		// 拼接而不是相对解析："//x/y" 不能被当成另一个主机
 		if (!req.url?.startsWith("/") || !URL.canParse(`http://tna${req.url}`)) invalid("请求路径", "不合法");
 		const url = new URL(`http://tna${req.url}`);
@@ -322,7 +323,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 
 		if (path === API_PREFIX || path.startsWith(`${API_PREFIX}/`)) return api(req, res, url, label, channel);
 		if (REMOTE_AUTH.has(path) && path !== "/auth/config") return deviceAuth(req, res, url, label);
-		if (channel === "remote" && !REMOTE_AUTH.has(path) && /^\/(hooks|mcp|auth)(\/|$)/.test(path)) throw notFound();
+		if (channel !== "main" && !REMOTE_AUTH.has(path) && /^\/(hooks|mcp|auth)(\/|$)/.test(path)) throw notFound();
 		const hook = /^\/hooks\/([^/]+)$/.exec(path);
 		if (hook) {
 			if (req.method !== "POST") throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: "POST" });

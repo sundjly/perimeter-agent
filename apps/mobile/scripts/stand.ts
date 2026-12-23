@@ -2,18 +2,20 @@
  * 手机应用的测试台：一台真的 TNA，里面有一件正等人批准的事和一份等人确认的契约；agent 是假的。
  * 浏览器预览与两种模拟器共用。用法：
  *   node scripts/stand.ts up <目录>            启动，打印两个任务的编号
- *   node scripts/stand.ts link <目录> [主机]   新的配对链接（安卓模拟器里主机是 10.0.2.2）
+ *   node scripts/stand.ts link <目录>          新的配对链接：直连和中转两条路都有（安卓模拟器先 adb reverse 两个端口）
+ *   node scripts/stand.ts ports <目录>         两个端口
+ *   node scripts/stand.ts away <目录>          关掉直连，只剩中转：等于手机离开了家
  *   node scripts/stand.ts check <目录> <状态>  批准过的那件任务到了这个状态才算过
  *   node scripts/stand.ts down <目录>
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createServer, type AddressInfo } from "node:net";
 
 const ROOT = resolve(import.meta.dirname, "../../..");
-export interface Stand { dir: string; port: number; remotePort: number; asked: string; contract: string }
+export interface Stand { dir: string; port: number; remotePort: number; relayPort: number; relayPid: number; asked: string; contract: string }
 
 const environment = (dir: string): NodeJS.ProcessEnv => ({ ...process.env, TNA_HOME: join(dir, "tna"), TNA_LANG: "en", ANTHROPIC_API_KEY: "placeholder", PATH: `${join(dir, "bin")}:${process.env.PATH}` });
 export function tna(dir: string, ...args: string[]): string {
@@ -50,6 +52,14 @@ exec "${process.execPath}" "${join(ROOT, "tests/fixtures/fake-agent.mjs")}" clau
 	tna(dir, "up", "--port", String(port));
 	// 写明一个地址：没有内网网卡的机器上也发得出配对码
 	const remote = JSON.parse(tna(dir, "remote", "set", "network", "--url", "https://tna.example.test", "--json")) as { port: number };
+	const relayPort = await freePort();
+	const relay = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(ROOT, "src/tna/cli.ts"), "relay", "serve", "--port", String(relayPort)], { cwd: dir, env: environment(dir), detached: true, stdio: "ignore" });
+	relay.unref();
+	for (let i = 0; !(await fetch(`http://127.0.0.1:${relayPort}/healthz`).then((r) => r.ok, () => false)); i++) {
+		assert.ok(i < 60, "中转没有起来");
+		await new Promise((r) => setTimeout(r, 250));
+	}
+	tna(dir, "remote", "relay", `http://127.0.0.1:${relayPort}`);
 	const delegate = (title: string): string => (JSON.parse(tna(dir, "delegate", title, "--kind", "task", "--json")) as { task: { id: string } }).task.id;
 	const asked = delegate("Write the release notes NOTES.md");
 	tna(dir, "wait", asked, "--timeout", "30");
@@ -60,14 +70,21 @@ exec "${process.execPath}" "${join(ROOT, "tests/fixtures/fake-agent.mjs")}" clau
 		assert.ok(i < 40, "没有等到要批准的事");
 		await new Promise((r) => setTimeout(r, 250));
 	}
-	const stand = { dir, port, remotePort: remote.port, asked, contract };
+	const stand = { dir, port, remotePort: remote.port, relayPort, relayPid: relay.pid!, asked, contract };
 	writeFileSync(join(dir, "stand.json"), JSON.stringify(stand));
 	return stand;
 }
 
-export function link(dir: string, host = "127.0.0.1"): string {
+export function link(dir: string): string {
 	const { code } = JSON.parse(tna(dir, "device", "pair", "--json")) as { code: string };
-	return `tna://pair?${new URLSearchParams({ url: `http://${host}:${read(dir).remotePort}`, code, name: "studio" })}`;
+	const { addresses } = JSON.parse(tna(dir, "remote", "--json")) as { addresses: string[] };
+	const relay = addresses.find((a) => a.startsWith("relay:"))!;
+	return `tna://pair?${new URLSearchParams([["url", `e2e:http://127.0.0.1:${read(dir).remotePort}#${relay.split("#")[1]}`], ["url", relay], ["code", code], ["name", "studio"]])}`;
+}
+export const away = (dir: string): string => tna(dir, "remote", "set", "relay");
+export function down(dir: string): void {
+	tna(dir, "stop");
+	process.kill(read(dir).relayPid);
 }
 export const state = (dir: string): string => (JSON.parse(tna(dir, "show", read(dir).asked, "--json")) as { task: { state: string } }).task.state;
 
@@ -75,13 +92,15 @@ if (process.argv[1] === import.meta.filename) {
 	const [command, where = "", extra] = process.argv.slice(2);
 	const dir = resolve(where);
 	if (command === "up") console.log(JSON.stringify(await up(dir)));
-	else if (command === "link") console.log(link(dir, extra));
-	else if (command === "down") console.log(tna(dir, "stop"));
+	else if (command === "link") console.log(link(dir));
+	else if (command === "ports") console.log(`${read(dir).remotePort} ${read(dir).relayPort}`);
+	else if (command === "away") console.log(away(dir));
+	else if (command === "down") down(dir);
 	else if (command === "check") {
 		for (let i = 0; state(dir) !== extra; i++) {
 			assert.ok(i < 40, `现在是 ${state(dir)}，不是 ${extra}`);
 			await new Promise((r) => setTimeout(r, 500));
 		}
 		console.log(`✓ ${extra}`);
-	} else throw new Error("up | link | check | down");
+	} else throw new Error("up | link | ports | away | check | down");
 }

@@ -32,6 +32,8 @@ const IDLE_MS = 30 * DAY;
 const PAIRING_MS = 10 * 60_000;
 const DEVICE_WEB_MS = 30 * DAY;
 const WEB_CODE_MS = 60_000;
+/** 添加到主屏幕：从点分享到打开图标，要留够手上操作的时间 */
+const HOME_CODE_MS = 10 * 60_000;
 const MAX_ACTIVE = 20;
 const MAX_PENDING = 5;
 /** 去掉了容易看错的 0/O、1/I/L；31 个符号，10 位约 49 比特 */
@@ -211,13 +213,13 @@ CREATE TABLE IF NOT EXISTS tna_device_meta (name TEXT PRIMARY KEY, value TEXT NO
 		return { tenantId: row.tenant_id, device: toDevice(row, this.#maxAge), expiresAt: Number(exp) };
 	}
 
-	/** 应用里嵌的网页要登录：设备换一个一分钟内有效的一次性 code */
-	webCode(deviceId: string): string {
+	/** 应用里嵌的网页、添加到主屏幕的网页要登录：设备换一个一次性 code */
+	webCode(deviceId: string, home = false): string {
 		const now = this.#db.clock.now();
 		for (const [key, c] of this.#webCodes) if (c.exp <= now) this.#webCodes.delete(key);
 		if (this.#webCodes.size >= 1000) throw new TnaError("unavailable", "会话数已达上限，请稍后重试");
 		const code = randomBytes(32).toString("base64url");
-		this.#webCodes.set(code, { deviceId, exp: now + WEB_CODE_MS });
+		this.#webCodes.set(code, { deviceId, exp: now + (home ? HOME_CODE_MS : WEB_CODE_MS) });
 		return code;
 	}
 

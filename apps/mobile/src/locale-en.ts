@@ -3,7 +3,7 @@ export const APP_EN: Record<string, string> = {
 	"交办": "Delegate", "解锁": "Unlock", "解锁 TNA": "Unlock TNA", "免打扰到 {0}": "Do not disturb until {0}", "正在连接…": "Connecting…",
 	"{0} 不认这台手机了：可能在电脑上移除了它，或者太久没用。重新配对就好。": "{0} no longer recognizes this phone. It may have been removed on the computer, or gone unused for too long. Pair it again to continue.",
 	"重新配对": "Pair again", "连不上，下面是 {0} 的内容。会自动重试。": "Can't connect. This is from {0}. Retrying automatically.",
-	"连不上。请确认电脑开着，手机和它在同一个网络或 Tailscale 里。": "Can't connect. Check that the computer is on and that this phone is on the same network or Tailscale.",
+	"连不上。请确认电脑开着。人在外面时，要先在电脑上打开「在外面也要用」。": "Can't connect. Check that the computer is on. To connect from outside, turn on “Use it away from home” on the computer first.",
 	"没有要你处理的事。": "Nothing needs you.", "这件事已经处理完了。": "This has been taken care of.", "回到收件箱": "Back to inbox", "先选一项": "Choose an option", "就这么定：{0}": "Decide: {0}", "重试没有成功。": "The retry didn't work.",
 	"已经自己处理了？写一句怎么处理的": "Already handled it yourself? Say how", "标记为已处理": "Mark as handled", "看完整内容": "See everything",
 	"说一句就行。想用语音，点键盘上的话筒。": "One sentence is enough. To dictate, tap the microphone on your keyboard.", "自动判断": "Automatic", "现在连不上，已经存在手机里。连上后自动发出。": "You're offline. It's saved on this phone and will be sent when you reconnect.",
@@ -21,5 +21,6 @@ export const APP_EN: Record<string, string> = {
 	"网页没能登录，请重试。": "The page couldn't sign in. Try again.", "打不开这一页": "This page didn't open", "审阅与其他": "Reviews and other updates",
 	"用相机扫码": "Scan with the camera", "相机权限被关掉了，要到系统设置里打开。也可以在下面手动输入。": "Camera access is off. Turn it on in settings, or enter the code by hand below.", "相机，对准电脑上的二维码": "Camera. Point it at the QR code on your computer",
 	"还差配对码：在电脑上打开「设置 → 手机与设备」就能看到。": "A pairing code is needed too. Find it on your computer under Settings → Phones and devices.",
-	"连不上这台电脑。手机要和它在同一个 Wi-Fi 或 Tailscale 里。试过：{0}": "Can't reach this computer. Your phone must be on the same Wi-Fi or Tailscale. Tried: {0}",
+	"连不上这台电脑。它可能睡着了；没有开「在外面也要用」时，手机要和它在同一个 Wi-Fi 或 Tailscale 里。试过：{0}": "Can't reach this computer. It may be asleep. Unless you turned on “Use it away from home”, your phone must be on the same Wi-Fi or Tailscale. Tried: {0}",
+	"经中转 {0}": "Through relay {0}", "端到端加密": "end-to-end encrypted",
 };

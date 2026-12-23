@@ -38,5 +38,10 @@ export function openViewer({ title, body, foot, prev, next }) {
 export function sandboxFrame(url, title) {
 	if (!/^\/tna-sandbox\/[\w-]{43}$/.test(url)) return h("p", { className: "error-text" }, tr`方案稿打不开。`);
 	// 空的 sandbox：没有脚本、没有表单、没有同源身份。h 按顺序赋值，必须写在地址前面
-	return h("iframe", { title, className: "mock", referrerPolicy: "no-referrer", sandbox: "", src: url });
+	const locked = { title, className: "mock", referrerPolicy: "no-referrer", sandbox: "" };
+	if (!globalThis.tnaShell) return h("iframe", { ...locked, src: url });
+	// 经中转打开时，iframe 自己走不了隧道，由页面取来内容再放进去；权限照样一样没有
+	const frame = h("iframe", locked);
+	void fetch(url).then((r) => r.text()).then((text) => (frame.srcdoc = text));
+	return frame;
 }

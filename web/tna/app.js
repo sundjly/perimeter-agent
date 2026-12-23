@@ -424,8 +424,10 @@ window.addEventListener("beforeinstallprompt", (e) => {
 });
 window.addEventListener("appinstalled", () => (installPrompt = undefined));
 const install = {
-	ready: () => Boolean(installPrompt),
+	ready: () => Boolean(installPrompt ?? globalThis.tnaShell?.install),
+	home: () => Boolean(globalThis.tnaShell?.install),
 	async run() {
+		if (globalThis.tnaShell?.install) return globalThis.tnaShell.install((await api.write("/session/web?for=home-screen")).code);
 		const prompt = installPrompt;
 		installPrompt = undefined;
 		await prompt?.prompt();

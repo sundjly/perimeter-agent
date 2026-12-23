@@ -22,9 +22,19 @@ function origin(text) {
 	return url;
 }
 
+/** 端到端加密的地址：`relay:` 经中转，`e2e:` 直接连电脑；# 后面是钥匙（web/tna/tunnel.js） */
+const TUNNEL = /^(relay|e2e):(https?:\/\/[^/#?@\s]+)#([A-Za-z0-9_-]{43})$/;
+export const isTunnel = (text) => TUNNEL.test(text);
+export const isRelay = (text) => isTunnel(text) && text.startsWith("relay:");
+/** 给人看的：不带钥匙 */
+export const shown = (text) => TUNNEL.exec(text)?.[2] ?? text;
+/** 有了加密的走法，同一个地址的明文写法就不要了 */
+export const tidy = (urls) => [...new Set(urls)].filter((u, _, all) => isTunnel(u) || !all.some((o) => o.startsWith("e2e:") && shown(o) === u));
+
 /**
  * 认三种写法：二维码里的 http(s) 链接、tna://pair、光一个地址。
  * 返回 { urls, code?, name? }；看不懂返回 undefined；公网明文地址抛 insecure。
+ * 链接里有 k（钥匙）时，内网地址换成加密的走法；r 是中转，空着表示链接自己的域名就是中转。
  */
 export function parseTarget(input) {
 	let text = input.trim();
@@ -47,22 +57,27 @@ export function parseTarget(input) {
 		const url = origin(text);
 		if (!url) return undefined;
 		const params = new URLSearchParams(url.hash.slice(1));
-		urls = [url.origin, ...params.getAll("u")];
+		const key = /^[A-Za-z0-9_-]{43}$/.test(params.get("k") ?? "") ? params.get("k") : undefined;
+		const relay = key && params.has("r") ? origin(params.get("r") || url.origin)?.origin : undefined;
+		urls = [url.origin, ...params.getAll("u")].map((u) => origin(u)?.origin).filter((u) => u && u !== relay);
+		if (key) urls = urls.map((u) => (u.startsWith("http:") ? `e2e:${u}#${key}` : u));
+		if (relay) urls.push(`relay:${relay}#${key}`);
 		code = params.get("c") ?? undefined;
 		name = params.get("n") ?? undefined;
 	}
-	const origins = [...new Set(urls.map(origin).filter(Boolean).map((u) => u.origin))].slice(0, 6);
+	const origins = [...new Set(urls.map((u) => (isTunnel(u) ? u : origin(u)?.origin)).filter(Boolean))].slice(0, 6);
 	if (origins.length === 0) return undefined;
-	const safe = origins.filter((o) => o.startsWith("https:") || privateHost(new URL(o).hostname));
+	const safe = origins.filter((o) => isTunnel(o) || o.startsWith("https:") || privateHost(new URL(o).hostname));
 	if (safe.length === 0) throw Object.assign(new Error("insecure"), { code: "insecure" });
 	if (code !== undefined && !/^[0-9A-Za-z-]{8,20}$/.test(code)) code = undefined;
 	return { urls: safe, ...(code ? { code } : {}), ...(name ? { name: name.slice(0, 60) } : {}) };
 }
 
-/** 走到哪都通的地址优先：https 与 Tailscale 在前，出门就断的内网地址在后 */
+/** 走到哪都通的地址优先：https 与 Tailscale 在前，出门就断的内网地址在后。中转最后：能直连就不绕路 */
 export function preferred(urls) {
 	const rank = (text) => {
-		const { protocol, hostname } = new URL(text);
+		if (isRelay(text)) return 3;
+		const { protocol, hostname } = new URL(shown(text));
 		return protocol === "https:" ? 0 : hostname.endsWith(".ts.net") || (/^100\./.test(hostname) && privateHost(hostname)) ? 1 : 2;
 	};
 	return [...urls].sort((a, b) => rank(a) - rank(b));

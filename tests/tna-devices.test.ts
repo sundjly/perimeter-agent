@@ -152,7 +152,7 @@ describe("本机模式的手机访问", () => {
 	after(() => h.close());
 
 	test("缺省不开；没开时不发配对码；只有管理员能开", async () => {
-		assert.deepEqual((await main("GET", "/api/v1/remote")).body, { configurable: true, mode: "off", listening: false, routes: [] });
+		assert.deepEqual((await main("GET", "/api/v1/remote")).body, { configurable: true, mode: "off", listening: false, routes: [], addresses: [] });
 		assert.match((await main("POST", "/api/v1/devices/pairings")).body.error.message, /先打开/);
 		assert.equal((await main("POST", "/api/v1/remote", { mode: "network" }, { ...bearer, "x-actor": "alice" })).status, 403);
 		assert.match((await main("POST", "/api/v1/remote", { mode: "proxy" })).body.error.message, /https/);
@@ -249,7 +249,7 @@ describe("本机模式的手机访问", () => {
 test("生产部署：没有开关，用公开地址配对；设备凭证在主端口上可用，组织外的人看不到", async (t) => {
 	const h = await harness();
 	t.after(() => h.close());
-	assert.deepEqual((await h.call("alice", "GET", "/remote")).body, { configurable: false, mode: "network", listening: true, routes: [{ url: ORIGIN, kind: "url" }] });
+	assert.deepEqual((await h.call("alice", "GET", "/remote")).body, { configurable: false, mode: "network", listening: true, routes: [{ url: ORIGIN, kind: "url" }], addresses: [ORIGIN] });
 	assert.equal((await h.call("root", "POST", "/remote", { mode: "off" })).status, 409);
 	const { body } = await h.call("alice", "POST", "/devices/pairings");
 	const res = await fetch(`${h.base}/auth/device`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: body.code, name: "手机", platform: "android" }) });

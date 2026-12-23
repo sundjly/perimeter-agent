@@ -1,7 +1,7 @@
 /** 本机在局域网和 Tailscale 上的地址，以及「对方是不是自己网络里的」。 */
 import { hostname, networkInterfaces } from "node:os";
 
-export type RouteKind = "lan" | "tailscale" | "url";
+export type RouteKind = "lan" | "tailscale" | "url" | "relay";
 export interface Route { url: string; kind: RouteKind }
 
 const v4 = (ip: string): number[] | undefined => {

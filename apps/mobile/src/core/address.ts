@@ -5,29 +5,19 @@
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
-import { preferred, privateHost } from "../../../desktop/src/links.js";
+import { isTunnel, preferred, privateHost } from "../../../desktop/src/links.js";
+import { toBase64url as base64url } from "../../../../web/tna/tunnel.js";
 import type { Server } from "./types.ts";
 
 const TIMEOUT_MS = 6_000;
 /** 有地址先通了，再等这么久，看有没有更合适的 */
 const GRACE_MS = 400;
 
-const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-export function base64url(bytes: Uint8Array): string {
-	let out = "";
-	for (let i = 0; i < bytes.length; i += 3) {
-		const n = (bytes[i]! << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
-		const left = bytes.length - i;
-		out += ALPHABET[n >> 18]! + ALPHABET[(n >> 12) & 63]! + (left > 1 ? ALPHABET[(n >> 6) & 63]! : "") + (left > 2 ? ALPHABET[n & 63]! : "");
-	}
-	return out;
-}
-
 export const proofOf = (credential: string, device: string, nonce: string): string =>
 	base64url(hmac(sha256, sha256(utf8ToBytes(credential)), concatBytes(utf8ToBytes("tna-hello\0"), utf8ToBytes(`${device}\0${nonce}`))));
 
-/** 公网上只走 https */
-export const allowed = (url: string): boolean => URL.canParse(url) && (new URL(url).protocol === "https:" || (new URL(url).protocol === "http:" && privateHost(new URL(url).hostname)));
+/** 公网上只走 https，或者自己带加密的 */
+export const allowed = (url: string): boolean => isTunnel(url) || (URL.canParse(url) && (new URL(url).protocol === "https:" || (new URL(url).protocol === "http:" && privateHost(new URL(url).hostname))));
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 

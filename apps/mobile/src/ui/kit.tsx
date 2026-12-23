@@ -43,9 +43,11 @@ export function Card({ children, style }: { children: ReactNode; style?: ViewSty
 /** 列表里的一行：整行可点，长按也不会误触 */
 export function Row({ children, onPress, label, last = false }: { children: ReactNode; onPress?: () => void; label?: string; last?: boolean }) {
 	const theme = useTheme();
+	const line: ViewStyle = { borderBottomColor: theme.line, borderBottomWidth: last ? 0 : StyleSheet.hairlineWidth };
+	// 不能点的行就是普通容器：做成禁用的按钮，读屏会把里面的按钮也念成不可用
+	if (!onPress) return <View style={[styles.row, line]}>{children}</View>;
 	return (
-		<Pressable accessibilityRole={onPress ? "button" : undefined} accessibilityLabel={label} disabled={!onPress} onPress={onPress}
-			style={({ pressed }) => [styles.row, { borderBottomColor: theme.line, borderBottomWidth: last ? 0 : StyleSheet.hairlineWidth, backgroundColor: pressed ? theme.sunken : "transparent" }]}>
+		<Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({ pressed }) => [styles.row, line, { backgroundColor: pressed ? theme.sunken : "transparent" }]}>
 			{children}
 		</Pressable>
 	);

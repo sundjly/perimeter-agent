@@ -1,7 +1,10 @@
 /** 和一台服务器的连接：找地址、收件箱与任务的实时更新、离线时的缓存和排队。界面只读 snapshot()。 */
 import { type ApiError, createApi } from "../../../../web/tna/api.js";
+import { tr } from "../../../../web/tna/i18n.js";
 import { connectStream } from "../../../../web/tna/sse.js";
+import { isRelay, shown, tidy } from "../../../desktop/src/links.js";
 import { allowed, type Fetch, findAddress } from "./address.ts";
+import { type AppFiles, type FramePage, framePage } from "./frame.ts";
 import type { Inbox, InboxItem, Me, Project, Queued, Routed, Server, Storage, TaskSummary } from "./types.ts";
 
 /** connecting：在找地址；removed：服务器不认这台设备了（被移除、太久没用），要重新配对 */
@@ -81,7 +84,7 @@ export class Connection {
 
 	async forget(): Promise<void> {
 		this.stop();
-		await Promise.all([this.#deps.storage.remove(`${this.#key}.cache`), this.#deps.storage.remove(`${this.#key}.queue`)]);
+		await Promise.all([this.#deps.storage.remove(`${this.#key}.cache`), this.#deps.storage.remove(`${this.#key}.queue`), this.#deps.storage.remove(`${this.#key}.app`)]);
 	}
 
 	// ── 地址 ──
@@ -189,9 +192,11 @@ export class Connection {
 	/** 电脑后来又多了地址（装了 Tailscale、换了网段）：记下来，出门也找得到 */
 	async #learn(): Promise<void> {
 		try {
-			const { routes } = await this.api.get("/remote") as { routes: { url: string }[] };
+			const { addresses } = await this.api.get("/remote") as { addresses: string[] };
 			const { server } = this.#state;
-			const urls = [...new Set([...routes.map((r) => r.url).filter(allowed), ...server.urls])].slice(0, 8);
+			// 换过中转就只留新的那个：旧的不再连着电脑
+			const known = server.urls.filter((u) => !isRelay(u));
+			const urls = tidy([...addresses.filter(allowed), ...known]).slice(0, 8);
 			if (urls.length !== server.urls.length || urls.some((u) => !server.urls.includes(u))) this.#set({ server: { ...server, urls } });
 		} catch {
 			// 不影响使用
@@ -284,10 +289,24 @@ export class Connection {
 		}
 	}
 
-	/** 在应用里打开网页版的某一页：换一个一次性的码，网页拿不到长期凭证 */
-	async webUrl(to: string): Promise<string> {
+	/** 在应用里打开网页版的某一页：换一个一次性的码，网页拿不到长期凭证。直连时给地址，经中转时给装好的一页 */
+	async webPage(to: string): Promise<string | FramePage> {
 		const { code } = await this.api.write("/session/web", undefined) as { code: string };
-		return `${await this.#address()}/auth/web?code=${encodeURIComponent(code)}&to=${encodeURIComponent(to)}`;
+		const address = await this.#address();
+		if (isRelay(address)) return framePage({ address, origin: shown(address), code, to, app: await this.#app() });
+		return `${shown(address)}/auth/web?code=${encodeURIComponent(code)}&to=${encodeURIComponent(to)}`;
+	}
+
+	/** 网页版的代码存一份在手机上，电脑没换版本就不用再下 */
+	async #app(): Promise<AppFiles> {
+		const key = `${this.#key}.app`;
+		const saved = await this.#deps.storage.get(key).then((t) => (t ? JSON.parse(t) as { etag: string; app: AppFiles } : undefined)).catch(() => undefined);
+		const res = await this.#request("/tna/app.json", saved ? { headers: { "if-none-match": saved.etag } } : {});
+		if (saved && res.status === 304) return saved.app;
+		if (!res.ok) throw new Error(tr`请求失败（${res.status}）`);
+		const app = await res.json() as AppFiles;
+		void this.#deps.storage.set(key, JSON.stringify({ etag: res.headers.get("etag"), app })).catch(() => {});
+		return app;
 	}
 
 	registerPush(token: string, lang: "zh" | "en"): Promise<unknown> { return this.api.write("/devices/push", { token, lang }); }

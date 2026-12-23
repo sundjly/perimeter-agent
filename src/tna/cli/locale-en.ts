@@ -3,6 +3,15 @@ import { SERVER_EN } from "../../../web/tna/locale-en.js";
 
 Object.assign(SERVER_EN, {
 	"手机访问还没打开。打开后，同一 Wi-Fi 或 Tailscale 里配对过的设备能连到这台电脑。现在打开？": "Phone access is off. Once it's on, paired devices on the same Wi-Fi or Tailscale can reach this computer. Turn it on now?",
+	"没有部署成功，原因见上面 wrangler 的输出": "The deployment failed. See wrangler's output above",
+	"部署好了，但没认出地址：把上面输出里的 https 地址用 tna remote relay <地址> 填进来": "Deployed, but the address wasn't recognized. Copy the https address from the output above into tna remote relay <address>",
+	"没有设 TNA_RELAY_KEY：谁都能拿这个中转去用（看不到你的内容，但会占你的流量）": "TNA_RELAY_KEY isn't set, so anyone can use this relay. They can't see your data, but they can use your bandwidth",
+	"中转在运行：http://{0}:{1}": "Relay running at http://{0}:{1}",
+	"--domain 要的是一个域名，例如 relay.example.com": "--domain must be a domain name, such as relay.example.com",
+	"会用 npx 运行 Cloudflare 的 wrangler，部署到你自己的账号；第一次用会打开浏览器让你登录。": "This runs Cloudflare's wrangler through npx and deploys to your own account. The first time, a browser opens so you can sign in.",
+	"中转部署好了：{0}": "Relay deployed: {0}",
+	"这台电脑已经连上它。运行 tna device pair 配对手机，在哪都能用。": "This computer is connected to it. Run tna device pair to pair a phone that works from anywhere.",
+	"这台电脑会自己接着连它：新地址要过一两分钟才生效。用 tna remote 查看，连上后运行 tna device pair 配对手机。": "This computer will keep trying: a new address takes a minute or two to work. Check with tna remote, then run tna device pair.",
 	"先运行 tna remote set network 打开手机访问，再配对": "Run tna remote set network to turn on phone access, then pair",
 	"用手机相机或 TNA 应用扫一扫。10 分钟内有效，只能用一次。": "Scan it with your phone's camera or the TNA app. It works once and expires in 10 minutes.",
 	"应用里手动输入：{0}  配对码 {1}": "Or type this in the app: {0}  code {1}",

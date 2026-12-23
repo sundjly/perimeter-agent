@@ -103,8 +103,8 @@ export function createAppearance(dialog, { api, say, root, preferred = "", remin
 				read: () => push.on(), write: (on) => void setPush(on),
 			}),
 			push?.ready() && push.on() && h("button", { type: "button", className: "btn", on: { click: () => void tryPush() } }, tr`发一条试试`),
-			install?.ready() && h("div", { className: "switch-row" }, h("span", null, tr`装成独立窗口`, h("span", { className: "hint block-hint" }, tr`有自己的图标和窗口，不混在浏览器标签页里`)),
-				h("button", { type: "button", className: "btn", on: { click: () => void install.run().then(build) } }, tr`安装`)),
+			install?.ready() && h("div", { className: "switch-row" }, h("span", null, install.home() ? tr`添加到主屏幕` : tr`装成独立窗口`, h("span", { className: "hint block-hint" }, install.home() ? tr`像应用一样打开，页面关着也能收到推送` : tr`有自己的图标和窗口，不混在浏览器标签页里`)),
+				h("button", { type: "button", className: "btn", on: { click: () => void install.run().then(build, (err) => say(err.message, "bad")) } }, tr`安装`)),
 			devices?.render(build),
 			focus?.render(build),
 		].filter(Boolean));

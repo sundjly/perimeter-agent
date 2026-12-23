@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
-import { link, state, tna, up } from "./stand.ts";
+import { away, down, link, state, tna, up } from "./stand.ts";
 
 const DIST = resolve(import.meta.dirname, "../dist");
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".ttf": "font/ttf", ".png": "image/png" };
@@ -30,6 +30,8 @@ function proxy(port: number): Server {
 			// 真机上是独立的网页视图，这里只能用内嵌框架代替
 			const { "x-frame-options": _, "content-security-policy": csp, ...rest } = back.headers;
 			res.writeHead(back.statusCode!, { ...rest, ...(csp ? { "content-security-policy": String(csp).replace(/frame-ancestors [^;]*;?/, "") } : {}) });
+			// 上游断了也要传下去，不然页面以为还连着
+			back.on("close", () => back.complete || res.destroy());
 			back.pipe(res);
 		});
 		up.on("error", () => res.destroy());
@@ -110,6 +112,18 @@ try {
 		step("网页版在应用里自动登录");
 		await page.getByLabel(/back$/i).first().click();
 
+		// 离开家：直连的端口关了，自己换到中转；完整界面也经隧道装好
+		away(dir);
+		await page.getByTestId("tab-settings").click();
+		await page.getByText(/Through relay.*end-to-end encrypted/).first().waitFor({ timeout: 20_000 });
+		await shot("9-relay");
+		await page.getByText("Open full interface").first().click();
+		await page.frameLocator("iframe").locator("#shell:not([hidden])").waitFor({ timeout: 20_000 });
+		await page.waitForTimeout(500);
+		await shot("9-relay-web");
+		step("离开局域网：改走中转，网页版经隧道打开");
+		await page.getByLabel(/back$/i).first().click();
+
 		// 服务停了：还看得到上次的内容；这时交办的先存着
 		tna(dir, "stop");
 		await page.getByTestId("tab-inbox").click();
@@ -136,7 +150,7 @@ try {
 	await browser.close();
 	server.closeAllConnections();
 	server.close();
-	tna(dir, "stop");
+	down(dir);
 	rmSync(dir, { recursive: true, force: true });
 }
 process.exitCode = failed ? 1 : 0;

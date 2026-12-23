@@ -384,6 +384,7 @@ async function invoke(command: Command, call: Call & { globals: Globals; given: 
 const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean" }>> = {
 	start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
+	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
 };
 
 async function runLocal(command: Command, params: Record<string, string>, globals: Globals): Promise<number> {
@@ -398,6 +399,16 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			return 0;
 		}
 		case "verify-export": return (await import("./cli/verify-export.ts")).verifyExportFile(params.file!, say);
+		case "relay serve": {
+			const { serveRelay } = await import("./relay/cli.ts");
+			const host = String(globals.host ?? "127.0.0.1");
+			const key = env.TNA_RELAY_KEY;
+			if (!key && host !== "127.0.0.1") say("没有设 TNA_RELAY_KEY：谁都能拿这个中转去用（看不到你的内容，但会占你的流量）");
+			const relay = await serveRelay({ host, port: globals.port === undefined ? 8790 : port, ...(key ? { key } : {}) });
+			say(`中转在运行：http://${host}:${relay.port}`);
+			for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => void relay.close().then(() => process.exit(0)));
+			return await new Promise<number>(() => {});
+		}
 		case "push-key": return console.log((await import("./push/webpush.ts")).generateVapidKey()), 0;
 	}
 	const home = openHome();
@@ -425,6 +436,17 @@ async function runLocal(command: Command, params: Record<string, string>, global
 		}
 		case "sandbox": return sandbox(home, params.mode);
 		case "doctor": return (await doctor(home, { probe: globals.probe === true, fix: globals.fix === true })) ? 0 : 1;
+		case "relay deploy": {
+			const domain = globals.domain === undefined ? undefined : String(globals.domain);
+			if (domain !== undefined && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) throw new UsageError("--domain 要的是一个域名，例如 relay.example.com");
+			const { deployRelay } = await import("./relay/cli.ts");
+			say("会用 npx 运行 Cloudflare 的 wrangler，部署到你自己的账号；第一次用会打开浏览器让你登录。");
+			const { url, key } = await deployRelay(join(home.dir, "relay"), domain ? { domain } : {}).catch((err: Error) => { throw new Stop(err.message); });
+			say(`中转部署好了：${url}`);
+			const { relay } = await new Client({ url: await localUrl(home), where: "local" }, home).json("POST", "/remote/relay", { body: { url, key } }) as { relay: { state: string; error?: string } };
+			say(relay.state === "online" ? "这台电脑已经连上它。运行 tna device pair 配对手机，在哪都能用。" : "这台电脑会自己接着连它：新地址要过一两分钟才生效。用 tna remote 查看，连上后运行 tna device pair 配对手机。");
+			return 0;
+		}
 		case "logout": return forgetRemote(home), say("已回到本机"), 0;
 		case "login": {
 			const url = checkUrl(params.url!);
