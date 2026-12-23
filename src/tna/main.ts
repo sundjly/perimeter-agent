@@ -10,7 +10,7 @@ import type { RunTool } from "./agents/bridge.ts";
 import { AgentExecutor } from "./agents/executor.ts";
 import { AgentModelClient } from "./agents/model-client.ts";
 import { Boxes } from "./agents/sandbox.ts";
-import { type AuthConfig, createTnaServer } from "./api/server.ts";
+import { type AuthConfig, createDevices, createTnaServer } from "./api/server.ts";
 import { TnaDb, TnaError } from "./db.ts";
 import { LivePreviews } from "./evidence/live.ts";
 import { EvidenceService } from "./evidence/service.ts";
@@ -151,12 +151,14 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			return stopped;
 		});
 
-		const push = config.push && new PushService(db, app, config.push, { log });
-		if (push) closers.push(() => push.close());
+		const auth = serverAuth(config);
+		const devices = createDevices(db, auth);
+		const push = new PushService(db, app, config.push ?? {}, { log, devices });
+		closers.push(() => push.close());
 
 		const server = createTnaServer({
 			app, db,
-			auth: serverAuth(config),
+			auth, devices,
 			tenants: config.tenants,
 			webRoot: join(import.meta.dirname, "../../web/tna"),
 			hooks: config.webhooks,
@@ -165,7 +167,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			allowedOrigins: config.listen.allowedOrigins,
 			enterprise: config.enterprise,
 			log,
-			review: { workspace: (ctx, id) => app.workspace(ctx, id), workspacePath: (ref) => evidence.workspacePath(ref), previews, ...(push ? { push } : {}) },
+			review: { workspace: (ctx, id) => app.workspace(ctx, id), workspacePath: (ref) => evidence.workspacePath(ref), previews, push },
 		});
 		await app.start();
 		integrations.start();

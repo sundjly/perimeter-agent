@@ -116,6 +116,6 @@ test("接管后的路径：只给 demo 模式下、在这台机器上、接管�
 test("没开推送时如实说没有", async (t) => {
 	const h = await harness();
 	t.after(() => h.close());
-	assert.deepEqual((await h.call("alice", "GET", "/push")).body, { enabled: false });
+	assert.deepEqual((await h.call("alice", "GET", "/push")).body, { enabled: false, native: false });
 	assert.equal((await h.call("alice", "POST", "/push/test")).status, 404);
 });

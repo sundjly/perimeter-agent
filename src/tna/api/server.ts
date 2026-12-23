@@ -8,8 +8,12 @@ import type { AddressInfo } from "node:net";
 import { hashOf, sha256, TnaError, type TnaDb } from "../db.ts";
 import type { TenantConfig } from "../orchestrator/commands.ts";
 import type { TnaAppPort } from "./app-port.ts";
-import { type AuthConfig, type Caller, Gate, sessionCookie } from "./auth.ts";
+import { isPrivate, machineName, remoteHostOk } from "../devices/network.ts";
+import { RemoteAccess } from "../devices/remote.ts";
+import { Devices, PLATFORMS } from "../devices/store.ts";
+import { type AuthConfig, type Caller, type Channel, Gate, sessionCookie } from "./auth.ts";
 import { type HookSource, Scheduler, type ScheduleTrigger, Webhooks } from "./hooks.ts";
+import { AdminAudit } from "../enterprise/audit.ts";
 import { Enterprise, type EnterpriseOptions } from "../enterprise/index.ts";
 import { looksLikeToken, TOKEN_ROUTES } from "../enterprise/tokens.ts";
 import { handleRpc, SUPPORTED_PROTOCOLS, ToolError } from "../mcp/server.ts";
@@ -18,6 +22,7 @@ import { type ApiRequest, type Idempotent, matchPath, type Route } from "./route
 import { memoryQuality } from "./metrics/collect.ts";
 import { governanceRoutes } from "./routes-governance.ts";
 import { enterpriseRoutes } from "./routes-enterprise.ts";
+import { deviceRoutes } from "./routes-devices.ts";
 import { type IntegrationsPort, integrationRoutes } from "./routes-integrations.ts";
 import { withCalibration } from "./calibration-routes.ts";
 import { learningRoutes } from "./routes-learning.ts";
@@ -26,7 +31,7 @@ import { reviewRoutes, type ReviewServices, SANDBOX_PREFIX, SandboxPages } from 
 import { sessionRoutes, taskRoutes } from "./routes-tasks.ts";
 import { traceRoutes } from "./routes-trace.ts";
 import { RequestStats } from "./request-stats.ts";
-import { invalid, obj, str } from "./schema.ts";
+import { invalid, obj, oneOf, str } from "./schema.ts";
 import { STREAM_LIMITS, StreamHub, type StreamLimits } from "./sse.ts";
 import { serveStatic } from "./static.ts";
 import { View } from "./views.ts";
@@ -38,6 +43,14 @@ export type { TnaAppPort } from "./app-port.ts";
 export const API_PREFIX = "/api/v1";
 const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
 const EMPTY = obj({});
+const PAIR = obj({ code: str(40), name: str(60), platform: oneOf(PLATFORMS) });
+/** 打开网页时直接去哪一页；只收本站的 hash 路由 */
+const PAGE = /^#\/[\w\-./%~]{0,300}$/;
+const NONCE = /^[A-Za-z0-9_-]{16,128}$/;
+/** 设备通道上能到的地址；webhook、MCP 和命令行登录都不从这里走 */
+const REMOTE_AUTH = new Set(["/auth/config", "/auth/device", "/auth/hello", "/auth/web"]);
+/** 生产部署里再常用的设备也要隔这么久重新配对 */
+const DEVICE_MAX_MS = 90 * 86_400_000;
 const REDEEM = obj({ code: str(64), verifier: str(128) });
 
 export interface TnaServerOptions {
@@ -60,6 +73,8 @@ export interface TnaServerOptions {
 	log?: (line: string) => void;
 	/** 活预览、接管路径与推送；不给就没有这些能力 */
 	review?: ReviewServices;
+	/** 与推送共用一份；缺省自建 */
+	devices?: Devices;
 }
 
 export interface TnaServer {
@@ -73,12 +88,19 @@ export interface TnaServer {
 	runSchedules(): Promise<void>;
 }
 
+/** 服务端与推送要用同一份，所以装配处可以先建好传进来 */
+export function createDevices(db: TnaDb, auth: Pick<AuthConfig, "mode">): Devices {
+	return new Devices(db, new AdminAudit(db), auth.mode === "production" ? { maxAgeMs: DEVICE_MAX_MS } : {});
+}
+
 export function createTnaServer(options: TnaServerOptions): TnaServer {
 	const { app, db } = options;
 	const log = options.log ?? ((line: string) => console.error(line));
 	const now = () => db.clock.now();
 	const enterprise = new Enterprise(db, app.store, options.tenants, options.enterprise, log);
-	const gate = new Gate(options.auth, options.allowedOrigins, enterprise.tokens);
+	const devices = options.devices ?? createDevices(db, options.auth);
+	const gate = new Gate(options.auth, options.allowedOrigins, enterprise.tokens, devices);
+	const remote = new RemoteAccess(devices, () => serve("remote"), { log, ...(options.auth.mode === "production" ? { origins: options.allowedOrigins ?? [] } : {}) });
 	const webhooks = new Webhooks(app, options.hooks ?? {}, now, options.integrations);
 	const scheduler = new Scheduler(db, app, options.schedules ?? [], log);
 	const stream = new StreamHub(app, { ...STREAM_LIMITS, ...options.stream }, log);
@@ -99,6 +121,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		...(learning ? learningRoutes(app, learning) : []),
 		...integrationRoutes(options.integrations),
 		...reviewRoutes(app, db, options.review, pages),
+		...deviceRoutes(app, devices, remote),
 		...sessionRoutes((r) => gate.login(r.req, r.caller), (r) => gate.logout(r.caller), (r) => (r.caller.sid === undefined ? undefined : gate.oidc?.logoutUrl(r.caller.sid)), (r, challenge) => gate.grantCli(r.caller, challenge)),
 	];
 	const routes = learning ? withCalibration(base, learning.calibration, now) : base;
@@ -195,8 +218,8 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		return withDeadline(idem && ledgerKey !== undefined ? once(idem, { ...request, handler: run }, ledgerKey) : run());
 	}
 
-	async function api(req: IncomingMessage, res: ServerResponse, url: URL, label: { route: string }): Promise<void> {
-		const caller = await gate.authenticate(req, req.method !== "GET" && req.method !== "HEAD");
+	async function api(req: IncomingMessage, res: ServerResponse, url: URL, label: { route: string }, channel: Channel): Promise<void> {
+		const caller = await gate.authenticate(req, req.method !== "GET" && req.method !== "HEAD", channel);
 		const out = await invoke(req, caller, {
 			method: req.method!, path: url.pathname.slice(API_PREFIX.length), search: url.searchParams, key: req.headers["idempotency-key"],
 			body: async (route) => {
@@ -242,28 +265,62 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	}
 
 	/** 登录前就要能访问的三个地址；没配 OIDC 时后两个不存在 */
-	async function login(req: IncomingMessage, res: ServerResponse, url: URL, label: { route: string }): Promise<void> {
+	async function login(req: IncomingMessage, res: ServerResponse, url: URL, label: { route: string }, channel: Channel): Promise<void> {
 		if (req.method !== "GET") throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: "GET" });
 		label.route = url.pathname;
-		if (url.pathname === "/auth/config") return sendJson(res, 200, { oidc: gate.oidc !== undefined });
+		if (url.pathname === "/auth/config") return sendJson(res, 200, { oidc: gate.oidc !== undefined, ...(channel === "remote" ? { pairing: true } : {}) });
 		if (!gate.oidc) throw notFound();
 		const { location, cookies } = url.pathname === "/auth/oidc/login" ? await gate.oidc.begin(url.searchParams.get("return")) : await gate.oidc.finish(req, url.searchParams, sessionCookie);
 		res.writeHead(303, { location, "set-cookie": cookies }).end();
 	}
 
-	async function dispatch(req: IncomingMessage, res: ServerResponse, label: { route: string }): Promise<void> {
+	const secure = (): boolean => options.auth.mode === "production" || remote.proxied;
+	const identity = () => ({ id: devices.serverId, name: machineName(), urls: remote.status().routes.map((r) => r.url) });
+
+	/** 配对、认人、给内嵌网页登录：都发生在设备有会话之前 */
+	async function deviceAuth(req: IncomingMessage, res: ServerResponse, url: URL, label: { route: string }): Promise<void> {
+		label.route = url.pathname;
+		const method = url.pathname === "/auth/device" ? "POST" : "GET";
+		if (req.method !== method) throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: method });
+		if (url.pathname === "/auth/hello") {
+			const [device = "", nonce = ""] = [url.searchParams.get("device") ?? "", url.searchParams.get("nonce") ?? ""];
+			if (!NONCE.test(nonce) || device.length > 64) invalid("查询参数", "不合法");
+			return sendJson(res, 200, { server: devices.serverId, proof: devices.prove(device, nonce) });
+		}
+		if (url.pathname === "/auth/device") {
+			if (!gate.sameOrigin(req)) throw new HttpError(403, "forbidden", "来源不被允许");
+			requireJsonType(req);
+			const { device, credential } = devices.redeem(PAIR(parseJson(await readBody(req)), ""));
+			// 浏览器里不留凭证，只给页面读不到的 cookie
+			if (device.platform === "web") return sendJson(res, 200, { device, server: identity() }, { "set-cookie": gate.deviceCookie(device.id, secure()) });
+			return sendJson(res, 200, { device, credential, server: identity() });
+		}
+		// 别的网站不能把人带进来登录成另一个身份；应用打开内嵌网页时没有来源页
+		const site = req.headers["sec-fetch-site"];
+		if (site !== undefined && site !== "none" && site !== "same-origin") throw new HttpError(403, "forbidden", "来源不被允许");
+		const to = url.searchParams.get("to") ?? "";
+		const deviceId = devices.redeemWeb(url.searchParams.get("code") ?? "");
+		// 过期的 code 也送到页面：那里会说清楚要重新登录，应用收到后换一个新的
+		res.writeHead(303, { location: `/tna/${PAGE.test(to) ? to : ""}`, ...(deviceId ? { "set-cookie": gate.deviceCookie(deviceId, secure()) } : {}) }).end();
+	}
+
+	async function dispatch(req: IncomingMessage, res: ServerResponse, label: { route: string }, channel: Channel): Promise<void> {
 		res.setHeader("cache-control", "no-store");
 		res.setHeader("x-content-type-options", "nosniff");
 		res.setHeader("referrer-policy", "no-referrer");
 		res.setHeader("x-frame-options", "DENY");
 		res.setHeader("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
-		if (!gate.hostOk(req)) throw new HttpError(421, "forbidden", "请求的 Host 不被接受");
+		// 路由器把端口映射到公网、或手机流量绕回来的，到这里为止
+		if (channel === "remote" && !isPrivate(req.socket.remoteAddress ?? "")) throw new HttpError(403, "forbidden", "只接受同一网络里的设备");
+		if (!(channel === "remote" ? remoteHostOk(req.headers.host, remote.hosts) : gate.hostOk(req))) throw new HttpError(421, "forbidden", "请求的 Host 不被接受");
 		// 拼接而不是相对解析："//x/y" 不能被当成另一个主机
 		if (!req.url?.startsWith("/") || !URL.canParse(`http://tna${req.url}`)) invalid("请求路径", "不合法");
 		const url = new URL(`http://tna${req.url}`);
 		const path = url.pathname;
 
-		if (path === API_PREFIX || path.startsWith(`${API_PREFIX}/`)) return api(req, res, url, label);
+		if (path === API_PREFIX || path.startsWith(`${API_PREFIX}/`)) return api(req, res, url, label, channel);
+		if (REMOTE_AUTH.has(path) && path !== "/auth/config") return deviceAuth(req, res, url, label);
+		if (channel === "remote" && !REMOTE_AUTH.has(path) && /^\/(hooks|mcp|auth)(\/|$)/.test(path)) throw notFound();
 		const hook = /^\/hooks\/([^/]+)$/.exec(path);
 		if (hook) {
 			if (req.method !== "POST") throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: "POST" });
@@ -280,7 +337,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 			const { code, verifier } = REDEEM(parseJson(await readBody(req)), "");
 			return sendJson(res, 200, { session: gate.redeemCli(code, verifier) });
 		}
-		if (path === "/auth/config" || path === "/auth/oidc/login" || path === "/auth/oidc/callback") return login(req, res, url, label);
+		if (path === "/auth/config" || path === "/auth/oidc/login" || path === "/auth/oidc/callback") return login(req, res, url, label, channel);
 		if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "invalid_input", "不支持的请求方法", { allow: "GET, HEAD" });
 		if (path === "/healthz") {
 			res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end("ok");
@@ -307,26 +364,30 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 		sendJson(res, known.status, { error: { code: known.code, message: known.message } }, known.headers);
 	}
 
-	const server = createServer({
-		headersTimeout: options.timeouts?.headersMs ?? 10_000,
-		requestTimeout: options.timeouts?.requestMs ?? 15_000,
-		keepAliveTimeout: 5_000,
-		// 默认 30s 才扫一次超时，慢速连接会多占这么久
-		connectionsCheckingInterval: Math.min(1_000, options.timeouts?.headersMs ?? 1_000),
-		maxHeaderSize: 16 * 1024,
-	}, (req, res) => {
-		const label = { route: "-" };
-		const started = performance.now();
-		// 界面报错时带上它，就能在服务端日志里找到同一次请求
-		res.setHeader("x-request-id", randomBytes(6).toString("hex"));
-		// 事件流一直开着，它的「耗时」没有意义；没匹配到路由的不记，免得被扫描灌满
-		res.on("finish", () => {
-			if (label.route.startsWith("/") && label.route !== "/stream") stats.record(`${req.method} ${label.route}`, performance.now() - started, res.statusCode);
+	const serve = (channel: Channel) => {
+		const server = createServer({
+			headersTimeout: options.timeouts?.headersMs ?? 10_000,
+			requestTimeout: options.timeouts?.requestMs ?? 15_000,
+			keepAliveTimeout: 5_000,
+			// 默认 30s 才扫一次超时，慢速连接会多占这么久
+			connectionsCheckingInterval: Math.min(1_000, options.timeouts?.headersMs ?? 1_000),
+			maxHeaderSize: 16 * 1024,
+		}, (req, res) => {
+			const label = { route: "-" };
+			const started = performance.now();
+			// 界面报错时带上它，就能在服务端日志里找到同一次请求
+			res.setHeader("x-request-id", randomBytes(6).toString("hex"));
+			// 事件流一直开着，它的「耗时」没有意义；没匹配到路由的不记，免得被扫描灌满
+			res.on("finish", () => {
+				if (label.route.startsWith("/") && label.route !== "/stream") stats.record(`${req.method} ${label.route}`, performance.now() - started, res.statusCode);
+			});
+			void dispatch(req, res, label, channel).catch((err: unknown) => fail(req, res, err, label));
 		});
-		void dispatch(req, res, label).catch((err: unknown) => fail(req, res, err, label));
-	});
-	server.maxConnections = 1_000;
-	server.maxHeadersCount = 100;
+		server.maxConnections = channel === "remote" ? 200 : 1_000;
+		server.maxHeadersCount = 100;
+		return server;
+	};
+	const server = serve("main");
 
 	return {
 		routes,
@@ -345,12 +406,14 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 			});
 			scheduler.start(options.timeouts?.scheduleTickMs ?? 30_000);
 			enterprise.start();
+			await remote.start((server.address() as AddressInfo).port);
 		},
 		runSchedules: () => scheduler.tick(),
 		async close() {
 			await scheduler.stop();
 			await enterprise.stop();
 			stream.close();
+			await remote.close();
 			if (!server.listening) return;
 			const closed = new Promise<void>((resolve) => server.close(() => resolve()));
 			server.closeIdleConnections();

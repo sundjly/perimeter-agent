@@ -759,13 +759,16 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	const w = root.optNode("push");
 	let push: PushConfig | undefined;
 	if (w) {
-		const subject = w.str("subject");
-		// 推送服务出问题时按它联系你，格式不对有的厂商会直接拒收
-		if (!/^mailto:[^\s@]+@[^\s@]+$/.test(subject) && !/^https:\/\/\S+$/.test(subject)) fail(w.at("subject"), "必须是 mailto: 或 https: 地址");
-		const key = secret(w, "privateKeyEnv");
+		const expo = w.bool("mobileApp");
 		const includeTitle = w.bool("includeTitle");
+		push = { ...(expo === undefined ? {} : { expo }), ...(includeTitle === undefined ? {} : { includeTitle }) };
+		// 只调手机应用那条路时不用配浏览器推送的密钥
+		const subject = w.raw("subject") !== undefined || w.raw("privateKeyEnv") !== undefined ? w.str("subject") : undefined;
+		// 推送服务出问题时按它联系你，格式不对有的厂商会直接拒收
+		if (subject !== undefined && !/^mailto:[^\s@]+@[^\s@]+$/.test(subject) && !/^https:\/\/\S+$/.test(subject)) fail(w.at("subject"), "必须是 mailto: 或 https: 地址");
+		const key = subject === undefined ? undefined : secret(w, "privateKeyEnv");
 		try {
-			push = { vapid: vapidFrom(key, subject), ...(includeTitle === undefined ? {} : { includeTitle }) };
+			if (key !== undefined) push.vapid = vapidFrom(key, subject!);
 		} catch {
 			fail(w.at("privateKeyEnv"), "指向的环境变量不是合法的 VAPID 私钥；用 tna push-key 生成");
 		}

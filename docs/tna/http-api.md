@@ -140,7 +140,7 @@ ConfirmRequest = {
 | `GET /tasks/:id/workspace` | — | `{ available: true, path }` 或 `{ available: false, reason: "remote"\|"not_yours"\|"missing" }` |
 | `GET /tasks/:id/decisions/:requestId/options/:n` | — | 方案稿正文：图片，或 `text/plain` 的 markdown / HTML 源码 |
 | `POST /tasks/:id/decisions/:requestId/options/:n/open` | —（仅 HTML 稿） | `{ url: "/tna-sandbox/<票据>" }`，10 分钟内有效 |
-| `GET /push` | — | `{ enabled, publicKey? }` |
+| `GET /push` | — | `{ enabled, publicKey?, native }`，`native` = 手机应用能登记推送 |
 | `POST /push/subscriptions` | `{ endpoint, keys: { p256dh, auth }, lang: "zh"\|"en" }` | `{}` |
 | `POST /push/unsubscribe` | `{ endpoint }` | `{}` |
 | `POST /push/test` | — | `{ devices: number }` |
@@ -383,3 +383,27 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 - `/import/` 下的请求体上限 2 MB；历史需求只提炼常见验收标准与术语，原文不入库。
 - `change` 只写要改的参数：`tokenBudget`、`minScore`、`recencyHalfLifeDays`、`fullFormMaxTokens`、`usagePenalty`、`weights`。会让标注样本装进不该装的记忆的参数不能切换。
 - 埋点混在本人的 `GET /inbox` 里，形状与真任务相同，走同一组 `/tasks/:id…` 接口。作出决定（`accept`、`request-changes`、`reject`，含 `/batch/accept` 的单条结果）时，响应多一个 `calibration` 字段，说明这是埋点、缺陷是什么、有没有发现。对埋点做其他写操作会让它作废，不计入结果。其他人访问同一编号得到 404。
+
+## 14. 手机与桌面设备
+
+配对过的设备用自己的凭证代表**本人**（和访问令牌不同：访问令牌的动作记在 agent 名下、只能做列出的几件事）。凭证 30 天不用作废；生产部署里满 90 天也要重新配对。随时能单独移除，立即生效。
+
+| 方法与路径 | 请求 | 响应 |
+|---|---|---|
+| `GET /remote` | — | `{ configurable, mode: "off"\|"network"\|"proxy", listening, port?, url?, routes: { url, kind: "lan"\|"tailscale"\|"url" }[], error? }`；生产部署 `configurable: false`，`routes` 是公开地址 |
+| `POST /remote` | `{ mode, url? }`（`url` 必须是 https，`proxy` 时必填） | 同上；只限管理员，不能从设备上改 |
+| `POST /devices/pairings` | — | `{ code, expiresAt, link, urls, name }`；一次性，10 分钟。`link` 就是二维码内容。不能从设备上发 |
+| `GET /devices?all=1` | — | `{ devices: { id, owner, name, platform, createdAt, lastSeenAt, expiresAt, push, current }[] }`；`all` 只限管理员 |
+| `POST /devices/:id/revoke` | — | `{}`；本人或管理员 |
+| `POST /devices/push` · `DELETE /devices/push` | `{ token, lang: "zh"\|"en" }`（Expo 推送令牌）· — | `{}`；只有设备自己能调 |
+| `POST /session/web` | — | `{ code }`，60 秒内打开 `/auth/web?code=…&to=#/…` 换网页会话；只有设备自己能调 |
+
+登录之前的三个地址，不在 `/api/v1` 下：
+
+- `POST /auth/device`：`{ code, name, platform: "ios"\|"android"\|"macos"\|"windows"\|"linux"\|"web" }` → `{ device, credential, server: { id, name, urls } }`。`platform: "web"` 不返回凭证，改为下发 HttpOnly cookie。一分钟内猜错 20 次后全部拒绝一分钟。
+- `GET /auth/hello?device=…&nonce=…` → `{ server, proof }`，`proof = base64url(HMAC-SHA256(SHA-256(credential), "tna-hello\0" + device + "\0" + nonce))`。局域网地址会换主人，设备换到一个地址时先核对它，对上了才发凭证。
+- `GET /auth/web`：见上。
+
+**独立端口。** 本机模式的主端口始终只听回环，共享令牌只在那里有效。打开手机访问后另开一个端口（首次选定后不变）：只认设备凭证，只接受内网、链路本地与 Tailscale（`100.64.0.0/10`）来源，Host 只认内网 IP、`.local`、单段主机名、`*.ts.net` 与配置的公开地址；没有 `/hooks`、`/mcp`、`/auth/cli`。`proxy` 模式只听回环，由 `tailscale serve` 或自己的反向代理接入。局域网直连是明文 http，在不信任的 Wi-Fi 上请走 Tailscale 或 https。
+
+**手机应用的推送。** 每台手机自己开，经 Expo 转给苹果和谷歌，这条路没有端到端加密，缺省只含类别、任务编号、待办数和服务器编号；`push.includeTitle: true` 才带标题，`push.mobileApp: false` 整个关掉。

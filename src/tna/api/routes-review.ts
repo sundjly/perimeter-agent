@@ -77,7 +77,7 @@ export function reviewRoutes(app: TnaAppPort, db: TnaDb, services: ReviewService
 	const live = (r: ApiRequest<unknown, unknown>, id: string) => {
 		const { state } = r.view.task(id);
 		const available = state === "in_review" && !!previews && !!services && configured(r.ctx, id);
-		return { available, sameMachine: sameMachine(r.req), ...(previews ? apartFrom(previews.status(r.ctx.tenantId, id), r.req.headers.host) : { state: "off" as const }) };
+		return { available, sameMachine: r.caller.via !== "device" && sameMachine(r.req), ...(previews ? apartFrom(previews.status(r.ctx.tenantId, id), r.req.headers.host) : { state: "off" as const }) };
 	};
 	const configured = (ctx: Ctx, id: string): boolean => {
 		try {
@@ -141,7 +141,7 @@ export function reviewRoutes(app: TnaAppPort, db: TnaDb, services: ReviewService
 			return { url: pages.issue(r.ctx.tenantId, preview.blob) };
 		}),
 
-		route("GET", "/push", {}, () => (push ? { enabled: true, publicKey: push.publicKey } : { enabled: false })),
+		route("GET", "/push", {}, () => ({ enabled: push?.publicKey !== undefined, ...(push?.publicKey === undefined ? {} : { publicKey: push.publicKey }), native: push?.native ?? false })),
 		route("POST", "/push/subscriptions", { body: obj({ endpoint: str(1024), keys: obj({ p256dh: str(200), auth: str(100) }), lang: oneOf(["zh", "en"]) }) }, (r) => {
 			pushing().subscribe(r.ctx, r.body);
 			return {};

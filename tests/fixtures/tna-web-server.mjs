@@ -879,6 +879,8 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	route("GET", "/tasks/:id/trace", ({ params: [id], query }) => trace.forTask(get(id), query.get("format")));
 	route("GET", "/observability", ({ query }) => trace.overview(Number(query.get("hours") ?? 24), governor));
 	route("GET", "/observability/integrity", () => trace.integrity());
+	route("GET", "/devices", () => ({ devices: [] }));
+	route("GET", "/remote", () => ({ configurable: true, mode: "off", listening: false, routes: [] }));
 	const preferences = new Map();
 	route("GET", "/me/preferences", ({ actor }) => ({ preferences: preferences.get(actor) ?? null }));
 	route("POST", "/me/preferences", ({ actor, body }) => {

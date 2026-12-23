@@ -141,6 +141,7 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 	return [
 		route("GET", "/me", {}, (r) => ({
 			actor: r.ctx.actor.id, tenantId: r.ctx.tenantId, mode: r.caller.via === "token" ? "demo" : r.caller.via === "access" ? "token" : "production",
+			...(r.caller.device ? { device: { id: r.caller.device.id, name: r.caller.device.name, platform: r.caller.device.platform } } : {}),
 			...(r.caller.access ? { agent: r.ctx.actor.via, scopes: r.caller.access.scopes } : {}),
 			...(r.caller.csrfToken === undefined ? {} : { csrfToken: r.caller.csrfToken }), admin: app.isAdmin(r.ctx),
 			// 只有一个固定执行端时没得选

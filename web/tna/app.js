@@ -3,7 +3,9 @@ import { h, icon, visit } from "./dom.js";
 import { bindStatic, currentLang, labels, LANGS, onLang, tr } from "./i18n.js";
 import { createAttention, createInspection, createLatest, isStale } from "./model.js";
 import { createAppearance, MODES, THEMES } from "./appearance.js";
+import { createDevices } from "./devices.js";
 import { createFocus } from "./focus.js";
+import { markHost, tellHost } from "./native.js";
 import { createReminders } from "./notify.js";
 import { createPush } from "./push.js";
 import { createPalette } from "./palette.js";
@@ -382,6 +384,7 @@ const side = createSide(ctx, {
 		setTitle();
 		// 装成独立窗口时，数字显示在程序坞或任务栏图标上
 		navigator.setAppBadge?.(n).catch(() => {});
+		tellHost({ type: "waiting", count: n });
 	},
 	onItems: (items) => reminders.update(items),
 });
@@ -433,7 +436,8 @@ const push = createPush({ api, onOpen(category) {
 	ctx.go({ view: "inbox", ...(category ? { id: category } : {}) });
 } });
 bindStatic(document.documentElement);
-const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement, preferred: navigator.language, reminders, install, push, focus: createFocus({ api, say: ctx.say }) });
+markHost(document.documentElement);
+const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement, preferred: navigator.language, reminders, install, push, focus: createFocus({ api, say: ctx.say }), devices: createDevices({ api, say: ctx.say, me: () => me, isOpen: () => $("appearance").open }) });
 if (pickedLang) appearance.preview(pickedLang);
 
 /** 公司账号登录的结果由服务端带在地址上；说完就从地址里拿掉，刷新不再出现 */
@@ -446,17 +450,24 @@ if (loginResult) history.replaceState(history.state, "", `${location.pathname}${
 
 /** 没登录时才问：这个站点有没有接公司账号 */
 let oidc;
+/** 从设备通道进来的只能配对，共享令牌在这里不管用 */
+let unpaired = false;
 async function offerOidc() {
 	if (oidc !== undefined) return;
 	oidc = false;
 	try {
-		oidc = (await (await fetch("/auth/config", { cache: "no-store" })).json()).oidc === true;
+		const config = await (await fetch("/auth/config", { cache: "no-store" })).json();
+		oidc = config.oidc === true;
+		unpaired = config.pairing === true;
 	} catch {
 		// 问不到就只留粘贴凭证那条路
 	}
 	$("oidc-login").hidden = !oidc;
-	$("login-form").hidden = oidc;
+	$("login-form").hidden = oidc || unpaired;
+	$("credential-form").closest("details").hidden = unpaired;
+	$("pair-link").hidden = !unpaired;
 }
+$("pair-link").addEventListener("click", () => visit("/pair"));
 // 点的时候再取地址：打开页面后可能换过要去的任务
 $("oidc-login").addEventListener("click", () => visit(`/auth/oidc/login?return=${encodeURIComponent(location.hash)}`));
 
@@ -543,6 +554,8 @@ function signOut(reason = leaving ? "user" : "expired", away) {
 	me = undefined;
 	stream?.stop();
 	$("shell").hidden = true;
+	// 应用里嵌的网页登录过期：由应用拿设备凭证换一个新的
+	tellHost({ type: "signed-out", reason });
 	// 路由也清掉：下一个人不该落在上一个人看的任务上
 	history.replaceState({ signout: reason, lang: currentLang() }, "", location.pathname);
 	// 公司账号那边的会话也要退，不然下一个人点一下就又是你

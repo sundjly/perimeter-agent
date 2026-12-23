@@ -5,9 +5,12 @@
 import { TnaError, type TnaDb } from "../db.ts";
 import type { InboxResult } from "../orchestrator/commands.ts";
 import type { Ctx, InboxItem, Task, TaskEvent } from "../types.ts";
+import type { Devices } from "../devices/store.ts";
+import { ExpoPush } from "./expo.ts";
 import { allowedEndpoint, encryptPush, type PushKeys, type Vapid, validKeys, vapidHeader } from "./webpush.ts";
 
-export interface PushConfig { vapid: Vapid; includeTitle?: boolean }
+/** vapid：浏览器推送，要自己配密钥。expo：手机应用的推送，经 Expo 转给苹果和谷歌，缺省可用、每台手机自己开 */
+export interface PushConfig { vapid?: Vapid; includeTitle?: boolean; expo?: boolean }
 
 export interface PushApp {
 	store: { subscribe(listener: (e: TaskEvent) => void): () => void };
@@ -39,7 +42,10 @@ function itemOf(e: TaskEvent): string | undefined {
 }
 
 export class PushService {
-	readonly publicKey: string;
+	/** 没配浏览器推送时没有 */
+	readonly publicKey: string | undefined;
+	#devices: Devices | undefined;
+	#expo: ExpoPush | undefined;
 	#db: TnaDb;
 	#app: PushApp;
 	#config: PushConfig;
@@ -48,18 +54,26 @@ export class PushService {
 	#off: () => void;
 	#sending = new Set<Promise<unknown>>();
 
-	constructor(db: TnaDb, app: PushApp, config: PushConfig, options: { fetch?: typeof fetch; log?: (line: string) => void } = {}) {
+	constructor(db: TnaDb, app: PushApp, config: PushConfig, options: { fetch?: typeof fetch; log?: (line: string) => void; devices?: Devices } = {}) {
 		db.migrate([{ id: "push-1", sql: SCHEMA }]);
 		this.#db = db;
 		this.#app = app;
 		this.#config = config;
 		this.#fetch = options.fetch ?? fetch;
 		this.#log = options.log ?? (() => {});
-		this.publicKey = config.vapid.publicKey;
+		this.publicKey = config.vapid?.publicKey;
+		this.#devices = options.devices;
+		if (options.devices && config.expo !== false) this.#expo = new ExpoPush(options.devices, this.#fetch, this.#log);
 		this.#off = app.store.subscribe((e) => this.#onEvent(e));
 	}
 
+	/** 手机应用能不能登记推送 */
+	get native(): boolean {
+		return this.#expo !== undefined;
+	}
+
 	subscribe(ctx: Ctx, input: { endpoint: string; keys: PushKeys; lang: string }): void {
+		if (!this.#config.vapid) throw new TnaError("not_found", "没有开启推送");
 		if (!allowedEndpoint(input.endpoint)) throw new TnaError("invalid_input", "不是受支持的浏览器推送地址");
 		if (!validKeys(input.keys)) throw new TnaError("invalid_input", "推送密钥格式不对");
 		this.#db.tx(() => {
@@ -84,7 +98,13 @@ export class PushService {
 	/** 给自己发一条，确认这台设备收得到；返回送达推送服务的设备数 */
 	async test(ctx: Ctx): Promise<number> {
 		const sent = await Promise.all(this.#rows(ctx.tenantId, ctx.actor.id).map((row) => this.#send(ctx.tenantId, row, { category: "test" })));
-		return sent.filter(Boolean).length;
+		return sent.filter(Boolean).length + await this.#sendNative(ctx, { category: "test" });
+	}
+
+	#sendNative(ctx: Ctx, item: { category: InboxItem["category"] | "test"; title?: string; taskId?: string }, waiting?: number): Promise<number> {
+		const targets = this.#expo ? this.#devices!.pushTargets(ctx.tenantId, ctx.actor.id) : [];
+		if (targets.length === 0) return Promise.resolve(0);
+		return this.#expo!.send(ctx.tenantId, targets, { category: item.category, ...(item.taskId ? { taskId: item.taskId } : {}), ...(waiting === undefined ? {} : { badge: waiting }), ...(this.#config.includeTitle && item.title ? { title: item.title.slice(0, 200) } : {}) });
 	}
 
 	#onEvent(e: TaskEvent): void {
@@ -102,7 +122,7 @@ export class PushService {
 
 	#announce(e: TaskEvent, id: string): void {
 		const people = this.#db.all<{ actor: string }>("SELECT DISTINCT actor FROM tna_push_subscriptions WHERE tenant_id=?", e.tenantId);
-		for (const { actor } of people) {
+		for (const actor of new Set([...people.map((p) => p.actor), ...(this.#expo ? this.#devices!.pushOwners(e.tenantId) : [])])) {
 			const ctx: Ctx = { tenantId: e.tenantId, actor: { kind: "human", id: actor } };
 			let task: Task;
 			try {
@@ -111,9 +131,11 @@ export class PushService {
 				continue;
 			}
 			if (task.ownership.delegator !== actor && !task.ownership.reviewers.includes(actor)) continue;
-			const item = this.#app.inbox(ctx).items.find((i) => i.id === id);
+			const { items } = this.#app.inbox(ctx);
+			const item = items.find((i) => i.id === id);
 			if (!item) continue;
 			for (const row of this.#rows(e.tenantId, actor)) this.#track(this.#send(e.tenantId, row, item));
+			this.#track(this.#sendNative(ctx, item, items.length));
 		}
 	}
 
@@ -124,13 +146,14 @@ export class PushService {
 
 	async #send(tenantId: string, row: Row, item: { category: InboxItem["category"] | "test"; title?: string }): Promise<boolean> {
 		// 存进来时查过；库可能是别处带来的，发之前再查一遍
-		if (!allowedEndpoint(row.endpoint)) return false;
+		const { vapid } = this.#config;
+		if (!vapid || !allowedEndpoint(row.endpoint)) return false;
 		const payload = JSON.stringify({ category: item.category, lang: row.lang, ...(this.#config.includeTitle && item.title ? { title: item.title.slice(0, 200) } : {}) });
 		try {
 			const res = await this.#fetch(row.endpoint, {
 				method: "POST", redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS), body: new Uint8Array(encryptPush(payload, row)),
 				headers: {
-					authorization: vapidHeader(this.#config.vapid, row.endpoint, Date.now()),
+					authorization: vapidHeader(vapid, row.endpoint, Date.now()),
 					"content-encoding": "aes128gcm", "content-type": "application/octet-stream", ttl: "86400",
 					urgency: item.category === "decision" ? "high" : "normal", topic: item.category,
 				},
@@ -149,5 +172,6 @@ export class PushService {
 	async close(): Promise<void> {
 		this.#off();
 		await Promise.allSettled(this.#sending);
+		this.#expo?.close();
 	}
 }

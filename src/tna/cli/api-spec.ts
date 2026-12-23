@@ -7,6 +7,7 @@ import { learningRoutes } from "../api/routes-learning.ts";
 import { memoryRoutes } from "../api/routes-memory.ts";
 import { reviewRoutes } from "../api/routes-review.ts";
 import { sessionRoutes, taskRoutes } from "../api/routes-tasks.ts";
+import { deviceRoutes } from "../api/routes-devices.ts";
 import { traceRoutes } from "../api/routes-trace.ts";
 
 const stub: never = new Proxy(() => {}, { get: () => stub, apply: () => stub }) as never;
@@ -15,6 +16,6 @@ let table: Map<string, Route> | undefined;
 export function apiRoutes(): Map<string, Route> {
 	return table ??= new Map([
 		...taskRoutes(stub, stub, 0), ...memoryRoutes(stub), ...governanceRoutes(stub, [], stub, Date.now, stub), ...enterpriseRoutes(stub, stub, stub, [], Date.now, stub, () => [], ""),
-		...traceRoutes(stub, stub, stub, Date.now), ...learningRoutes(stub, stub), ...integrationRoutes(undefined), ...reviewRoutes(stub, stub, undefined, stub), ...sessionRoutes(stub, stub),
+		...traceRoutes(stub, stub, stub, Date.now), ...learningRoutes(stub, stub), ...integrationRoutes(undefined), ...reviewRoutes(stub, stub, undefined, stub), ...deviceRoutes(stub, stub, stub), ...sessionRoutes(stub, stub),
 	].map((r) => [`${r.method} ${r.path}`, r]));
 }

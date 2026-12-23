@@ -298,6 +298,8 @@ fieldset { border: 1px solid var(--line); border-radius: var(--radius); margin: 
 .delegate-tools select:hover { background: var(--hover); color: var(--text); }
 .delegate-tools option { color: var(--text); background: var(--surface); }
 .delegate-tools .keys { margin-left: auto; }
+/* 触屏没有回车可按，这句提示只占地方 */
+@media (pointer: coarse) { .delegate-tools .keys { visibility: hidden; } }
 .send { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; margin-left: var(--s2); padding: 0; border: 0; border-radius: 50%; background: var(--active); color: var(--muted); cursor: pointer; }
 .delegate:has(.delegate-text:not(:placeholder-shown)) .send { background: var(--accent); color: var(--on-accent); }
 .delegate-result { border-radius: var(--radius-lg); padding: var(--s3) var(--s4); margin-bottom: var(--s2); max-height: 50vh; overflow: auto; }
@@ -733,6 +735,16 @@ td .goal-state { display: flex; }
 .login-card > .btn { width: 100%; }
 .appearance .focus { margin-top: var(--s4); }
 .focus .row { align-items: flex-end; }
+.devices .row { align-items: center; }
+.devices summary { cursor: pointer; }
+.devices > * + * { margin-top: var(--s3); }
+.pairing { display: grid; justify-items: center; gap: var(--s3); }
+.qr { width: 240px; height: 240px; border-radius: var(--radius); }
+.pair-code { font-size: 18px; letter-spacing: .08em; }
+.device-list { margin: 0; padding: 0; list-style: none; }
+.device-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s2) 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.login a.btn { text-decoration: none; display: flex; align-items: center; justify-content: center; }
+.login [hidden] { display: none; }
 .rows .row .btn { min-width: 44px; }
 .versus th[scope="row"] { min-width: 88px; }
 .team { margin: 0 0 var(--s4); }

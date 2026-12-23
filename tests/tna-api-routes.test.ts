@@ -165,6 +165,14 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"POST /push/subscriptions": { body: { endpoint: "https://fcm.googleapis.com/x", keys: { p256dh: "a", auth: "b" }, lang: "zh" } },
 		"POST /push/unsubscribe": { body: { endpoint: "https://fcm.googleapis.com/x" } },
 		"POST /push/test": {},
+		"GET /devices": { path: "/devices?all=1" },
+		"POST /devices/pairings": {},
+		"POST /devices/:id/revoke": { path: "/devices/dev_x/revoke" },
+		"POST /devices/push": { body: { token: "ExponentPushToken[abcdefghij]", lang: "zh" } },
+		"DELETE /devices/push": {},
+		"POST /session/web": {},
+		"GET /remote": {},
+		"POST /remote": { body: { mode: "off" } },
 	};
 };
 

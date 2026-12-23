@@ -14,6 +14,7 @@ const CSP = "default-src 'self'; form-action 'none'; base-uri 'none'; frame-ance
 function locate(root: string, pathname: string): string | undefined {
 	let rel: string;
 	if (pathname === "/" || pathname === "/tna" || pathname === "/tna/") rel = "index.html";
+	else if (pathname === "/pair") rel = "pair.html";
 	else if (pathname.startsWith("/tna/")) {
 		try {
 			rel = decodeURIComponent(pathname.slice(5));

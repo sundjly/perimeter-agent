@@ -44,7 +44,7 @@ export function withCalibration(routes: Route[], calibration: Calibration, now: 
 			case "POST /tasks/:id/comments": return calibration.comment(r.ctx, id, r.body as Parameters<Calibration["comment"]>[2]);
 			case "POST /attention": return {};
 			// 与没配活预览的真任务答得一样，否则一看就露馅
-			case "GET /tasks/:id/preview": return { available: false, sameMachine: sameMachine(r.req), state: "off" };
+			case "GET /tasks/:id/preview": return { available: false, sameMachine: r.caller.via !== "device" && sameMachine(r.req), state: "off" };
 		}
 		// 经 MCP 来的请求，外层总是 POST：看被调用的是哪个接口
 		if (path.startsWith("GET ")) throw notFound();

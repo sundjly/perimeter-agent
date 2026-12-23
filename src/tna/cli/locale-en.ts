@@ -2,6 +2,11 @@
 import { SERVER_EN } from "../../../web/tna/locale-en.js";
 
 Object.assign(SERVER_EN, {
+	"手机访问还没打开。打开后，同一 Wi-Fi 或 Tailscale 里配对过的设备能连到这台电脑。现在打开？": "Phone access is off. Once it's on, paired devices on the same Wi-Fi or Tailscale can reach this computer. Turn it on now?",
+	"先运行 tna remote set network 打开手机访问，再配对": "Run tna remote set network to turn on phone access, then pair",
+	"用手机相机或 TNA 应用扫一扫。10 分钟内有效，只能用一次。": "Scan it with your phone's camera or the TNA app. It works once and expires in 10 minutes.",
+	"应用里手动输入：{0}  配对码 {1}": "Or type this in the app: {0}  code {1}",
+	"谁扫到都会以你的身份登录，别把它发出去。": "Anyone who scans it signs in as you, so don't share it.",
 	"{0} 要的是 JSON": "{0} must be JSON",
 	"{0} 要的是数字": "{0} must be a number",
 	"读不到文件：{0}": "Can't read the file: {0}",

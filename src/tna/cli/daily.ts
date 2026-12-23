@@ -6,6 +6,7 @@ import {
 	EFFECT_LABELS, formatDuration, formatTime, formatUsd, label, progressText, riskInfo, stateLabel, VERIFIER_LABELS,
 } from "../../../web/tna/model.js";
 import { answer } from "../../../web/tna/review-model.js";
+import { qrText } from "../../../web/tna/qr.js";
 import { connectStream } from "../../../web/tna/sse.js";
 import type { ContractDraft, DecisionRequest, InboxItem, ReviewCard, Task } from "../types.ts";
 import type { Call, Globals } from "./args.ts";
@@ -342,6 +343,28 @@ const wait: Handler = async (c) => {
 	}
 };
 
-export const HANDLERS: Record<string, Handler> = { delegate, inbox, tasks, show, confirm, decide, review, accept, diff, watch, wait, "release confirm": releaseConfirm, "task events": events };
+// ── 手机 ──
+
+interface Remote { configurable: boolean; mode: string; listening: boolean; error?: string }
+async function pairDevice(c: Context): Promise<number | void> {
+	const { client, call } = c;
+	const remote = await client.json("GET", "/remote") as Remote;
+	if (remote.configurable && remote.mode === "off") {
+		// 这一步会让这台电脑开始接受网络连接，得本人点头
+		if (!call.globals.yes && !(interactive() && await yes("手机访问还没打开。打开后，同一 Wi-Fi 或 Tailscale 里配对过的设备能连到这台电脑。现在打开？"))) {
+			say("先运行 tna remote set network 打开手机访问，再配对");
+			return 1;
+		}
+		await client.json("POST", "/remote", { body: { mode: "network" } });
+	}
+	const out = await client.json("POST", "/devices/pairings") as { code: string; link: string; urls: string[] };
+	if (raw(c, out)) return;
+	console.log(`\n${qrText(out.link)}\n`);
+	say("用手机相机或 TNA 应用扫一扫。10 分钟内有效，只能用一次。");
+	say(`应用里手动输入：${out.urls[0]}  配对码 ${out.code}`);
+	console.log(dim(ts("谁扫到都会以你的身份登录，别把它发出去。")));
+}
+
+export const HANDLERS: Record<string, Handler> = { "device pair": pairDevice, delegate, inbox, tasks, show, confirm, decide, review, accept, diff, watch, wait, "release confirm": releaseConfirm, "task events": events };
 /** 命令自己加的旗标 */
 export const EXTRA: Record<string, Record<string, { type: "string" | "boolean" }>> = { wait: { timeout: { type: "string" } } };

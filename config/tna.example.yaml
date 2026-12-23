@@ -145,8 +145,10 @@ tenants:
         #     #   - { key: api, repo: web-api, goal: "{goal}：接口部分", criteria: [1] }
         #     #   - { key: page, repo: web-shop, goal: "{goal}：页面部分", criteria: [1, 2], dependsOn: [api] }
 
-# 手机推送（可省）：有决策或审阅等你时通知到手机。推送经过浏览器厂商的服务器，缺省只发「有一项决策」这样的类别。
+# 推送（可省）：有决策或审阅等你时通知到手机。
+# 手机应用不用配就能收（每台自己开），经 Expo 转给苹果和谷歌，缺省只发类别和任务编号；浏览器的推送要配下面的密钥。
 # push:
+#   mobileApp: false                     # 不允许手机应用的推送
 #   subject: mailto:ops@example.internal
 #   privateKeyEnv: TNA_PUSH_KEY          # 用 tna push-key 生成
 #   includeTitle: false                  # true 会把任务标题也发出去

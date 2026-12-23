@@ -234,8 +234,10 @@ describe("TNA 服务端配置", () => {
 		const PUSH = Buffer.alloc(32, 7).toString("base64url");
 		const config = load((c) => { c.push = { ...push, includeTitle: true }; c.previews = { max: 2, idleMinutes: 5 }; }, { ...ENV, PUSH });
 		assert.equal(config.push!.includeTitle, true);
-		assert.equal(Buffer.from(config.push!.vapid.publicKey, "base64url").length, 65);
+		assert.equal(Buffer.from(config.push!.vapid!.publicKey, "base64url").length, 65);
 		assert.deepEqual(config.previews, { max: 2, idleMs: 300_000 });
+		assert.deepEqual(load((c) => { c.push = { mobileApp: false }; }).push, { expo: false }, "只管手机应用时不用配密钥");
+		rejects("push.subject", /缺失/, (c) => { c.push = { privateKeyEnv: "PUSH" }; }, { ...ENV, PUSH });
 		rejects("push.privateKeyEnv", /VAPID/, (c) => { c.push = push; }, { ...ENV, PUSH: "短" });
 		rejects("push.subject", /mailto/, (c) => { c.push = { ...push, subject: "ops" }; }, { ...ENV, PUSH });
 		rejects("push.privateKey", /./, (c) => { c.push = { ...push, privateKey: "x" }; }, { ...ENV, PUSH });

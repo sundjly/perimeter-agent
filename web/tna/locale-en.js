@@ -4,12 +4,14 @@
  */
 
 import { SERVER_CONFIG_EN } from "./locale-config-en.js";
+import { SERVER_DEVICES_EN, UI_DEVICES_EN } from "./locale-devices-en.js";
 import { SERVER_REVIEW_EN, UI_REVIEW_EN } from "./locale-review-en.js";
 
 /** 界面自己的文案 */
 export const UI_EN = {
 	"这个登录链接已经失效，请重新运行 tna。": "This sign-in link no longer works. Run tna again.",
 	...UI_REVIEW_EN,
+	...UI_DEVICES_EN,
 	"登录命令行": "Sign in the command line", "这台电脑上的 tna 命令要以 {0} 的身份登录，之后能做你在界面上能做的所有事，包括验收。": "The tna command on this computer wants to sign in as {0}. It will be able to do everything you can do here, including accepting work.",
 	"只有你自己刚刚运行了 tna login 才点确认；链接是别人发来的，请直接关掉。": "Confirm only if you just ran tna login yourself. If someone sent you this link, close the page.", "确认登录": "Sign in",
 	"这个链接不完整，请重新运行 tna login。": "This link is incomplete. Run tna login again.",
@@ -269,6 +271,7 @@ export const UI_EN = {
 /** 服务端生成的文案：错误、风险原因、收件箱标题、事件说明。键要和 src/tna 里的原文一致，句式里的 {n} 可以是任何内容 */
 export const SERVER_EN = {
 	...SERVER_REVIEW_EN,
+	...SERVER_DEVICES_EN,
 	...SERVER_CONFIG_EN,
 	// 接口与登录
 	"请先登录": "Please sign in first", "来源不被允许": "This origin isn't allowed", "CSRF 令牌缺失或不匹配，请刷新页面": "The CSRF token is missing or doesn't match. Refresh the page", "当前身份没有可访问的租户": "Your identity has no tenant it can access", "身份校验超时，请稍后重试": "Checking your identity timed out. Try again later", "对象不存在或无权查看": "This doesn't exist, or you don't have access to it", "登录必须用 Bearer 凭证并来自本站": "Signing in requires a Bearer credential sent from this site", "会话数已达上限，请稍后重试": "Too many sessions. Try again later", "登录已失效，请重新登录": "Your session has expired. Please sign in again",
