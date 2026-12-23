@@ -37,7 +37,8 @@ async function pair() {
 	try {
 		const res = await fetch("/auth/device", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code, name, platform: PLATFORM }) });
 		if (res.ok) {
-			location.replace("/tna/");
+			// 只换路径：换不走别的地址或协议
+			location.pathname = "/tna/";
 			return;
 		}
 		error = ts((await res.json()).error?.message) ?? tr`请求失败（${res.status}）`;

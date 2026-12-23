@@ -75,6 +75,8 @@ test("经 h() 设的地址只在登记过的地方，且都先核对过地址", 
 		"tna/views/proof.js": [2, /createObjectURL[\s\S]*LOCAL\.test\(u\)/],
 		"tna/views/admin.js": [1, /createObjectURL\(blob\);\n\th\("a"/],
 		"tna/views/takeover.js": [1, /editorLinks\(/],
+		// 协议写死，其余都经 URLSearchParams 编码
+		"tna/pair.js": [1, /new URLSearchParams\(\[\["url", location\.origin\][^\n]*\n\treturn `tna:\/\/pair\?\$\{query\}`;[\s\S]*href: appLink\(\)/],
 		"tna/views/viewer.js": [1, /tna-sandbox.*\n[\s\S]*sandbox: "", src: url/],
 	};
 	const found: Record<string, number> = {};

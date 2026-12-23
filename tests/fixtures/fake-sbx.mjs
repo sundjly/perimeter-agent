@@ -4,7 +4,7 @@
  * 「沙箱」只是个目录：命令仍在本机执行，但环境只有 --env-file 给的那些，好检查有没有带漏带多。
  */
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -17,7 +17,12 @@ const die = (message, code = 1) => { process.stderr.write(`ERROR: ${message}\n`)
 if (argv.shift() !== "--no-input") die("tests expect --no-input first");
 const file = (name) => join(root, `${name}.json`);
 const load = (name) => (existsSync(file(name)) ? JSON.parse(readFileSync(file(name), "utf8")) : die(`sandbox "${name}" not found`, 125));
-const store = (name, box) => writeFileSync(file(name), JSON.stringify(box));
+/** 别的进程随时在读：换名过去，不让它看到写了一半的 */
+const store = (name, box) => {
+	const half = `${file(name)}.${process.pid}`;
+	writeFileSync(half, JSON.stringify(box));
+	renameSync(half, file(name));
+};
 const [command, ...rest] = argv;
 const flags = (args, options) => parseArgs({ args, options, allowPositionals: true, strict: true });
 

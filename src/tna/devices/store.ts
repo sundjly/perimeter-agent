@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS tna_device_meta (name TEXT PRIMARY KEY, value TEXT NO
 		const found = this.#pairings.get(key);
 		if (!found || found.exp <= now) {
 			this.#failures.push(now);
-			throw new TnaError("not_found", "配对码不对或已经过期，请在电脑上重新生成");
+			throw new TnaError("invalid_input", "配对码不对或已经过期，请在电脑上重新生成");
 		}
 		const name = input.name.trim();
 		if (!/^[^\p{Cc}\p{Cf}]{1,60}$/u.test(name)) throw new TnaError("invalid_input", "设备名称为空、过长或含有特殊字符");
