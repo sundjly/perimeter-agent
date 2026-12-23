@@ -2,11 +2,11 @@
  * 本机的两本小账：人交代过什么（asked.jsonl）、每次收工查出了什么（turns.jsonl）。
  * 只写在 .git/tna/ 里，不提交、不上传。记不下来就算了，绝不耽误收工或提问。
  */
-import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ts } from "../../../web/tna/i18n.js";
 import { AGENT_MARK } from "../agents/proc.ts";
+import { git } from "../evidence/local.ts";
 import { gitRoot } from "./project.ts";
 import { clean } from "./render.ts";
 
@@ -19,14 +19,6 @@ export type Outcome = "clean" | "sent_back" | "fixed" | "needs_you" | "unwatched
 export interface Asked { v: 1; at: string; session: string; prompt: string }
 /** followup：是上一条 sent_back 的下文，两条算一轮 */
 export interface Turn { v: 1; at: string; session: string; tree: string; outcome: Outcome; reason?: string; followup?: true }
-
-export const git = (root: string, ...args: string[]): string | undefined => {
-	try {
-		return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-	} catch {
-		return undefined;
-	}
-};
 
 const fileIn = (root: string, name: string): string => resolve(root, git(root, "rev-parse", "--git-path", "tna")!, name);
 

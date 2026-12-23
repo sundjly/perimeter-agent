@@ -7,8 +7,9 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { dirname, join, resolve } from "node:path";
 import { ts } from "../../../web/tna/i18n.js";
 import { AGENT_MARK } from "../agents/proc.ts";
-import { bent, check, CheckProblem, type CheckReport, dirty, forAgent, invokedAs, snapshot, unwatched, verdict } from "./check.ts";
-import { git, lastAsked, logTurn, type Outcome, sentBack } from "./ledger.ts";
+import { bent, check, CheckProblem, type CheckReport, dirty, forAgent, invokedAs, snapshot, tampered, unwatched, verdict } from "./check.ts";
+import { git } from "../evidence/local.ts";
+import { lastAsked, logTurn, type Outcome, sentBack } from "./ledger.ts";
 import { gitRoot, hasCommits } from "./project.ts";
 
 const SECONDS = 30;
@@ -46,7 +47,7 @@ function since(root: string, seen: Seen, head: string): string | undefined {
 }
 
 /** 该不该退给它。只从改动看时，期望值换了可能正是人要的，只问人、不拦 */
-const sendBack = (report: CheckReport, strict: boolean): boolean => report.diff ? report.diff.some((b) => b.kind === "skipped" || b.kind === "file" || b.kind === "removed") : bent(report) || (strict && unwatched(report));
+const sendBack = (report: CheckReport, strict: boolean): boolean => report.diff ? tampered(report).some((b) => b.kind === "skipped" || b.kind === "file" || b.kind === "removed") : bent(report) || (strict && unwatched(report));
 
 /** 这一次算什么结果；没有值得查的改动就没有结果 */
 function judge(report: CheckReport, strict: boolean): { outcome: Outcome; reason?: string } | undefined {
@@ -54,7 +55,7 @@ function judge(report: CheckReport, strict: boolean): { outcome: Outcome; reason
 	if (!r && !report.diff) return undefined;
 	if (sendBack(report, strict)) return { outcome: "sent_back" };
 	// 只从改动看出来的换值：问的是人
-	if (report.diff?.length) return { outcome: bent(report) ? "needs_you" : "unwatched" };
+	if (report.diff && tampered(report).length) return { outcome: bent(report) ? "needs_you" : "unwatched" };
 	if (!r) return { outcome: "not_checked", reason: NO_COMMAND };
 	if (r.skipped !== undefined) return { outcome: "not_checked", reason: report.output ? "测试没有通过" : r.skipped };
 	return { outcome: unwatched(report) ? "unwatched" : "clean" };

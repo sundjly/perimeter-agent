@@ -5,9 +5,10 @@
 import type { DiffFile, DiffHunk } from "../review/diff.ts";
 
 /**
- * skipped 跳过了；file 整份测试删掉了；value 期望的值换了；removed 断言没了；rewrite 写法变了而值没变（多半是改名、换断言库）
+ * skipped 跳过了；file 整份测试删掉了；value 期望的值换了；removed 断言没了；rewrite 写法变了而值没变（多半是改名、换断言库）；
+ * changed 原测试在新代码上通不过时，测试里别的改动（bentTests 认不出的那些）
  */
-export type BentKind = "skipped" | "file" | "value" | "removed" | "rewrite";
+export type BentKind = "skipped" | "file" | "value" | "removed" | "rewrite" | "changed";
 export interface Bent {
 	kind: BentKind;
 	path: string;
@@ -40,6 +41,9 @@ const isSkip = (text: string): boolean => SKIP.test(bare(text)) && !/^\s*(?:\/\/
 const plain = (text: string): string => text.replace(/["'`]/g, '"').replace(/[;,\s]/g, "");
 /** 一行里写死的值：数字、字符串、真假空 */
 const values = (text: string): string => (text.match(/(["'`])(?:\\.|(?!\1)[^\\])*\1|\b\d[\w.]*\b|\b(?:true|false|null|undefined|None|True|False|nil)\b/g) ?? []).map((v) => v.replace(/["'`]/g, '"')).join("\0");
+
+/** 抹掉写死的值之后的样子：两行一样，说明只换了值 */
+export const shape = (text: string): string => plain(text.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1|\b\d[\w.]*\b|\b(?:true|false|null|undefined|None|True|False|nil)\b/g, "0"));
 
 const EXACT = /\bassert\.(?:strict|deep|deepStrict)?[eE]qual\b|\bassertEqual|\.to(?:Be|Equal|StrictEqual)\s*\(/;
 const VAGUE = /\bassert(?:\.ok|\.match)?\s*\(|\bassertTrue|\.toBe(?:Truthy|Falsy|Defined|GreaterThan\w*|LessThan\w*)\b|\.to(?:Contain|Match|MatchObject)\s*\(/;
@@ -87,7 +91,7 @@ function blocks(h: DiffHunk): { gone: Row[]; come: Row[] }[] {
 	return out;
 }
 
-const RANK: Record<BentKind, number> = { skipped: 0, file: 1, value: 2, removed: 3, rewrite: 4 };
+const RANK: Record<BentKind, number> = { skipped: 0, file: 1, value: 2, removed: 3, rewrite: 4, changed: 5 };
 
 export function bentTests(files: readonly DiffFile[], isTest: (path: string) => boolean): Bent[] {
 	const tests = files.filter((f) => !f.binary && [f.oldPath, f.newPath].some((p) => p !== null && isTest(p)));

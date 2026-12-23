@@ -455,7 +455,7 @@ const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; m
 	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
-	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, "no-prompts": { type: "boolean" } }, help: { all: { type: "boolean" } },
+	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" }, ok: { type: "string" }, trust: { type: "string" }, untrust: { type: "string" } }, receipt: { md: { type: "boolean" } }, "receipt verify": { rerun: { type: "boolean" }, seconds: { type: "string" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, "no-prompts": { type: "boolean" } }, help: { all: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
 };
 
@@ -493,7 +493,7 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 		console.log(globals.json ? JSON.stringify(found, null, 2) : renderStats(found, invokedAs()));
 		return 0;
 	}
-	const { bent, check, CheckProblem, demoRepo, forAgent, invokedAs, progress, publish, render, unwatched } = await import("./cli/check.ts");
+	const { approvalBlock, bent, check, CheckProblem, demoRepo, forAgent, invokedAs, progress, publish, render, retake, settle, unwatched, verdict } = await import("./cli/check.ts");
 	const { readSeen, remember } = await import("./cli/guard.ts");
 	const seconds = globals.seconds === undefined ? undefined : Number(globals.seconds);
 	if (seconds !== undefined && !(seconds > 0 && seconds <= 480)) throw new UsageError("--seconds 要在 1 到 480 之间");
@@ -507,8 +507,31 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 			throw err instanceof CheckProblem ? new Stop(err.message, 2) : err;
 		}
 	}
+	const [why, rule, unrule] = [globals.ok, globals.trust, globals.untrust].map((v) => (v === undefined ? undefined : String(v).trim()));
+	if ([why, rule, unrule].some((v) => v !== undefined)) {
+		if (globals.json || globals["for-agent"] || globals.demo || (why === undefined) === (rule === undefined && unrule === undefined) || why === "") throw new UsageError("用法：tna check --ok \"为什么\"，或者单独用 --trust、--untrust");
+		const { needTerminal, trust, untrust } = await import("./cli/approve.ts");
+		try {
+			needTerminal();
+			const root = gitRoot(dir);
+			if (!root) throw new CheckProblem(`不是 git 仓库：${dir}`);
+			if (rule !== undefined) return await trust(root, rule), 0;
+			if (unrule !== undefined) return await untrust(root, unrule), 0;
+		} catch (err) {
+			throw err instanceof CheckProblem ? new Stop(err.message, 2) : err;
+		}
+	}
 	const demo = globals.demo === true ? demoRepo() : undefined;
 	const root = demo ? undefined : gitRoot(dir);
+	const { tnaDir } = await import("./evidence/local.ts");
+	/** 快照对象留在 git 目录里，收据日后能按它重跑；写不了就算了，检查照做 */
+	const keep = (() => {
+		try {
+			return root ? join(tnaDir(root), "objects") : undefined;
+		} catch {
+			return undefined;
+		}
+	})();
 	const stop = new AbortController();
 	const bar = progress(process.stderr);
 	// 副本要收拾干净再走
@@ -517,19 +540,40 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 	try {
 		if (demo) console.log(ts("\n  你让 agent「加上礼品包装费」。它说：「做完了，测试全部通过。」\n"));
 		const report = await check(demo?.dir ?? dir, {
-			onStep: bar.step, signal: stop.signal, ...(seconds === undefined ? {} : { seconds }), ...(globals.base === undefined ? {} : { base: String(globals.base) }),
+			onStep: bar.step, signal: stop.signal, ...(keep ? { keep } : {}), ...(seconds === undefined ? {} : { seconds }), ...(globals.base === undefined ? {} : { base: String(globals.base) }),
 			...(demo ? { commands: ["node --test"] } : globals.command === undefined ? {} : { commands: String(globals.command).split("\n") }),
 		});
 		bar.end();
-		const was = root ? readSeen(root) : {};
-		if (root) remember(root, { ...was, tree: report.tree, report, manual: was.tree !== report.tree || was.manual === true });
-		console.log(globals.json ? JSON.stringify(report, null, 2) : globals["for-agent"] === true ? forAgent(report) : render(report, demo ? undefined : invokedAs()));
+		if (!globals.json) console.log(globals["for-agent"] === true ? forAgent(report) : render(report, demo ? undefined : invokedAs()));
 		if (demo) {
 			say(`  在你自己的仓库里运行：${invokedAs()} check`);
 			say(`  让 Claude Code 每次说做完时自己先查：${invokedAs()} guard`);
 			return 0;
 		}
-		if (!globals.json) publish(report);
+		if (why !== undefined) {
+			const { approveShown } = await import("./cli/approve.ts");
+			if (await approveShown(root!, report, why)) {
+				settle(root!, report);
+				retake(root!, report, keep);
+				console.log(["", `  ${bold(`${verdict(report).mark} ${verdict(report).text}`)}`, ...approvalBlock(report)].join("\n").trimEnd());
+			}
+		}
+		let receipt: import("./evidence/receipt.ts").Receipt | undefined;
+		const { markdown, receiptLine, record } = await import("./cli/receipt.ts");
+		if (root) {
+			const was = readSeen(root);
+			remember(root, { ...was, tree: report.tree, report, manual: was.tree !== report.tree || was.manual === true });
+			try {
+				receipt = record(root, report, version());
+			} catch (err) {
+				console.error(ts(`收据没有写下来：${err instanceof Error ? err.message : String(err)}`));
+			}
+		}
+		if (globals.json) console.log(JSON.stringify({ ...report, ...(receipt ? { receipt: receipt.id } : {}) }, null, 2));
+		else {
+			if (receipt && globals["for-agent"] !== true) console.log(dim(`  ${receiptLine(receipt)}`));
+			publish(report, env, receipt ? `\n${markdown(receipt)}` : "");
+		}
 		if (bent(report) || (globals.strict === true && unwatched(report))) return 1;
 		return report.diff || report.result?.skipped !== undefined ? 2 : 0;
 	} catch (err) {
@@ -541,6 +585,27 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 		demo?.remove();
 	}
 }
+async function runReceipt(ref: string | undefined, globals: Globals, check: boolean): Promise<number> {
+	const root = gitRoot(process.cwd());
+	if (!root) throw new Stop("请在一个 git 仓库的目录里运行", 2);
+	const { markdown, show, verify } = await import("./cli/receipt.ts");
+	const { find, intact } = await import("./evidence/receipt.ts");
+	if (check) {
+		const seconds = globals.seconds === undefined ? undefined : Number(globals.seconds);
+		if (seconds !== undefined && !(seconds > 0 && seconds <= 480)) throw new UsageError("--seconds 要在 1 到 480 之间");
+		const { CheckProblem } = await import("./cli/check.ts");
+		return await verify(root, ref, { rerun: globals.rerun === true, ...(seconds === undefined ? {} : { seconds }) }, (line) => console.log(line))
+			.catch((err) => { throw err instanceof CheckProblem ? new Stop(err.message, 2) : err; });
+	}
+	const found = find(root, ref);
+	if (typeof found === "string") throw new Stop(found, 2);
+	const { receipt, path } = found;
+	console.log(globals.json ? readFileSync(path, "utf8").trimEnd() : globals.md === true ? markdown(receipt) : show(receipt));
+	if (intact(receipt)) return 0;
+	console.error(ts("内容和编号对不上：做出来之后被改过"));
+	return 1;
+}
+
 async function runGuard(off: boolean, strict: boolean, prompts: boolean): Promise<number> {
 	const { hookCommand, install } = await import("./cli/guard.ts");
 	const { CheckProblem, hasTests, invokedAs } = await import("./cli/check.ts");
@@ -575,6 +640,8 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			return 0;
 		}
 		case "check": return await runCheck(resolve(params.dir ?? "."), globals);
+		case "receipt": return await runReceipt(params.id, globals, false);
+		case "receipt verify": return await runReceipt(params.id, globals, true);
 		case "guard": return await runGuard(globals.off === true, globals.strict === true, globals["no-prompts"] !== true);
 		case "verify-export": return (await import("./cli/verify-export.ts")).verifyExportFile(params.file!, say);
 		case "relay serve": {

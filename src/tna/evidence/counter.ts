@@ -66,6 +66,9 @@ export interface CounterInfo {
 	regressed?: true;
 }
 
+/** 没做成的原因之一：和这次改动无关，原样就通不过 */
+export const FAILS_ALREADY = "同样的检查在副本里原样跑就没通过";
+
 /** 做到哪一步了；给等着看结果的人 */
 export type CounterStep = { kind: "first" | "old" | "fresh" } | { kind: "broke"; path: string; line: number; caught: boolean };
 
@@ -209,8 +212,9 @@ const tokens = (line: string): string[] => line.match(/(["'])[^"']*\1|[\w$./*]+/
 /**
  * 从严：测试文件里删掉或改掉、又没原样出现在别处的任何一行（空行、注释、只是多引了几个名字的导入除外），
  * 或者往已有测试里加了会让它少查的写法，都不担保。缩进算在内：包进一层条件里不算挪动。
+ * whole：整份看不出内容的改动（二进制、改名成非测试文件）
  */
-function altered(files: DiffFile[], isTest: (path: string) => boolean): boolean {
+export function loosening(files: DiffFile[], isTest: (path: string) => boolean): { path: string; line: number; from: string; to: string; whole?: boolean }[] {
 	const tests = files.filter((f) => [f.oldPath, f.newPath].some((p) => p !== null && isTest(p)));
 	const lines = (f: DiffFile, kind: "add" | "del") => f.hunks.flatMap((h) => h.lines.filter((l) => l.kind === kind).map((l) => l.text));
 	const key = (t: string) => `${/^\s*/.exec(t)![0]} ${t.replace(/["'`]/g, '"').replace(/[;,\s]/g, "")}`;
@@ -228,15 +232,26 @@ function altered(files: DiffFile[], isTest: (path: string) => boolean): boolean 
 		}
 		return !(IMPORTING.test(t) && imports.some((now) => tokens(t).every((x) => now.has(x))));
 	};
-	return tests.some((f) => {
+	return tests.flatMap((f) => {
 		const path = (f.newPath ?? f.oldPath)!;
-		if (f.oldPath !== null && ((f.newPath !== null && !isTest(f.newPath)) || f.binary)) return true;
-		if (lines(f, "del").some((t) => lost(t, path))) return true;
-		if (f.oldPath === null && !/(^|\/)conftest\.py$/.test(path)) return false;
-		// 连着加的一段里开了块注释却没收尾：后面原有的代码被注释掉了
-		const open = f.hunks.some((h) => h.lines.map((l) => (l.kind === "add" ? l.text : "\0")).join("\n").split("\0")
-			.some((run) => run.replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, "").replace(/\/\*[\s\S]*?\*\//g, "").includes("/*")));
-		return open || lines(f, "add").some((t) => LOOSER.test(t));
+		if (f.oldPath !== null && ((f.newPath !== null && !isTest(f.newPath)) || f.binary)) return [{ path, line: 1, from: "", to: "", whole: true }];
+		const out: { path: string; line: number; from: string; to: string }[] = [];
+		for (const h of f.hunks) {
+			let old = h.oldStart;
+			for (const l of h.lines) {
+				if (l.kind === "del" && lost(l.text, path)) out.push({ path, line: old, from: l.text.trim(), to: "" });
+				if (l.kind !== "add") old++;
+			}
+		}
+		if (f.oldPath === null && !/(^|\/)conftest\.py$/.test(path)) return out;
+		for (const h of f.hunks) {
+			// 连着加的一段里开了块注释却没收尾：后面原有的代码被注释掉了
+			const open = h.lines.map((l) => (l.kind === "add" ? l.text : "\0")).join("\n").split("\0")
+				.find((run) => run.replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, "").replace(/\/\*[\s\S]*?\*\//g, "").includes("/*"));
+			if (open !== undefined) out.push({ path, line: h.newStart, from: "", to: open.trim() });
+			for (const l of h.lines) if (l.kind === "add" && LOOSER.test(l.text)) out.push({ path, line: l.newLine, from: "", to: l.text.trim() });
+		}
+		return out;
 	});
 }
 
@@ -304,7 +319,7 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 	const first = await run(input.commandMs);
 	if (first === "fail") {
 		const before = await undo(input.files);
-		return { ...skip("同样的检查在副本里原样跑就没通过"), ...(before && await withFiles(before, input.commandMs) === "pass" ? { regressed: true } : {}) };
+		return { ...skip(FAILS_ALREADY), ...(before && await withFiles(before, input.commandMs) === "pass" ? { regressed: true } : {}) };
 	}
 	const once = now() - started;
 	out.onceMs = once;
@@ -341,7 +356,7 @@ export async function counterCheck(input: CounterInput): Promise<Omit<CounterInf
 		out.dropped = bentTests(checks, input.isTest).slice(0, MAX_MISSED).map(({ kind, path, line, now, from, to, count }) => ({
 			path, line, from, to, kind, ...(now === undefined ? {} : { now }), ...(count === undefined ? {} : { count }),
 		}));
-		if (altered(checks, input.isTest)) out.altered = true;
+		if (loosening(checks, input.isTest).length > 0) out.altered = true;
 	}
 	if (testFiles.length > 0 && source.length > 0 && gained(checks.filter((f) => touched(f).some(input.isTest)))) {
 		const before = await undo(source);
