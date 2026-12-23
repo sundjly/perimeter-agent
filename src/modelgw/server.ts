@@ -785,7 +785,9 @@ async function pipeAndMeter(
  */
 function writeChunk(res: ServerResponse, chunk: string, idleMs: number, watch: DeadlineWatch): Promise<void> {
 	return new Promise((resolve) => {
-		if (res.write(chunk)) {
+		// 已关闭的响应 write 也返回 false，而它的 close 可能早就发过了：再等就永远等不到，
+		// 请求不收尾、审计缺失（超时与最后一块数据同时到达时会碰上）
+		if (res.destroyed || res.write(chunk)) {
 			resolve();
 			return;
 		}

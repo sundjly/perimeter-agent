@@ -179,15 +179,18 @@ test("bounded-runner: 独立 Sentinel 保护与 runner 存活验证（绝不误�
 	const sentinelPid = sentinel.pid!;
 	assert.ok(sentinelPid > 0);
 
+	let childPid: number | undefined;
 	try {
-		// runner 运行一个超时 hang 命令并执行进程组清理
+		// runner 运行一个超时 hang 命令并执行进程组清理。总预算要够核验身份：
+		// 400ms 在慢机器上光 spawn + ps 就用完，runner 按设计零信号收尾，目标活着是对的
 		const res = await runBounded({
 			command: [process.execPath, "-e", "setInterval(() => {}, 1000)"],
-			timeoutMs: 400,
+			timeoutMs: 4000,
 			graceMs: 200,
 			stdio: "pipe",
 		});
 
+		childPid = res.childPid;
 		assert.equal(res.exitCode, 124);
 		assert.equal(isPidAlive(res.childPid), false, "runner 目标进程被清理");
 
@@ -195,6 +198,7 @@ test("bounded-runner: 独立 Sentinel 保护与 runner 存活验证（绝不误�
 		assert.equal(isPidAlive(sentinelPid), true, "外部 sentinel 进程绝不能被误杀");
 	} finally {
 		killRegistered(sentinelPid);
+		killRegistered(childPid);
 	}
 });
 

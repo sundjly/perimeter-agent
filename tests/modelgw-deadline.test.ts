@@ -6,6 +6,7 @@ import {
 	request as httpRequest,
 	type ClientRequest,
 	type IncomingMessage,
+	type Server,
 	type ServerResponse,
 } from "node:http";
 import { tmpdir } from "node:os";
@@ -23,6 +24,12 @@ import { GCP_TOKEN_HOST, clearTokenCache } from "../src/modelgw/upstream-auth.ts
 const cleanups: (() => Promise<void> | void)[] = [];
 after(async () => {
 	for (const c of cleanups) await c();
+});
+
+/** close 会等客户端留着的空连接（最长一分多钟），先断开它们 */
+const stop = (srv: Server): Promise<void> => new Promise((r) => {
+	srv.close(() => r());
+	srv.closeAllConnections();
 });
 
 const SSE_HEADERS = { "content-type": "text/event-stream" };
@@ -80,7 +87,7 @@ async function startFake(handler: (req: IncomingMessage, res: ServerResponse) =>
 		});
 	});
 	await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-	cleanups.push(() => new Promise<void>((r) => srv.close(() => r())));
+	cleanups.push(() => stop(srv));
 	const port = (srv.address() as { port: number }).port;
 	return { url: `http://127.0.0.1:${port}/v1`, host: "127.0.0.1", closed: () => closed, seen };
 }
@@ -365,6 +372,24 @@ test("S4a：总时长超时 → 持续滴流的上游被中止、审计 segment=
 	assert.ok(!entries.some((e) => e.summary.includes("segment=idle")), "idle 段不应先于 total 触发");
 });
 
+test("S4a：超时关掉客户端之后上游才交出最后一块 → 请求照样收尾并审计，不会永远等一个已经发生过的 close", async () => {
+	const up = await startFake(() => {});
+	const { url, auditFile } = await startGateway(up, {
+		deadlines: { connectMs: 5000, firstTokenMs: 5000, idleMs: 5000, totalMs: 150 },
+		// 真实上游里是「数据和超时同时到」的窄窗口；这里固定成：中止后又过了一会儿才交出一块
+		fetchImpl: (async (_url: unknown, init?: RequestInit) => new Response(new ReadableStream({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode("data: tick\n\n"));
+				init!.signal!.addEventListener("abort", () => setTimeout(() => controller.enqueue(new TextEncoder().encode("data: late\n\n")), 50));
+			},
+		}), { headers: SSE_HEADERS })) as typeof fetch,
+	});
+	const out = await rawCall(url, JSON.stringify({ messages: [] }));
+	assert.equal(out.completed, false);
+	assert.ok(!out.text.includes("late"));
+	assert.ok(await waitForAudit(auditFile, (e) => e.summary.includes("segment=total")), "应有 total 段超时审计");
+});
+
 // ── 写回背压 ───────────────────────────────────────────────
 
 test("S4a：慢读客户端触发背压 → 网关暂停读上游（缓冲有界），恢复读后完整收到、计量不变", async () => {
@@ -396,7 +421,7 @@ test("S4a：慢读客户端触发背压 → 网关暂停读上游（缓冲有界
 		})();
 	});
 	await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-	cleanups.push(() => new Promise<void>((r) => srv.close(() => r())));
+	cleanups.push(() => stop(srv));
 	const port = (srv.address() as { port: number }).port;
 	const up: FakeUpstream = { url: `http://127.0.0.1:${port}/v1`, host: "127.0.0.1", closed: () => upstreamClosed, seen: [] };
 
