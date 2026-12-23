@@ -11,6 +11,8 @@ stand() { node "$here/../scripts/stand.ts" "$@"; }
 stand up "$dir"
 trap 'stand down "$dir" || true' EXIT
 if [ "$platform" = android ]; then
+	# 刚开机时系统桌面常常卡住，「没有响应」的对话框会盖住整个屏幕。不弹它；TNA 自己卡住时会被直接结束，后面的断言照样失败
+	adb shell settings put global hide_error_dialogs 1
 	adb install -r "$package"
 	for port in $(stand ports "$dir"); do adb reverse "tcp:$port" "tcp:$port"; done
 else
