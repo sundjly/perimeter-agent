@@ -6,6 +6,8 @@ import { scanSecrets } from "../../modelgw/secrets.ts";
 export interface MemoryAuthority {
 	isProjectOwner(tenantId: string, projectId: string, actorId: string): boolean;
 	isAdmin(tenantId: string, actorId: string): boolean;
+	/** 可选：项目负责人名单，用来告诉他们少了一条规矩 */
+	projectOwners?(tenantId: string, projectId: string): readonly string[];
 	/** 可选：项目读权限。不提供则同租户成员都可读项目记忆 */
 	isProjectMember?(tenantId: string, projectId: string, actorId: string): boolean;
 	/** 能否操作该任务（与任务接口同一把尺子）；不提供则无人能为任务层记忆拍板 */

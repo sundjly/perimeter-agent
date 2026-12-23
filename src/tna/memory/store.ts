@@ -19,7 +19,7 @@ export interface MemoryNotice {
 	at: number;
 	recipient: string;
 	/** possible_conflict：两条都没有主题键，只是看起来矛盾，要人判断 */
-	kind: "superseded" | "conflict" | "possible_conflict";
+	kind: "superseded" | "conflict" | "possible_conflict" | "erased";
 	memoryId: string;
 	otherId: string;
 	message: string;

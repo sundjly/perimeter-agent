@@ -313,3 +313,32 @@ describe("字面看不出的矛盾交给模型看一眼", () => {
 		assert.equal(h.app.memory.list(owner).length, 1600);
 	});
 });
+
+describe("自己说过的话，导得出也删得掉", () => {
+	const said = (h: Harness) => h.app.writeMemory(owner, {
+		namespace: "project:web", layer: "project", content: "发布前要找我过一眼 SECRETWORD",
+		source: { kind: "human_stated", ref: "review:task_x#cmt_1", author: "alice", quote: "发布前要找我过一眼 SECRETWORD" },
+	}).memory.id;
+
+	test("记进项目记忆的原话：作者能导出、能删；墓碑不含内容，负责人知道少了一条", async (h) => {
+		const id = said(h);
+		assert.deepEqual(h.app.memory.exportAll(alice, { owner: "alice" }).entries.map((e) => e.id), [id]);
+		assert.throws(() => h.app.memory.erase(as("wendy"), id), /无权/);
+		h.app.memory.erase(alice, id);
+		assert.deepEqual(h.app.memory.list(owner), []);
+		const notice = h.app.memory.notices(owner).find((n) => n.memoryId === id)!;
+		assert.equal(notice.kind, "erased");
+		assert.match(notice.message, /alice/);
+		assert.ok(!notice.message.includes("SECRETWORD"));
+		assert.ok(!JSON.stringify(h.db.all("SELECT * FROM memory_notices")).includes("SECRETWORD"));
+		h.app.memory.closeNotice(owner, notice.id);
+		assert.deepEqual(h.app.memory.notices(owner), []);
+	});
+
+	test("负责人自己删的不用通知自己；别项目、别租户的人删不了", async (h) => {
+		const id = said(h);
+		assert.throws(() => h.app.memory.erase(as("mallory", "t2"), id), /不存在/);
+		h.app.memory.erase(owner, id);
+		assert.deepEqual(h.app.memory.notices(owner), []);
+	});
+});

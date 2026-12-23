@@ -288,6 +288,7 @@ export class Core {
 		return {
 			isAdmin: (tenantId, actorId) => this.#tenants.get(tenantId)?.admins.includes(actorId) ?? false,
 			isProjectOwner: (tenantId, projectId, actorId) => this.project(tenantId, projectId)?.owners.includes(actorId) ?? false,
+			projectOwners: (tenantId, projectId) => this.project(tenantId, projectId)?.owners ?? [],
 			isProjectMember: (tenantId, projectId, actorId) => this.isMember(tenantId, projectId, actorId),
 			canReadTask: (tenantId, taskId, actorId) => {
 				const task = this.store.find(this.sys(tenantId), taskId);

@@ -74,6 +74,8 @@ export interface ExpandResult {
 const CONFLICT_CANDIDATES = 50;
 const JUDGED_CANDIDATES = 6;
 
+const saidBy = (e: MemoryEntry, actorId: string): boolean => e.source.kind === "human_stated" && e.source.author === actorId;
+
 /** 同一主题的新旧、取代关系不算矛盾 */
 const comparable = (entry: MemoryEntry, other: MemoryEntry): boolean =>
 	other.id !== entry.id && !other.supersededBy && entry.supersedes !== other.id && (entry.subject === undefined || entry.subject !== other.subject);
@@ -493,16 +495,30 @@ export class MemoryService {
 			const ownDraft = ctx.actor.kind === "human" && e.status === "proposed" && e.proposedBy === ctx.actor.id;
 			// 任务层没有「负责人」可言，只允许写入者本人或管理员删除
 			const layerOwner = e.layer !== "task" && e.layer !== "working" ? this.#authorityOver(ctx, e) : ctx.actor.kind === "human" && e.proposedBy === ctx.actor.id;
-			if (!admin && !ownDraft && !layerOwner) throw new TnaError("forbidden", "无权删除该记忆");
+			// 记下来的是他自己的原话：哪一层都可以收回
+			const ownWords = saidBy(e, ctx.actor.id) && ctx.actor.kind === "human";
+			if (!admin && !ownDraft && !layerOwner && !ownWords) throw new TnaError("forbidden", "无权删除该记忆");
 			this.store.erase(ctx, id);
+			if (ownWords && !admin && !layerOwner) this.#noticeErased(ctx, e);
 		});
 	}
 
-	/** 某个用户自己的记忆：个人层，加上他提议的条目（含历史版本） */
+	/** 生效中的项目规矩被原话作者删掉了：告诉负责人少了一条。只说是哪条，不带内容 */
+	#noticeErased(ctx: Ctx, e: MemoryEntry): void {
+		const [kind, project] = e.namespace.split(":");
+		if (e.status !== "active" || e.layer === "task" || e.layer === "working" || kind === "user") return;
+		const owners = (kind === "project" || kind === "procedural") ? this.authority.projectOwners?.(ctx.tenantId, project!) : undefined;
+		for (const recipient of new Set(owners ?? (e.confirmedBy ? [e.confirmedBy] : []))) {
+			if (recipient === ctx.actor.id) continue;
+			this.store.addNotice(ctx.tenantId, { recipient, kind: "erased", memoryId: e.id, otherId: "", message: `${e.namespace} 的记忆 ${e.id} 被原话作者 ${ctx.actor.id} 删除了，靠它的约定从现在起不再带给 agent` });
+		}
+	}
+
+	/** 某个用户自己的记忆：个人层、他提议的条目、记着他原话的条目（含历史版本） */
 	exportAll(ctx: Ctx, opts: { owner: string }): { owner: string; entries: MemoryEntry[]; history: Record<string, MemoryEntry[]> } {
 		if (ctx.actor.kind !== "system" && !(ctx.actor.kind === "human" && ctx.actor.id === opts.owner)) throw new TnaError("forbidden", "只能导出自己的记忆");
 		const self: Ctx = { tenantId: ctx.tenantId, actor: { kind: "human", id: opts.owner } };
-		const entries = this.list(self).filter((e) => e.namespace === `user:${opts.owner}` || e.proposedBy === opts.owner);
+		const entries = this.list(self).filter((e) => e.namespace === `user:${opts.owner}` || e.proposedBy === opts.owner || saidBy(e, opts.owner));
 		return { owner: opts.owner, entries, history: Object.fromEntries(entries.map((e) => [e.id, this.history(self, e.id)])) };
 	}
 
