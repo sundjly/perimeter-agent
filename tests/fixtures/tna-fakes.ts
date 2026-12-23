@@ -374,6 +374,8 @@ export function harness(options: HarnessOptions = {}) {
 		},
 		accept(id: string, actor = "alice") {
 			const { card, version } = h.app.card(as(actor), id);
+			// 真的过了这么久：服务端只认打开到决定之间的时长
+			h.clock.at += 60_000;
 			return h.app.accept(as(actor), id, { expectedVersion: version, inspected: card.mustInspect, attentionMs: 60_000 });
 		},
 		openRequest(id: string) {

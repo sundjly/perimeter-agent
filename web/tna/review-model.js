@@ -36,7 +36,8 @@ export const unguarded = (card, repo) => new Map(counters(card).filter((e) => re
 export const testsWanted = (card) => [tr`这些地方改坏了也没有检查会发现，请补上测试：`, ...counters(card).flatMap(({ counter }) => [
 	...(counter.old === "pass" ? counter.dropped : []).map((m) => m.kind === "file" ? tr`- ${m.path}：恢复被删掉的测试文件（原有 ${m.count} 条断言）`
 		: m.kind === "skipped" ? tr`- ${m.path}：取消跳过「${m.from || m.to}」` : tr`- ${m.path}：恢复被删改的断言「${m.from}」`), ...counter.missed.map((m) => tr`- ${m.path}:${m.line}「${m.from}」`)])].join("\n").slice(0, 4000);
-const blocked = (card) => card.verifier?.findings.some((f) => f.severity === "blocker") ?? false;
+const blocked = (card) => card.verifier?.findings.some((f) => f.severity === "blocker" && !f.dismissed) ?? false;
+const constraintsAt = (card, status) => count(card.constraints ?? [], (c) => c.status === status);
 
 /** 第一屏的事实，坏的在前、要人判断的其次、通过的最后；tone 决定样子，三种一样醒目 */
 export function cardFacts(card) {
@@ -54,6 +55,10 @@ export function cardFacts(card) {
 	const tried = proofs.reduce((n, c) => n + c.tried, 0);
 	if (card.irreversible.length > 0) add("bad", "risk", tr`含不可逆操作`);
 	if (failed > 0) add("bad", "criteria", tr`${failed} 条标准没通过`);
+	const broken = constraintsAt(card, "violated");
+	const unsure = constraintsAt(card, "unknown");
+	if (broken > 0) add("bad", "criteria", tr`越过 ${broken} 条约束`);
+	if (unsure > 0) add("ask", "criteria", tr`${unsure} 条约束没能核对`);
 	if (v === "fail" || blocked(card)) add("bad", "verifier", tr`独立验证没通过`);
 	if (worse > 0) add("bad", "changes", tr`${worse} 项性能变差`);
 	if (card.unverified.length > 0) add("ask", "unverified", tr`${card.unverified.length} 项未验证`);
@@ -75,7 +80,7 @@ export function cardFacts(card) {
 
 /** 具体错在哪：没通过的标准，加上验证方指出的问题（有阻断的就只列阻断的）。说不清的不列，免得第一屏变成清单 */
 export function stoppers(card) {
-	const findings = card.verifier?.findings ?? [];
+	const findings = (card.verifier?.findings ?? []).filter((f) => !f.dismissed);
 	const blockers = findings.filter((f) => f.severity === "blocker");
 	const said = blockers.length > 0 ? blockers : card.verifier?.conclusion === "fail" ? findings.filter((f) => f.severity === "warn") : [];
 	return [...card.criteria.filter((c) => c.status === "fail").map((c) => tr`标准没通过：${ts(c.text)}`), ...said.map((f) => ts(f.text))];
@@ -171,7 +176,7 @@ export function batchBlocker(card, inspected) {
 }
 
 /**
- * 共性只审一次：每个任务都有的文件改动放在 common，其余留在各自名下。
+ * 共性只审一次：过半任务都有的同一份文件改动放在 common，做法不同的留在各自名下。
  * 各仓库目录名常常不同（sites/shop、sites/club），所以比的是改动内容，路径不同的都列出来。
  */
 export function splitCommon(perTask) {
@@ -183,10 +188,10 @@ export function splitCommon(perTask) {
 		if (!byBody.has(key)) byBody.set(key, []);
 		byBody.get(key).push(f);
 	}
-	const everywhere = perTask.length > 1 ? [...byBody.values()].filter((list) => new Set(list.map((f) => f.taskId)).size === perTask.length) : [];
-	const shared = new Set(everywhere.flat());
+	const most = perTask.length > 1 ? [...byBody.values()].filter((list) => new Set(list.map((f) => f.taskId)).size * 2 > perTask.length) : [];
+	const shared = new Set(most.flat());
 	return {
-		common: everywhere.map((list) => ({ ...list[0], paths: [...new Set(list.map((f) => f.path))] })),
+		common: most.map((list) => ({ ...list[0], paths: [...new Set(list.map((f) => f.path))], taskIds: [...new Set(list.map((f) => f.taskId))] })),
 		rest: new Map(perTask.map(({ taskId }) => [taskId, all.filter((f) => f.taskId === taskId && !shared.has(f))])),
 	};
 }

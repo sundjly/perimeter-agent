@@ -390,6 +390,7 @@ it("接受需要版本与必看区块；R3 两步且幂等重试不会算作第�
 	assert.equal(card.confirmations.required, 2);
 	assert.throws(() => h.app.accept(alice, id, { expectedVersion: version - 1, inspected: card.mustInspect }), code("conflict"));
 	assert.throws(() => h.app.accept(alice, id, { expectedVersion: version, inspected: [] }), code("forbidden"));
+	h.clock.at += 1000;
 	const input = { expectedVersion: version, inspected: card.mustInspect, attentionMs: 1000 };
 	const first = h.app.accept(as("alice", "t1", "k1"), id, input);
 	const again = h.app.accept(as("alice", "t1", "k1"), id, input);

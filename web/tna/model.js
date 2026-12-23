@@ -113,7 +113,7 @@ export function decisionTiming(request, now) {
 /** 区块内容的指纹。内容变了，之前的「已查看」作废 */
 export function blockSignature(card, block) {
 	const data = {
-		criteria: [card.criteria, card.evidence],
+		criteria: [card.criteria, card.evidence, card.constraints ?? []],
 		unverified: [card.unverified],
 		risk: [card.risk, card.riskReasons, card.sensitiveSurfaces, card.irreversible],
 		notes: [card.agentNotes],
@@ -142,7 +142,7 @@ export function verdictView(card) {
 	const clean = card.criteria.length > 0 && card.criteria.every((c) => c.status === "pass")
 		&& card.unverified.length === 0 && card.verifier?.conclusion === "pass"
 		&& !card.verifier.findings.some((f) => f.severity === "blocker") && (card.risk === "R0" || card.risk === "R1");
-	let text = ts(String(card.verdictLine));
+	let text = (card.verdictParts ?? [card.verdictLine]).map((s) => ts(String(s))).join(tr`。`);
 	if (card.unverified.length > 0 && !String(card.verdictLine).includes("未验证")) text += tr`，${card.unverified.length} 项未验证`;
 	return { text, tone: clean ? "ok" : "plain" };
 }
@@ -474,6 +474,8 @@ const EVENTS = {
 	"effect.settled": (b) => (b.outcome === "done" ? tr`外部操作已完成` : b.outcome === "failed" ? tr`外部操作失败` : tr`外部操作未执行`),
 	"delivery.recorded": (b) => tr`已交付到 ${b.delivery.repo} 的 ${b.delivery.branch}`,
 	"attention.recorded": (b) => tr`查看了 ${formatDuration(b.ms)}`,
+	"constraints.checked": (b) => tr`核对了 ${b.results.length} 条约束`,
+	"finding.dismissed": (b) => tr`把一条验证意见标为误报：${b.reason}`,
 	"defect.escaped": (b) => tr`验收后发现缺陷：${b.description}`,
 	"origin.linked": (b) => tr`来自 ${b.origin.label}`,
 	"origin.noted": (b) => tr`来源有变化：${b.text}`,
@@ -513,7 +515,7 @@ const QUIET = labels({
 	"relation.added": ["关联任务", "个"], "pull_request.updated": ["PR 有更新", "次"],
 });
 /** 每次模型调用、每次看卡都会记一条；合计在「用量与预算」里，不进过程 */
-const BOOKKEEPING = ["usage.recorded", "attention.recorded"];
+const BOOKKEEPING = ["usage.recorded", "attention.recorded", "constraints.checked"];
 const isQuiet = ({ body }) => Object.hasOwn(QUIET, body?.type)
 	&& !(body.type === "evidence.attached" && body.evidence?.ok === false)
 	&& !(body.type === "effect.settled" && body.outcome === "failed")

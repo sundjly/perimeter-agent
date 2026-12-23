@@ -141,6 +141,8 @@ export function makeApp(db: TnaDb) {
 		reject: (ctx, id, input) => onTask("reject")(ctx, id, input),
 		comment: (ctx, id, input) => ({ task: onTask("comment")(ctx, id, input), commentId: "c1" }),
 		recordAttention: (ctx, id, surface, ms) => { onTask("recordAttention")(ctx, id, surface, ms); },
+		observed: () => {},
+		dismissFinding: onTask("dismissFinding"),
 		withdrawComment: (ctx, id, commentId) => onTask("withdrawComment")(ctx, id, commentId),
 		retryDelivery: async (ctx, id, repo) => onTask("retryDelivery")(ctx, id, repo),
 		abandonDelivery: (ctx, id, repo, reason) => onTask("abandonDelivery")(ctx, id, repo, reason),

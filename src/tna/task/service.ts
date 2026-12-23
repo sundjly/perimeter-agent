@@ -357,12 +357,12 @@ export class TaskService {
 	}
 
 	/** 父任务与全部待审子任务一起验收；任何一个不满足条件则全部不写 */
-	acceptWithChildren(ctx: Ctx, parentId: string, opts: { expectedVersion?: number; policyId?: string } = {}): Task {
+	acceptWithChildren(ctx: Ctx, parentId: string, opts: { expectedVersion?: number; policyId?: string; unviewed?: boolean } = {}): Task {
 		const requestHash = hashOf({ command: "acceptWithChildren", actor: ctx.actor, policyId: opts.policyId });
 		return this.#db.tx(() => {
 			const replayed = this.store.replay(ctx, parentId, requestHash);
 			if (replayed) return replayed;
-			const accept: TaskEventBody = { type: "task.accepted", confirmations: [], ...(opts.policyId === undefined ? {} : { policyId: opts.policyId }) };
+			const accept: TaskEventBody = { type: "task.accepted", confirmations: [], ...(opts.policyId === undefined ? {} : { policyId: opts.policyId }), ...(opts.unviewed ? { unviewed: true } : {}) };
 			const plain: Ctx = { tenantId: ctx.tenantId, actor: ctx.actor };
 			for (const child of this.#children(ctx, parentId)) {
 				if (settled(child)) continue;

@@ -96,31 +96,78 @@ function evidenceItem(ctx, card, e, bare) {
 
 const statusTag = (status) => h("span", { className: `status status-${toneOf(status, ["pass", "fail", "needs_judgment", "pending"])}` }, criterionLabel(status));
 
-function criteriaBlock(ctx, card) {
+function criteriaBlock(ctx, card, version) {
 	const passed = card.criteria.filter((c) => c.status === "pass").length;
 	return block(ctx, card, "criteria", {
 		defaultOpen: true,
 		extra: h("span", { className: "hint" }, tr`${passed}/${card.criteria.length} 通过`),
 		peek: () => h("ul", { className: "criteria compact" }, card.criteria.map((c) => h("li", null, statusTag(c.status), h("span", { className: "clamp" }, ts(c.text))))),
-		body: () => card.criteria.length === 0 ? empty(tr`这个任务没有验收标准。`) : h("ul", { className: "criteria" }, card.criteria.map((c) => {
-			const evidence = card.evidence.filter((e) => e.phase === undefined && (c.evidenceRefs.includes(e.id) || e.criterionIds.includes(c.id)));
-			return h("li", null, statusTag(c.status), h("div", null,
-				h("p", null, ts(c.text)),
-				evidence.length > 0 && h("ul", { className: "evidence" }, evidence.map((e) => evidenceItem(ctx, card, e)))));
-		})),
+		body: () => [
+			card.criteria.length === 0 ? empty(tr`这个任务没有验收标准。`) : h("ul", { className: "criteria" }, card.criteria.map((c) => {
+				const evidence = card.evidence.filter((e) => e.phase === undefined && (c.evidenceRefs.includes(e.id) || e.criterionIds.includes(c.id)));
+				const against = evidence.filter((e) => e.ok === false && !e.dismissed);
+				const refuted = c.status === "fail" && against.length > 0 && against.every((e) => e.kind === "verifier");
+				const findings = evidence.filter((e) => e.kind === "verifier");
+				const rest = evidence.filter((e) => e.kind !== "verifier");
+				return h("li", null, refuted ? h("span", { className: "status status-fail" }, tr`被推翻`) : statusTag(c.status), h("div", null,
+					h("p", null, ts(c.text)),
+					findings.map((e) => findingItem(ctx, card, version, e)),
+					rest.length > 0 && h("ul", { className: "evidence" }, rest.map((e) => evidenceItem(ctx, card, e)))));
+			})),
+			constraintList(card),
+		],
 	});
+}
+
+const CONSTRAINT = () => ({ met: ["pass", tr`守住了`], violated: ["fail", tr`越过了`], unknown: ["needs_judgment", tr`没能核对`], advice: ["pending", tr`只是提示`] });
+function constraintList(card) {
+	const list = card.constraints ?? [];
+	if (list.length === 0) return null;
+	return [h("h4", null, tr`约束`), h("ul", { className: "criteria constraints" }, list.map((c) => {
+		const [tone, word] = CONSTRAINT()[c.status] ?? CONSTRAINT().unknown;
+		return h("li", null, h("span", { className: `status status-${toneOf(tone, ["pass", "fail", "needs_judgment", "pending"])}` }, word), h("div", null,
+			h("p", null, ts(c.text)),
+			c.detail && h("p", { className: "hint" }, ts(c.detail)),
+			c.status === "advice" && h("p", { className: "hint" }, tr`只写给 agent 看，系统不核对`)));
+	}))];
+}
+
+/** 验证方指出的问题就放在它推翻的地方；人能一下说它错了，但要写为什么 */
+function findingItem(ctx, card, version, e) {
+	const openKey = `dismiss:${e.id}`;
+	const textKey = `dismiss-reason:${e.id}`;
+	const busyKey = `dismiss:${card.taskId}`;
+	if (e.dismissed) return h("p", { className: "finding dismissed" }, h("s", null, ts(e.title)), " ", h("span", { className: "hint" }, tr`标为误报（${e.dismissed.by}）：${e.dismissed.reason}`));
+	const submit = () => {
+		const reason = ctx.draft(textKey, "").trim();
+		if (!reason) return ctx.say(tr`写一句为什么它说错了`, "bad");
+		return ctx.act(busyKey, async () => {
+			await ctx.api.write(taskPath(card.taskId, "findings/dismiss"), { expectedVersion: version, evidenceId: e.id, reason });
+			ctx.clearDraft(textKey);
+			ctx.setOpen(openKey, false);
+			await ctx.reload();
+		});
+	};
+	return h("div", { className: "finding" },
+		h("p", null, tag(tr`验证方`, "strong"), " ", ts(e.title)),
+		card.state === "in_review" && (ctx.isOpen(openKey)
+			? h("div", { className: "row" },
+				h("input", { type: "text", value: ctx.draft(textKey, ""), placeholder: tr`为什么它说错了`, ariaLabel: tr`为什么它说错了`, data: { key: textKey }, on: { input: (ev) => ctx.setDraft(textKey, ev.target.value) } }),
+				button(ctx, tr`标为误报`, submit, { busyKey, key: `${openKey}:ok` }),
+				button(ctx, tr`取消`, () => ctx.setOpen(openKey, false), { kind: "link", key: `${openKey}:no` }))
+			: button(ctx, tr`这条说错了`, () => ctx.setOpen(openKey, true), { kind: "link", key: openKey })));
 }
 
 function batchSummary(ctx, card, children) {
 	const title = (id) => children.find((t) => t.id === id)?.title ?? id;
 	return h("div", { className: "batch-diff" },
-		h("h4", null, tr`共性改动（${card.batch.taskIds.length} 个任务都做了）`),
-		card.batch.commonGroups.length === 0 ? h("p", { className: "hint" }, tr`没有哪类改动是每个任务都写明做了的；内容一模一样的文件单独列在下面。`)
-			: h("ul", null, card.batch.commonGroups.map((g) => h("li", null, h("strong", null, ts(g.intent)), " ", ts(g.summary)))),
+		h("h4", null, tr`共性改动`),
+		card.batch.commonGroups.length === 0 ? h("p", { className: "hint" }, tr`没有哪类改动是多数任务都做了的。`)
+			: h("ul", null, card.batch.commonGroups.map((g) => h("li", null, h("strong", null, ts(g.intent)), " ", ts(g.summary), " ", tag(tr`${card.batch.taskIds.length} 个里 ${g.parts.length} 个`, "quiet")))),
 		h("h4", null, tr`各任务的差异`),
 		h("ul", { className: "per-task" }, card.batch.taskIds.map((id) => h("li", null,
 			button(ctx, title(id), () => ctx.go({ view: "task", id }), { kind: "link" }),
-			card.batch.perTaskDiffs[id]?.length ? h("ul", null, card.batch.perTaskDiffs[id].map((d) => h("li", null, ts(d)))) : h("span", { className: "hint" }, tr` 与共性一致`)))));
+			card.batch.perTaskDiffs[id]?.length ? h("ul", null, card.batch.perTaskDiffs[id].map((d) => h("li", null, ts(d)))) : h("span", { className: "hint" }, tr` 做的事与多数一致`)))));
 }
 
 function changesBlock(ctx, card, children, addComment) {
@@ -147,7 +194,8 @@ function changesBlock(ctx, card, children, addComment) {
 }
 
 function riskBlock(ctx, card) {
-	const reasons = () => card.riskReasons.length ? h("ul", { className: "plain reasons" }, card.riskReasons.map((r) => h("li", null, ts(r)))) : h("p", { className: "hint" }, tr`没有发现风险点。`);
+	const reasons = () => card.riskReasons.length ? h("ul", { className: "plain reasons" }, card.riskReasons.map((r) => h("li", null, ts(r))))
+		: h("p", { className: "hint" }, card.risk === "R0" || card.risk === "R1" ? tr`没有发现风险点。` : tr`风险级别来自验收标准与独立验证的结果。`);
 	return block(ctx, card, "risk", {
 		defaultOpen: true,
 		extra: riskChip(card.risk),
@@ -183,14 +231,20 @@ function notesBlock(ctx, card) {
 	});
 }
 
-function verifierBlock(ctx, card) {
+function verifierBlock(ctx, card, version) {
 	const v = card.verifier;
 	const severity = { blocker: tr`阻断`, warn: tr`注意`, info: tr`说明` };
 	return block(ctx, card, "verifier", {
 		extra: h("span", { className: v?.conclusion === "pass" ? "hint" : "count-unverified" }, v ? VERIFIER_LABELS[v.conclusion] ?? v.conclusion : tr`不可用`),
 		body: () => v ? [
 			h("p", { className: "hint" }, `${v.model || tr`未配置验证模型`}${v.independentModel ? "" : tr` · 与执行模型相同`}`),
-			v.findings.length === 0 ? h("p", null, tr`没有发现问题。`) : h("ul", { className: "plain" }, v.findings.map((f) => h("li", null, tag(severity[f.severity] ?? f.severity, f.severity === "blocker" ? "strong" : ""), " ", ts(f.text)))),
+			v.findings.length === 0 ? h("p", null, tr`没有发现问题。`) : h("ul", { className: "plain" }, v.findings.map((f) => {
+				const n = card.criteria.findIndex((c) => c.id === f.criterionId);
+				const proof = card.evidence.find((e) => e.id === f.evidenceId);
+				// 挂在标准上的意见在那里说过了，这里只指路
+				if (proof && n >= 0) return h("li", null, button(ctx, tr`见第 ${n + 1} 条验收标准`, () => jump(ctx, card, "criteria"), { kind: "link", key: `see:${proof.id}` }));
+				return h("li", null, proof ? findingItem(ctx, card, version, proof) : [tag(severity[f.severity] ?? f.severity, f.severity === "blocker" ? "strong" : ""), " ", ts(f.text)]);
+			})),
 		] : h("p", null, tr`没有独立验证结果。`),
 	});
 }
@@ -391,7 +445,7 @@ function actionBar(ctx, card, version, task) {
 
 const KEYS = () => [["a", tr`接受`], ["r", tr`要求修改`], ["j k", tr`换一件`], ["e", tr`展开证据`]];
 
-/** 第一屏：一句话回答能不能接受，后面跟着事实，点哪条就去看哪条 */
+/** 第一屏：第一句话是决定胜负的那句（或改了什么），数目由下面的事实逐条说，点哪条看哪条 */
 function verdictHero(ctx, card) {
 	if (card.state !== "in_review") {
 		const verdict = verdictView(card);
@@ -399,11 +453,19 @@ function verdictHero(ctx, card) {
 	}
 	const { tone, text } = answer(card, ctx.inspection.list(card));
 	const MARK = { ok: tr`通过`, ask: tr`留意`, bad: tr`有问题` };
+	const parts = card.verdictParts ?? [];
+	const headline = parts.length > 0 ? ts(parts[0]) : text;
+	// 挡住接受的那句后面跟着原话；其余情形后面是数目，和事实条重复，不另写
+	const said = [...card.criteria.map((c) => c.text), ...card.evidence.map((e) => e.title), ...(card.verifier?.findings ?? []).map((f) => f.text)];
+	const quoted = parts[1] !== undefined && (said.includes(parts[1]) || (card.constraints ?? []).some((c) => parts[1].startsWith(c.text)));
+	const quote = quoted ? ts(parts[1]) : "";
 	return h("div", { className: `verdict ${tone}` },
-		h("p", { className: "verdict-answer" }, text),
+		h("p", { className: "verdict-answer" }, headline),
+		quote && h("p", { className: "verdict-why" }, quote),
 		h("ul", { className: "facts-strip", ariaLabel: tr`检查结果` }, cardFacts(card).map((f, i) => h("li", null,
 			h("button", { type: "button", className: `fact fact-${f.tone}`, data: { key: `fact:${i}` }, on: { click: () => jump(ctx, card, f.block) } }, h("span", { className: "sr-only" }, MARK[f.tone], " "), f.text)))),
-		wrong(ctx, card));
+		headline !== text && tone !== "bad" && h("p", { className: "verdict-next" }, text),
+		wrong(ctx, card, quote));
 }
 
 /** 几个 agent 各做了一份：摆在一起比。只列查到的事实，证据更足的在前，挑哪份由人定 */
@@ -438,15 +500,17 @@ function askChanges(ctx, card, words) {
 
 const SHOWN = 3;
 /** 错在哪直接写在第一屏；多半就是要打回的理由，一键带进修改要求 */
-function wrong(ctx, card) {
+function wrong(ctx, card, said) {
 	const list = stoppers(card);
 	if (list.length === 0) return null;
+	// 结论里引过原话的不再列，打回时照样带上
+	const extra = list.filter((t) => !said || !t.endsWith(said));
 	const sendBack = () => askChanges(ctx, card, list.length === 1 ? list[0] : list.map((t) => `- ${t}`).join("\n"));
 	return h("div", { className: "wrong" },
-		h("ul", { ariaLabel: tr`错在哪` }, list.slice(0, SHOWN).map((t) => h("li", null, t))),
+		extra.length > 0 && h("ul", { ariaLabel: tr`错在哪` }, extra.slice(0, SHOWN).map((t) => h("li", null, t))),
 		h("div", { className: "row" },
 			card.actions.includes("request_changes") && button(ctx, tr`用这些理由打回`, sendBack, { key: "send-back" }),
-			list.length > SHOWN && h("span", { className: "hint" }, tr`还有 ${list.length - SHOWN} 条，见独立验证`)));
+			extra.length > SHOWN && h("span", { className: "hint" }, tr`还有 ${extra.length - SHOWN} 条，见独立验证`)));
 }
 
 function queueNav(ctx, card) {
@@ -502,8 +566,8 @@ export const reviewView = {
 			card.sampled && h("p", { className: "notice warn" }, tr`抽中复核：这个任务本可自动验收，请仔细审阅后再决定。`),
 			card.paceWarning && h("p", { className: "notice warn" }, ts(card.paceWarning)),
 			h("div", { className: "review-grid" },
-				h("div", { className: "col col-risk" }, riskBlock(ctx, card), unverifiedBlock(ctx, card), verifierBlock(ctx, card), notesBlock(ctx, card)),
-				h("div", { className: "col col-main" }, criteriaBlock(ctx, card), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment, mayAct)),
+				h("div", { className: "col col-risk" }, riskBlock(ctx, card), unverifiedBlock(ctx, card), verifierBlock(ctx, card, version), notesBlock(ctx, card)),
+				h("div", { className: "col col-main" }, criteriaBlock(ctx, card, version), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment, mayAct)),
 				h("div", { className: "col col-try" }, liveView(ctx, card), reproView(ctx, card))),
 			actionBar(ctx, card, version, task));
 	},

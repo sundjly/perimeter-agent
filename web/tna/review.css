@@ -200,3 +200,10 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin-right: 4px;
 .counter-spots del { color: var(--muted); }
 .line.loose { box-shadow: inset 3px 0 0 var(--needs); }
 .loose-note { margin-left: var(--s4); padding: 0 var(--s2); border-radius: 4px; background: var(--surface); font-size: 11px; color: var(--needs); }
+
+.verdict-why { flex-basis: 100%; margin: 0; padding-left: 18px; font-size: 15px; font-weight: 400; color: var(--text); }
+.verdict-next { flex-basis: 100%; margin: 0; padding-left: 18px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.finding { margin: var(--s1) 0 var(--s2); padding-left: var(--s3); border-left: 3px solid var(--r3); }
+.finding p { margin: 0 0 var(--s1); }
+.finding input { flex: 1; min-width: 12ch; }
+.finding.dismissed { border-left-color: var(--line); }

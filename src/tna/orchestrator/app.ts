@@ -308,9 +308,10 @@ export class TnaApp implements TnaCommands {
 				.map((p) => (p.executor ? { ...p, executor: this.#executor(p.executor) } : p));
 			const rivals = (input.rivals ?? []).map((r) => this.#executor(r));
 			checkRivals(core, task, contract, rivals, plans.length > 0);
+			const watched = plain.actor.via === undefined ? core.pace.credit(plain, taskId, millis(input.tookMs)) : 0;
 			const confirmed = core.store.append(plain, taskId, [
 				{ type: "contract.confirmed", contract, scope, subtasks: plans, ...(input.size ? { size: input.size } : {}), ...(millis(input.tookMs) ? { tookMs: millis(input.tookMs) } : {}) },
-				...(millis(input.tookMs) ? [{ type: "attention.recorded" as const, actor: plain.actor.id, surface: "contract" as const, ms: millis(input.tookMs) }] : []),
+				...(watched ? [{ type: "attention.recorded" as const, actor: plain.actor.id, surface: "contract" as const, ms: watched }] : []),
 			], { expectedVersion: input.expectedVersion });
 			if (plans.length) createChildren(core, confirmed, plans);
 			if (rivals.length) {
@@ -634,16 +635,24 @@ export class TnaApp implements TnaCommands {
 
 	// ───────────────────────────── 审阅 ─────────────────────────────
 
+	observed(ctx: Ctx, taskId: string): void {
+		if (ctx.actor.kind === "human" && ctx.actor.via === undefined) this.#core.pace.opened(ctx, taskId);
+	}
+
 	card(ctx: Ctx, taskId: string): { card: ReviewCard; version: number } {
 		const task = this.#core.readable(ctx, taskId);
+		this.observed(ctx, taskId);
 		return { card: cardFor(this.#core, ctx, task), version: task.version };
 	}
 
-	#seen(ctx: Ctx, task: Task, card: ReviewCard, action: "accept" | "request_changes" | "reject", ms: number): void {
+	/** 返回认下的时长；0 = 没有记录 */
+	#seen(ctx: Ctx, task: Task, card: ReviewCard, action: "accept" | "request_changes" | "reject", reported: number): number {
 		// 令牌背后的 agent 不花人的注意力，也不算这个人的审阅节奏
-		if (ctx.actor.via !== undefined) return;
+		if (ctx.actor.via !== undefined) return 0;
+		const ms = this.#core.pace.credit(ctx, task.id, reported);
 		if (ms) this.#core.store.append(ctx, task.id, [{ type: "attention.recorded", actor: ctx.actor.id, surface: "review", ms }]);
 		this.#core.pace.record(ctx, { taskId: task.id, risk: card.risk, action, attentionMs: ms });
+		return ms;
 	}
 
 	accept(ctx: Ctx, taskId: string, input: AcceptInput): { task: Task; confirmed: number; required: number } {
@@ -658,13 +667,13 @@ export class TnaApp implements TnaCommands {
 			const sampled = isSampledNow(core, task);
 			const { required } = card.confirmations;
 			const parent = isParent(task);
-			this.#seen(plain, task, card, "accept", millis(input.attentionMs));
+			const unviewed = this.#seen(plain, task, card, "accept", millis(input.attentionMs)) === 0 && plain.actor.via === undefined;
 			if (required === 2 && !task.reviewConfirmations?.length) {
 				const confirmed = parent ? core.tasks.confirmWithChildren(plain, taskId) : core.store.append(plain, taskId, [{ type: "review.confirmed", by: plain.actor.id }]);
 				return { task: confirmed, confirmed: 1, required };
 			}
-			if (parent) core.tasks.acceptWithChildren(plain, taskId);
-			else core.store.append(plain, taskId, [{ type: "task.accepted", confirmations: [] }]);
+			if (parent) core.tasks.acceptWithChildren(plain, taskId, { unviewed });
+			else core.store.append(plain, taskId, [{ type: "task.accepted", confirmations: [], ...(unviewed ? { unviewed } : {}) }]);
 			finishAccepted(core, plain, taskId, core.state(plain.tenantId, taskId).reworked || liveChildren(core, task).some((c) => core.state(plain.tenantId, c.id).reworked) ? "accepted_after_changes" : "accepted_as_is");
 			if (sampled) recordOutcome(core, plain, task, "spot_check_pass");
 			for (const rival of liveRivals(core, task)) this.#cancel(plain, rival, "已接受另一个 agent 做的那份");
@@ -749,6 +758,19 @@ export class TnaApp implements TnaCommands {
 				if (isSampledNow(core, task)) recordOutcome(core, plain, task, "spot_check_fail");
 			}
 			this.#cancel(plain, task, `rejected: ${reason}`);
+			return core.store.get(plain, taskId);
+		});
+	}
+
+	dismissFinding(ctx: Ctx, taskId: string, input: { expectedVersion: number; evidenceId: string; reason: string }): Task {
+		const core = this.#core;
+		return core.once(ctx, "dismissFinding", { taskId, input }, (plain) => {
+			const task = core.actable(plain, taskId);
+			if (plain.actor.via !== undefined) throw new TnaError("forbidden", "驳回验证意见只能本人在界面或命令行做");
+			expect(task, input.expectedVersion);
+			const holder = [task, ...liveChildren(core, task)].find((t) => t.evidence.some((e) => e.id === input.evidenceId));
+			if (!holder || holder.state !== "in_review") throw new TnaError("invalid_transition", "没有这条可以驳回的验证意见");
+			core.store.append(plain, holder.id, [{ type: "finding.dismissed", evidenceId: input.evidenceId, reason: text(input.reason, "误报原因") }]);
 			return core.store.get(plain, taskId);
 		});
 	}
@@ -840,7 +862,8 @@ export class TnaApp implements TnaCommands {
 		this.#core.once(ctx, "attention", { taskId, surface, ms }, (plain) => {
 			this.#core.readable(plain, taskId);
 			if (!SURFACES.includes(surface) || !(Number.isFinite(ms) && ms >= 0)) throw new TnaError("invalid_input", "注意力记录不合法");
-			this.#core.store.append(plain, taskId, [{ type: "attention.recorded", actor: plain.actor.id, surface, ms }]);
+			const watched = this.#core.pace.credit(plain, taskId, ms);
+			if (watched) this.#core.store.append(plain, taskId, [{ type: "attention.recorded", actor: plain.actor.id, surface, ms: watched }]);
 			return null;
 		});
 	}

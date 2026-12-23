@@ -58,6 +58,8 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"criteria.evaluated": { from: OPEN_STATES, actors: ["human", "system", "verifier"] },
 	"verifier.reported": { from: OPEN_STATES, actors: ["system", "verifier"] },
 	"risk.assessed": { from: OPEN_STATES, actors: ["system"] },
+	"constraints.checked": { from: OPEN_STATES, actors: ["system"] },
+	"finding.dismissed": { from: ["in_review"], actors: H },
 	"autonomy.changed": { from: OPEN_STATES, actors: HS },
 	"executor.changed": { from: OPEN_STATES, actors: HS },
 	"ownership.changed": { from: OPEN_STATES, actors: HS },
@@ -263,6 +265,11 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 	},
 	"verifier.reported": (_t, b) => need(text(b.report?.id), "验证报告缺少 id"),
 	"risk.assessed": (_t, b) => need(["R0", "R1", "R2", "R3"].includes(b.risk?.level), "未知的风险等级"),
+	"constraints.checked": (_t, b) => need(Array.isArray(b.results) && b.results.every((r) => text(r.text) && ["met", "violated", "unknown"].includes(r.status)), "约束核对结果格式错误"),
+	"finding.dismissed": (t, b) => {
+		need(text(b.reason), "需要说明为什么是误报");
+		need(t.evidence.some((e) => e.id === b.evidenceId && e.kind === "verifier" && e.ok === false && !e.dismissed), "没有这条可以驳回的验证意见");
+	},
 	"self_check.failed": (_t, b) => need(text(b.reason), "需要说明自检失败原因"),
 	"review.ready": (t) => need(t.risk, "尚未评估风险，不能进入审阅", "invalid_transition"),
 	"changes.requested": (t, b) => {
@@ -433,6 +440,18 @@ function assignAgent(t: Task): void {
 
 const addUnique = (list: string[], id: string): void => { if (!list.includes(id)) list.push(id); };
 
+/** 原证据留着、记上谁驳回的；它推翻的标准没有别的反证了就回到由人判断，不回到通过 */
+function dismiss(t: Task, evidenceId: string, by: { by: string; reason: string; at: number }): void {
+	const proof = t.evidence.find((e) => e.id === evidenceId)!;
+	proof.dismissed = by;
+	const finding = t.verifier?.findings.find((f) => f.evidenceId === evidenceId);
+	if (finding) finding.dismissed = true;
+	for (const c of t.contract?.criteria ?? []) {
+		if (c.status !== "fail" || !c.evidenceRefs.includes(evidenceId)) continue;
+		if (!c.evidenceRefs.some((id) => t.evidence.some((e) => e.id === id && e.ok === false && !e.dismissed))) c.status = "needs_judgment";
+	}
+}
+
 function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 	switch (b.type) {
 		case "task.created": fail("invalid_transition", "任务已存在");
@@ -492,6 +511,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			// 上一版产出的结论不能沿用到新版本上
 			delete t.risk;
 			delete t.verifier;
+			delete t.constraintResults;
 			delete t.reviewConfirmations;
 			for (const c of t.contract?.criteria ?? []) { c.status = "pending"; c.evidenceRefs = []; }
 			for (const c of t.comments) if (c.status === "open" && t.reworkCommentIds?.includes(c.id)) {
@@ -509,6 +529,8 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			break;
 		case "verifier.reported": t.verifier = b.report; break;
 		case "risk.assessed": t.risk = b.risk; break;
+		case "constraints.checked": t.constraintResults = b.results; break;
+		case "finding.dismissed": dismiss(t, b.evidenceId, { by: e.actor.id, reason: b.reason, at: e.at }); break;
 		case "self_check.failed": break;
 		case "review.ready": t.submissions++; break;
 		case "comment.withdrawn": t.comments.find((c) => c.id === b.commentId)!.status = "withdrawn"; break;

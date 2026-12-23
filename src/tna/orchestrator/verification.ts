@@ -1,14 +1,15 @@
 /** 自检、独立验证与风险评估（技术方案 §6.3、§6.4）。没有副作用，重启后整段重做。 */
 import { counterCheck, type CounterInfo, fixable, loosened } from "../evidence/counter.ts";
 import { SHOTS_GAP } from "../evidence/ports.ts";
+import { checkConstraints } from "../review/constraints.ts";
 import { parseDiff } from "../review/diff.ts";
-import { assessRisk, classifyFile, matchesCriteriaFile, MISSING_SHOTS, readScripts, RISK_ORDER, type RiskInput } from "../review/risk.ts";
+import { assessRisk, classifyFile, matchesCriteriaFile, MISSING_SHOTS, readScripts, RISK_ORDER, type RiskInput, touchesUi } from "../review/risk.ts";
 import type { Span } from "../trace/store.ts";
 import { counterFeedback } from "./prompt.ts";
 import type { Criterion, EvidenceRef, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
 import { autoDecide } from "./acceptance.ts";
 import { clip, type Core, type Driver, errorText, humanExecuted, type Submission } from "./context.ts";
-import { type Gathered, gatherEvidence } from "./evidence.ts";
+import { evidenceConfig, type Gathered, gatherEvidence } from "./evidence.ts";
 import type { WorkspaceDiff } from "./ports.ts";
 import { diffArtifact, repoOf, sameMessages } from "./run-loop.ts";
 import { baseFor, outdated, restack, workBase } from "./stack.ts";
@@ -208,7 +209,15 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	await new Promise<void>((r) => setImmediate(r));
 	if (!current(core, driver)) return;
 
-	const risk = harden(assessRisk({ ...input, verifier: report }), diff, unverified, gathered.failures, state.commandsDropped ?? false);
+	evidence.push(...contradict(core, submission, report, results));
+	const constraints = checkConstraints(task.contract?.constraints ?? [], submission.repo, diff);
+	for (const c of constraints) if (c.status === "unknown") unverified.push(`约束没能核对：${c.text}`);
+	const broken = constraints.filter((c) => c.status === "violated").map((c) => `违反约束：${c.text}（${c.detail}）`);
+	// 界面改了却看不到画面：一样没人看过长什么样
+	const blind = !!diff && touchesUi(diff.files) && !evidenceConfig(core, tenantId, submission.repo)?.preview && !gathered.evidence.some((e) => e.kind === "screenshot");
+	if (blind) unverified.push(NO_PREVIEW);
+	const judged = { ...assessed, contract: assessed.contract && { ...assessed.contract, criteria: assessed.contract.criteria.map((c, i) => ({ ...c, status: results[i]!.status, evidenceRefs: results[i]!.evidenceRefs })) } };
+	const risk = harden(assessRisk({ ...input, task: judged, verifier: report }), diff, unverified, [...gathered.failures, ...broken], state.commandsDropped ?? false, blind);
 	span.set({ risk: risk.level, verifier: report.conclusion });
 	core.tx(() => {
 		const fresh = current(core, driver);
@@ -219,6 +228,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 			...gathered.documents,
 			...(results.length ? [{ type: "criteria.evaluated" as const, results }] : []),
 			{ type: "verifier.reported", report },
+			...(constraints.length ? [{ type: "constraints.checked" as const, results: constraints }] : []),
 			{ type: "risk.assessed", risk },
 			{ type: "review.ready" },
 		);
@@ -405,8 +415,34 @@ async function verifierReport(core: Core, request: VerifyRequest, haveDiff: bool
 	}
 }
 
+export const NO_PREVIEW = "界面截图没有采到：没有配置预览。在仓库目录运行 tna add 按提示配好";
+
+/**
+ * 阻断意见各落成一条证据；指着某条标准的，那条就是被推翻了。只会改成未通过，从不改成通过。
+ * 机器检查已经没过的不重复记。
+ */
+function contradict(core: Core, submission: Submission, report: VerifierReport, results: { criterionId: string; status: Criterion["status"]; evidenceRefs: string[] }[]): EvidenceRef[] {
+	const out: EvidenceRef[] = [];
+	const failed = new Set(results.filter((r) => r.status === "fail").map((r) => r.criterionId));
+	for (const finding of report.findings) {
+		if (finding.severity !== "blocker" || (finding.criterionId !== undefined && failed.has(finding.criterionId))) continue;
+		const proof: EvidenceRef = {
+			id: core.newId("ev"), kind: "verifier", title: finding.text, ok: false, collectedBy: "verifier", runId: submission.runId,
+			criterionIds: finding.criterionId === undefined ? [] : [finding.criterionId],
+		};
+		out.push(proof);
+		finding.evidenceId = proof.id;
+		const result = results.find((r) => r.criterionId === finding.criterionId);
+		if (result) {
+			result.status = "fail";
+			result.evidenceRefs = [...result.evidenceRefs, proof.id];
+		}
+	}
+	return out;
+}
+
 /** 编排器自己知道的缺口并进风险结论：只能抬高 */
-function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverified: string[], failures: string[], commandsDropped: boolean): RiskAssessment {
+function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverified: string[], failures: string[], commandsDropped: boolean, blind: boolean): RiskAssessment {
 	const reasons = [...risk.reasons];
 	const gaps = [...unverified];
 	let level = risk.level;
@@ -431,6 +467,7 @@ function harden(risk: RiskAssessment, diff: WorkspaceDiff | undefined, unverifie
 		atLeast("R2");
 		reasons.push(...failures);
 	}
+	if (blind) atLeast("R2");
 	if (commandsDropped) {
 		atLeast("R2");
 		gaps.push("执行过的命令超出记录上限，之后的命令没有参与风险判断");

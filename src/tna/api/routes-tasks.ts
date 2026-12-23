@@ -194,6 +194,7 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 		route("GET", "/tasks/:id", { query: { at: opt(str(40)) } }, (r) => {
 			const task = r.view.task(r.params.id!);
 			if (r.query.at !== undefined) return pastTask(app, r.view, task, r.query.at);
+			app.observed(r.ctx, task.id);
 			const children = readableChildren(r.view, task);
 			return {
 				task: r.view.publicTask(task), summary: r.view.summary(task),
@@ -253,6 +254,8 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 
 		route("GET", "/inbox", {}, (r) => {
 			const inbox = app.inbox(r.ctx);
+			// 决定可以直接在收件箱里做：看到列表就算打开了那个任务
+			for (const i of inbox.items) if (i.category === "decision" && r.view.canRead(i.taskId)) app.observed(r.ctx, i.taskId);
 			const shape = (items: typeof inbox.items) => items.filter((i) => r.view.canRead(i.taskId)).map((i) =>
 				r.view.scrubFor(r.view.task(i.taskId), { ...i, blocking: r.view.blocking(i.taskId) }));
 			const budget = budgetAlert(r as ApiRequest);
@@ -280,6 +283,12 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 		}),
 		command("request-changes", obj({ expectedVersion: VERSION, summary: TEXT, commentIds: opt(arr(ID, 100)), cause: opt(CAUSE), theme: opt(str(200)), attentionMs: opt(MS) }),
 			(r, id) => app.requestChanges(r.ctx, id, r.body)),
+		route("POST", "/tasks/:id/findings/dismiss", { body: obj({ expectedVersion: VERSION, evidenceId: ID, reason: TEXT }) }, (r) => {
+			const task = r.view.task(r.params.id!);
+			// 父任务卡上的意见可能出自子任务：和看卡片一样，有看不见的就不让动
+			if (task.relations.children.some((id) => !r.view.canRead(id))) throw new TnaError("forbidden", "含有你无权查看的子任务，无法显示聚合审阅卡");
+			return onTask(r, (id) => app.dismissFinding(r.ctx, id, r.body));
+		}),
 		command("reject", obj({ expectedVersion: VERSION, reason: TEXT, attentionMs: opt(MS) }), (r, id) => app.reject(r.ctx, id, r.body)),
 		route("POST", "/tasks/:id/comments", {
 			body: obj({

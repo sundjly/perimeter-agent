@@ -194,6 +194,8 @@ export interface EvidenceRef {
 	repro?: ReproInfo;
 	/** 仅 counter：反证的结果 */
 	counter?: CounterInfo;
+	/** 仅 verifier：人认定这条意见说错了 */
+	dismissed?: { by: string; reason: string; at: number };
 }
 
 /** Agent 的取舍，或人对决策请求的批复 */
@@ -318,8 +320,16 @@ export interface VerifierReport {
 	/** 与执行器模型是否不同。R2/R3 必须为 true，否则结论不得作为通过依据 */
 	independentModel: boolean;
 	conclusion: "pass" | "fail" | "mixed" | "unavailable";
-	findings: { criterionId?: string; severity: "info" | "warn" | "blocker"; text: string; path?: string; line?: number }[];
+	/** evidenceId：阻断意见落成的那条证据，驳回时按它指认 */
+	findings: { criterionId?: string; severity: "info" | "warn" | "blocker"; text: string; path?: string; line?: number; evidenceId?: string; dismissed?: boolean }[];
 	at: number;
+}
+
+/** 一条约束核对下来怎样。advice = 只写给 agent 的提示，系统核对不了 */
+export interface ConstraintResult {
+	text: string;
+	status: "met" | "violated" | "unknown" | "advice";
+	detail?: string;
 }
 
 /** 执行者自陈（审阅卡第 5 区块） */
@@ -404,6 +414,8 @@ export interface Task {
 	ownership: Ownership;
 	risk?: RiskAssessment;
 	verifier?: VerifierReport;
+	/** 当前这一版提交上核对过的约束 */
+	constraintResults?: ConstraintResult[];
 	usage: Usage;
 	interruptsUsed: number;
 	runs: number;
@@ -461,6 +473,9 @@ export type TaskEventBody =
 	| { type: "criteria.evaluated"; results: { criterionId: string; status: Criterion["status"]; evidenceRefs: string[] }[] }
 	| { type: "verifier.reported"; report: VerifierReport }
 	| { type: "risk.assessed"; risk: RiskAssessment }
+	| { type: "constraints.checked"; results: ConstraintResult[] }
+	/** 人认定验证方的一条阻断意见说错了：它指的标准回到由人判断，并记一次误报 */
+	| { type: "finding.dismissed"; evidenceId: string; reason: string }
 	| { type: "self_check.failed"; reason: string }
 	| { type: "review.ready" }
 	| { type: "comment.added"; comment: ReviewComment }
@@ -471,7 +486,8 @@ export type TaskEventBody =
 	| { type: "upstream.changed"; taskId: string; title: string }
 	| { type: "changes.requested"; summary: string; commentIds: string[]; cause?: ReviewComment["cause"] }
 	| { type: "review.confirmed"; by: string }
-	| { type: "task.accepted"; policyId?: string; confirmations: string[] }
+	/** unviewed：接受时服务端没有观察到任何查看时间 */
+	| { type: "task.accepted"; policyId?: string; confirmations: string[]; unviewed?: boolean }
 	| { type: "task.taken_over"; by: string }
 	| { type: "task.failed"; reason: string }
 	| { type: "task.retried"; reason: string }
@@ -661,6 +677,9 @@ export interface ReviewCard {
 	risk: RiskLevel;
 	riskReasons: string[];
 	verdictLine: string;
+	/** 结论逐句给出：界面逐句翻译，第一句是决定胜负的那句 */
+	verdictParts: string[];
+	constraints: ConstraintResult[];
 	criteria: Criterion[];
 	changeGroups: CardChangeGroup[];
 	sensitiveSurfaces: string[];

@@ -1,7 +1,7 @@
 /** 批量审阅（PRD R-7）：同类任务合成一张卡。共性改动看一次，差异逐个列；有没看过的必看项就单独审。 */
 import { h } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
-import { batchBlocker, cardFacts, splitCommon } from "../review-model.js";
+import { batchBlocker, cardFacts, splitCommon, stoppers } from "../review-model.js";
 import { button, checkbox, lazyBlock, riskChip, tag } from "../ui.js";
 import { fileView, loadDiffs } from "./diffview.js";
 import { shotsView } from "./shots.js";
@@ -15,23 +15,26 @@ const outcomes = new Map();
 const sum = (files) => [files.reduce((n, f) => n + f.additions, 0), files.reduce((n, f) => n + f.deletions, 0)];
 
 function commonSection(ctx, id, cards, common) {
-	const intents = cards[0].card.changeGroups.filter((g) => cards.every((c) => c.card.changeGroups.some((x) => x.intent === g.intent)));
+	const having = (g) => cards.filter((c) => c.card.changeGroups.some((x) => x.intent === g.intent)).length;
+	const intents = cards.flatMap((c) => c.card.changeGroups).filter((g, i, all) => all.findIndex((x) => x.intent === g.intent) === i && having(g) * 2 > cards.length);
 	const [plus, minus] = sum(common);
 	return h("section", { className: "block" },
-		h("div", { className: "block-head still" }, h("span", { className: "block-title" }, tr`共性改动`), h("span", { className: "hint" }, tr`${cards.length} 件都这么改，看一次`),
+		h("div", { className: "block-head still" }, h("span", { className: "block-title" }, tr`共性改动`), h("span", { className: "hint" }, common.every((f) => f.taskIds.length === cards.length) ? tr`${cards.length} 件都这么改，看一次` : tr`多数都这么改，看一次`),
 			common.length > 0 && h("span", { className: "counts" }, h("span", { className: "plus" }, `+${plus}`), " ", h("span", { className: "minus" }, `-${minus}`))),
 		h("div", { className: "block-body" },
-			intents.map((g) => h("p", null, h("strong", null, ts(g.intent)), " ", h("span", { className: "hint" }, ts(g.summary)))),
+			intents.map((g) => h("p", null, h("strong", null, ts(g.intent)), " ", h("span", { className: "hint" }, ts(g.summary)), having(g) < cards.length && [" ", tag(tr`${cards.length} 件里 ${having(g)} 件`, "quiet")])),
 			common.length === 0 ? h("p", { className: "hint" }, tr`没有一模一样的改动，请逐件看下面的差异。`)
 				: common.map((f, i) => {
 					const key = `common:${id}:${i}`;
 					return h("div", null, fileView(ctx, cards[0].card, f, key, ctx.isOpen(key, f.size <= 120)),
+						f.taskIds.length < cards.length && h("p", { className: "hint" }, tr`只有这几件是这样：`, cards.filter((c) => f.taskIds.includes(c.card.taskId)).map((c) => c.card.title).join(tr`、`)),
 						f.paths.length > 1 && h("p", { className: "hint also-paths" }, tr`各处的路径：`, f.paths.map((p) => h("code", null, p))));
 				})));
 }
 
 function taskSection(ctx, { card }, files, why, result) {
 	const attention = cardFacts(card).filter((f) => f.tone !== "ok");
+	const wrong = stoppers(card);
 	const pick = `batch:pick:${card.taskId}`;
 	return h("section", { className: "block batch-task", data: { task: card.taskId } },
 		h("div", { className: "block-head still" },
@@ -41,6 +44,7 @@ function taskSection(ctx, { card }, files, why, result) {
 		h("div", { className: "block-body" },
 			why && !result && h("p", { className: "hint" }, tr`不在本批：${why}`),
 			h("ul", { className: "facts-strip" }, attention.length > 0 ? attention.map((f) => h("li", { className: `fact fact-${f.tone}` }, f.text)) : h("li", { className: "fact fact-ok" }, tr`检查都通过了`)),
+			wrong.length > 0 && h("ul", { className: "plain" }, wrong.map((t) => h("li", null, t))),
 			card.unverified.length > 0 && h("ul", { className: "unverified" }, card.unverified.map((u) => h("li", null, ts(u)))),
 			shotsView(ctx, card),
 			files.length === 0 ? h("p", { className: "hint" }, tr`除了共性改动，没有别的。`)

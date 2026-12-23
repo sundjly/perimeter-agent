@@ -8,6 +8,8 @@ const WINDOW = 20;
 const MIN_PLANTS = 3;
 const PLANT_WINDOW = 10;
 const MIN_DETECTION = 0.7;
+/** 打开到决定不足这么久，读不完一张卡片：不算达标 */
+export const MIN_PLAUSIBLE_MS = 5_000;
 
 export class PaceMonitor {
 	readonly #db: TnaDb;
@@ -20,7 +22,37 @@ export class PaceMonitor {
 CREATE TABLE review_pace (seq INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL, actor TEXT NOT NULL, task_id TEXT NOT NULL, risk TEXT NOT NULL, action TEXT NOT NULL, attention_ms INTEGER NOT NULL, at INTEGER NOT NULL) STRICT;
 CREATE INDEX review_pace_actor ON review_pace (tenant_id, actor, seq);
 CREATE TABLE review_plants (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, reviewer TEXT NOT NULL, detected INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, task_id, reviewer)) STRICT;`,
+		}, {
+			id: "review-attention-1",
+			sql: `
+CREATE TABLE review_opened (tenant_id TEXT NOT NULL, actor TEXT NOT NULL, task_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tenant_id, actor, task_id)) STRICT;
+CREATE TABLE review_credited (tenant_id TEXT NOT NULL, actor TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (tenant_id, actor)) STRICT;`,
 		}]);
+	}
+
+	/** 服务端看到这个人打开了任务；重复打开不往后挪起点 */
+	opened(ctx: Ctx, taskId: string): void {
+		this.#db.tx(() => this.#db.run("INSERT OR IGNORE INTO review_opened (tenant_id,actor,task_id,at) VALUES (?,?,?,?)", ctx.tenantId, ctx.actor.id, taskId, this.#db.clock.now()));
+	}
+
+	/**
+	 * 上报的时长里能认多少：不超过打开到现在，几个标签页并着看的同一段时间只认一次。
+	 * 没打开过就是 0，即「没有记录」。
+	 */
+	credit(ctx: Ctx, taskId: string, reportedMs: number): number {
+		if (!(reportedMs > 0)) return 0;
+		return this.#db.tx(() => {
+			const open = this.#db.get<{ at: number }>("SELECT at FROM review_opened WHERE tenant_id=? AND actor=? AND task_id=?", ctx.tenantId, ctx.actor.id, taskId);
+			if (!open) return 0;
+			const now = this.#db.clock.now();
+			const last = this.#db.get<{ until: number }>("SELECT until FROM review_credited WHERE tenant_id=? AND actor=?", ctx.tenantId, ctx.actor.id);
+			const from = Math.max(open.at, last?.until ?? 0);
+			const ms = Math.round(Math.max(0, Math.min(reportedMs, now - from)));
+			if (ms === 0) return 0;
+			this.#db.run("INSERT INTO review_credited (tenant_id,actor,until) VALUES (?,?,?) ON CONFLICT (tenant_id,actor) DO UPDATE SET until=excluded.until", ctx.tenantId, ctx.actor.id, from + ms);
+			this.#db.run("UPDATE review_opened SET at=? WHERE tenant_id=? AND actor=? AND task_id=?", now, ctx.tenantId, ctx.actor.id, taskId);
+			return ms;
+		});
 	}
 
 	record(ctx: Ctx, input: { taskId: string; risk: RiskLevel; action: ReviewAction; attentionMs: number }): void {

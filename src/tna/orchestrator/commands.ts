@@ -163,6 +163,10 @@ export interface TnaCommands {
 	accept(ctx: Ctx, taskId: string, input: AcceptInput): { task: Task; confirmed: number; required: number };
 	requestChanges(ctx: Ctx, taskId: string, input: { expectedVersion: number; summary: string; commentIds?: string[]; cause?: ReviewComment["cause"]; theme?: string; attentionMs?: number }): Task;
 	reject(ctx: Ctx, taskId: string, input: { expectedVersion: number; reason: string; attentionMs?: number }): Task;
+	/** 人认定验证方的一条阻断意见说错了；taskId 可以是父任务 */
+	dismissFinding(ctx: Ctx, taskId: string, input: { expectedVersion: number; evidenceId: string; reason: string }): Task;
+	/** 人打开了这个任务：之后上报的注意力时长以此为上限 */
+	observed(ctx: Ctx, taskId: string): void;
 	comment(ctx: Ctx, taskId: string, input: { text: string; anchor?: ReviewComment["anchor"]; cause?: ReviewComment["cause"] }): { task: Task; commentId: string };
 	recordAttention(ctx: Ctx, taskId: string, surface: "contract" | "decision" | "review" | "other", ms: number): void;
 	spotCheck(ctx: Ctx, taskId: string, pass: boolean, note?: string): Task;
