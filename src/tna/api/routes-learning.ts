@@ -6,7 +6,7 @@ import type { MemoryEntry } from "../types.ts";
 import type { TnaAppPort } from "./app-port.ts";
 import { notFound } from "./http.ts";
 import { type ApiRequest, type Idempotent, route, type Route } from "./router.ts";
-import { AUTONOMY, ID } from "./routes-common.ts";
+import { AUTONOMY, EXECUTOR, ID } from "./routes-common.ts";
 import { MEMORY_IDEM } from "./routes-memory.ts";
 import { arr, bool, int, num, obj, oneOf, opt, type Schema, str } from "./schema.ts";
 
@@ -20,7 +20,7 @@ const TEMPLATE: Schema<TemplateBody> = obj({
 	constraints: arr(str(500), 50),
 	budget: opt(obj({ timeMin: num(0, 1e6), costUsd: num(0, 1e6), interrupts: int(0, 1000) })),
 	autonomy: opt(oneOf(AUTONOMY)),
-	subtasks: arr(obj({ key: str(64), goal: str(500), repo: ID, criteria: arr(int(0, 49), 50), dependsOn: arr(str(64), 50) }), 20),
+	subtasks: arr(obj({ key: str(64), goal: str(500), repo: ID, criteria: arr(int(0, 49), 50), dependsOn: arr(str(64), 50), executor: opt(EXECUTOR) }), 20),
 });
 
 /** 约定文档与历史需求一次能传这么多 */

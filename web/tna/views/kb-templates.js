@@ -1,7 +1,7 @@
 /** 契约模板：每个任务类型一份，起草时自动套用。命令只能从项目配置的检查里选。 */
 import { h } from "../dom.js";
 import { labels, tr } from "../i18n.js";
-import { AUTONOMY_LABELS, formatTime } from "../model.js";
+import { agentOptions, AUTONOMY_LABELS, executorValue, formatTime, parseExecutor } from "../model.js";
 import { button, empty, field, section, tag } from "../ui.js";
 
 const SOURCE = labels({ config: "配置文件", human: "人存的", system: "系统提议" });
@@ -30,7 +30,7 @@ function bodyView(ctx, project, t) {
 const formOf = (project, t) => ({
 	name: t.name, criteria: t.criteria.map((c, i) => ({ key: String(i), text: c.text, check: checkValue(project, c) })), added: t.criteria.length,
 	constraints: t.constraints.join("\n"), timeMin: t.budget?.timeMin ?? "", costUsd: t.budget?.costUsd ?? "", interrupts: t.budget?.interrupts ?? "", autonomy: t.autonomy ?? "",
-	subtasks: t.subtasks.map((s) => ({ ...s, criteria: s.criteria.map(String), dependsOn: [...s.dependsOn] })),
+	subtasks: t.subtasks.map((s) => ({ ...s, criteria: s.criteria.map(String), dependsOn: [...s.dependsOn], executor: executorValue(s.executor) })),
 });
 export const emptyTemplate = (type) => ({ name: type, criteria: [{ text: "", check: "human" }], constraints: [], subtasks: [] });
 
@@ -45,7 +45,7 @@ export function templateRequest(form) {
 	const [timeMin, costUsd, interrupts] = numbers.map(Number);
 	if (numbers.some(Boolean) && ![timeMin, costUsd, interrupts].every((n) => Number.isFinite(n) && n >= 0)) return { problem: tr`预算要填不小于 0 的数字` };
 	const at = new Map(kept.map((c, i) => [c.key, i]));
-	const subtasks = form.subtasks.map((s) => ({ key: s.key, goal: s.goal.trim(), repo: s.repo, criteria: s.criteria.filter((k) => at.has(k)).map((k) => at.get(k)), dependsOn: s.dependsOn }));
+	const subtasks = form.subtasks.map((s) => ({ key: s.key, goal: s.goal.trim(), repo: s.repo, criteria: s.criteria.filter((k) => at.has(k)).map((k) => at.get(k)), dependsOn: s.dependsOn, ...(s.executor ? { executor: parseExecutor(s.executor) } : {}) }));
 	if (subtasks.length === 1) return { problem: tr`只有一个子任务就不用拆，再加一个或去掉它` };
 	if (subtasks.some((s) => !s.goal || s.criteria.length === 0)) return { problem: tr`每个子任务都要写目标，并选至少一条验收标准` };
 	return { body: {
@@ -63,6 +63,7 @@ function editor(ctx, project, key, initial, { save, saveText }) {
 	const held = ctx.draft(key, undefined) ?? formOf(project, initial);
 	ctx.setDraft(key, held);
 	const checks = checksOf(project);
+	const agents = agentOptions(ctx.me.agents ?? []);
 	const redraw = (fn) => () => {
 		fn();
 		ctx.render();
@@ -103,12 +104,13 @@ function editor(ctx, project, key, initial, { save, saveText }) {
 			field(tr`时长（分钟）`, text(held, "timeMin", { inputMode: "decimal" })), field(tr`费用（美元）`, text(held, "costUsd", { inputMode: "decimal" })), field(tr`最多打断次数`, text(held, "interrupts", { inputMode: "numeric" })),
 			field(tr`自主程度`, h("select", { value: held.autonomy, data: { key: `${key}:autonomy` }, on: { change: (e) => (held.autonomy = e.target.value) } }, [["", tr`按项目缺省`], ...Object.entries(AUTONOMY_LABELS)].map(([v, t]) => h("option", { value: v }, t))))),
 		h("p", { className: "hint" }, tr`预算空着就按项目缺省。`),
-		project.repos.length > 1 && h("div", null,
+		h("div", null,
 			h("h4", null, tr`拆成子任务（只用于需求）`),
 			held.subtasks.map((s, i) => h("fieldset", null, h("legend", null, tr`子任务 ${i + 1}`),
 				h("div", { className: "grid-fields" },
 					field(tr`目标`, text(s, "goal", { maxLength: 500, id: `sub:${s.key}` }), tr`写 {goal} 的地方会换成任务目标`),
-					field(tr`仓库`, h("select", { value: s.repo, on: { change: (e) => (s.repo = e.target.value) } }, project.repos.map((r) => h("option", { value: r.id }, r.name))))),
+					field(tr`仓库`, h("select", { value: s.repo, on: { change: (e) => (s.repo = e.target.value) } }, project.repos.map((r) => h("option", { value: r.id }, r.name)))),
+					agents.length > 1 && field(tr`由谁执行`, h("select", { value: s.executor, data: { key: `${key}:sub:${s.key}:agent` }, on: { change: (e) => (s.executor = e.target.value) } }, [["", tr`默认`], ...agents].map(([v, t]) => h("option", { value: v }, t))))),
 				h("p", { className: "field-label" }, tr`对应哪几条标准`),
 				held.criteria.map((c, n) => box(s.criteria, c.key, c.text.trim() || tr`第 ${n + 1} 条`, `sub:${s.key}:c:${c.key}`)),
 				held.subtasks.length > 1 && h("p", { className: "field-label" }, tr`要等谁先做完`),
@@ -120,7 +122,7 @@ function editor(ctx, project, key, initial, { save, saveText }) {
 			button(ctx, tr`加一个子任务`, redraw(() => {
 				let n = held.subtasks.length + 1;
 				while (held.subtasks.some((s) => s.key === `s${n}`)) n++;
-				held.subtasks.push({ key: `s${n}`, goal: "{goal}", repo: project.repos[Math.min(held.subtasks.length, project.repos.length - 1)].id, criteria: [], dependsOn: [] });
+				held.subtasks.push({ key: `s${n}`, goal: "{goal}", repo: project.repos[Math.min(held.subtasks.length, project.repos.length - 1)].id, criteria: [], dependsOn: [], executor: "" });
 			}), { key: `${key}:addsub` })),
 		h("div", { className: "row" },
 			button(ctx, saveText, submit, { kind: "primary", busyKey: key, key: `${key}:save` }),

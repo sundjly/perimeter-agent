@@ -4,12 +4,14 @@ import { aggregateRisk, RISK_ORDER } from "../review/risk.ts";
 import type { Actor, Contract, Criterion, EvidenceRef, Scope, SubtaskPlan, Task, TaskEventBody } from "../types.ts";
 import { autoDecide, childrenOf } from "./acceptance.ts";
 import { clip, type Core, humanExecuted, writableRepos } from "./context.ts";
+import { chainSameRepo } from "./drafter.ts";
 import { compileManifest, repoOf } from "./run-loop.ts";
+import { restack } from "./stack.ts";
 
 const MAX_SUBTASKS = 20;
 
 /** 校验分解并按依赖排序；范围跨多个仓库而没有分解时按仓库切开 */
-export function planSubtasks(goal: string, scope: Scope, contract: Contract, plans: SubtaskPlan[]): SubtaskPlan[] {
+export function planSubtasks(goal: string, scope: Scope, contract: Contract, plans: SubtaskPlan[], relays: (repo: string) => boolean): SubtaskPlan[] {
 	const repos = writableRepos(scope);
 	let list = plans;
 	if (list.length === 0) {
@@ -36,14 +38,10 @@ export function planSubtasks(goal: string, scope: Scope, contract: Contract, pla
 			done.add(p.key);
 		}
 	}
-	// 每个子任务都从默认分支起步：经别的仓库间接依赖同样拿不到代码
-	const upstream = new Map<string, SubtaskPlan[]>();
-	for (const p of ordered) upstream.set(p.key, p.dependsOn.flatMap((d) => [list.find((x) => x.key === d)!, ...upstream.get(d)!]));
-	for (const p of ordered) {
-		const same = upstream.get(p.key)!.find((u) => u.repo === p.repo);
-		if (same) bad(`「${p.key}」依赖同一仓库 ${p.repo} 的「${same.key}」，但它拿不到对方的代码，请合并成一个子任务`);
-	}
-	return ordered;
+	const chained = chainSameRepo(ordered);
+	const stuck = chained.find((p) => !relays(p.repo) && p.dependsOn.some((d) => chained.find((x) => x.key === d)!.repo === p.repo));
+	if (stuck) bad(`仓库 ${stuck.repo} 没有配置本地路径，「${stuck.key}」拿不到前一个子任务的代码，请合并成一个子任务`);
+	return chained;
 }
 
 /**
@@ -79,9 +77,10 @@ export function createChildren(core: Core, parent: Task, plans: SubtaskPlan[]): 
 			ownership: parent.ownership, dependsOn: plan.dependsOn.map((key) => ids.get(key)!),
 		});
 		ids.set(plan.key, child.id);
-		// 没分给任何人的父判据不能悄悄丢掉
-		let criteria = contract.criteria.filter((c) => applies(c, plan.repo) && (plan.criteriaIds.includes(c.id) || !covered.has(c.id)));
-		if (criteria.length === 0) criteria = contract.criteria.filter((c) => applies(c, plan.repo));
+		// 没分给任何人的父判据不能悄悄丢掉。接力的中间几步只管机器检查：要人看的是整件事做成没有，归最后一步
+		const midway = plans.some((p) => p.repo === plan.repo && p.dependsOn.includes(plan.key));
+		let criteria = contract.criteria.filter((c) => applies(c, plan.repo) && (plan.criteriaIds.includes(c.id) || (!covered.has(c.id) && (c.check === "machine" || !midway))));
+		if (criteria.length === 0 && !midway) criteria = contract.criteria.filter((c) => applies(c, plan.repo));
 		if (criteria.length === 0) criteria = [{ id: "goal", text: `结果符合目标：${plan.goal}`, check: "human", status: "pending", evidenceRefs: [] }];
 		const scope = parent.scope!;
 		core.store.append(ctx, child.id, [{
@@ -94,7 +93,7 @@ export function createChildren(core: Core, parent: Task, plans: SubtaskPlan[]): 
 					interrupts: Math.max(1, Math.floor(share(contract.budget.interrupts))),
 				},
 				autonomy: contract.autonomy,
-				...(contract.executor ? { executor: contract.executor } : {}),
+				...((plan.executor ?? contract.executor) ? { executor: plan.executor ?? contract.executor } : {}),
 			},
 			scope: {
 				...scope,
@@ -160,10 +159,11 @@ export function aggregate(core: Core, tenantId: string, parentId: string): void 
 	});
 }
 
-/** 子任务离开 in_review 时父任务的聚合结论随之作废；actor 是引起这件事的人 */
+/** 子任务离开 in_review 时父任务的聚合结论随之作废，被取消时接着它做的也要换起点；actor 是引起这件事的人 */
 export function reopenParent(core: Core, actor: Actor, child: Task, corrected?: string[]): void {
 	const parentId = child.relations.parent;
 	if (!parentId) return;
+	restack(core, child);
 	const parent = core.store.get(core.sys(child.tenantId), parentId);
 	if (parent.state !== "in_review") return;
 	const summary = clip(`子任务「${child.title}」${corrected ? `因记忆纠正（${corrected.join("、")}）重跑` : "有变化"}，需要重新聚合`, 500);

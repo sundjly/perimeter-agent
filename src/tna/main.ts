@@ -96,6 +96,8 @@ async function gatewayPort(config: ServerConfig, gateway: NonNullable<ServerConf
 		start: (run, hooks) => executor.start({ ...run, approvers: (run.approvers ?? []).filter((a) => Object.hasOwn(credentials.approvers, a)) }, hooks),
 		exec: (ref, command, timeoutMs) => executor.exec(ref, command, timeoutMs),
 		diff: (ref) => executor.diff(ref),
+		relays: (repo) => executor.relays(repo),
+		rebase: (ref, base) => executor.rebase(ref, base),
 		release: (ref) => executor.release(ref),
 		close: () => executor.close(),
 	};
@@ -119,7 +121,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			if (!("agent" in source)) return new OpenAiModelClient(source);
 			return new AgentModelClient(agents!.list.find((a) => a.id === source.agent)!, source.model);
 		};
-		const evidence = new EvidenceService({ workspaceRoot: (agents ?? config.gateway!).workspaceRoot, repos: config.repos, policy: config.policy, ...(boxes ? { boxes } : {}) });
+		const evidence = new EvidenceService({ workspaceRoot: (agents ?? config.gateway!).workspaceRoot, repos: config.repos, policy: config.policy, relayObjects: (ref) => git.relayObjects(ref), ...(boxes ? { boxes } : {}) });
 		const previews = new LivePreviews(evidence, config.previews);
 		closers.push(() => previews.close());
 		const { drafter, attribution, verifier } = config.models;

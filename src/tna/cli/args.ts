@@ -71,8 +71,8 @@ export function usage(command: Command): string {
 	return ["tna", command.name, ...command.args.map((a) => `${a.required ? "<" : "["}${kebab(a.field)}${a.rest ? "..." : ""}${a.required ? ">" : "]"}`)].join(" ");
 }
 
-/** extra：这条命令自己加的旗标 */
-export function parseCall(command: Command, argv: string[], extra: Record<string, { type: "string" | "boolean" }> = {}): Call & { globals: Globals; given: ReadonlySet<string> } {
+/** extra：这条命令自己加的旗标；multiple 的可以重复给，收成一行一个 */
+export function parseCall(command: Command, argv: string[], extra: Record<string, { type: "string" | "boolean"; multiple?: true }> = {}): Call & { globals: Globals; given: ReadonlySet<string> } {
 	const fields = fieldsOf(command);
 	const positional = new Set(command.args.map((a) => a.field));
 	const flagged = fields.filter((f) => !positional.has(f.name));
@@ -132,7 +132,7 @@ export function parseCall(command: Command, argv: string[], extra: Record<string
 	const globals: Globals = { json: values.json?.at(-1) === true, yes: values.yes?.at(-1) === true };
 	const out = values.out?.at(-1);
 	if (typeof out === "string") globals.out = out;
-	for (const name of [...Object.keys(extra), "help"]) if (values[name]) globals[name] = values[name].at(-1);
+	for (const name of [...Object.keys(extra), "help"]) if (values[name]) globals[name] = extra[name]?.multiple ? values[name].join("\n") : values[name].at(-1);
 	return { ...call, globals, given };
 }
 

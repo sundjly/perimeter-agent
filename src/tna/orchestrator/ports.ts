@@ -6,6 +6,15 @@ import type { Usage } from "../types.ts";
 
 export type { EffectIo, ReconcileResult, Usage };
 
+/** 接力的起点：同一仓库里排在前面的子任务已经送审的那份成果 */
+export interface WorkBase {
+	sessionRef: string;
+	/** 送审那一刻的内容；它的工作区对不上就不接 */
+	tree: string;
+	message: string;
+	date: number;
+}
+
 export interface RunSpec {
 	/** 同时作为执行端的幂等键：同一 runId 再次 start = 接回同一次运行，不重复生成 */
 	runId: string;
@@ -19,6 +28,8 @@ export interface RunSpec {
 	model?: string;
 	/** 仅对有本地 source 的仓库、且会话首次建工作区时生效 */
 	baseRef?: string;
+	/** null = 前面的子任务没有改动，从仓库现状起步。与工作区记着的起点不同时，先把已有改动搬到新起点上再开跑 */
+	base?: WorkBase | null;
 	/**
 	 * 可能批复本次运行审批的人。必须在开跑前给出：网关在成员变更时会作废所有待审批项，
 	 * 事后再授权等于直接拒绝。
@@ -120,6 +131,10 @@ export interface Executor {
 	/** 不经过执行端的策略引擎：命令只能来自人确认过的契约（技术方案 §6.3） */
 	exec(sessionRef: string, command: string, timeoutMs: number): Promise<ExecResult>;
 	diff(sessionRef: string): Promise<WorkspaceDiff>;
+	/** 能不能让后一个子任务从前一个的成果起步；没有这个方法 = 不能 */
+	relays?(repo: string): boolean;
+	/** 把工作区里的改动搬到新起点上，返回有冲突的文件（里面留着冲突标记） */
+	rebase?(sessionRef: string, base: WorkBase | null): Promise<string[]>;
 	/** 终结会话并删除工作区；此后该 sessionRef 不可再用 */
 	release(sessionRef: string): Promise<void>;
 }
@@ -153,6 +168,8 @@ export interface DeliverInput {
 	date: number;
 	/** 审阅时看到的 WorkspaceDiff.tree；不一致即拒绝交付 */
 	expectedTree?: string;
+	/** 前一个子任务已经交付的提交：本次的提交接在它后面 */
+	onto?: string;
 }
 
 export interface Deliverer {

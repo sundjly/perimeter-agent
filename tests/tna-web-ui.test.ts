@@ -571,7 +571,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 	});
 
 	test("驾驶舱：非负责人没有授权与提议两块；需求进度把待审的子任务算完成", async () => {
-		const s = await open({ fixture: { governor: false }, hash: "#/cockpit", allow: [403] });
+		const s = await open({ fixture: { governor: false, agents: [{ id: "claude", name: "Claude Code", default: true }, { id: "sonnet", name: "Sonnet 助手" }] }, hash: "#/cockpit", allow: [403] });
 		const { page } = s;
 		await page.locator(".requirement").first().waitFor();
 		const text = await page.locator("#view").innerText();
@@ -581,6 +581,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.getByRole("button", { name: "多个站点登录页接入新验证码组件" }).click();
 		await page.locator('#view[data-view="task"] h2', { hasText: "子任务" }).waitFor();
 		assert.match(await page.locator("#view").innerText(), /3\/3 已完成/);
+		assert.match(await page.locator(".facts-col").innerText(), /Sonnet 助手/, "每个子任务写明由谁做");
 		assert.deepEqual(s.problems, []);
 		await s.close();
 	});
@@ -838,6 +839,36 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		assert.deepEqual(sent.subtasks.map((x: any) => [x.key, x.dependsOn]), [["ui", []]]);
 		await page.locator('#view[data-view="task"]').waitFor();
 		assert.match(await page.locator(".flash.show").innerText(), /契约已确认/, "随跳转一起出现的提示要留着");
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
+	test("分工：没拆的拆成几步，各选各的 agent；后一步默认接着前一步，可以改；手机上不横向溢出", async () => {
+		const agents = [{ id: "claude", name: "Claude Code", default: true, model: "sonnet", models: ["opus"] }, { id: "codex", name: "Codex" }];
+		const s = await open({ fixture: { agents }, viewport: { width: 390, height: 844 } });
+		const { page, fx } = s;
+		const id = "t-contract";
+		const { draft } = fx.db.tasks.get(id);
+		draft.subtasks = [];
+		draft.scope.resources = [{ kind: "repo", id: "orders", access: "write" }];
+		draft.contract.criteria = draft.contract.criteria.filter((c: any) => c.id !== "c2");
+		await go(page, `#/contract/${id}`);
+		await page.getByRole("button", { name: "拆成几步，分给不同的 agent" }).click();
+		await page.getByRole("button", { name: "再加一步" }).click();
+		const rows = page.locator(".subtasks-edit li");
+		await until(async () => (await rows.count()) === 3, "3 步");
+		for (const [key, goal] of [["s1", "后端接口"], ["s2", "前端页面"], ["s3", "补测试"]] as const) await page.getByLabel(`子任务 ${key} 的目标`).fill(goal);
+		await page.getByLabel("子任务 s1 由谁做").selectOption("codex");
+		await page.getByLabel("子任务 s2 由谁做").selectOption("claude/opus");
+		assert.match(await page.getByLabel("子任务 s3 由谁做").locator("option:checked").innerText(), /默认（Claude Code.*）/);
+		assert.equal(await page.getByLabel("子任务 s2 排在谁后面").locator("option:checked").innerText(), "接着第 1 步的代码做");
+		assert.equal(await page.getByLabel("子任务 s1 排在谁后面").count(), 0, "会绕成圈的不给选");
+		await page.getByLabel("子任务 s3 排在谁后面").selectOption("s1");
+		assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+		await page.getByRole("radio", { name: /M/ }).check();
+		await page.getByRole("button", { name: "确认并开始" }).click();
+		await until(() => state(fx, id) === "ready", "确认");
+		assert.deepEqual(writes(fx, "/confirm")[0].body.subtasks.map((x: any) => [x.goal, x.executor, x.dependsOn]), [["后端接口", { agent: "codex" }, []], ["前端页面", { agent: "claude", model: "opus" }, ["s1"]], ["补测试", undefined, ["s1"]]]);
 		assert.deepEqual(s.problems, []);
 		await s.close();
 	});

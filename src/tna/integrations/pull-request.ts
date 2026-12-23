@@ -28,11 +28,13 @@ const WORDS = {
 		task: "任务：", byPolicy: "验收：按自动验收策略", acceptedBy: "验收人：", source: "来源：", criteria: "验收标准", header: "| 结论 | 标准 | 检查方式 |", machine: "自动检查", human: "人工判断",
 		noCriteria: "没有登记。", risk: "风险：", notRated: "未评估", verification: "独立验证", differentModel: "（验证用的模型与执行的不同）", notRun: "没有运行。", unverified: "未验证的部分", none: "无",
 		subtasks: (done: number, all: number) => `子任务 ${done}/${all} 已完成`, pulls: "PR：", comma: "、", status: "TNA：",
+		stacked: (url: string) => `接在 ${url} 之后：请先合并那个，这个会自动改到目标分支。合并时用 merge commit，squash 会让这个 PR 起冲突。`,
 	},
 	en: {
 		task: "Task: ", byPolicy: "Accepted by auto-acceptance policy", acceptedBy: "Accepted by: ", source: "Source: ", criteria: "Acceptance criteria", header: "| Result | Criterion | How it was checked |", machine: "Automatic", human: "By a person",
 		noCriteria: "None recorded.", risk: "Risk: ", notRated: "not rated", verification: "Independent verification", differentModel: " (by a different model than the one that did the work)", notRun: "Not run.", unverified: "Not verified", none: "None",
 		subtasks: (done: number, all: number) => `Subtasks: ${done}/${all} done`, pulls: "PR: ", comma: ", ", status: "TNA: ",
+		stacked: (url: string) => `Stacked on ${url}. Merge that one first and this one moves to the target branch by itself. Use a merge commit: squashing makes this pull request conflict.`,
 	},
 };
 
@@ -46,7 +48,7 @@ export const pullTitle = (task: Task): string => {
 };
 
 /** 只写验收时已经定下来的事实：重试要得到同一份正文 */
-export function pullBody(task: Task, opts: { publicUrl?: string | undefined; parent?: Task | undefined }): string {
+export function pullBody(task: Task, opts: { publicUrl?: string | undefined; parent?: Task | undefined; under?: string | undefined }): string {
 	const { contract, risk, verifier } = task;
 	const lang = langOf(opts.parent ?? task);
 	const t = WORDS[lang];
@@ -58,6 +60,7 @@ export function pullBody(task: Task, opts: { publicUrl?: string | undefined; par
 		`${t.task}${url ? `[${task.id}](${url})` : `\`${task.id}\``}`,
 		...(accepted ? [accepted.policyId ? t.byPolicy : `${t.acceptedBy}${plain(accepted.actor.id)}`] : []),
 		...(task.origin?.url ? [`${t.source}${task.origin.url}`] : []),
+		...(opts.under ? ["", t.stacked(opts.under)] : []),
 		"", `### ${t.criteria}`, "",
 		...(criteria.length ? [t.header, "| --- | --- | --- |", ...criteria.map((c) => `| ${STATUS[lang][c.status]} | ${plain(c.text)} | ${c.check === "machine" ? t.machine : t.human} |`)] : [t.noCriteria]),
 		"", `### ${t.risk}${risk?.level ?? t.notRated}`, "",

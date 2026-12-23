@@ -3,7 +3,7 @@
  * 来源有三种：项目配置、人保存、系统从连续几次相似的契约里提议。提议只有负责人确认后才生效。
  */
 import { TnaError } from "../db.ts";
-import type { AutonomyLevel, Budget, Contract, Ctx, Task } from "../types.ts";
+import type { AutonomyLevel, Budget, Contract, Ctx, ExecutorChoice, Task } from "../types.ts";
 import type { ProjectConfig } from "./commands.ts";
 import type { Core } from "./context.ts";
 import type { ContractTemplate } from "./drafter.ts";
@@ -24,6 +24,8 @@ export interface TemplateSubtask {
 	/** 判据的下标 */
 	criteria: number[];
 	dependsOn: string[];
+	/** 缺省随整份契约 */
+	executor?: ExecutorChoice;
 }
 
 export interface TemplateBody {
@@ -158,7 +160,7 @@ export class Templates {
 			notes.push(`模板判据「${c.text}」引用的检查已不在项目配置里，改为人判断`);
 			return { text: c.text, check: "human" as const, ...repo };
 		});
-		const subtasks = t.subtasks.map((s) => ({ key: s.key, repo: s.repo, dependsOn: s.dependsOn, goal: s.goal.replaceAll("{goal}", goal).slice(0, 500), criteriaIds: s.criteria.map(String) }));
+		const subtasks = t.subtasks.map((s) => ({ key: s.key, repo: s.repo, dependsOn: s.dependsOn, goal: s.goal.replaceAll("{goal}", goal).slice(0, 500), criteriaIds: s.criteria.map(String), ...(s.executor ? { executor: s.executor } : {}) }));
 		return {
 			id: `${projectId}/${taskType}@${t.source === "config" ? "config" : t.version}`, name: t.name, criteria, constraints: t.constraints, notes,
 			...(t.budget ? { budget: t.budget } : {}), ...(t.autonomy ? { autonomy: t.autonomy } : {}), ...(subtasks.length ? { subtasks } : {}),
@@ -192,6 +194,7 @@ export class Templates {
 			if (!project.repos.some((r) => r.id === s.repo)) bad("模板引用了不存在的仓库");
 			if (s.criteria.length === 0 || s.criteria.some((i) => !body.criteria[i])) bad("每个子任务至少要引用一条现有判据");
 			if (s.dependsOn.some((d) => !keys.has(d) || d === s.key)) bad("子任务依赖了不存在的子任务");
+			if (s.executor && !this.#core.settings.agents?.list.some((a) => a.id === s.executor!.agent)) bad(`没有配置这个 agent：${s.executor.agent}`);
 		}
 		return {
 			name: body.name.trim(), constraints: body.constraints, subtasks: body.subtasks,
@@ -267,6 +270,7 @@ export class Templates {
 			key: c.id, repo: c.scope?.resources[0]?.id ?? project.repos[0]!.id,
 			goal: c.intent.goal.includes(task.intent.goal) ? c.intent.goal.replaceAll(task.intent.goal, "{goal}") : `{goal}（${c.title}）`,
 			criteria: (c.contract?.criteria ?? []).flatMap((x) => index.get(x.id) ?? []), dependsOn: c.relations.dependsOn.filter((d) => children.some((x) => x.id === d)),
+			...(c.contract?.executor && JSON.stringify(c.contract.executor) !== JSON.stringify(contract.executor) ? { executor: c.contract.executor } : {}),
 		}));
 		// 任务编号换成短键：模板不该带着某个任务的编号
 		const short = new Map(subtasks.map((s, i) => [s.key, `s${i + 1}`]));

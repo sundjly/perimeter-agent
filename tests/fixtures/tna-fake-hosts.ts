@@ -162,6 +162,10 @@ export class FakeGitHub extends FakeHost {
 			this.pulls.push(pull);
 			return { status: 201, body: pull };
 		}
+		if (s.method === "PATCH" && (m = /^\/pulls\/(\d+)$/.exec(path))) {
+			const pull = this.pulls.find((p) => p.number === Number(m![1]));
+			return { status: 200, body: Object.assign(pull, { base: { ref: s.body.base } }) };
+		}
 		if ((m = /^\/pulls\/(\d+)$/.exec(path))) return { status: 200, body: this.pulls.find((p) => p.number === Number(m![1])) };
 		if (/^\/commits\/\w+\/check-runs$/.test(path)) return { status: 200, body: this.checks };
 		if (/^\/commits\/\w+\/status$/.test(path)) return { status: 200, body: { statuses: [] } };
@@ -257,7 +261,7 @@ export class SourceDeliverer implements Deliverer {
 	remove(): void {
 		rmSync(this.dir, { recursive: true, force: true });
 	}
-	async deliver({ taskId }: DeliverInput): Promise<string> {
+	async deliver({ taskId, onto = "main" }: DeliverInput): Promise<string> {
 		const branch = `refs/heads/tna/${taskId}`;
 		const have = await this.#head(branch);
 		if (have) return have;
@@ -265,9 +269,9 @@ export class SourceDeliverer implements Deliverer {
 		const run = (...args: string[]) => execFileSync("git", ["-C", this.dir, ...args], { encoding: "utf8", env: { ...env, GIT_INDEX_FILE: tmp } }).trim();
 		const file = join(this.dir, ".git", `blob-${taskId}`);
 		writeFileSync(file, taskId);
-		run("read-tree", "main");
+		run("read-tree", onto);
 		run("update-index", "--add", "--cacheinfo", `100644,${run("hash-object", "-w", file)},${taskId}.txt`);
-		const commit = run("commit-tree", run("write-tree"), "-p", "main", "-m", taskId);
+		const commit = run("commit-tree", run("write-tree"), "-p", onto, "-m", taskId);
 		git(this.dir, "update-ref", branch, commit);
 		return commit;
 	}

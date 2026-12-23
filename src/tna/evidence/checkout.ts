@@ -43,6 +43,8 @@ export interface CheckoutSpec {
 	workspace: string;
 	/** 本地 source；没有时起点对象只能取自工作区 */
 	source?: string;
+	/** 起点是前一个子任务的成果时，起点对象所在的对象库 */
+	relay?: string;
 	/** 空字符串 = 起点是空仓库 */
 	base: string;
 	/** 审阅的是哪棵树；工作区此刻的内容对不上就不采 */
@@ -81,7 +83,7 @@ export async function checkout(spec: CheckoutSpec): Promise<Checkout> {
 		await init(gitDir);
 		if (spec.source) {
 			const objects = await run(["rev-parse", "--path-format=absolute", "--git-path", "objects"], {}, resolve(spec.source));
-			writeFileSync(join(gitDir, "objects/info/alternates"), `${objects}\n`);
+			writeFileSync(join(gitDir, "objects/info/alternates"), `${[objects, ...(spec.relay ? [spec.relay] : [])].join("\n")}\n`);
 		} else if (spec.base) {
 			// 经一次 fetch 让接收方重算对象 id：工作区的对象库 agent 改得动
 			const seed = join(dir, "seed.git");

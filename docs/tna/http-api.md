@@ -65,7 +65,7 @@ MessageResult = {
 
 ```ts
 TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"|"waitingOn"|"size"|"createdAt"|"updatedAt"|"version">
-  & { risk?: RiskLevel, parent?: string, children: number, blocking: number, autonomy?: AutonomyLevel, costUsd: number, delegator: string, pullRequests?: PullRequest[], releasedAt?: number }
+  & { risk?: RiskLevel, parent?: string, children: number, blocking: number, autonomy?: AutonomyLevel, costUsd: number, delegator: string, executor: string, pullRequests?: PullRequest[], releasedAt?: number }
 ```
 
 | 方法与路径 | 请求 | 响应 |
@@ -94,10 +94,13 @@ ConfirmRequest = {
   // 以草案为底的编辑；缺省 = 原样确认
   criteria?: { id?: string, text: string, check: "machine"|"human", checkId?: string, repo?: string }[],
   constraints?: string[], budget?: Budget, autonomy?: AutonomyLevel,
-  subtasks?: SubtaskPlan[],
+  // 拆成几步，每步一个 agent（缺省随 executor）。同一仓库里有 dependsOn 的，后一步从前一步的成果起步
+  subtasks?: { key: string, goal: string, repo: string, criteriaIds: string[], dependsOn: string[], executor?: { agent: string, model?: string } }[],
   rivals?: { agent: string, model?: string }[],   // 比稿：再找这几个各做一份，最多 3 个
 }
 ```
+
+**接力。** 同一仓库里有先后的子任务排成一条线（两个不相干的都要被第三个接着做时，它们也会分先后），各自的 diff 只含自己的改动。前一步重新送审或被取消后，后面已经动过手的收到 `upstream.changed`，改动搬到新起点上重做；有冲突时文件里留 `<<<<<<<` 标记。人接管着的不自动重做，提交时才搬，有冲突就退回并列出文件。没有配置 `source` 的仓库做不到，返回 400。`criteriaIds` 没分到的判据：机器检查每一步都跑，要人判断的归最后一步。
 
 **比稿。** 带 `rivals` 时同一份契约复制成几个任务，执行者各不相同（同一个 agent 的同一个模型返回 400），互相记在 `task.relations.rivals`。各自执行、各自检查、各自独立验证，不参与自动验收与批量接受。都送审时收件箱只占一格；`ReviewCard.rivals` 列出每一份的验证结论、通过的标准、风险、文件数与花费，证据更足的在前。接受其中一份，其余的自动取消。拆成子任务的需求、来自 issue / 流水线 / 告警的任务、`L0` 任务不能比稿。
 
@@ -367,7 +370,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `POST /memories/notices/:id/resolve` | `{ keep?: "new"\|"old"\|"both" }` | `{ rerun }`；`keep` 只用于「可能矛盾」的通知，不带则只关闭 |
 | `POST /tasks/:id/comments/:commentId/remember` | `{ content? }` | `{ memory, rerun }`；能看见任务的人都可以提，未经负责人的只成为提议 |
 | `GET /projects/:id/templates` | — | 模板与待确认的系统提议 |
-| `POST /projects/:id/templates/:taskType` | `{ name, criteria, constraints, budget?, autonomy?, subtasks }` | `{ template }` |
+| `POST /projects/:id/templates/:taskType` | `{ name, criteria, constraints, budget?, autonomy?, subtasks }`（`subtasks[].executor?` 指定由谁做） | `{ template }` |
 | `POST /projects/:id/templates/:taskType/status` · `DELETE /projects/:id/templates/:taskType` | `{ active }` · — | `{ template }` · 删除结果 |
 | `POST /tasks/:id/template` | `{ name? }` | `{ template }`，非负责人得到 `{ proposal }`，等负责人确认；限能操作该任务的人，契约须已确认 |
 | `POST /template-proposals/:id/confirm` · `/dismiss` | `{ body? }`（改过的模板）· — | `{ template }` · `{}` |

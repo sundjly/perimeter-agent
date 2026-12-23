@@ -8,6 +8,7 @@ import { type Core, clip, driverKey, errorText, isParent, sessionRefOf, writable
 import type { DeliverInput } from "./ports.ts";
 import { compareRivals } from "./rivals.ts";
 import { repoOf } from "./run-loop.ts";
+import { baseFor } from "./stack.ts";
 
 export const childrenOf = (core: Core, task: Task): Task[] => task.relations.children.map((id) => core.store.get(core.sys(task.tenantId), id));
 export const liveChildren = (core: Core, task: Task): Task[] => childrenOf(core, task).filter((c) => c.state !== "cancelled");
@@ -134,12 +135,18 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 	const { tenant_id: tenantId, task_id: taskId, repo, submission } = row;
 	const ctx = core.sys(tenantId);
 	const task = core.store.get(ctx, taskId);
+	const base = baseFor(core, task);
+	const before = base && core.settings.db.get<{ status: string }>("SELECT status FROM tna_orch_delivery WHERE tenant_id=? AND task_id=? AND repo=? ORDER BY submission DESC", tenantId, base.task.id, repo)?.status;
+	// 前一个还在路上：它到了会再来叫。放弃了的要告诉人，不然会一直等下去
+	if (before !== undefined && before !== "done" && before !== "abandoned") return;
+	const onto = before === "done" ? base!.task.delivery.findLast((d) => d.repo === repo)?.commit : undefined;
 	const input: DeliverInput = {
 		tenantId, taskId, repo, sessionRef: core.sessionOf(tenantId, taskId, repo),
 		message: `tna: ${task.title}\n\nTNA-Task: ${taskId}`,
 		// 取自任务状态而非时钟：重试得到同一个提交
 		date: task.enteredAt.accepted!,
 		expectedTree: row.tree,
+		...(onto ? { onto } : {}),
 	};
 	const where = [tenantId, taskId, repo, submission] as const;
 	const match = "WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?";
@@ -150,6 +157,7 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 		core.settings.db.run(`UPDATE tna_orch_delivery SET status=?, detail=?, attempts=?, next_at=?, escalated=MAX(escalated, ?) ${match}`, status, detail, attempts + 1, Math.max(core.now() + wait, notBefore), escalate, ...where);
 	});
 	try {
+		if (before === "abandoned") throw new TnaError("conflict", `前一个子任务「${base!.task.title}」的分支没有推送，这个接着它做的也推不了。自己处理完可以放弃这次推送`);
 		const commit = await core.trace.begin(task, { kind: "deliver", name: `推送 tna/${taskId}`, attrs: { repo, branch: `tna/${taskId}` } }).run(
 			() => core.tasks.effects.perform(ctx, taskId,
 				{ key: `deliver:${taskId}:${repo}:${submission}`, class: "branch_push", description: `推送 tna/${taskId}（${repo}）`, args: input },
@@ -165,11 +173,13 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 			else mark("done", null);
 		});
 		if (publish) {
-			await publish(core.store.get(ctx, taskId), commit, submission);
+			await publish(core.store.get(ctx, taskId), commit, submission, base?.task);
 			if (core.stopped) return;
 			mark("done", null);
 		}
 		release(core, task);
+		// 接着它做的那个在等
+		if (task.relations.parent !== undefined) startDeliveries(core);
 	} catch (err) {
 		if (core.stopped) return;
 		// 验收不回退；交付问题进收件箱。unavailable = 查不清推没推出去，要人看

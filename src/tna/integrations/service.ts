@@ -84,7 +84,7 @@ export class Integrations {
 		for (const r of options.config.requirements) this.#sources.set(`${r.tenantId}\0${r.id}`, createSource(r, net));
 		core.publisher = (tenantId, repo) => {
 			const cfg = this.#deps.repo(tenantId, repo);
-			return cfg?.github && ((task, commit, submission) => publish(this.#deps, cfg as RepoIntegration & { github: GitHubTarget }, task, commit, submission));
+			return cfg?.github && ((task, commit, submission, upstream) => publish(this.#deps, cfg as RepoIntegration & { github: GitHubTarget }, task, commit, submission, upstream));
 		};
 		core.inboxExtras = (ctx, mine) => releaseInbox(this.#deps, ctx, mine);
 		core.store.subscribe((e) => {
@@ -93,6 +93,13 @@ export class Integrations {
 			const task = core.store.find(core.sys(tenantId), taskId);
 			if (!task) return;
 			if (VISIBLE.has(body.type)) this.#store.touch(tenantId, [taskId, ...(task.relations.parent ? [task.relations.parent] : [])]);
+			// 叠在它上面的 PR 该改到目标分支了，不等下一次例行查看
+			if (body.type === "pull_request.updated" && body.pullRequest.state === "merged" && task.relations.parent) {
+				const { repo } = body.pullRequest;
+				for (const id of core.store.get(core.sys(tenantId), task.relations.parent).relations.children) {
+					if (core.store.get(core.sys(tenantId), id).pullRequests?.some((p) => p.repo === repo && p.stackedOn === `tna/${taskId}`)) this.#store.wakePull({ tenant_id: tenantId, task_id: id, repo });
+				}
+			}
 			if (body.type === "pull_request.updated" || body.type.startsWith("release.")) refreshAttention(this.#deps, task);
 			if (this.#started && ADVANCING.has(body.type)) this.#advance(tenantId, taskId);
 		});

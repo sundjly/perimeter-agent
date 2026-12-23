@@ -1,6 +1,6 @@
 /**
  * 验收后的交付：把审过的工作区内容作为起点之上的单个提交推到 `tna/<任务>`。
- * 只推这一个分支、从不 --force、从不合并。提交 id 由内容与传入时间唯一决定，
+ * 接力的子任务，提交接在前一个子任务已交付的提交后面。只推这一个分支、从不 --force、从不合并。提交 id 由内容与传入时间唯一决定，
  * 所以重试不会产生第二个提交，对账只需比较远端指向。
  */
 import { hashOf, TnaError } from "../db.ts";
@@ -30,12 +30,14 @@ export class GitBranchDeliverer implements Deliverer {
 		if (session.tenantId !== input.tenantId || session.taskId !== input.taskId || session.repo !== input.repo) {
 			throw new TnaError("forbidden", "工作区与交付任务不符");
 		}
+		// 起点里有前一个子任务的改动：它没交付就推，等于替它把没点头的东西推出去
+		if (session.stack !== undefined && input.onto === undefined) throw new TnaError("conflict", "本任务接着前一个子任务的成果做，要等它先交付");
 		return deliveryBranch(input.taskId);
 	}
 
 	#key(input: DeliverInput): string {
-		const { tenantId, taskId, repo, sessionRef, message, date, expectedTree } = input;
-		return hashOf({ tenantId, taskId, repo, sessionRef, message, date, expectedTree });
+		const { tenantId, taskId, repo, sessionRef, message, date, expectedTree, onto } = input;
+		return hashOf({ tenantId, taskId, repo, sessionRef, message, date, expectedTree, ...(onto ? { onto } : {}) });
 	}
 
 	async deliver(input: DeliverInput): Promise<string> {
@@ -44,7 +46,7 @@ export class GitBranchDeliverer implements Deliverer {
 			if (input.expectedTree !== undefined && snapshot.diff.tree !== input.expectedTree) {
 				throw new TnaError("conflict", "工作区内容在审阅之后发生了变化，拒绝交付");
 			}
-			const commit = await snapshot.commit(input.message, input.date);
+			const commit = await snapshot.commit(input.message, input.date, input.onto);
 			this.#git.saveDelivery(input.taskId, { key: this.#key(input), commit });
 			const before = await this.#git.remoteHead(input.sessionRef, branch);
 			if (before === commit) return commit;
@@ -71,7 +73,7 @@ export class GitBranchDeliverer implements Deliverer {
 			const known = saved?.key === this.#key(input) ? saved.commit : undefined;
 			if (head === known) return { happened: true, result: head };
 			return await this.#git.withSnapshot(input.sessionRef, async (snapshot): Promise<ReconcileResult> => {
-				const same = head === (known ?? await snapshot.commit(input.message, input.date))
+				const same = head === (known ?? await snapshot.commit(input.message, input.date, input.onto))
 					|| (input.expectedTree !== undefined && await snapshot.remoteTree(branch) === input.expectedTree);
 				// 分支上是别的内容：说不清是谁推的，交给人
 				return same ? { happened: true, result: head } : { happened: "unknown" };

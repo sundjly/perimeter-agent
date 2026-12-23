@@ -48,7 +48,7 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 | Memory | Personal, project and organization layers with sources, expiry and approval | Left to each agent | Left to each agent. [Bots keep Markdown memory](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx) |
 | Isolation | A clone per task. Optional local [microVM](#isolation-with-docker-sandboxes) per task | Optional worktree per thread | Worktree. Optional [VM per workspace](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) in your cloud account |
 | Several repositories | Subtasks by dependency, one review | [One thread across repositories](https://github.com/pingdotgg/t3code/blob/main/docs/user/multi-repo-projects.md) | [One task folder across repositories](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/model/multi-repo-projects.mdx) |
-| Several agents on one task | Each does its own version of the same contract. TNA checks and verifies every one, ranks them by evidence, and you accept one | [Subagents split up the work](https://github.com/pingdotgg/t3code/blob/main/docs/user/subagents.md) | [A coordinator hands out separate tasks](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx) |
+| Several agents on one task | Split it into steps, one agent each, where a later step builds on the code of the one before. Or let each do its own version and accept one. TNA checks and verifies every step and version | [Subagents split up the work](https://github.com/pingdotgg/t3code/blob/main/docs/user/subagents.md) | [A coordinator hands out separate tasks](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx) |
 | Change agent midway | Yes, with contract, evidence and feedback | Yes, in the same thread | [Yes, by handing off the chat](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/native-chat.mdx) |
 | Starts work by itself | GitHub and Linear issues, failed CI, alerts | [Schedules, webhooks, issues and PRs](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) | Slack, GitHub, Linear, [schedules](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/automations.mdx) |
 | Command line | Every feature, checked by a test | [Threads and workflows](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#host-scripts-t3-thread) | [Broad, and agents can use it too](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/overview.mdx) |
@@ -72,7 +72,7 @@ Others worth knowing: [Paradev](https://github.com/paradevai/paradev) (formerly 
 ## How a task moves
 
 1. **Delegate.** Write a sentence, or let labelled GitHub or Linear issues, failed pipelines and production alerts create tasks.
-2. **Confirm the contract.** Goal, acceptance criteria, constraints, budget, autonomy and which agent does it. For something tricky, tick a few more agents: each does its own version, and accepting one cancels the rest.
+2. **Confirm the contract.** Goal, acceptance criteria, constraints, budget, autonomy and which agent does it. You can split it into steps for different agents, say Codex on the backend, Claude Code on the frontend and pi on the tests. In the same repository each step starts from the code the previous one finished, and has its own checks, diff and pull request. If an earlier step is reworked, the later ones move onto the new code by themselves. For something tricky, tick a few more agents instead: each does its own version, and accepting one cancels the rest.
 3. **Do something else.** You're interrupted only for real choices, each with options, consequences and a recommendation. There's a daily limit per person, and the rest goes into a digest.
 4. **Review on one screen.** A verdict per criterion, before and after screenshots, the independent check, the reasons for the risk level, and what wasn't verified. Accept low-risk work in bulk.
 5. **Ship.** Push a branch, or open a GitHub pull request and follow its CI. A release always takes two confirmations from a person.
@@ -113,6 +113,12 @@ tna review 3f9a21c0 && tna diff 3f9a21c0
 
 ```bash
 tna accept 3f9a21c0
+```
+
+To split it between agents, name one per step. Each step continues from the one before:
+
+```bash
+tna confirm 3f9a21c0 --step codex="Rate-limit the login endpoint" --step claude="Show the retry time on the login page"
 ```
 
 Every API endpoint has a command, and a test fails the build if one is missing. Add `--json` for scripts, and run `tna help` for the full list. `tna login https://tna.example.com` connects to your team's server. Accepting still means looking: `tna accept` walks you through each section that must be read, and scripts have to name them.

@@ -6,7 +6,7 @@ import { TASK_STATES, type Task, type TaskState } from "../types.ts";
 import type { TnaAppPort } from "./app-port.ts";
 import { notFound, Reply, sendJson } from "./http.ts";
 import { route, type ApiRequest, type Route } from "./router.ts";
-import { AUTONOMY, ID, intText, onTask } from "./routes-common.ts";
+import { AUTONOMY, EXECUTOR, ID, intText, onTask } from "./routes-common.ts";
 import { arr, bool, int, invalid, num, obj, oneOf, opt, str, type Schema } from "./schema.ts";
 import type { View } from "./views.ts";
 
@@ -27,7 +27,6 @@ const INSPECTED = arr(str(64), 16);
 const REGION = obj({ x: num(0, 1), y: num(0, 1), w: num(0, 1), h: num(0, 1) });
 const REASON = obj({ reason: TEXT });
 
-const EXECUTOR = obj({ agent: ID, model: opt(str(100)) });
 const CONFIRM = obj({
 	expectedVersion: VERSION,
 	draftHash: opt(str(64)),
@@ -39,7 +38,7 @@ const CONFIRM = obj({
 	autonomy: opt(oneOf(AUTONOMY)),
 	executor: opt(EXECUTOR),
 	rivals: opt(arr(EXECUTOR, 3)),
-	subtasks: opt(arr(obj({ key: ID, goal: TEXT, repo: ID, criteriaIds: arr(ID, 100), dependsOn: arr(ID, 100) }), 50)),
+	subtasks: opt(arr(obj({ key: ID, goal: TEXT, repo: ID, criteriaIds: arr(ID, 100), dependsOn: arr(ID, 100), executor: opt(EXECUTOR) }), 50)),
 });
 
 const stateList: Schema<TaskState[]> = (v, p) => (typeof v === "string" ? v.split(",") : invalid(p, "必须是逗号分隔的状态"))

@@ -10,7 +10,7 @@ interface Open { kind: "human" | "queue"; name: string; startedAt: number; seq: 
 
 const TERMINAL: ReadonlySet<string> = new Set(["task.accepted", "task.cancelled", "task.failed", "task.taken_over"]);
 /** 这些事件之后任务在等执行槽（或等依赖） */
-const ENQUEUE: ReadonlySet<string> = new Set(["contract.confirmed", "changes.requested", "rerun.requested", "self_check.failed", "task.retried"]);
+const ENQUEUE: ReadonlySet<string> = new Set(["contract.confirmed", "changes.requested", "rerun.requested", "upstream.changed", "self_check.failed", "task.retried"]);
 
 /** 从事件推出「等人」和「排队」的区间；还没结束的 status = running */
 export function waitsOf(traceId: string, taskId: string, events: readonly TaskEvent[], opts: { parent?: boolean } = {}): TimelineSpan[] {

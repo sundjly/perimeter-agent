@@ -25,6 +25,8 @@ export interface DraftRequest {
 	kind: Task["kind"];
 	memoryDefaults: Criterion[];
 	template?: ContractTemplate;
+	relays?: (repo: string) => boolean;
+	agents?: { id: string; name: string }[];
 }
 export type DraftFn = (request: DraftRequest, meter: Meter) => Promise<ContractDraft>;
 

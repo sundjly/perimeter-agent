@@ -1,7 +1,7 @@
 /** 契约确认：先看待澄清的问题，再看验收标准，一个主按钮确认。 */
 import { h } from "../dom.js";
 import { tr, ts } from "../i18n.js";
-import { agentOptions, AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, rebaseContract, restoreSubtask, rivalOptions, stateLabel } from "../model.js";
+import { addSubtask, agentOptions, AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, orderOptions, rebaseContract, restoreSubtask, rivalOptions, splitTask, stateLabel } from "../model.js";
 import { button, empty, field, heading, input, section, select, tag } from "../ui.js";
 
 const openedAt = new Map();
@@ -59,6 +59,34 @@ function addRow(ctx, task, form, repoChecks) {
 		input(ctx, textKey, { placeholder: tr`再加一条标准`, ariaLabel: tr`新的验收标准` }),
 		select(ctx, typeKey, [["human", tr`人判断`], ...repoChecks.map((c, i) => [String(i), tr`机器检查：${c.repoName} · ${c.label}`])], { initial: "human", ariaLabel: tr`检查方式` }),
 		button(ctx, tr`添加`, add));
+}
+
+/** 每一步：做什么、谁来做、排在谁后面 */
+function steps(ctx, task, form) {
+	const agents = agentOptions(ctx.me.agents ?? []);
+	const main = form.executor || ctx.me.agents?.find((a) => a.default)?.id;
+	const inherit = agents.find(([v]) => v === main)?.[1];
+	const repos = task.draft.scope.resources.filter((r) => r.kind === "repo" && r.access === "write").map((r) => r.id);
+	const pick = (s, name, label, value, options, set) => options.length > 1 && h("select", {
+		value, ariaLabel: label, data: { key: `sub:${s.key}:${name}` },
+		on: {
+			change: (e) => {
+				set(e.target.value);
+				ctx.render();
+			},
+		},
+	}, options.map(([v, t]) => h("option", { value: v }, t)));
+	return h("ol", { className: "subtasks-edit" }, form.subtasks.map((s, i) => h("li", null,
+		h("span", { className: "step-no", ariaHidden: "true" }, String(i + 1)),
+		h("input", { type: "text", value: s.goal, placeholder: i === 0 ? tr`比如：写后端接口` : tr`比如：接上接口，做前端页面`, ariaLabel: tr`子任务 ${s.key} 的目标`, data: { key: `sub:${s.key}` }, on: { input: (e) => (s.goal = e.target.value) } }),
+		h("div", { className: "step-meta" },
+			s.mine && repos.length > 1 ? pick(s, "repo", tr`子任务 ${s.key} 改哪个仓库`, s.repo, repos.map((r) => [r, r]), (v) => (s.repo = v)) : repos.length > 1 && tag(s.repo),
+			pick(s, "agent", tr`子任务 ${s.key} 由谁做`, s.executor, agents.length > 1 ? [["", inherit ? tr`默认（${inherit}）` : tr`默认`], ...agents] : [], (v) => (s.executor = v)),
+			pick(s, "after", tr`子任务 ${s.key} 排在谁后面`, s.dependsOn.filter((k) => form.subtasks.some((x) => x.key === k)).join("\n"), orderOptions(form, s), (v) => (s.dependsOn = v ? v.split("\n") : [])),
+			button(ctx, tr`不做`, () => {
+				dropSubtask(form, s);
+				ctx.render();
+			}, { kind: "quiet", key: `sub:${s.key}:drop` })))));
 }
 
 function renderForm(ctx, task) {
@@ -139,20 +167,25 @@ function renderForm(ctx, task) {
 					},
 				}),
 				h("span", null, `${s}${draft.suggestedSize === s ? tr`（Agent 建议）` : ""}`)))),
-		draft.subtasks.length > 0 && section(tr`拆成 ${form.subtasks.length} 个子任务`,
-			h("ul", { className: "subtasks-edit" }, form.subtasks.map((s) => h("li", null,
-				tag(s.repo),
-				h("input", { type: "text", value: s.goal, ariaLabel: tr`子任务 ${s.key} 的目标`, data: { key: `sub:${s.key}` }, on: { input: (e) => (s.goal = e.target.value) } }),
-				button(ctx, tr`不做`, () => {
-					dropSubtask(form, s);
-					ctx.render();
-				}, { kind: "quiet" })))),
+		(draft.subtasks.length > 0 || form.subtasks.length > 0) && section(tr`拆成 ${form.subtasks.length} 个子任务`,
+			steps(ctx, task, form),
+			h("div", { className: "row" }, button(ctx, tr`再加一步`, () => {
+				addSubtask(form, draft);
+				ctx.render();
+			}, { kind: "quiet", key: "sub:add" })),
+			h("p", { className: "hint" }, tr`每一步都是单独的任务：各自检查、各自看改动、各自一个分支。同一个仓库里排在后面的，从前一步做完的代码接着做。`),
 			form.dropped.length > 0 && h("ul", { className: "dropped" }, form.dropped.map((d) => h("li", null,
 				h("span", { className: "hint" }, tr`不做：${d.subtask.goal}${d.criteria.length ? tr`（连同 ${d.subtask.repo} 的 ${d.criteria.length} 条机器检查）` : ""}`),
 				button(ctx, tr`撤销不做`, () => {
 					restoreSubtask(form, d);
 					ctx.render();
 				}, { kind: "link", key: `undrop:${d.subtask.key}` }))))),
+		draft.subtasks.length === 0 && form.subtasks.length === 0 && !task.origin && section(tr`分工`,
+			h("p", { className: "hint" }, tr`现在是一个 agent 从头做到尾。也可以拆成几步，比如一个写后端、一个写前端、一个补测试。`),
+			button(ctx, tr`拆成几步，分给不同的 agent`, () => {
+				splitTask(form, draft);
+				ctx.render();
+			}, { key: "sub:split" })),
 		section(tr`预算和自主程度`,
 			h("div", { className: "grid-fields" },
 				budgetInput("timeMin", tr`时长（分钟）`), budgetInput("costUsd", tr`费用（美元）`), budgetInput("interrupts", tr`最多打断次数`),

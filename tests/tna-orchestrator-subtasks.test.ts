@@ -161,13 +161,6 @@ it("L0 的多仓需求：人逐个接管提交后父任务照常聚合", async (
 	assert.equal(h.task(parent).state, "in_review", h.task(parent).failure?.reason);
 });
 
-it("确认时传入同仓库子任务之间的依赖：拒绝并说明", async (h) => {
-	const id = await h.delegate("暗色模式", { project: "multi", kind: "requirement" });
-	const sub = (key: string, repo: string, dependsOn: string[]) => ({ key, goal: key, repo, criteriaIds: [], dependsOn });
-	assert.throws(() => h.confirm(id, { subtasks: [sub("x", "a", []), sub("y", "b", ["x"]), sub("z", "a", ["y"])] }),
-		(err: unknown) => err instanceof TnaError && err.code === "invalid_input" && /同一仓库.*合并/.test(err.message));
-});
-
 it("上游离开 in_review 后下游不再开跑并说明原因，别的项目照常调度", async (h) => {
 	const inner = h.draft;
 	h.draft = async (r) => ({

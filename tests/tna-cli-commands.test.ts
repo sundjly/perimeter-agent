@@ -10,6 +10,7 @@ import { apiRoutes } from "../src/tna/cli/api-spec.ts";
 import { fieldsOf, parseCall, requireAll, UsageError } from "../src/tna/cli/args.ts";
 import { checkUrl, Client, targetOf } from "../src/tna/cli/client.ts";
 import { BROWSER_ONLY, commands, findCommand } from "../src/tna/cli/commands.ts";
+import { EXTRA, HANDLERS } from "../src/tna/cli/daily.ts";
 import { openHome } from "../src/tna/cli/home.ts";
 import { browserLogin } from "../src/tna/cli/login.ts";
 import { clean, generic, table } from "../src/tna/cli/render.ts";
@@ -78,6 +79,30 @@ describe("参数", () => {
 	});
 });
 
+test("确认契约：--step 拆成一步接一步，--assign 改谁来做；写错了当场说，不发请求", async (t) => {
+	const lines: string[] = [];
+	t.mock.method(console, "log", (line: unknown) => { lines.push(String(line)); });
+	const contract = { criteria: [{ id: "c1", text: "测试通过", check: "human", status: "pending", evidenceRefs: [] }], constraints: [], budget: { timeMin: 10, costUsd: 1, interrupts: 1 }, autonomy: "L2" };
+	const confirm = async (line: string[], subtasks: object[] = [], repos = ["web"]) => {
+		const task = { id: "task_1", title: "导出", kind: "task", state: "clarifying", version: 2, draft: { contract, subtasks, openQuestions: [], scope: { resources: repos.map((id) => ({ kind: "repo", id, access: "write" })) } } };
+		let sent: any;
+		const client = { json: async (method: string, _path: string, init?: { body: unknown }) => (method === "GET" ? { task, children: [] } : (sent = init!.body, { task })) };
+		const command = commands.find((c) => c.name === "confirm")!;
+		await HANDLERS.confirm!({ client, call: parseCall(command, ["task_1", ...line], EXTRA.confirm), project: () => undefined } as never);
+		return sent;
+	};
+	const sent = await confirm(["--step", "codex=写接口，返回 a=b", "--step", "claude/opus=做页面", "--step", "补测试"]);
+	assert.deepEqual(sent.subtasks.map((s: any) => [s.goal, s.executor, s.dependsOn]), [["写接口，返回 a=b", { agent: "codex" }, []], ["做页面", { agent: "claude", model: "opus" }, ["s1"]], ["补测试", undefined, ["s2"]]]);
+	assert.match(lines.join("\n"), /做页面.*claude\/opus · 排在 s1 后面/);
+	const drafted = [{ key: "api", goal: "接口", repo: "web", criteriaIds: ["c1"], dependsOn: [] }, { key: "ui", goal: "界面", repo: "web", criteriaIds: [], dependsOn: ["api"] }];
+	assert.deepEqual((await confirm(["--assign", "api=codex,ui=claude"], drafted)).subtasks.map((s: any) => s.executor.agent), ["codex", "claude"]);
+	assert.equal((await confirm([], drafted)).subtasks, undefined);
+	await assert.rejects(confirm(["--assign", "nope=codex"], drafted), /子任务有 api、ui/);
+	await assert.rejects(confirm(["--step", "x"], drafted), /已经拆好了/);
+	await assert.rejects(confirm(["--step", "x", "--step", "y"], [], ["a", "b"]), /--subtasks/);
+	await assert.rejects(confirm(["--step", "只有一步"]), /只有一个子任务就不用拆/);
+});
+
 test("输出：控制符进不了终端；中英文混排对得齐", () => {
 	assert.equal(clean("正常\x1b[2K\x1b[1A已通过\u202e\x07\n下一行"), "正常[2K[1A已通过\n下一行");
 	assert.equal(table([["中文", "b"], ["abcdef", "d"]]), "中文    b\nabcdef  d");
@@ -98,6 +123,14 @@ describe("对着真的服务", () => {
 			done({ code: err ? Number(err.code) : 0, out, err: stderr })));
 	};
 	const short = (id: string) => id.slice(5, 13);
+
+	test("看拆开的任务：每个子任务写明由谁做", async () => {
+		const parent = createTask(h.app, "alice", "alpha", "拆开的需求", { kind: "requirement" });
+		createTask(h.app, "alice", "alpha", "写接口", { parent: parent.id });
+		const { code, out, err } = await run("alice", ["show", parent.id]);
+		assert.equal(code, 0, err);
+		assert.match(out, /写接口 +m$/m);
+	});
 
 	test("看任务、留言、返工：短编号认得，版本号自己补", async () => {
 		const task = createTask(h.app, "alice", "alpha", "登录\x1b[8m藏起来的字");

@@ -25,6 +25,8 @@ export interface EvidenceServiceConfig {
 	browser?: BrowserLauncher;
 	/** 给了就把检出里的命令放进沙箱；浏览器只访问转发出来的端口，留在宿主 */
 	boxes?: Boxes;
+	/** 接力的子任务，起点提交在执行端自己的对象库里 */
+	relayObjects?(sessionRef: string): string | undefined;
 	setupTimeoutMs?: number;
 	commandTimeoutMs?: number;
 	/** 一次采集的总时限 */
@@ -85,9 +87,10 @@ export class EvidenceService implements EvidenceCollector {
 
 	async checkout(request: Pick<CollectRequest, "repo" | "sessionRef" | "signal"> & { diff: { baseCommit: string; tree: string } }): Promise<Checkout> {
 		const source = this.#config.repos[request.repo]?.source;
+		const relay = this.#config.relayObjects?.(request.sessionRef);
 		const trees = await checkout({
 			workspace: resolve(this.#config.workspaceRoot, request.sessionRef), base: request.diff.baseCommit, tree: request.diff.tree, signal: request.signal,
-			...(source ? { source } : {}),
+			...(source ? { source } : {}), ...(relay ? { relay } : {}),
 		});
 		const { boxes } = this.#config;
 		if (!boxes) return trees;

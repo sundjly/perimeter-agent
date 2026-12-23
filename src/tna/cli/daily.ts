@@ -2,13 +2,14 @@
 import { createInterface } from "node:readline/promises";
 import { ts } from "../../../web/tna/i18n.js";
 import {
-	AUTONOMY_LABELS, BLOCK_LABELS, categoryLabel, confirmRequest, contractForm, contractProblem, criterionLabel, decisionTiming, describeEvent,
-	EFFECT_LABELS, formatDuration, formatTime, formatUsd, label, progressText, riskInfo, stateLabel, VERIFIER_LABELS,
+	addSubtask, AUTONOMY_LABELS, BLOCK_LABELS, categoryLabel, confirmRequest, contractForm, contractProblem, criterionLabel, decisionTiming, describeEvent,
+	type ContractForm, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, progressText, riskInfo, stateLabel, VERIFIER_LABELS,
 } from "../../../web/tna/model.js";
 import { answer, stoppers } from "../../../web/tna/review-model.js";
 import { qrText } from "../../../web/tna/qr.js";
 import { connectStream } from "../../../web/tna/sse.js";
 import type { ContractDraft, DecisionRequest, InboxItem, ReviewCard, Task } from "../types.ts";
+import type { TaskSummary } from "../api/views.ts";
 import type { Call, Globals } from "./args.ts";
 import { UsageError } from "./args.ts";
 import { ApiError, type Client } from "./client.ts";
@@ -46,12 +47,12 @@ const raw = ({ call }: Context, value: unknown): boolean => {
 };
 
 type TaskView = Task & { draft?: ContractDraft };
-interface TaskReply { task: TaskView; draftHash?: string; progress?: Parameters<typeof progressText>[0]; children: { id: string; title: string; state: string }[] }
+interface TaskReply { task: TaskView; draftHash?: string; progress?: Parameters<typeof progressText>[0]; children: TaskSummary[] }
 const openDecisions = (task: Task): DecisionRequest[] => task.decisionRequests.filter((r) => r.status === "open");
 
 // ── 契约 ──
 
-function contractText(task: TaskView): string {
+function contractText(task: TaskView, steps: ContractForm["subtasks"] = contractForm(task).subtasks): string {
 	const draft = task.draft!;
 	const c = draft.contract;
 	const lines = [
@@ -60,7 +61,12 @@ function contractText(task: TaskView): string {
 		dim(ts("  ● 机器检查  ○ 由你判断")),
 	];
 	if (c.constraints.length) lines.push(heading("约束"), list(c.constraints));
-	if (draft.subtasks.length) lines.push(heading("拆成子任务"), ...draft.subtasks.map((s) => `  - ${clean(s.key)} [${s.repo}] ${text(s.goal)}`));
+	if (steps.length) {
+		lines.push(heading("拆成子任务"), ...steps.map((s) => {
+			const notes = [...(s.executor ? [clean(s.executor)] : []), ...(s.dependsOn.length ? [ts(`排在 ${s.dependsOn.map((k) => clean(k)).join("、")} 后面`)] : [])];
+			return `  - ${clean(s.key)} [${s.repo}] ${text(s.goal)}${notes.length ? dim(`  ${notes.join(" · ")}`) : ""}`;
+		}));
+	}
 	lines.push(heading("预算与自主等级"), ts(`  ${c.budget.timeMin} 分钟，${formatUsd(c.budget.costUsd)}，最多打断 ${c.budget.interrupts} 次；${label(AUTONOMY_LABELS, c.autonomy)}`));
 	if (draft.suggestedSize) lines.push(ts(`  建议规模 ${draft.suggestedSize}`));
 	if (draft.openQuestions.length) lines.push(heading("起草时拿不准的地方"), list(draft.openQuestions, "?"), dim(ts(`  补充说明：tna task redraft ${shortId(task.id)} --background "…"`)));
@@ -93,7 +99,7 @@ function taskText({ task, progress, children }: TaskReply): string {
 	if (task.state === "clarifying" && task.draft) lines.push(contractText(task));
 	if (task.plan.length && task.state !== "clarifying") lines.push(heading("计划"), ...task.plan.map((s) => `  ${s.status === "done" ? green("✓") : s.status === "active" ? cyan("▸") : " "} ${text(s.text)}`));
 	if (progress) lines.push(heading("子任务"), `  ${progressText(progress)}`);
-	if (children.length) lines.push(table(children.map((c) => [`  ${shortId(c.id)}`, stateLabel(c.state), c.title])));
+	if (children.length) lines.push(table(children.map((c) => [`  ${shortId(c.id)}`, stateLabel(c.state), c.title, dim(clean(executorName([], c.executor)))])));
 	for (const d of task.delivery) lines.push("", `${ts("已推送分支")} [${d.repo}] ${clean(d.branch)} ${dim(d.commit.slice(0, 12))}`);
 	const step = next(task);
 	if (step) lines.push("", `→ ${cyan(step)}`);
@@ -178,6 +184,25 @@ const accept: Handler = async (c) => {
 	say(out.confirmed < out.required ? `已确认 ${out.confirmed}/${out.required} 次；这是不可逆的改动，还要再单独确认一次` : `已验收：${clean(out.task.title)}`);
 };
 
+/** --step 把没拆的任务拆开；--assign 改已有子任务由谁做 */
+function divide(task: TaskView, form: ContractForm, globals: Globals): void {
+	const steps = typeof globals.step === "string" ? globals.step.split("\n") : [];
+	if (steps.length) {
+		if (task.draft!.subtasks.length) throw new UsageError("草案已经拆好了子任务：用 --assign 换谁来做，或用 --subtasks 整个重写");
+		if ((task.draft!.scope?.resources ?? []).filter((r) => r.kind === "repo" && r.access === "write").length > 1) throw new UsageError("这个任务改几个仓库，--step 说不清每一步改哪个：请用 --subtasks");
+		for (const step of steps) {
+			const [, executor = "", goal = ""] = /^(?:([^\s=]+)=)?(.*)$/s.exec(step)!;
+			addSubtask(form, task.draft, { goal, executor });
+		}
+	}
+	for (const pair of typeof globals.assign === "string" ? globals.assign.split(/[\n,]/).filter(Boolean) : []) {
+		const at = pair.indexOf("=");
+		const step = form.subtasks.find((s) => s.key === pair.slice(0, at).trim());
+		if (at < 1 || !step) throw new UsageError(`--assign 要写成 子任务=agent，子任务有 ${form.subtasks.map((s) => s.key).join("、") || "-"}`);
+		step.executor = pair.slice(at + 1).trim();
+	}
+}
+
 const confirm: Handler = async (c) => {
 	const { params, body, globals } = c.call;
 	const started = Date.now();
@@ -186,7 +211,8 @@ const confirm: Handler = async (c) => {
 	if (task.state !== "clarifying" || !task.draft) throw new UsageError(`现在不需要确认契约（${stateLabel(task.state)}）`);
 	const form = contractForm(task);
 	form.size = String(body.size ?? "");
-	if (!globals.json) console.log(`${bold(clean(task.title))}\n${contractText(task)}\n`);
+	divide(task, form, globals);
+	if (!globals.json) console.log(`${bold(clean(task.title))}\n${contractText(task, form.subtasks)}\n`);
 	if (task.kind === "requirement" && !form.size && interactive()) form.size = (await ask("需求规模（S、M、L）：")).toUpperCase();
 	const problem = contractProblem(task, form);
 	if (problem) throw new UsageError(task.kind === "requirement" && !form.size ? `${problem}：--size S|M|L` : problem);
@@ -374,4 +400,4 @@ async function pairDevice(c: Context): Promise<number | void> {
 
 export const HANDLERS: Record<string, Handler> = { "device pair": pairDevice, delegate, inbox, tasks, show, confirm, decide, review, accept, diff, watch, wait, "release confirm": releaseConfirm, "task events": events };
 /** 命令自己加的旗标 */
-export const EXTRA: Record<string, Record<string, { type: "string" | "boolean" }>> = { wait: { timeout: { type: "string" } } };
+export const EXTRA: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = { confirm: { step: { type: "string", multiple: true }, assign: { type: "string", multiple: true } }, wait: { timeout: { type: "string" } } };

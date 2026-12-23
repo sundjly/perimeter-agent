@@ -291,7 +291,8 @@ export class TnaApp implements TnaCommands {
 				...(input.executor ? { executor: this.#executor(input.executor) } : {}),
 			};
 			// 草案分解引用的判据可能被人删掉了，planSubtasks 之后按现存判据取
-			const plans = planSubtasks(task.intent.goal, scope, contract, input.subtasks ?? draft.subtasks);
+			const plans = planSubtasks(task.intent.goal, scope, contract, input.subtasks ?? draft.subtasks, (repo) => core.settings.executor.relays?.(repo) ?? false)
+				.map((p) => (p.executor ? { ...p, executor: this.#executor(p.executor) } : p));
 			const rivals = (input.rivals ?? []).map((r) => this.#executor(r));
 			checkRivals(core, task, contract, rivals, plans.length > 0);
 			const confirmed = core.store.append(plain, taskId, [
@@ -336,6 +337,8 @@ export class TnaApp implements TnaCommands {
 				const notes = [s.feedback, `上一次运行失败后，人要求重试：${reason}`];
 				if (renew) {
 					s.sessionEpoch = (s.sessionEpoch ?? 0) + 1;
+					delete s.baseTree;
+					delete s.moved;
 					s.replayHistory = true;
 					notes.push(`${s.poisoned ? "上一次运行发给模型的内容被拒绝" : "原来的会话或工作区无法恢复"}。工作区已重置，之前的改动都丢失了，请从头做。`);
 					delete s.poisoned;

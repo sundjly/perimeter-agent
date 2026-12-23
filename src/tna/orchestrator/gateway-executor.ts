@@ -13,7 +13,7 @@ import { type ExecutionBackend, TIMEOUT_EXIT } from "../../gateway/execution-bac
 import type { ClientCommand, ClientEvent, MessageView, ToolView, Usage as GatewayUsage } from "../../protocol/types.ts";
 import { TnaError } from "../db.ts";
 import { costOf } from "./model-client.ts";
-import type { ApprovalRequest, ExecResult, Executor, PriceTable, RunHandle, RunHooks, RunOutcome, RunSpec, RunStep, WorkspaceDiff } from "./ports.ts";
+import type { ApprovalRequest, ExecResult, Executor, PriceTable, RunHandle, RunHooks, RunOutcome, RunSpec, RunStep, WorkBase, WorkspaceDiff } from "./ports.ts";
 import { GIT_TIMEOUT_MS, ID, SessionGone, type SessionRecord, Store, sweepOnce, WorkspaceGit } from "./workspace-git.ts";
 
 export { sweepGitTemps, type Snapshot, WorkspaceGit } from "./workspace-git.ts";
@@ -733,6 +733,15 @@ export class GatewayExecutor implements Executor {
 		return this.git.withSnapshot(sessionRef, async (snapshot) => snapshot.diff);
 	}
 
+	relays(repo: string): boolean {
+		return this.git.relays(repo);
+	}
+
+	async rebase(sessionRef: string, base: WorkBase | null): Promise<string[]> {
+		if (this.#active.has(sessionRef)) throw new TnaError("conflict", "会话里还有进行中的运行");
+		return this.git.rebase(sessionRef, base);
+	}
+
 	async release(sessionRef: string): Promise<void> {
 		if (!ID.test(sessionRef)) throw new TnaError("invalid_input", "非法的 sessionRef");
 		if (this.#active.has(sessionRef)) throw new TnaError("conflict", "会话里还有进行中的运行");
@@ -752,6 +761,7 @@ export class GatewayExecutor implements Executor {
 		}
 		rmSync(join(this.#config.workspaceRoot, sessionRef), { recursive: true, force: true });
 		rmSync(join(this.#config.workspaceRoot, ".homes", sessionRef), { recursive: true, force: true });
+		this.git.forget(sessionRef);
 		this.#store.write("sessions", sessionRef, { ...record, released: true });
 	}
 

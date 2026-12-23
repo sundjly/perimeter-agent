@@ -8,6 +8,7 @@ import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } fr
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
 import { type AgentReport, parseReport } from "./report.ts";
 import { RunTrace } from "./run-trace.ts";
+import { type Base, baseFor, upstreamOf, workBase } from "./stack.ts";
 import { syncTaskMemory } from "./task-memory.ts";
 import { AGENT_DECISION_TIMEOUT_MIN, MAX_COMMANDS_PER_TASK, MAX_LOST_RUNS, PLAN_TIMEOUT_MIN } from "./settings.ts";
 
@@ -85,7 +86,7 @@ function actionableComments(core: Core, task: Task, state: OrchState) {
 		&& core.mayAct({ tenantId: task.tenantId, actor: { kind: "human", id: c.by } }, task));
 }
 
-function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason, purpose: ActiveRun["purpose"], sections: RunPromptInput["sections"], answers: DecisionRequest[]): string {
+function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason, purpose: ActiveRun["purpose"], sections: RunPromptInput["sections"], answers: DecisionRequest[], base: Base | undefined): string {
 	const feedback = [
 		state.feedback,
 		...actionableComments(core, task, state).map((c) => `评论（${c.by}）：${c.text}${anchorText(c.anchor)}`),
@@ -108,6 +109,7 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 				...(a.resolution!.note ? { note: a.resolution!.note } : {}),
 			})),
 		} : {}),
+		...(base || state.moved ? { base: { ...(base ? { title: base.task.title } : {}), moved: state.moved === true } } : {}),
 		...(state.replayHistory ? { history: humanHistory(core, task) } : {}),
 		...(feedback ? { feedback } : {}),
 		...(reason !== "first" && prior ? { priorSummary: prior } : {}),
@@ -122,7 +124,18 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 	const { tenantId, id } = task;
 	return core.tx(() => {
-		const state = core.state(tenantId, id);
+		const base = baseFor(core, task);
+		const stacked = upstreamOf(core, task) !== undefined || core.state(tenantId, id).baseTree != null;
+		const tree = base?.tree ?? null;
+		// 起点换了：只补报告块没有意义，得回去看代码
+		const state = !stacked ? core.state(tenantId, id) : core.update(tenantId, id, (s) => {
+			if (s.baseTree !== undefined && s.baseTree !== tree) {
+				s.moved = true;
+				s.nextReason = "upstream_changed";
+				delete s.repair;
+			}
+			s.baseTree = tree;
+		});
 		const repo = repoOf(core, task);
 		const runId = core.newId("run");
 		// 降了自主等级后，执行运行的格式修复也作废：先出计划
@@ -135,7 +148,7 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		const { manifest, sections } = compileManifest(core, task, runId, repo, executor.label);
 		compiling.end("ok", { manifest: manifest.id, items: manifest.items.length, tokens: manifest.tokensUsed, tokenBudget: manifest.tokenBudget });
 		const answers = repair ? [] : unconsumedAnswers(task, state);
-		const prompt = repair ? buildFormatRepairPrompt(repair.reason) : buildPrompt(core, task, state, reason, purpose, sections, answers);
+		const prompt = repair ? buildFormatRepairPrompt(repair.reason) : buildPrompt(core, task, state, reason, purpose, sections, answers, base);
 		const agent = core.agent(task).actor;
 		const started = core.append(tenantId, agent, id, { type: "run.started", runId, manifestId: manifest.id, model: executor.label, reason });
 		const exceeded = spendExceeded(core, started);
@@ -146,6 +159,7 @@ function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 		const run: ActiveRun = {
 			runId, repo, executor, sessionRef: core.sessionOf(tenantId, id, repo), manifestId: manifest.id, purpose, approvers: approversOf(task),
 			promptBlob: core.memory.store.linkPrompt(tenantId, manifest.id, core.settings.db.putBlob(tenantId, prompt)),
+			...(stacked ? { base: workBase(core, base) } : {}),
 			// 只重写报告块的运行沿用原运行带过的内容
 			messageIds: repair?.messageIds ?? attachedMessages(core, task).map((m) => m.id),
 			answered: repair?.answered ?? answers.map((a) => a.id),
@@ -167,6 +181,7 @@ export function launchRun(core: Core, tenantId: string, taskId: string): void {
 			runId: run.runId, tenantId, taskId, repo: run.repo, sessionRef: run.sessionRef, model: executor.label,
 			prompt: Buffer.from(prompt!.bytes).toString("utf8"), approvers: run.approvers,
 			...(executor.agent ? { agent: executor.agent } : {}), ...(executor.model ? { agentModel: executor.model } : {}),
+			...(run.base === undefined ? {} : { base: run.base }),
 			readOnly: run.purpose === "plan", stepApproval: task.contract?.autonomy === "L1",
 			...(task.contract ? { maxCostUsd: Math.max(0, task.contract.budget.costUsd - task.usage.costUsd) } : {}),
 		};
@@ -426,6 +441,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			// 只记真正写进过提示词的答复
 			s.answered = [...new Set([...s.answered, ...(run.answered ?? [])])];
 			delete s.replayHistory;
+			delete s.moved;
 		});
 		// 运行期间又有人补充了话：这份结果没有考虑它，带上再跑一轮
 		if (report.status === "done" && !sameMessages(core, fresh, run.messageIds)) core.update(tenantId, taskId, (s) => { s.nextReason = "changes"; });

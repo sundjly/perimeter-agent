@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 import type { AuditInput } from "../../audit/log.ts";
 import { TnaError } from "../db.ts";
 import { costOf } from "../orchestrator/model-client.ts";
-import type { ExecResult, Executor, RunHandle, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "../orchestrator/ports.ts";
+import type { ExecResult, Executor, RunHandle, RunHooks, RunOutcome, RunSpec, WorkBase, WorkspaceDiff } from "../orchestrator/ports.ts";
 import type { CommandPolicy } from "../orchestrator/settings.ts";
 import { ID, SessionGone, type SessionRecord, Store, sweepOnce, WorkspaceGit } from "../orchestrator/workspace-git.ts";
 import { runAcp } from "./acp.ts";
@@ -348,6 +348,8 @@ class AgentRun implements RunHandle {
 			store.write("agent-sessions", spec.sessionRef, { conversations: {}, gitConfig: readFileSync(join(workspace, ".git/config"), "utf8"), ...(setup ? { setup } : {}) } satisfies AgentSession);
 		}
 		const session = store.read<AgentSession>("agent-sessions", spec.sessionRef)!;
+		// 换过起点的工作区，.git 是新的
+		resetGitDir(workspace, session.gitConfig);
 		if (config.boxes && agent) this.#call(() => this.#hooks.onProgress("准备沙箱"));
 		const opened = agent && await this.#deps.openBox(spec.sessionRef, agent.id, kitOf(agent));
 		const box = opened?.box;
@@ -571,6 +573,17 @@ export class AgentExecutor implements Executor {
 		return this.git.withSnapshot(sessionRef, async (snapshot) => snapshot.diff);
 	}
 
+	relays(repo: string): boolean {
+		return this.git.relays(repo);
+	}
+
+	async rebase(sessionRef: string, base: WorkBase | null): Promise<string[]> {
+		if (this.#active.has(sessionRef)) throw new TnaError("conflict", "会话里还有进行中的运行");
+		const conflicts = await this.git.rebase(sessionRef, base);
+		resetGitDir(this.workspacePath(sessionRef), this.#store.read<AgentSession>("agent-sessions", sessionRef)?.gitConfig);
+		return conflicts;
+	}
+
 	async release(sessionRef: string): Promise<void> {
 		if (!ID.test(sessionRef)) throw new TnaError("invalid_input", "非法的 sessionRef");
 		if (this.#active.has(sessionRef)) throw new TnaError("conflict", "会话里还有进行中的运行");
@@ -582,6 +595,7 @@ export class AgentExecutor implements Executor {
 		for (const id of session?.remotes ?? []) await remotes?.[id]?.release(sessionRef);
 		rmSync(join(this.#config.workspaceRoot, sessionRef), { recursive: true, force: true });
 		rmSync(join(this.#stateDir, CONVERSATIONS, sessionRef), { recursive: true, force: true });
+		this.git.forget(sessionRef);
 		this.#store.write("sessions", sessionRef, { ...record, released: true });
 	}
 

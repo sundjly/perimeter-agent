@@ -5,8 +5,7 @@ import { THEMES as SERVER_THEMES } from "../src/tna/api/routes-trace.ts";
 import { createApi } from "../web/tna/api.js";
 import { normalizeAppearance, THEMES } from "../web/tna/appearance.js";
 import { groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
-import {
-	acceptState, batchEligibility, confirmRequest, contractForm, contractEdited, contractProblem, rebaseContract, createAttention, createInspection, createLatest,
+import { addSubtask, splitTask, orderOptions, droppedRepos, dropSubtask, 	acceptState, batchEligibility, confirmRequest, contractForm, contractEdited, contractProblem, rebaseContract, createAttention, createInspection, createLatest,
 	decisionTiming, describeChanges, describeEvent, foldEvents, formatMetric, formatSample, formatUsd, formatWhen, inboxRoute, isStale, progressText, riskInfo, searchEntries,
 	goalState, niceMax, sidebarGroups, verdictView,
 } from "../web/tna/model.js";
@@ -421,4 +420,52 @@ test("管理页每一块有自己的地址", () => {
 	assert.deepEqual(parseHash("#/admin/billing"), { view: "admin", id: "billing" });
 	assert.deepEqual(parseHash("#/admin"), { view: "admin" });
 	assert.equal(formatHash({ view: "admin", id: "tokens" }), "#/admin/tokens");
+});
+
+test("分工：没拆的拆成几步，默认一步接一步；每步的 agent 随请求发出", () => {
+	const plain = { version: 1, draft: { ...task().draft, subtasks: [], scope: { resources: [{ kind: "repo", id: "r", access: "write" }, { kind: "repo", id: "ref", access: "read" }] } } };
+	const form = contractForm(plain);
+	assert.equal(confirmRequest(plain, form, 1).subtasks, undefined);
+	splitTask(form, plain.draft);
+	assert.match(contractProblem(plain, form), /没写目标/);
+	Object.assign(form.subtasks[0]!, { goal: "后端", executor: "codex" });
+	Object.assign(form.subtasks[1]!, { goal: "前端", executor: "claude/opus" });
+	addSubtask(form, plain.draft, { goal: "测试" });
+	assert.deepEqual(confirmRequest(plain, form, 1).subtasks, [
+		{ key: "s1", goal: "后端", repo: "r", criteriaIds: [], dependsOn: [], executor: { agent: "codex" } },
+		{ key: "s2", goal: "前端", repo: "r", criteriaIds: [], dependsOn: ["s1"], executor: { agent: "claude", model: "opus" } },
+		{ key: "s3", goal: "测试", repo: "r", criteriaIds: [], dependsOn: ["s2"] },
+	]);
+	assert.deepEqual(orderOptions(form, form.subtasks[0]), [["", "不用等"]], "排在它后面的不能选，会绕成圈");
+	assert.deepEqual(orderOptions(form, form.subtasks[2]).map(([v]) => v), ["", "s1", "s2"]);
+	// 去掉中间一步，后面的接到前面去
+	dropSubtask(form, form.subtasks[1]);
+	assert.deepEqual(form.subtasks.map((s) => [s.key, s.dependsOn]), [["s1", []], ["s3", ["s1"]]]);
+	dropSubtask(form, form.subtasks[1]);
+	assert.match(contractProblem(plain, form), /只有一个子任务就不用拆/);
+	dropSubtask(form, form.subtasks[0]);
+	assert.equal(contractProblem(plain, form), "");
+	assert.equal(confirmRequest(plain, form, 1).subtasks, undefined);
+});
+
+test("分工：几个仓库就各做各的；不做草案里的一步，后面的接它前面那步", () => {
+	const scope = { resources: ["web", "api"].map((id) => ({ kind: "repo", id, access: "write" })) };
+	const form = contractForm({ version: 1, draft: { ...task().draft, subtasks: [] } });
+	splitTask(form, { subtasks: [], scope });
+	assert.deepEqual(form.subtasks.map((s) => [s.repo, s.dependsOn]), [["web", []], ["api", []]]);
+	assert.deepEqual([...droppedRepos({ subtasks: [], scope }, { subtasks: form.subtasks.slice(0, 1) })], ["api"]);
+
+	const chain = task();
+	chain.draft.subtasks.push({ key: "c", goal: "做丙", repo: "r", criteriaIds: [], dependsOn: ["b"] } as never);
+	const kept = contractForm(chain);
+	dropSubtask(kept, kept.subtasks[1]);
+	assert.deepEqual((confirmRequest(chain, kept, 1).subtasks as any[]).map((s) => [s.key, s.dependsOn]), [["a", []], ["c", ["a"]]]);
+	// 草案在编辑时更新：选好的 agent、先后和自己加的一步都留着
+	const base = contractForm(chain);
+	const mine = contractForm(chain);
+	mine.subtasks[0]!.executor = "codex";
+	mine.subtasks[2]!.dependsOn = ["a"];
+	addSubtask(mine, chain.draft, { goal: "做丁" });
+	const next = rebaseContract(base, mine, { ...chain, version: 4 });
+	assert.deepEqual(next.subtasks.map((s) => [s.goal, s.executor, s.dependsOn]), [["做甲", "codex", []], ["做乙", "", ["a"]], ["做丙", "", ["a"]], ["做丁", "", ["c"]]]);
 });

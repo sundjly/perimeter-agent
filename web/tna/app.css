@@ -416,14 +416,17 @@ details[open] > summary::after { transform: rotate(45deg); }
 .criterion-edit textarea { flex: 1 1 360px; min-width: 0; width: auto; field-sizing: content; resize: none; }
 @supports not (field-sizing: content) { .criterion-edit textarea:focus, .delegate .delegate-text:focus { min-height: 6em; } }
 /* 看着像正文，点进去才像输入框 */
-.criterion-edit textarea:not(:hover, :focus), .subtasks-edit input:not(:hover, :focus) { border-color: transparent; background: none; }
+.criterion-edit textarea:not(:hover, :focus), .subtasks-edit input:not(:hover, :focus, :placeholder-shown) { border-color: transparent; background: none; }
 .criterion-edit textarea, .subtasks-edit input { padding-left: var(--s2); margin-left: calc(-1 * var(--s2)); }
 .dropped { list-style: none; padding: 0; }
 .criterion-meta { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin-left: auto; }
 .criterion-meta .tag { margin-right: 0; }
 .criterion-meta details code { display: block; }
-.subtasks-edit li { display: flex; gap: var(--s3); align-items: center; padding: var(--s1) 0; border-bottom: 1px solid var(--line); }
-.subtasks-edit input { flex: 1; min-width: 0; }
+.subtasks-edit li { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); align-items: center; padding: var(--s1) 0; border-bottom: 1px solid var(--line); }
+.subtasks-edit input { flex: 1 1 280px; min-width: 0; }
+.step-no { flex: none; width: 1.5em; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.step-meta { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.step-meta select { width: auto; max-width: 14em; }
 .grid-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 var(--s3); }
 .scope .tag { white-space: normal; }
 

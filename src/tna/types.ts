@@ -113,6 +113,8 @@ export interface SubtaskPlan {
 	repo: string;
 	criteriaIds: string[];
 	dependsOn: string[];
+	/** 交给谁做；缺省随整份契约 */
+	executor?: ExecutorChoice;
 }
 
 export interface ContractDraft {
@@ -265,6 +267,8 @@ export interface PullRequest {
 	state: "open" | "merged" | "closed";
 	/** 分支当前指向；与交付的提交不同 = 审阅之后又有人往分支上加了东西 */
 	head: string;
+	/** 叠在哪个 tna/ 分支上；直接开在目标分支上时没有 */
+	stackedOn?: string;
 	checks?: { state: "pending" | "passed" | "failed"; total: number; passed: number; failing: string[] };
 	mergeCommit?: string;
 	mergedAt?: number;
@@ -434,7 +438,7 @@ export type TaskEventBody =
 	| { type: "task.created"; kind: Task["kind"]; taskType: string; project: string; title: string; intent: Task["intent"]; ownership: Ownership; parent?: string; dependsOn?: string[] }
 	| { type: "contract.drafted"; draft: ContractDraft }
 	| { type: "contract.confirmed"; contract: Contract; scope: Scope; size?: RequirementSize; subtasks: SubtaskPlan[]; inheritedFrom?: string; tookMs?: number }
-	| { type: "run.started"; runId: string; manifestId: string; model: string; reason: "first" | "changes" | "self_check_failed" | "context_corrected" | "recovered" | "resumed" }
+	| { type: "run.started"; runId: string; manifestId: string; model: string; reason: "first" | "changes" | "self_check_failed" | "context_corrected" | "upstream_changed" | "recovered" | "resumed" }
 	| { type: "plan.updated"; plan: PlanStep[] }
 	| { type: "checkpoint.saved"; checkpoint: CheckpointRef }
 	| { type: "decision.recorded"; decision: Decision }
@@ -456,6 +460,8 @@ export type TaskEventBody =
 	| { type: "comment.withdrawn"; commentId: string }
 	/** 记忆被纠正引起的自动重跑：算返工指标，但不是人提的修改意见 */
 	| { type: "rerun.requested"; summary: string; memoryIds: string[] }
+	/** 同一仓库里排在前面的子任务内容变了，本任务要换到它的新成果上重做 */
+	| { type: "upstream.changed"; taskId: string; title: string }
 	| { type: "changes.requested"; summary: string; commentIds: string[]; cause?: ReviewComment["cause"] }
 	| { type: "review.confirmed"; by: string }
 	| { type: "task.accepted"; policyId?: string; confirmations: string[] }

@@ -71,6 +71,7 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 | `review.ready` | verifying | in_review | 必须已有 risk |
 | `changes.requested` | in_review | changes_requested | 人提出 |
 | `rerun.requested` | in_review | changes_requested | 记忆纠正引起的自动重跑，带记忆 id；算上下文返工，不算一次通过 |
+| `upstream.changed` | in_review | changes_requested | 同仓库里排在前面的子任务变了；仅系统，带子任务 id 与标题 |
 | `task.accepted` | in_review | accepted | human；或 policy，且风险恰为 R0、autonomy 为 L4、带 policyId。R3 需要两次确认（`review.confirmed`），其中第二次来自人 |
 | `task.taken_over` | clarifying 至 changes_requested 的任一状态 | running | executor 变为 `human:<id>`，自动运行停止 |
 | `task.failed` | 任一未终结 | failed | |
@@ -210,7 +211,16 @@ agent 给决策方案附的样稿可以是 markdown，或工作区里的图片�
 
 ### 6.6 分解与聚合
 
-契约草案可带 `subtasks`。父契约确认后创建子任务，子契约由系统从父契约派生，scope 必须是父的子集。同一仓库的子任务之间不允许依赖（各自从默认分支起步，拿不到对方的代码）：起草时合并，人确认时拒绝。父任务即使是 L0 也会聚合，因为聚合不起 agent。兄弟依赖返工并重新提交后，已开始的下游不自动重做，审阅卡把「基于旧版」列为未验证项。子任务到达 in_review 时不单独进收件箱；全部就绪后父任务进入 in_review，风险取子任务最大值，审阅卡列共性与逐个差异。接受父任务会接受其全部子任务。
+契约草案可带 `subtasks`。父契约确认后创建子任务，子契约由系统从父契约派生，scope 必须是父的子集。每个子任务可以指定执行者。同一仓库里有先后的子任务接力，见下。父任务即使是 L0 也会聚合，因为聚合不起 agent。跨仓库的兄弟依赖返工并重新提交后，已开始的下游不自动重做，审阅卡把「基于旧版」列为未验证项。子任务到达 in_review 时不单独进收件箱；全部就绪后父任务进入 in_review，风险取子任务最大值，审阅卡列共性与逐个差异。接受父任务会接受其全部子任务。
+
+**同仓库接力**（`orchestrator/stack.ts`、`workspace-git.ts`）：
+
+- **一条线**：起点只能有一个，所以一个子任务在同仓库里的全部上游按拓扑序排成一条线，缺的先后补上。起点取往前第一个真有改动的上游。
+- **接受之前不推任何东西**：上游的成果做成一个提交，放在 TNA 状态目录 `relay/<会话>/<树>.git`，不写用户的仓库；对象取自这里和用户仓库，不取自 agent 改得动的工作区。下游的 diff 以它为底，只含自己的改动。
+- **上游变了**：上游重新进入 in_review 或取消时，起点不同的下游重做。换起点在原工作区里做：新内容先在旁边备好，记下「正在换」，再由 git 就地写入并替换 `.git`，每一步可重做。未变的文件、被忽略的文件和目录本身都不动，换之前的内容留在 `refs/tna/before`。
+- **交付**：下游等上游交付完成，提交的父提交就是上游交付的那个，且两者内容必须与审阅时的起点一致，否则拒绝。上游放弃推送时，下游报错说明，不替它推。
+- **GitHub**：下游 PR 的目标是上游的分支。上游 PR 合并后，下游 PR 改到目标分支（走副作用账本，应答丢失不会重复）。叠着的 PR 合并到上游分支不算上线，要等上游也合并。
+- **没有本地 `source` 的仓库**不能接力：起草时合并，人确认时拒绝。
 
 ### 6.7 链路追踪
 

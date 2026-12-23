@@ -19,6 +19,14 @@ interface Part { task: Task; commit: string; pull?: NonNullable<Task["pullReques
 const rootOf = (core: Core, task: Task): Task => (task.relations.parent ? core.store.get(core.sys(task.tenantId), task.relations.parent) : task);
 const jobKey = (task: Task, repo: string): string => `release-step\0${task.tenantId}\0${task.id}\0${repo}`;
 
+/** 合并到目标分支了没有：叠在别的 PR 上的，要等垫在下面的也合并 */
+function landed(core: Core, task: Task, pull: Part["pull"]): boolean {
+	if (pull?.state !== "merged") return false;
+	if (!pull.stackedOn) return true;
+	const under = core.store.find(core.sys(task.tenantId), pull.stackedOn.slice("tna/".length));
+	return !!under && landed(core, under, under.pullRequests?.find((p) => p.repo === pull.repo));
+}
+
 /** 顶层任务名下各仓库的交付；undefined = 还有没到位的（没推完、PR 没合并） */
 function partsOf(d: DeliveryDeps, root: Task): Map<string, Part[] | undefined> {
 	const { core } = d;
@@ -30,7 +38,7 @@ function partsOf(d: DeliveryDeps, root: Task): Map<string, Part[] | undefined> {
 			const delivered = task.delivery.findLast((x) => x.repo === row.repo);
 			const pull = task.pullRequests?.find((p) => p.repo === row.repo);
 			const github = d.repo(task.tenantId, row.repo)?.github !== undefined;
-			const ready = delivered && (github ? pull?.state === "merged" : row.status === "done");
+			const ready = delivered && (github ? landed(core, task, pull) : row.status === "done");
 			const have = out.has(row.repo) ? out.get(row.repo) : [];
 			out.set(row.repo, ready && have ? [...have, { task, commit: delivered.commit, ...(pull ? { pull } : {}) }] : undefined);
 		}
@@ -62,7 +70,7 @@ export function advance(d: DeliveryDeps, tenantId: string, taskId: string): void
 			// 没有发布命令：合并即上线。先合并的先记，不等别的子任务
 			for (const t of [root, ...root.relations.children.map((id) => core.store.get(core.sys(tenantId), id))]) {
 				const pull = t.pullRequests?.find((p) => p.repo === repo && p.state === "merged");
-				if (!pull || t.releasedAt !== undefined) continue;
+				if (!pull || !landed(core, t, pull) || t.releasedAt !== undefined) continue;
 				core.append(tenantId, core.sys(tenantId).actor, t.id, { type: "release.recorded", repo, at: pull.mergedAt ?? core.now(), ref: pull.mergeCommit ?? pull.head, by: pull.mergedBy ? `github:${pull.mergedBy}` : "github" });
 			}
 		}

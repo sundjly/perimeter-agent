@@ -206,6 +206,8 @@ export function parseExecutor(value) {
 	return at < 0 ? { agent: value } : { agent: value.slice(0, at), model: value.slice(at + 1) };
 }
 
+export const executorValue = (choice) => (choice ? [choice.agent, choice.model].filter(Boolean).join("/") : "");
+
 /** 还能再找谁各做一份：去掉已经选来做的那个。拆开的、从外面来的、人自己做的都不行（服务端同样拦） */
 export function rivalOptions(agents, task, form) {
 	if (task.origin || form.subtasks.length > 0 || form.autonomy === "L0") return [];
@@ -235,7 +237,7 @@ export function contractForm(task) {
 		executor: "",
 		rivals: [],
 		size: "",
-		subtasks: draft.subtasks.map((s) => ({ ...s })),
+		subtasks: draft.subtasks.map((s) => ({ ...s, executor: executorValue(s.executor) })),
 		dropped: [],
 		added: 0,
 	};
@@ -243,6 +245,12 @@ export function contractForm(task) {
 
 /** 「不做」一个子任务。它的仓库没别的子任务用了，那个仓库的机器检查一起去掉（否则确认后没人能让它通过） */
 export function dropSubtask(form, subtask) {
+	// 自己加的，去掉就是没加过；排在它后面的改成接它前面的
+	if (subtask.mine) {
+		form.subtasks.splice(form.subtasks.indexOf(subtask), 1);
+		for (const s of form.subtasks) if (s.dependsOn.includes(subtask.key)) s.dependsOn = [...new Set(s.dependsOn.flatMap((k) => (k === subtask.key ? subtask.dependsOn : [k])))];
+		return;
+	}
 	const entry = { subtask, at: form.subtasks.indexOf(subtask), criteria: [] };
 	form.subtasks.splice(entry.at, 1);
 	if (!form.subtasks.some((s) => s.repo === subtask.repo)) {
@@ -263,10 +271,49 @@ export function restoreSubtask(form, entry) {
 	}
 }
 
-/** 原本有子任务、现在一个都不剩的仓库 */
+const writable = (draft) => (draft.scope?.resources ?? []).filter((r) => r.kind === "repo" && r.access === "write").map((r) => r.id);
+
+/** 拆了子任务之后，没有任何子任务会去改的仓库 */
 export function droppedRepos(draft, form) {
 	const kept = new Set(form.subtasks.map((s) => s.repo));
-	return new Set(draft.subtasks.map((s) => s.repo).filter((repo) => !kept.has(repo)));
+	const all = [...draft.subtasks.map((s) => s.repo), ...(form.subtasks.length > 0 ? writable(draft) : [])];
+	return new Set(all.filter((repo) => !kept.has(repo)));
+}
+
+/** 加一步，默认接着最后一步做 */
+export function addSubtask(form, draft, step = {}) {
+	const taken = new Set([...form.subtasks, ...form.dropped.map((d) => d.subtask)].map((s) => s.key));
+	let n = taken.size + 1;
+	while (taken.has(`s${n}`)) n++;
+	const last = form.subtasks.at(-1);
+	form.subtasks.push({ key: `s${n}`, goal: "", repo: last?.repo ?? writable(draft)[0], criteriaIds: [], dependsOn: last ? [last.key] : [], executor: "", mine: true, ...step });
+}
+
+/** 本来没拆的，拆开：一个仓库就分两步接着做，几个仓库就各做各的 */
+export function splitTask(form, draft) {
+	const repos = writable(draft);
+	if (repos.length < 2) for (let i = 0; i < 2; i++) addSubtask(form, draft);
+	else for (const repo of repos) addSubtask(form, draft, { repo, dependsOn: [] });
+	// 拆开之后不能再比稿
+	form.rivals = [];
+}
+
+/** 「排在谁后面」的选项。会绕成圈的不列 */
+export function orderOptions(form, subtask) {
+	const waits = (s, key, seen = new Set()) => s.dependsOn.some((k) => {
+		if (k === key) return true;
+		const next = !seen.has(k) && form.subtasks.find((x) => x.key === k);
+		seen.add(k);
+		return !!next && waits(next, key, seen);
+	});
+	const nth = (key) => form.subtasks.findIndex((s) => s.key === key) + 1;
+	const live = subtask.dependsOn.filter((k) => nth(k) > 0);
+	const text = (s) => (s.repo === subtask.repo ? tr`接着第 ${nth(s.key)} 步的代码做` : tr`等第 ${nth(s.key)} 步做完`);
+	return [
+		["", tr`不用等`],
+		...(live.length > 1 ? [[live.join("\n"), tr`等第 ${live.map(nth).join(tr`、`)} 步都做完`]] : []),
+		...form.subtasks.filter((s) => s !== subtask && !waits(s, subtask.key)).map((s) => [s.key, text(s)]),
+	];
 }
 
 const lines = (s) => s.split("\n").map((x) => x.trim()).filter(Boolean);
@@ -315,8 +362,24 @@ export function rebaseContract(base, mine, task) {
 	};
 	const edits = mine.subtasks.map((s) => [counterpart(s.key), s.goal, base.subtasks.find((b) => b.key === s.key)?.goal]);
 	const drops = mine.dropped.map((d) => counterpart(d.subtask.key));
+	for (const s of mine.subtasks) {
+		const old = base.subtasks.find((b) => b.key === s.key);
+		const target = counterpart(s.key);
+		if (target && s.executor !== old.executor) target.executor = s.executor;
+	}
 	for (const [target, goal, old] of edits) if (target && goal !== old) target.goal = goal;
 	for (const target of drops) if (target) dropSubtask(next, target);
+	const keys = new Map(mine.subtasks.map((s) => [s.key, counterpart(s.key)?.key]));
+	for (const s of mine.subtasks) {
+		if (!s.mine) continue;
+		addSubtask(next, task.draft, { goal: s.goal, repo: s.repo, executor: s.executor, dependsOn: s.dependsOn.map((k) => keys.get(k)).filter(Boolean) });
+		keys.set(s.key, next.subtasks.at(-1).key);
+	}
+	for (const s of mine.subtasks) {
+		const old = base.subtasks.find((b) => b.key === s.key);
+		const target = old && next.subtasks.find((x) => x.key === keys.get(s.key));
+		if (target && differs(s.dependsOn, old.dependsOn)) target.dependsOn = s.dependsOn.map((k) => keys.get(k)).filter(Boolean);
+	}
 	return next;
 }
 
@@ -339,11 +402,15 @@ export function confirmRequest(task, form, tookMs) {
 	if (form.size) request.size = form.size;
 	const kept = new Set(form.criteria.map((c) => c.id).filter(Boolean));
 	const keys = new Set(form.subtasks.map((s) => s.key));
-	const subtasks = form.subtasks.map((s) => ({
-		...s, goal: s.goal.trim(),
-		criteriaIds: s.criteriaIds.filter((id) => kept.has(id)), dependsOn: s.dependsOn.filter((k) => keys.has(k)),
-	}));
-	if (differs(subtasks, base.subtasks)) request.subtasks = subtasks;
+	// 去掉的那个，排在它后面的改成接它前面的：不然会从没有前面代码的地方起步
+	const through = (k) => (keys.has(k) ? [k] : form.dropped.find((d) => d.subtask.key === k)?.subtask.dependsOn.flatMap(through) ?? []);
+	const plan = (s) => ({
+		key: s.key, goal: s.goal.trim(), repo: s.repo, criteriaIds: s.criteriaIds.filter((id) => kept.has(id)), dependsOn: [...new Set(s.dependsOn.flatMap(through))],
+		...(s.executor ? { executor: parseExecutor(s.executor) } : {}),
+	});
+	const subtasks = form.subtasks.map(plan);
+	const drafted = base.subtasks.map((s) => ({ key: s.key, goal: s.goal, repo: s.repo, criteriaIds: s.criteriaIds, dependsOn: s.dependsOn, ...(s.executor ? { executor: parseExecutor(s.executor) } : {}) }));
+	if (differs(subtasks, drafted)) request.subtasks = subtasks;
 	return request;
 }
 
@@ -355,12 +422,13 @@ export function contractProblem(task, form) {
 	if (task.kind === "requirement" && !form.size) return tr`请先选定需求规模`;
 	if (task.draft.subtasks.length > 0 && form.subtasks.length === 0) return tr`子任务全部去掉了：至少保留一个，或者取消任务`;
 	if (form.subtasks.some((s) => !s.goal.trim())) return tr`有子任务没写目标`;
+	if (task.draft.subtasks.length === 0 && form.subtasks.length === 1) return tr`只有一个子任务就不用拆，再加一个或去掉它`;
 	return "";
 }
 
 // ── 事件时间线 ────────────────────────────────────────
 
-const RUN_REASON = labels({ first: "首次运行", changes: "按意见返工", self_check_failed: "自检未过，重试", context_corrected: "上下文已纠正，重跑", recovered: "故障后恢复", resumed: "继续执行" });
+const RUN_REASON = labels({ first: "首次运行", changes: "按意见返工", self_check_failed: "自检未过，重试", context_corrected: "上下文已纠正，重跑", upstream_changed: "前一个子任务变了，换到新成果上重做", recovered: "故障后恢复", resumed: "继续执行" });
 const EVENTS = {
 	"task.created": (b) => tr`创建任务：${b.title}`,
 	"contract.drafted": () => tr`起草了契约`,
@@ -388,6 +456,7 @@ const EVENTS = {
 	"changes.requested": (b) => tr`要求修改：${b.summary}`,
 	// 摘要里带着记忆 id，时间线上只说发生了什么
 	"rerun.requested": () => tr`记忆已纠正，自动重跑`,
+	"upstream.changed": (b) => tr`前一个子任务「${b.title}」变了，换到它的新成果上重做`,
 	"review.confirmed": (b) => tr`${b.by} 完成一次确认`,
 	"task.accepted": (b) => (b.policyId ? tr`按自动验收策略验收` : tr`验收通过`),
 	"task.taken_over": (b) => tr`${b.by} 接管`,

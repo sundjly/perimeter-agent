@@ -7,7 +7,7 @@ export const HIDDEN_ID = "[无权查看]";
 const HIDDEN_WAIT = "等待其他任务";
 
 export type TaskSummary = Pick<Task, "id" | "kind" | "taskType" | "project" | "title" | "state" | "ball" | "waitingOn" | "size" | "createdAt" | "updatedAt" | "version">
-	& { risk?: RiskLevel; parent?: string; children: number; blocking: number; autonomy?: AutonomyLevel; costUsd: number; delegator: string } & Pick<Task, "pullRequests" | "releasedAt">;
+	& { risk?: RiskLevel; parent?: string; children: number; blocking: number; autonomy?: AutonomyLevel; costUsd: number; delegator: string; executor: string } & Pick<Task, "pullRequests" | "releasedAt">;
 
 export type MemoryView = MemoryEntry & { canDecide: boolean };
 
@@ -89,7 +89,7 @@ export class View {
 			...(t.waitingOn ? { waitingOn: t.waitingOn } : {}), ...(t.size ? { size: t.size } : {}),
 			...(t.risk ? { risk: t.risk.level } : {}), ...(t.relations.parent === undefined ? {} : { parent: t.relations.parent }),
 			children: t.relations.children.filter((id) => this.canRead(id)).length, blocking: this.blocking(t.id),
-			...(t.contract ? { autonomy: t.contract.autonomy } : {}), costUsd: t.usage.costUsd, delegator: t.ownership.delegator,
+			...(t.contract ? { autonomy: t.contract.autonomy } : {}), costUsd: t.usage.costUsd, delegator: t.ownership.delegator, executor: t.ownership.executor,
 			...(t.pullRequests ? { pullRequests: t.pullRequests } : {}), ...(t.releasedAt === undefined ? {} : { releasedAt: t.releasedAt }),
 		};
 	}

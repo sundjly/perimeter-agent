@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { TnaDb, TnaError, sha256 } from "../../src/tna/db.ts";
 import { TnaApp } from "../../src/tna/orchestrator/app.ts";
 import type { ProjectConfig, TenantConfig } from "../../src/tna/orchestrator/commands.ts";
-import type { DeliverInput, Deliverer, ExecResult, Executor, ReconcileResult, RunHandle, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "../../src/tna/orchestrator/ports.ts";
+import type { DeliverInput, Deliverer, ExecResult, Executor, ReconcileResult, RunHandle, RunHooks, RunOutcome, RunSpec, WorkBase, WorkspaceDiff } from "../../src/tna/orchestrator/ports.ts";
 import type { DraftRequest, RouteFn, TnaAppOptions, VerifyRequest } from "../../src/tna/orchestrator/settings.ts";
 import type { ContractDraft, Ctx, Task, VerifierReport } from "../../src/tna/types.ts";
 
@@ -79,6 +79,10 @@ export class FakeExecutor implements Executor {
 	execs: string[] = [];
 	lost = new Set<string>();
 	truncated = false;
+	/** 哪些仓库能接力 */
+	relay = (_repo: string): boolean => true;
+	rebases: { sessionRef: string; tree: string | null }[] = [];
+	conflicts: string[] = [];
 	/** 审批在网关侧已经过期 */
 	approvalsGone = false;
 	active = 0;
@@ -167,6 +171,13 @@ export class FakeExecutor implements Executor {
 		return { text, files, baseCommit: "base", headCommit: "head", tree: sha256(text), truncated: this.truncated };
 	}
 
+	relays(repo: string): boolean {
+		return this.relay(repo);
+	}
+	async rebase(sessionRef: string, base: WorkBase | null): Promise<string[]> {
+		this.rebases.push({ sessionRef, tree: base?.tree ?? null });
+		return this.conflicts;
+	}
 	async release(sessionRef: string): Promise<void> {
 		await this.faults.hit("release");
 		this.released.push(sessionRef);

@@ -115,6 +115,53 @@ describe("GitHub 交付与发布", () => {
 		assert.ok(!existsSync(join(source.dir, ".git/config")) || !readFileSync(join(source.dir, ".git/config"), "utf8").includes("extraHeader"));
 	});
 
+	test("接力的子任务：PR 叠在前一个的分支上，前一个合并后改到目标分支；都合并了才算能发布", async () => {
+		await boot({ release: release() });
+		const sub = (key: string, dependsOn: string[]) => ({ key, goal: key, repo: "site", criteriaIds: [], dependsOn });
+		const parent = await h.run("导出", { kind: "requirement" }, { subtasks: [sub("api", []), sub("ui", ["api"])] });
+		h.accept(parent);
+		await h.idle();
+		const [api, ui] = h.task(parent).relations.children as [string, string];
+		const of = (id: string) => gh.pulls.find((p) => p.head.ref === `tna/${id}`)!;
+		assert.deepEqual([of(api).base.ref, of(ui).base.ref], ["main", `tna/${api}`]);
+		assert.ok(of(ui).body.includes(of(api).html_url), "正文写明先合并哪个");
+		assert.equal(pull(ui)!.stackedOn, `tna/${api}`);
+		assert.equal(git(gh.bare, "rev-parse", `tna/${ui}^`), gh.head(`tna/${api}`));
+
+		// 应答丢了也只改一次
+		gh.merge(of(api).number);
+		gh.intercept = (s) => {
+			if (s.method !== "PATCH") return undefined;
+			gh.intercept = undefined;
+			gh.perform(s);
+			return "drop";
+		};
+		for (let i = 0; i < 4; i++) await later(10 * MIN);
+		assert.equal(of(ui).base.ref, "main");
+		assert.equal(pull(ui)!.stackedOn, undefined);
+		assert.equal(gh.count("PATCH", /\/pulls\//), 1);
+		assert.equal(h.task(parent).releases?.length ?? 0, 0, "还差一个没合并");
+		gh.merge(of(ui).number);
+		for (let i = 0; i < 2; i++) await later(10 * MIN);
+		assert.equal(h.task(parent).releases?.length, 1);
+	});
+
+	test("叠着的 PR 先被合并到前一个的分支里：前一个没合并就还不算上线", async () => {
+		await boot({ release: release() });
+		const sub = (key: string, dependsOn: string[]) => ({ key, goal: key, repo: "site", criteriaIds: [], dependsOn });
+		const parent = await h.run("导出", { kind: "requirement" }, { subtasks: [sub("api", []), sub("ui", ["api"])] });
+		h.accept(parent);
+		await h.idle();
+		const [api, ui] = h.task(parent).relations.children as [string, string];
+		gh.merge(pull(ui)!.number);
+		for (let i = 0; i < 2; i++) await later(10 * MIN);
+		assert.equal(pull(ui)!.state, "merged");
+		assert.equal(h.task(parent).releases?.length ?? 0, 0);
+		gh.merge(pull(api)!.number);
+		for (let i = 0; i < 2; i++) await later(10 * MIN);
+		assert.equal(h.task(parent).releases?.length, 1);
+	});
+
 	test("开 PR 的应答丢了：重试认出已有的 PR，不再开一个", async () => {
 		await boot();
 		gh.intercept = (s) => {

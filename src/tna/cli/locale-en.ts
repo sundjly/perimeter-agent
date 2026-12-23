@@ -4,6 +4,9 @@ import { SERVER_EN } from "../../../web/tna/locale-en.js";
 Object.assign(SERVER_EN, {
 	"没有找到能用的编码 agent。选一种，再运行一次 tna：": "No usable coding agent found. Pick one of these, then run tna again:",
 	"  tna key openrouter    用自带的 pi：存一把 API 密钥就行，也可以用 anthropic、openai、google 等": "  tna key openrouter    Use the built-in pi agent with an API key. anthropic, openai, google and others work too",
+	"排在 {0} 后面": "after {0}", "草案已经拆好了子任务：用 --assign 换谁来做，或用 --subtasks 整个重写": "The draft is already split. Use --assign to change who does what, or --subtasks to rewrite it",
+	"这个任务改几个仓库，--step 说不清每一步改哪个：请用 --subtasks": "This task changes several repositories and --step can't say which. Use --subtasks",
+	"--assign 要写成 子任务=agent，子任务有 {0}": "Write --assign as subtask=agent. Subtasks: {0}",
 	"  开着 Ollama 或 LM Studio    pi 直接用本机的模型，不要密钥": "  Start Ollama or LM Studio    pi uses your local models, no key needed",
 	"  装好并登录其中一个：{0}": "  Install and sign in to one of these: {0}",
 	"pi 用的是环境变量 {0}，按量计费：你选它时才会用到": "pi uses the {0} environment variable and is billed by usage. It's only used when you pick pi",

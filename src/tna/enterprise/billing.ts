@@ -76,7 +76,7 @@ export function computeBill(input: BillInput): Bill {
 		for (const e of own) {
 			// 审阅节奏已经记过次数的动作这里只保证占席位，不重复计数
 			if (within(e.at) && e.actor.kind === "human" && REVIEW_EVENTS.has(e.body.type)) seat(e.actor.id, e.at, false);
-			if (e.body.type === "changes.requested" || e.body.type === "rerun.requested" || e.body.type === "self_check.failed" || e.body.type === "task.retried") redo = true;
+			if (e.body.type === "changes.requested" || e.body.type === "rerun.requested" || e.body.type === "upstream.changed" || e.body.type === "self_check.failed" || e.body.type === "task.retried") redo = true;
 			if (within(e.at) && e.body.type === "usage.recorded" && (redo || t.state === "failed" || t.state === "cancelled")) cost += e.body.usage.costUsd;
 		}
 		if (cost > 0) {

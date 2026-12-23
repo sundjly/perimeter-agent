@@ -33,6 +33,10 @@ export function executorName(agents: { id: string; name: string }[], executor: s
 export function dropSubtask(form: any, subtask: any): void;
 export function restoreSubtask(form: any, entry: any): void;
 export function droppedRepos(draft: any, form: any): Set<string>;
+export function addSubtask(form: any, draft: any, step?: { goal?: string; repo?: string; executor?: string; dependsOn?: string[] }): void;
+export function splitTask(form: any, draft: any): void;
+export function orderOptions(form: any, subtask: any): [string, string][];
+export function executorValue(choice?: { agent: string; model?: string }): string;
 export function createLatest(): (key: string) => () => boolean;
 export function isStale(current: number | undefined, next: number | undefined): boolean;
 export function decisionTiming(request: { timeout: { afterMin: number; defaultOption: number | "keep_waiting" }; options: { label: string }[]; createdAt: number }, now: number): string;
@@ -52,7 +56,9 @@ export interface ContractForm {
 	budget: { timeMin: string; costUsd: string; interrupts: string };
 	autonomy: string;
 	size: string;
-	subtasks: { key: string; goal: string; repo: string; criteriaIds: string[]; dependsOn: string[] }[];
+	subtasks: { key: string; goal: string; repo: string; criteriaIds: string[]; dependsOn: string[]; executor: string; mine?: boolean }[];
+	dropped: object[];
+	executor: string;
 	added: number;
 }
 export function rivalOptions(agents: object[], task: object, form: ContractForm): [string, string][];

@@ -28,8 +28,8 @@ export interface DeliveryDeps {
 export const connectionOf = (repo: string): string => `repo:${repo}`;
 const branchOf = (taskId: string): string => `tna/${taskId}`;
 
-/** 交付的第二段。走账本：重试时先对账，同一分支只会有一个 PR */
-export async function publish(d: DeliveryDeps, cfg: RepoIntegration & { github: GitHubTarget }, task: Task, commit: string, submission: number): Promise<void> {
+/** 交付的第二段。走账本：重试时先对账，同一分支只会有一个 PR。upstream = 它接着哪个子任务的成果做，PR 就叠在那个的分支上 */
+export async function publish(d: DeliveryDeps, cfg: RepoIntegration & { github: GitHubTarget }, task: Task, commit: string, submission: number, upstream?: Task): Promise<void> {
 	const { core, store } = d;
 	const { github: target, repo } = cfg;
 	const ctx = core.sys(task.tenantId);
@@ -59,7 +59,8 @@ export async function publish(d: DeliveryDeps, cfg: RepoIntegration & { github: 
 			},
 		});
 		if (core.stopped) return;
-		const base = target.base ?? await api.defaultBranch();
+		const under = upstream && core.store.get(ctx, upstream.id).pullRequests?.find((p) => p.repo === repo && p.state !== "merged");
+		const base = under ? branchOf(upstream.id) : target.base ?? await api.defaultBranch();
 		const find = async () => {
 			const raw = await api.findPull(branch);
 			return raw && JSON.stringify(readPull(repo, raw));
@@ -73,7 +74,7 @@ export async function publish(d: DeliveryDeps, cfg: RepoIntegration & { github: 
 				if (existing) return existing;
 				asked = true;
 				const parent = task.relations.parent ? core.store.get(ctx, task.relations.parent) : undefined;
-				return JSON.stringify(readPull(repo, await api.createPull({ title: pullTitle(task), body: pullBody(task, { publicUrl: d.publicUrl, parent }), head: branch, base })));
+				return JSON.stringify(readPull(repo, await api.createPull({ title: pullTitle(task), body: pullBody(task, { publicUrl: d.publicUrl, parent, under: under?.url }), head: branch, base })));
 			},
 			reconcile: async () => {
 				try {
@@ -100,7 +101,7 @@ export async function publish(d: DeliveryDeps, cfg: RepoIntegration & { github: 
 }
 
 const same = (a: PullRequest | undefined, b: PullRequest): boolean => a !== undefined && JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
-const sorted = (p: PullRequest) => [p.number, p.url, p.state, p.head, p.mergeCommit, p.mergedAt, p.mergedBy, p.checks && [p.checks.state, p.checks.total, p.checks.passed, ...p.checks.failing]];
+const sorted = (p: PullRequest) => [p.number, p.url, p.state, p.head, p.stackedOn, p.mergeCommit, p.mergedAt, p.mergedBy, p.checks && [p.checks.state, p.checks.total, p.checks.passed, ...p.checks.failing]];
 
 /** 事实变了才落事件；返回有没有变 */
 export function recordPull(core: Core, tenantId: string, taskId: string, next: PullRequest): boolean {
@@ -113,6 +114,28 @@ export function recordPull(core: Core, tenantId: string, taskId: string, next: P
 		core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "pull_request.updated", pullRequest: next });
 		return true;
 	});
+}
+
+/** 垫在下面的 PR 合并之后，把叠在上面的改到目标分支：留在原处，合并进去的代码到不了目标分支 */
+async function retarget(d: DeliveryDeps, target: GitHubTarget, task: Task, pull: PullRequest): Promise<PullRequest> {
+	const { core } = d;
+	const ctx = core.sys(task.tenantId);
+	if (pull.state !== "open" || !pull.stackedOn) return pull;
+	const under = core.store.find(ctx, pull.stackedOn.slice("tna/".length))?.pullRequests?.find((p) => p.repo === pull.repo);
+	if (under?.state !== "merged") return pull;
+	const api = d.github(target);
+	const base = target.base ?? await api.defaultBranch();
+	const moved = JSON.parse(await core.tasks.effects.perform(ctx, task.id, {
+		key: `github-retarget:${target.repo}:${pull.number}:${base}`, class: "branch_push", description: `把 PR #${pull.number} 改到 ${base}`, args: { repo: target.repo, number: pull.number, base },
+	}, {
+		execute: async () => JSON.stringify(readPull(pull.repo, await api.retarget(pull.number, base))),
+		reconcile: async () => {
+			const raw = await api.findPull(branchOf(task.id));
+			return raw?.number === pull.number && raw.base?.ref === base ? { happened: true, result: JSON.stringify(readPull(pull.repo, raw)) } : { happened: false };
+		},
+	})) as PullRequest;
+	const { stackedOn: _, ...rest } = pull;
+	return { ...rest, ...(moved.stackedOn ? { stackedOn: moved.stackedOn } : {}) };
 }
 
 export async function pollPull(d: DeliveryDeps, row: PullRow): Promise<void> {
@@ -128,7 +151,8 @@ export async function pollPull(d: DeliveryDeps, row: PullRow): Promise<void> {
 		// webhook 可能在请求期间先到一步，以库里最新的为底
 		const latest = core.store.get(core.sys(row.tenant_id), row.task_id).pullRequests!.find((p) => p.repo === row.repo)!;
 		const { checks: _, ...base } = out.pull ?? latest;
-		const next: PullRequest = { ...base, ...(out.checks ? { checks: out.checks } : {}) };
+		const next = await retarget(d, cfg.github, task!, { ...base, ...(out.checks ? { checks: out.checks } : {}) });
+		if (core.stopped) return;
 		const changed = recordPull(core, row.tenant_id, row.task_id, next);
 		const quiet = changed ? 0 : row.quiet + 1;
 		const wait = next.state === "merged" ? null : next.state === "closed" ? (quiet > CLOSED_LIMIT ? null : CLOSED_POLL)

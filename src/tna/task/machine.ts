@@ -40,6 +40,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"review.ready": { from: ["verifying"], actors: ["system"], to: "in_review" },
 	"changes.requested": { from: ["in_review"], actors: H, to: "changes_requested" },
 	"rerun.requested": { from: ["in_review"], actors: HS, to: "changes_requested" },
+	"upstream.changed": { from: ["in_review"], actors: HS, to: "changes_requested" },
 	"review.confirmed": { from: ["in_review"], actors: H },
 	"task.accepted": { from: ["in_review"], actors: ["human", "policy"], to: "accepted" },
 	"task.taken_over": { from: ["clarifying", "ready", "running", "waiting", "verifying", "in_review", "changes_requested"], actors: H, to: "running" },
@@ -269,6 +270,7 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(b.commentIds.every((id) => t.comments.some((c) => c.id === id && c.status !== "withdrawn")), "引用了不存在或已撤回的评论");
 	},
 	"rerun.requested": (_t, b) => need(text(b.summary) && Array.isArray(b.memoryIds) && b.memoryIds.length > 0, "重跑需要说明是哪条记忆"),
+	"upstream.changed": (t, b) => need(t.relations.parent !== undefined && text(b.taskId) && text(b.title), "需要说明是哪个子任务变了"),
 	"review.confirmed": (_t, b, actor) => need(b.by === actor.id, "只能以本人身份确认", "forbidden"),
 	"task.accepted": (t, b, actor, opts) => {
 		need(Array.isArray(b.confirmations), "confirmations 必须是数组");
@@ -515,7 +517,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			if (b.title) t.title = b.title;
 			break;
 		case "comment.added": t.comments.push(b.comment); break;
-		case "rerun.requested":
+		case "rerun.requested": case "upstream.changed":
 			delete t.reviewConfirmations;
 			break;
 		case "changes.requested":

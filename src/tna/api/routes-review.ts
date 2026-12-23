@@ -67,7 +67,7 @@ export function sameMachine(req: IncomingMessage): boolean {
 	return (from === "::1" || /^(::ffff:)?127\./.test(from)) && FORWARDED.every((h) => req.headers[h] === undefined);
 }
 
-const LEAVES_REVIEW = new Set<TaskEvent["body"]["type"]>(["task.accepted", "task.cancelled", "task.failed", "task.taken_over", "changes.requested", "rerun.requested"]);
+const LEAVES_REVIEW = new Set<TaskEvent["body"]["type"]>(["task.accepted", "task.cancelled", "task.failed", "task.taken_over", "changes.requested", "rerun.requested", "upstream.changed"]);
 
 export function reviewRoutes(app: TnaAppPort, db: TnaDb, services: ReviewServices | undefined, pages: SandboxPages): Route[] {
 	const { previews, push } = services ?? {};

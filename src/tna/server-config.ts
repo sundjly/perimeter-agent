@@ -436,11 +436,13 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 				}, { required: true });
 				const subtasks = n.list("subtasks", (raw, sat): TemplateSubtask => {
 					const s = new Node(raw, sat);
-					const out = {
+					const out: TemplateSubtask = {
 						key: s.id("key"), goal: s.str("goal", "{goal}"), repo: repoRef(s), dependsOn: s.strings("dependsOn"),
 						// 配置里从 1 数起
 						criteria: s.list("criteria", (v, vat) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= criteria.length ? v - 1 : fail(vat, `必须是 1 到 ${criteria.length} 之间的判据序号`)), { required: true }),
 					};
+					const chosen = s.optNode("executor");
+					if (chosen) projectExecutors.push({ node: chosen, set: (executor) => { out.executor = executor; } });
 					s.done();
 					return out;
 				});

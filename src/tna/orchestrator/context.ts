@@ -10,7 +10,7 @@ import { TaskStore } from "../task/store.ts";
 import { TraceStore } from "../trace/store.ts";
 import type { Actor, Ctx, DecisionRequest, InboxItem, Task, TaskEventBody, Usage } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
-import type { RunHandle, WorkspaceDiff } from "./ports.ts";
+import type { RunHandle, WorkBase, WorkspaceDiff } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
 import type { AgentReport } from "./report.ts";
 import { ABORT_GRACE_MS, type Settings } from "./settings.ts";
@@ -28,6 +28,8 @@ export interface ActiveRun {
 	approvers: string[];
 	/** 开跑时定下的执行者：崩溃后接回必须还是它；旧记录里没有 */
 	executor?: { agent?: string; model?: string; label: string };
+	/** 从哪份成果起步；没有这一项 = 同仓库里没有排在前面的子任务 */
+	base?: WorkBase | null;
 	/** 提示词里带了哪些补充消息 */
 	messageIds: string[];
 	/** 提示词里带了哪些决策答复 */
@@ -83,6 +85,10 @@ export interface OrchState {
 	heldQuestion?: { run: ActiveRun; decision: Pick<DecisionRequest, "question" | "options" | "recommended"> };
 	/** 要求修改时没有勾选的评论 */
 	ignoredComments?: string[];
+	/** 上一次开跑用的起点（前一个子任务成果的树 id，null = 它没有改动） */
+	baseTree?: string | null;
+	/** 起点换过，还没有一次跑完的运行看过 */
+	moved?: boolean;
 	/** 换过几次全新的会话与工作区 */
 	sessionEpoch?: number;
 	/** 已经带进过提示词的决策请求 */
@@ -212,7 +218,7 @@ export class Core {
 	#tenants: Map<string, TenantConfig>;
 	#pumpQueued = false;
 	/** 推到本机仓库之后的下一站（代码托管）。这个仓库没配就返回空；送的过程抛错按卡住的交付处理 */
-	publisher: (tenantId: string, repo: string) => ((task: Task, commit: string, submission: number) => Promise<void>) | undefined = () => undefined;
+	publisher: (tenantId: string, repo: string) => ((task: Task, commit: string, submission: number, upstream: Task | undefined) => Promise<void>) | undefined = () => undefined;
 	/** 集成模块往收件箱里放的条目 */
 	inboxExtras: ((ctx: Ctx, mine: (task: Task) => boolean) => InboxItem[]) | undefined;
 	/** 由调度器装上 */

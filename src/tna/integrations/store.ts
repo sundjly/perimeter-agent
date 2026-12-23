@@ -104,7 +104,7 @@ export class IntegrationStore {
 	savePull(row: PullRow, watch: unknown, quiet: number, nextAt: number | null): void {
 		this.db.run("UPDATE tna_int_pulls SET watch=?, quiet=?, next_at=? WHERE tenant_id=? AND task_id=? AND repo=?", JSON.stringify(watch), quiet, nextAt, row.tenant_id, row.task_id, row.repo);
 	}
-	wakePull(row: PullRow): void {
+	wakePull(row: Pick<PullRow, "tenant_id" | "task_id" | "repo">): void {
 		this.db.run("UPDATE tna_int_pulls SET next_at=0, quiet=0 WHERE tenant_id=? AND task_id=? AND repo=?", row.tenant_id, row.task_id, row.repo);
 	}
 

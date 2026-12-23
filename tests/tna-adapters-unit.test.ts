@@ -302,6 +302,20 @@ describe("契约起草", () => {
 		assert.equal(mergeSameRepo([sub("a", "web"), sub("b", "api", ["a"]), sub("c", "web", ["b"])]), undefined);
 	});
 
+	test("能接力的仓库：先后原样保留；点名谁做哪部分才拆小任务，编号不认识就不指定", async () => {
+		const sub = (key: string, repo: string, dependsOn: string[] = []) => ({ key, goal: key, repo, criteriaIds: [key], dependsOn });
+		const chain = [sub("a", "web"), sub("b", "web", ["a"])];
+		assert.deepEqual(mergeSameRepo(chain, () => true), chain);
+		assert.equal(mergeSameRepo(chain, (repo) => repo === "api")!.length, 1);
+		const ids = new Map([["c1", "c1"]]);
+		const list = [{ id: "codex", name: "Codex" }];
+		const plan = (extra: object) => validateSubtasks([{ key: "a", goal: "g", repo: "web", criteriaIds: ["c1"], dependsOn: [], ...extra }, { key: "b", goal: "g", repo: "web", criteriaIds: ["c1"], dependsOn: ["a"] }], new Set(["web"]), ids, list)![0]!;
+		assert.deepEqual(plan({ agent: "codex" }).executor, { agent: "codex" });
+		assert.deepEqual(plan({ executor: { agent: "codex", model: "gpt" } }).executor, { agent: "codex", model: "gpt" });
+		assert.equal(plan({ agent: "nope" }).executor, undefined);
+		assert.equal(plan({}).executor, undefined);
+	});
+
 	test("需求分解：多仓库回退；有环或未知引用整组作废", async () => {
 		const d = await draft("前端和后端都支持导出", { kind: "requirement" });
 		assert.deepEqual(d.subtasks.map((s) => s.repo), ["web", "api"]);

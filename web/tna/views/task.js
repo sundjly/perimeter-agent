@@ -1,6 +1,6 @@
 import { h, icon } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
-import { agentOptions, AUTONOMY_LABELS, describeChanges, describeEvent, doneCount, foldEvents, formatDuration, formatTime, formatUsd, parseExecutor, progressText, stateLabel, STATE_LABELS, toneOf } from "../model.js";
+import { agentOptions, AUTONOMY_LABELS, describeChanges, describeEvent, doneCount, executorName, foldEvents, formatDuration, formatTime, formatUsd, parseExecutor, progressText, stateLabel, STATE_LABELS, toneOf } from "../model.js";
 import { button, copyable, field, heading, input, lazyBlock, riskChip, section, select, tag } from "../ui.js";
 import { decisionPanel } from "./decision.js";
 import { originSection, pullsSection, releasePanel } from "./release.js";
@@ -224,6 +224,7 @@ export const taskView = {
 						progress && h("progress", { max: progress.total || 1, value: doneCount(progress), ariaLabel: tr`子任务完成进度` }),
 						h("ul", { className: "plain" }, children.map((c) => h("li", null,
 							button(ctx, c.title, () => ctx.go({ view: "task", id: c.id }), { kind: "link" }), " ", tag(stateLabel(c.state)),
+							(ctx.me.agents ?? []).length > 1 && h("span", { className: "hint" }, ` ${executorName(ctx.me.agents, c.executor)}`),
 							progress?.blocked.filter((b) => b.taskId === c.id).map((b) => h("span", { className: "hint" }, ` ${ts(b.reason)}`)))))),
 					usage(task, total),
 					total.decisions.length > 0 && section(tr`决定记录`, h("ul", { className: "plain" }, total.decisions.map((d) => h("li", null,

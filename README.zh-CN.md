@@ -48,7 +48,7 @@ npx tna-cli try
 | 记忆 | 个人、项目、组织分层，带来源、有效期和审批 | 交给各 agent 自己 | 交给各 agent 自己；[Bot 用 Markdown 记忆](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx) |
 | 隔离 | 每个任务一份克隆；可选本机[微型虚拟机](#用-docker-sandboxes-隔离) | 每个线程可用独立工作树 | 工作树；可选在你的云账号里[每个工作区一台虚拟机](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) |
 | 跨仓库 | 按依赖拆成子任务，合成一次审阅 | [一个线程覆盖多个仓库](https://github.com/pingdotgg/t3code/blob/main/docs/user/multi-repo-projects.md) | [一个任务目录覆盖多个仓库](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/model/multi-repo-projects.mdx) |
-| 几个 agent 做同一件事 | 同一份契约各做一份，TNA 逐份检查与复核，按证据排好，你接受其中一份 | [子 agent 分担不同部分](https://github.com/pingdotgg/t3code/blob/main/docs/user/subagents.md) | [协调者把活拆开派出去](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx) |
+| 几个 agent 做同一件事 | 拆成几步，一步一个 agent，后一步接着前一步的代码做；也可以同一份契约各做一份，你接受其中一份。每一步、每一份 TNA 都检查和复核 | [子 agent 分担不同部分](https://github.com/pingdotgg/t3code/blob/main/docs/user/subagents.md) | [协调者把活拆开派出去](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx) |
 | 中途换 agent | 可以，契约、证据、打回意见都带过去 | 可以，在同一个线程里换 | [可以，把对话交接过去](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/native-chat.mdx) |
 | 自动开工 | GitHub 与 Linear issue、CI 失败、告警 | [定时、webhook、issue 与 PR](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) | Slack、GitHub、Linear、[定时](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/automations.mdx) |
 | 命令行 | 覆盖每个功能，由测试保证 | [线程与工作流](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#host-scripts-t3-thread) | [覆盖很广，agent 也能用](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/overview.mdx) |
@@ -72,7 +72,7 @@ npx tna-cli try
 ## 一个任务怎么走
 
 1. **交办。** 写一句话，或者让带标签的 GitHub / Linear issue、失败的流水线、线上告警自己建任务。
-2. **确认契约。** 目标、验收标准、约束、预算、自主程度、由哪个 agent 做。拿不准的事可以多勾几个 agent，各做一份，接受其中一份，其余自动取消。要改哪条就点哪条。
+2. **确认契约。** 目标、验收标准、约束、预算、自主程度、由哪个 agent 做。也可以拆成几步分给不同的 agent，比如 Codex 写后端、Claude Code 写前端、pi 补测试：同一个仓库里，后一步从前一步做完的代码接着做，每一步有自己的检查、改动和 PR；前面返工了，后面的自动搬到新代码上。拿不准的事可以多勾几个 agent，各做一份，接受其中一份，其余自动取消。要改哪条就点哪条。
 3. **去忙别的。** 只有真正要你选的才会打断你，每个问题都带选项、后果和推荐；每人每天有打断上限，超出的并进摘要。
 4. **一屏审阅。** 逐条验收结论、改动前后截图、独立验证结论、风险理由，没验证到的部分写在明处。低风险的可以批量接受。
 5. **交付。** 推出一个分支，或在 GitHub 上开 PR、看 CI；上线永远要人确认两次。
@@ -113,6 +113,12 @@ tna review 3f9a21c0 && tna diff 3f9a21c0
 
 ```bash
 tna accept 3f9a21c0
+```
+
+要分给几个 agent，确认时一步写一个，后一步接着前一步做：
+
+```bash
+tna confirm 3f9a21c0 --step codex="给登录接口加上限流" --step claude="登录页上显示多久后能重试"
 ```
 
 每条接口都有对应的命令，漏一条测试就不过。脚本里加 `--json`，全部命令看 `tna help`；`tna login https://tna.example.com` 连团队的服务端。验收仍然要真的看：`tna accept` 会逐块带你看完必看的内容，脚本里则要逐个点名。

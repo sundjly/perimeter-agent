@@ -5,9 +5,9 @@
 import { execFile } from "node:child_process";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { TnaError } from "../db.ts";
-import type { RunSpec, WorkspaceDiff } from "./ports.ts";
+import type { RunSpec, WorkBase, WorkspaceDiff } from "./ports.ts";
 
 export interface WorkspaceConfig {
 	workspaceRoot: string;
@@ -21,6 +21,7 @@ export const ID = /^[A-Za-z0-9_-]{1,64}$/;
 export const GIT_TIMEOUT_MS = 120_000;
 const DEFAULT_DIFF_BYTES = 1024 * 1024;
 const MAX_FILES = 5000;
+const NO_RELAY = "没有本地路径的仓库不能让子任务接力";
 
 /** 工作区或会话没了：同一个 sessionRef 怎么重试都不行 */
 export class SessionGone extends TnaError {
@@ -37,6 +38,10 @@ export interface SessionRecord {
 	repo: string;
 	/** undefined = 还没记录；null = 起点是空仓库 */
 	base?: string | null;
+	/** 起点是前一个子任务的成果：它内容的树 id。起点提交放在自己的对象库里，不碰用户的仓库 */
+	stack?: string;
+	/** 正在换起点：新内容已经备好在这个目录，崩溃后接着换 */
+	moving?: { dir: string; tree: string; base: string | null; stack?: string };
 	originUrl?: string;
 	/** 网关里已经建过这个会话 */
 	opened?: boolean;
@@ -194,8 +199,10 @@ async function sandboxShell(backend: WorkspaceConfig["backend"], ref: string, wo
 
 export interface Snapshot {
 	diff: WorkspaceDiff;
-	/** 把快照内容做成起点之上的单个提交（agent 的中间提交不外发：没审过） */
-	commit(message: string, date: number): Promise<string>;
+	/** 把快照内容做成起点之上的单个提交（agent 的中间提交不外发：没审过）。onto = 换成这个父提交，内容必须与起点相同 */
+	commit(message: string, date: number, onto?: string): Promise<string>;
+	/** 把一个提交连同它需要的对象放进 dir 这个新的裸仓库（refs/tna/base） */
+	export(commit: string, dir: string): Promise<void>;
 	push(commit: string, branch: string): Promise<void>;
 	/** 远端分支当前内容的树 id */
 	remoteTree(branch: string): Promise<string>;
@@ -210,10 +217,32 @@ export interface Snapshot {
 export class WorkspaceGit {
 	#config: WorkspaceConfig;
 	#store: Store;
+	#stateDir: string;
 
 	constructor(config: WorkspaceConfig, stateDir: string) {
 		this.#config = config;
 		this.#store = new Store(stateDir);
+		this.#stateDir = stateDir;
+	}
+
+	/** 起点是前一个子任务的成果时，起点提交所在的对象库 */
+	relayObjects(ref: string): string | undefined {
+		const record = ID.test(ref) ? this.#store.read<SessionRecord>("sessions", ref) : undefined;
+		return record?.stack ? join(this.#relay(ref, record.stack), "objects") : undefined;
+	}
+
+	#relay(ref: string, stack: string): string {
+		return resolve(this.#stateDir, "relay", ref, `${stack}.git`);
+	}
+
+	/** 只有本机有 source 的仓库才能接力：起点对象要取自 agent 碰不到的地方 */
+	relays(repo: string): boolean {
+		return this.#source(repo) !== undefined;
+	}
+
+	/** 工作区释放之后，起点也用不着了 */
+	forget(ref: string): void {
+		if (ID.test(ref)) rmSync(resolve(this.#stateDir, "relay", ref), { recursive: true, force: true });
 	}
 
 	session(ref: string): SessionRecord {
@@ -278,11 +307,14 @@ export class WorkspaceGit {
 			};
 			const init = (dir: string) => git(["init", "--bare", "--quiet", "--template=", "-b", "main", dir], {});
 			await init(gitDir);
+			let objects = "";
 			// 有 source 时起点对象取自 source 而不是工作区：工作区的对象库 agent 改得动
 			if (source) {
 				const found = await hostGit(["rev-parse", "--path-format=absolute", "--git-path", "objects"], source, shell.dir);
 				if (found.code !== 0) throw new TnaError("unavailable", "读不到 source 仓库的对象库");
-				await shell.writeAlternates(`${gitDir}/objects/info/alternates`, found.stdout.trim());
+				objects = found.stdout.trim();
+				const relay = this.relayObjects(ref);
+				await shell.writeAlternates(`${gitDir}/objects/info/alternates`, [objects, ...(relay ? [relay] : [])].join("\n"));
 			} else if (base) {
 				// 没有 source 只能取自工作区：经一次 fetch 让接收方按内容重算每个对象的 id，
 				// 被掉包的对象会让起点缺对象而失败。之后只用这份拷贝，不再借用工作区对象库
@@ -317,13 +349,26 @@ export class WorkspaceGit {
 					tree,
 					truncated: patch.truncated || names.truncated || files.length > MAX_FILES,
 				},
-				commit: (message, date) => {
+				commit: async (message, date, onto) => {
 					const when = `${Math.floor(date / 1000)} +0000`;
-					return git(["commit-tree", tree, ...(base ? ["-p", base] : []), "-m", message], {
+					if (onto !== undefined && await git(["rev-parse", "--verify", "--quiet", `${onto}^{tree}`], bare) !== await git(["rev-parse", `${base}^{tree}`], bare)) {
+						throw new TnaError("conflict", "前一个子任务交付的内容与本任务的起点不一致，拒绝交付");
+					}
+					const parent = onto ?? base;
+					return git(["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", message], {
 						...bare,
 						GIT_AUTHOR_NAME: "TNA", GIT_AUTHOR_EMAIL: "tna@localhost", GIT_AUTHOR_DATE: when,
 						GIT_COMMITTER_NAME: "TNA", GIT_COMMITTER_EMAIL: "tna@localhost", GIT_COMMITTER_DATE: when,
 					});
+				},
+				export: async (commit, dir) => {
+					if (!objects) throw new TnaError("unavailable", NO_RELAY);
+					rmSync(dir, { recursive: true, force: true });
+					mkdirSync(dirname(dir), { recursive: true, mode: 0o700 });
+					await init(dir);
+					await shell.writeAlternates(join(dir, "objects/info/alternates"), objects);
+					await git(["update-ref", "refs/tna/base", commit], bare);
+					await git(["-c", "gc.auto=0", "fetch", "--quiet", "--no-tags", "--", gitDir, "+refs/tna/base:refs/tna/base"], { GIT_DIR: dir });
 				},
 				push: async (commit, branch) => {
 					const dest = source ?? record.originUrl;
@@ -378,7 +423,13 @@ export class WorkspaceGit {
 			if (!existing) this.#store.write("sessions", spec.sessionRef, record);
 			return record;
 		}
-		if (existing && existsSync(join(workspace, ".git"))) return record;
+		// 换到一半就崩了：.git 可能正好缺着，先换完
+		if (existing?.moving) await this.#swap(spec.sessionRef, existing);
+		if (existing && existsSync(join(workspace, ".git"))) {
+			if (spec.base === undefined) return existing;
+			await this.rebase(spec.sessionRef, spec.base);
+			return this.session(spec.sessionRef);
+		}
 		if (existing?.opened) throw new SessionGone("工作区丢失");
 		await this.#clone(spec, resolve(repo.source), workspace, record);
 		return record;
@@ -393,8 +444,8 @@ export class WorkspaceGit {
 		const home = gitTemp();
 		try {
 			const git = async (args: string[], cwd: string): Promise<GitResult> => hostGit(args, cwd, home);
-			const cloned = await git(["clone", "--quiet", "--no-hardlinks", "--template=", "--", source, temp], home);
-			if (cloned.code !== 0) throw new TnaError("unavailable", `clone 失败：${cloned.stderr.trim().slice(-300)}`);
+			await this.#seed(spec.sessionRef, source, temp, home, spec.base ?? null);
+			if (spec.base) record.stack = spec.base.tree;
 			if (spec.baseRef !== undefined) {
 				const found = await git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${spec.baseRef}^{commit}`], temp);
 				const remote = found.code === 0 ? found : await git(["rev-parse", "--verify", "--quiet", "--end-of-options", `origin/${spec.baseRef}^{commit}`], temp);
@@ -412,5 +463,107 @@ export class WorkspaceGit {
 			rmSync(temp, { recursive: true, force: true });
 			rmSync(home, { recursive: true, force: true });
 		}
+	}
+
+	/** 在 temp 里备好一份停在起点上的 clone，返回起点提交（空仓库返回 null） */
+	async #seed(ref: string, source: string, temp: string, home: string, base: WorkBase | null): Promise<string | null> {
+		const must = async (args: string[], what: (stderr: string) => string): Promise<void> => {
+			const r = await hostGit(args, temp, home);
+			if (r.code !== 0) throw new TnaError("unavailable", what(r.stderr.trim().slice(-300)));
+		};
+		await must(["clone", "--quiet", "--no-hardlinks", "--template=", "--", source, temp], (e) => `clone 失败：${e}`);
+		if (base) {
+			const relay = this.#relay(ref, base.tree);
+			await this.withSnapshot(base.sessionRef, async (before) => {
+				if (before.diff.tree !== base.tree) throw new TnaError("conflict", "前一个子任务的内容在送审之后又变了，等它重新送审");
+				await before.export(await before.commit(base.message, base.date), relay);
+			});
+			await must(["fetch", "--quiet", "--no-tags", "--", relay, "+refs/tna/base:refs/tna/base"], (e) => `取前一个子任务的成果失败：${e}`);
+			await must(["reset", "--quiet", "--hard", "refs/tna/base"], (e) => `换到前一个子任务的成果失败：${e}`);
+		}
+		const head = await hostGit(["rev-parse", "-q", "--verify", "HEAD"], temp, home);
+		return head.code === 0 ? head.stdout.trim() : null;
+	}
+
+	/**
+	 * 前一个子任务返工之后，把工作区里已有的改动搬到它的新成果上，返回有冲突的文件。
+	 * 新内容先在别处备好，再就地换进来：没变的文件、被忽略的文件（装好的依赖等）都不动，
+	 * 目录也还是那一个，开着它的编辑器和容器不受影响。
+	 */
+	async rebase(ref: string, base: WorkBase | null): Promise<string[]> {
+		let record = this.session(ref);
+		if (record.moving) record = await this.#swap(ref, record);
+		if (record.stack === base?.tree) return [];
+		const source = this.#source(record.repo);
+		if (!source) throw new TnaError("unavailable", NO_RELAY);
+		const root = this.#config.workspaceRoot;
+		const prefix = `.tna-move-${ref}.`;
+		for (const name of readdirSync(root)) if (name.startsWith(prefix)) rmSync(join(root, name), { recursive: true, force: true });
+		const temp = mkdtempSync(join(root, prefix));
+		const home = gitTemp();
+		try {
+			const git = async (args: string[], env: Record<string, string> = {}): Promise<string> => {
+				const r = await hostGit(args, temp, home, env);
+				if (r.code !== 0) throw new TnaError("unavailable", `git ${args[0]} 失败：${r.stderr.trim().slice(-300)}`);
+				return r.stdout;
+			};
+			const head = await this.#seed(ref, source, temp, home, base);
+			const mine = join(home, "mine.git");
+			const changed = await this.withSnapshot(ref, async (now) => {
+				if (now.diff.files.length === 0) return false;
+				await now.export(await now.commit("tna: before the move", Date.now()), mine);
+				return true;
+			});
+			let conflicts: string[] = [];
+			if (changed) {
+				await git(["fetch", "--quiet", "--no-tags", "--", mine, "+refs/tna/base:refs/tna/before"]);
+				const picked = await hostGit(["cherry-pick", "--no-commit", "refs/tna/before"], temp, home);
+				conflicts = [...new Set((await git(["ls-files", "--unmerged", "-z"])).split("\0").filter(Boolean).map((line) => line.slice(line.indexOf("\t") + 1)))];
+				if (picked.code !== 0 && conflicts.length === 0) throw new TnaError("unavailable", `把改动搬到新起点失败：${picked.stderr.trim().slice(-300)}`);
+				await git(["reset", "--quiet"]);
+			}
+			const index = { GIT_INDEX_FILE: join(home, "index") };
+			if (head) await git(["read-tree", head], index);
+			await git(["add", "-A"], index);
+			const tree = (await git(["write-tree"], index)).trim();
+			record = { ...record, moving: { dir: basename(temp), tree, base: head, ...(base ? { stack: base.tree } : {}) } };
+			this.#store.write("sessions", ref, record);
+			await this.#swap(ref, record);
+			return conflicts;
+		} finally {
+			// 已经记下要换、却没换完的，留给下次接着换
+			if (!this.#store.read<SessionRecord>("sessions", ref)?.moving) rmSync(temp, { recursive: true, force: true });
+			rmSync(home, { recursive: true, force: true });
+		}
+	}
+
+	/** 把备好的内容换进工作区。每一步都可以重做 */
+	async #swap(ref: string, record: SessionRecord): Promise<SessionRecord> {
+		const root = resolve(this.#config.workspaceRoot);
+		const { dir, tree, base, stack } = record.moving!;
+		const workspace = join(root, ref);
+		const fresh = join(root, dir, ".git");
+		if (!existsSync(workspace) || !lstatSync(workspace).isDirectory()) throw new SessionGone("工作区丢失");
+		if (existsSync(fresh)) {
+			const home = gitTemp();
+			try {
+				const env = { GIT_DIR: fresh, GIT_WORK_TREE: workspace, GIT_INDEX_FILE: join(home, "index") };
+				// 由 git 来写文件：它自己会拆掉路径中间的软链接，不会写到工作区外
+				for (const args of [["add", "-A"], ["read-tree", "--reset", "-u", tree]]) {
+					const r = await hostGit(args, workspace, home, env);
+					if (r.code !== 0) throw new TnaError("unavailable", `换到新起点失败：${r.stderr.trim().slice(-300)}`);
+				}
+			} finally {
+				rmSync(home, { recursive: true, force: true });
+			}
+			rmSync(join(workspace, ".git"), { recursive: true, force: true });
+			renameSync(fresh, join(workspace, ".git"));
+		}
+		const { moving: _, stack: old, ...rest } = record;
+		const next: SessionRecord = { ...rest, base, ...(stack ? { stack } : {}) };
+		this.#store.write("sessions", ref, next);
+		rmSync(join(root, dir), { recursive: true, force: true });
+		if (old) rmSync(this.#relay(ref, old), { recursive: true, force: true });
+		return next;
 	}
 }

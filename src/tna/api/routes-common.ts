@@ -1,9 +1,10 @@
 import type { Task } from "../types.ts";
 import type { ApiRequest } from "./router.ts";
-import { described, invalid, type Schema, str } from "./schema.ts";
+import { described, invalid, obj, opt, type Schema, str } from "./schema.ts";
 
 export const ID = str(256);
 export const AUTONOMY = ["L0", "L1", "L2", "L3", "L4"] as const;
+export const EXECUTOR = obj({ agent: ID, model: opt(str(100)) });
 
 /** 查询串里的整数 */
 export const intText = (min: number, max: number): Schema<number> => described({ type: "integer", minimum: min, maximum: max }, (v, p) => {

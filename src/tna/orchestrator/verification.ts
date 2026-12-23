@@ -7,7 +7,8 @@ import { autoDecide } from "./acceptance.ts";
 import { clip, type Core, type Driver, errorText, humanExecuted, type Submission } from "./context.ts";
 import { type Gathered, gatherEvidence } from "./evidence.ts";
 import type { WorkspaceDiff } from "./ports.ts";
-import { diffArtifact, sameMessages } from "./run-loop.ts";
+import { diffArtifact, repoOf, sameMessages } from "./run-loop.ts";
+import { baseFor, outdated, restack, workBase } from "./stack.ts";
 import type { Meter, VerifyRequest } from "./settings.ts";
 import { DEFAULT_MAX_BATCHES, inconsistentDiff } from "./verifier.ts";
 
@@ -100,6 +101,7 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	if (!task) return;
 	const submission = core.state(tenantId, taskId).submission!;
 	if (bounce(core, task)) return;
+	if (humanExecuted(task) && !await follow(core, driver, task)) return;
 	const machine = (task.contract?.criteria ?? []).filter((c) => c.check === "machine" && (c.repo === undefined || c.repo === submission.repo));
 
 	const checks: Check[] = [];
@@ -175,9 +177,10 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 	if (!current(core, driver)) return;
 
 	driver.discardable = true;
+	const base = baseFor(core, task);
 	const report = await verifierReport(core, {
 		contract: assessed.contract!,
-		goal: task.relations.parent === undefined ? task.intent.goal : `${task.intent.goal}（这是一个需求拆出的子任务，只负责仓库 ${submission.repo}；其他仓库由别的任务交付，没有出现在这里不算缺失）`,
+		goal: task.relations.parent === undefined ? task.intent.goal : `${task.intent.goal}（这是一个需求拆出的子任务，只负责仓库 ${submission.repo}；其他仓库由别的任务交付，没有出现在这里不算缺失${base ? `；它接着同仓库的子任务「${base.task.title}」做，那部分改动已经在起点里、单独审，不在这份 diff 中` : ""}）`,
 		diffs: diff ? [{ repo: submission.repo, text: diff.text, files: diff.files, truncated: diff.truncated }] : [],
 		checkResults: checks.map((c) => ({
 			criterionId: c.criterion.id, status: c.status,
@@ -212,9 +215,32 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 			}
 			s.selfRetries = 0;
 		});
+		restack(core, fresh);
 		// 子任务随父任务一起验收
 		if (!task!.relations.parent) autoDecide(core, tenantId, taskId);
 	});
+}
+
+/** 人做到一半，前一个子任务的内容变了：提交时替他把改动搬过去，有冲突就退回给他。返回能不能接着验证 */
+async function follow(core: Core, driver: Driver, task: Task): Promise<boolean> {
+	const { tenantId, id } = task;
+	if (!outdated(core, task) || !core.settings.executor.rebase) return true;
+	const base = baseFor(core, task);
+	driver.busy = true;
+	const problem = await core.settings.executor.rebase(core.sessionOf(tenantId, id, repoOf(core, task)), workBase(core, base))
+		.then((files) => (files.length ? `这些文件有冲突，里面留着 <<<<<<< 标记：${files.slice(0, 20).join("、")}` : undefined), (err) => `没有搬成：${errorText(err)}`);
+	driver.busy = false;
+	if (!current(core, driver)) return false;
+	core.tx(() => {
+		if (!problem?.startsWith("没有")) core.update(tenantId, id, (s) => { s.baseTree = base?.tree ?? null; });
+		if (!problem) return;
+		const { actor } = core.sys(tenantId);
+		core.append(tenantId, actor, id, { type: "self_check.failed", reason: "前一个子任务的内容变了，要先把冲突处理掉再提交" }, {
+			type: "comment.added", comment: { id: core.newId("cmt"), at: core.now(), by: actor.id, status: "open", text: clip(`前一个子任务的内容变了，你的改动要搬到它的新成果上。${problem}。处理完重新提交`, 1000) },
+		});
+		core.update(tenantId, id, (s) => { delete s.submission; });
+	});
+	return !problem;
 }
 
 /** 提交之后补充说明变了：退回重跑，不算自检失败的次数 */

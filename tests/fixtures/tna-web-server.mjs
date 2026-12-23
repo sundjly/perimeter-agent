@@ -364,7 +364,7 @@ const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; ch
 const TERMINAL = new Set(["accepted", "cancelled"]);
 
 /** governor=false：本人既不是任何项目的负责人也不是管理员；review=true：再加上带截图、性能、方案稿的任务 */
-export async function startFixture({ mode = "demo", oidc = false, token = "demo-token", port = 0, hostile, governor = true, review = false } = {}) {
+export async function startFixture({ mode = "demo", oidc = false, token = "demo-token", port = 0, hostile, governor = true, review = false, agents } = {}) {
 	const db = seed(Date.now());
 	const streams = new Set();
 	const idempotency = new Map();
@@ -419,7 +419,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	const summary = (t) => ({
 		id: t.id, kind: t.kind, taskType: t.taskType, project: t.project, title: t.title, state: t.state, ball: t.ball, waitingOn: t.waitingOn,
 		size: t.size, createdAt: t.createdAt, updatedAt: t.updatedAt, version: t.version, risk: t.risk?.level, parent: t.relations.parent,
-		children: childrenOf(t.id).length, blocking: blocking(t.id), autonomy: t.contract?.autonomy, costUsd: t.usage.costUsd, delegator: t.ownership.delegator, pullRequests: t.pullRequests, releasedAt: t.releasedAt,
+		children: childrenOf(t.id).length, blocking: blocking(t.id), autonomy: t.contract?.autonomy, costUsd: t.usage.costUsd, delegator: t.ownership.delegator, executor: t.ownership.executor, pullRequests: t.pullRequests, releasedAt: t.releasedAt,
 	});
 	const rollup = (all) => {
 		const sum = (pick) => all.reduce((n, t) => n + pick(t), 0);
@@ -490,7 +490,7 @@ export async function startFixture({ mode = "demo", oidc = false, token = "demo-
 	const routes = [];
 	const route = (method, pattern, fn) => routes.push({ method, pattern: new RegExp(`^${pattern.replace(/:\w+/g, "([^/]+)")}$`), fn });
 
-	route("GET", "/me", ({ actor, cookie }) => ({ actor, tenantId: "demo", mode, admin: governor, ...(cookie ? { csrfToken } : {}) }));
+	route("GET", "/me", ({ actor, cookie }) => ({ actor, tenantId: "demo", mode, admin: governor, ...(agents ? { agents } : {}), ...(cookie ? { csrfToken } : {}) }));
 	route("GET", "/projects", () => ({ projects: PROJECTS }));
 
 	route("POST", "/messages", ({ body }) => {

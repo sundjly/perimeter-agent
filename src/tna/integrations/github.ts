@@ -17,8 +17,10 @@ export function readPull(repo: string, raw: RawPull): PullRequest {
 	const at = Date.parse(raw.merged_at ?? "");
 	const merged = raw.merged === true || Number.isFinite(at);
 	const by = text(raw.merged_by?.login, 64);
+	const base = text(raw.base?.ref, 255);
 	return {
 		repo, number: Number(raw.number), url: text(raw.html_url, 500), state: merged ? "merged" : raw.state === "closed" ? "closed" : "open", head: text(raw.head?.sha, 64),
+		...(base.startsWith("tna/") ? { stackedOn: base } : {}),
 		...(merged ? { ...(raw.merge_commit_sha ? { mergeCommit: text(raw.merge_commit_sha, 64) } : {}), ...(Number.isFinite(at) ? { mergedAt: at } : {}), ...(by ? { mergedBy: by } : {}) } : {}),
 	};
 }
@@ -87,6 +89,10 @@ export class GitHub {
 	}
 	async createPull(input: { title: string; body: string; head: string; base: string }): Promise<RawPull> {
 		return (await this.#send<RawPull>("POST", "/pulls", input)).body!;
+	}
+
+	async retarget(number: number, base: string): Promise<RawPull> {
+		return (await this.#send<RawPull>("PATCH", `/pulls/${number}`, { base })).body!;
 	}
 
 	/** 只重取变了的部分；watch 里带着上次的 ETag，返回更新后的 watch。没变化时 pull 为空 */

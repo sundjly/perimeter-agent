@@ -7,7 +7,7 @@
 import { TnaError } from "../db.ts";
 import type { Task } from "../types.ts";
 
-export type RunReason = "first" | "changes" | "self_check_failed" | "context_corrected" | "recovered" | "resumed";
+export type RunReason = "first" | "changes" | "self_check_failed" | "context_corrected" | "upstream_changed" | "recovered" | "resumed";
 
 export interface RunPromptInput {
 	task: Pick<Task, "id" | "title" | "taskType" | "project" | "intent" | "contract">;
@@ -19,6 +19,8 @@ export interface RunPromptInput {
 	decisionAnswer?: Answer | Answer[];
 	/** 换了全新会话时带过去的历次人工决定与修改意见 */
 	history?: string;
+	/** 从同仓库里前一个子任务的成果起步；moved = 中途换过起点 */
+	base?: { title?: string; moved: boolean };
 	/** 人批过的计划 */
 	approvedPlan?: string;
 	priorSummary?: string;
@@ -61,6 +63,7 @@ const REASONS: Record<RunReason, string> = {
 	changes: "审阅要求修改。按下面的意见返工。",
 	self_check_failed: "系统运行判据未通过。按下面的失败信息修复。",
 	context_corrected: "人纠正了上下文。以本提示词里的工作记忆为准，重新检查并修正已做的工作。",
+	upstream_changed: "前一个子任务的内容变了，你的工作区已经换到它的新成果上。看清它改了什么，把你的部分改到仍然成立。",
 	recovered: "上一次运行中断。先检查工作区现状，再从中断处继续，不要重复已完成的改动。",
 	resumed: "等待结束，继续执行。",
 };
@@ -108,6 +111,14 @@ export function buildRunPrompt(input: RunPromptInput, max = PROMPT_MAX_BYTES): s
 	const kept = [`本轮原因：${REASONS[input.reason]}`];
 	if (answers.length) {
 		kept.push(block("人的决定", answers.map((d) => `问题：${user(d.question)}\n选择：${user(d.choice)}${d.note ? `\n备注：${user(d.note)}` : ""}`).join("\n\n")));
+	}
+	if (input.base) {
+		kept.push(block("起点", [
+			input.base.title === undefined
+				? "排在前面的子任务取消了，它的改动已经不在工作区里：你的部分要在没有它的情况下成立。"
+				: `你接着前一个子任务「${user(input.base.title)}」做：它的改动已经在 HEAD 这个提交里（git show HEAD 可看），会单独审、单独交付。在它之上做你的部分，不要重做或回退；发现它有问题，写进报告的 uncertainties。`,
+			...(input.base.moved ? ["你之前的改动已经搬到新的 HEAD 上，还没有提交；有冲突的文件里留着 <<<<<<< 标记，先把它们全部处理掉。搬之前的原样在 refs/tna/before（git show refs/tna/before），拿不准时对照。"] : []),
+		].join("\n")));
 	}
 	if (input.approvedPlan) kept.push(block("已批准的计划", user(input.approvedPlan)));
 	if (input.history) kept.push(block("历次人工决定与修改意见", user(input.history)));
