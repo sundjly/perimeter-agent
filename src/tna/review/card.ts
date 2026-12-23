@@ -263,7 +263,7 @@ export function buildCard(input: CardInput): ReviewCard {
 		state: task.state,
 		risk: risk.level,
 		riskReasons,
-		verdictLine: verdictParts.join("。"),
+		verdictLine: verdictParts.map((p) => p.replace(/[。.]$/, "")).join("。"),
 		verdictParts,
 		constraints,
 		criteria,
