@@ -149,7 +149,11 @@ export class Integrations {
 		try {
 			// 来稿有先后，逐个来
 			if (this.#store.dueInbound().length) void this.#job("integrations-inbound", () => this.#drainInbound());
-			for (const row of this.#store.duePulls()) void this.#job(`pull\0${row.tenant_id}\0${row.task_id}\0${row.repo}`, () => pollPull(this.#deps, row));
+			for (const row of this.#store.duePulls()) void this.#job(`pull\0${row.tenant_id}\0${row.task_id}\0${row.repo}`, async () => {
+				await pollPull(this.#deps, row);
+				// 合并、上线这类变化马上写回需求工具，不等下一次例行查看
+				this.tick();
+			});
 			for (const source of this.#sources.values()) {
 				if (this.#store.state(source.config.tenantId, source.config.id).next_at <= core.now()) void this.#job(`source\0${source.config.tenantId}\0${source.config.id}`, () => this.#poll(source));
 			}
