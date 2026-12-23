@@ -21,6 +21,7 @@ const TEMPLATE: Schema<TemplateBody> = obj({
 	budget: opt(obj({ timeMin: num(0, 1e6), costUsd: num(0, 1e6), interrupts: int(0, 1000) })),
 	autonomy: opt(oneOf(AUTONOMY)),
 	subtasks: arr(obj({ key: str(64), goal: str(500), repo: ID, criteria: arr(int(0, 49), 50), dependsOn: arr(str(64), 50), executor: opt(EXECUTOR) }), 20),
+	autoConfirm: opt(obj({ sources: arr(str(80), 20), dailyLimit: int(1, 100) })),
 });
 
 /** 约定文档与历史需求一次能传这么多 */

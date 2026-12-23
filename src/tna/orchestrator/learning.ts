@@ -219,7 +219,8 @@ export class Learning {
 			const task = this.#core.store.find(this.#core.sys(e.tenantId), e.taskId);
 			if (!task) return;
 			this.#core.tx(() => {
-				if (type === "contract.confirmed") this.#core.templates.onConfirmed(task);
+				// 自动确认的不算人认可了模板
+				if (type === "contract.confirmed") { if (!(e.body.type === "contract.confirmed" && e.body.auto)) this.#core.templates.onConfirmed(task); }
 				else if (type === "task.accepted") this.skills.onAccepted(task);
 				else {
 					proposeFromReview(this.#core, e);

@@ -2,7 +2,7 @@
 import { hashOf, TnaError } from "../db.ts";
 import { localDay } from "../review/focus.ts";
 import type { Span } from "../trace/store.ts";
-import type { AutonomyLevel, ContractDraft, Ctx, InboxItem, Task, Usage } from "../types.ts";
+import type { AutonomyLevel, Contract, ContractDraft, Ctx, InboxItem, Scope, Task, Usage } from "../types.ts";
 import type { RouteHistory } from "./attribution.ts";
 import { INPUT_LIMITS } from "./commands.ts";
 import type { MessageInput, MessageResult, ProjectConfig, TriggerInput } from "./commands.ts";
@@ -10,6 +10,7 @@ import { clip, type Core, errorText, humanExecuted, isParent } from "./context.t
 import { childrenOf, liveChildren } from "./acceptance.ts";
 import { attachedMessages, sameMessages } from "./run-loop.ts";
 import { consumed, retract } from "./rerun.ts";
+import { isHighRiskGoal } from "./drafter.ts";
 import type { DraftRequest, Meter, RouteResult } from "./settings.ts";
 import { reopenParent } from "./subtasks.ts";
 
@@ -91,6 +92,48 @@ function fallbackDraft(project: ProjectConfig, goal: string): ContractDraft {
 	};
 }
 
+/**
+ * 触发建的任务按模板直接确认（PRD S-2）。判据、约束、预算、范围全部出自模板与项目配置，不经模型，
+ * 事件里的话只留在背景资料里。任何一条不满足就照常起草、等人确认。
+ */
+function autoConfirm(core: Core, task: Task, project: ProjectConfig): boolean {
+	const { tenantId, id } = task;
+	if (task.state !== "draft" || task.kind !== "task" || task.relations.parent) return false;
+	const ctx = core.sys(tenantId);
+	const source = /^trigger:(.+)$/.exec(core.store.events(ctx, id)[0]!.actor.id)?.[1];
+	const rule = source === undefined ? undefined : core.templates.autoRule(tenantId, project.id, task.taskType, source);
+	if (!rule) return false;
+	const template = core.templates.forDraft(tenantId, project.id, task.taskType, "")!;
+	const multi = project.repos.length > 1;
+	const repos = multi ? [...new Set(template.criteria.flatMap((c) => c.repo ?? []))] : [project.repos[0]!.id];
+	if (template.notes?.length || template.subtasks?.length || !repos.length || !template.criteria.some((c) => c.command)) return false;
+	const wanted = lowestAutonomy(template.autonomy ?? project.defaults.autonomy, project.maxAutonomy, "L3", isHighRiskGoal(`${task.intent.goal}\n${task.intent.background}`) ? "L2" : "L3");
+	const autonomy = lowestAutonomy(wanted, ...repos.map((repo) => core.autonomy.effective(ctx, task.taskType, repo, wanted)));
+	if (autonomy !== "L2" && autonomy !== "L3") return false;
+	return core.tx(() => {
+		const { n } = core.settings.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tna_orch_auto WHERE tenant_id=? AND project=? AND task_type=? AND source=? AND at>?",
+			tenantId, project.id, task.taskType, source!, core.now() - DAY)!;
+		if (n >= rule.dailyLimit) return false;
+		const budget = template.budget ?? project.defaults.budget;
+		const contract: Contract = {
+			criteria: template.criteria.map((c, i) => ({ id: `c${i + 1}`, text: c.text, check: c.check, ...(c.command ? { command: c.command } : {}), ...(multi && c.repo ? { repo: c.repo } : {}), status: "pending", evidenceRefs: [] })),
+			constraints: template.constraints ?? [], budget, autonomy,
+		};
+		const scope: Scope = {
+			resources: repos.map((repo) => ({ kind: "repo", id: repo, access: "write" })), memoryNamespaces: ["org", `project:${project.id}`, `procedural:${project.id}`],
+			effects: ["repo_write", "branch_push"], credentialTtlMin: Math.min(60, Math.max(1, Math.ceil(budget.timeMin))),
+		};
+		const name = clip(`${rule.template.name}（${source}）`, 80);
+		core.append(tenantId, ctx.actor, id,
+			// 事件标题是外人写的：没人看过就不能当目标
+			{ type: "intent.revised", title: name, goal: `按模板「${rule.template.name}」处理来自 ${source} 的事件，事件内容见背景资料`, background: `${task.intent.background}\n事件标题：${task.title}` },
+			{ type: "contract.drafted", draft: { contract, scope, subtasks: [], openQuestions: [], origin: { kind: "template", templateId: template.id, templateName: rule.template.name } } },
+			{ type: "contract.confirmed", contract, scope, subtasks: [], auto: { source: source!, setBy: rule.setBy, templateId: template.id } });
+		core.settings.db.run("INSERT INTO tna_orch_auto (tenant_id, project, task_type, source, task_id, at) VALUES (?,?,?,?,?,?)", tenantId, project.id, task.taskType, source!, id, core.now());
+		return true;
+	});
+}
+
 export function draftTask(core: Core, tenantId: string, taskId: string): Promise<void> {
 	return core.job(`draft\0${tenantId}\0${taskId}`, async () => {
 		const ctx = core.sys(tenantId);
@@ -102,6 +145,7 @@ export function draftTask(core: Core, tenantId: string, taskId: string): Promise
 			const { goal } = task.intent;
 			const supplements = attachedMessages(core, task);
 			const background = [task.intent.background, ...supplements.map((m) => `补充说明：${m.text}`)].filter(Boolean).join("\n");
+			if (!supplements.length && autoConfirm(core, task, project)) return;
 			const template = core.templates.forDraft(tenantId, project.id, task.taskType, goal);
 			const request: DraftRequest = {
 				...(template ? { template } : {}),

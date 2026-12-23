@@ -386,7 +386,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `POST /memories/notices/:id/resolve` | `{ keep?: "new"\|"old"\|"both" }` | `{ rerun }`；`keep` 只用于「可能矛盾」的通知，不带则只关闭 |
 | `POST /tasks/:id/comments/:commentId/remember` | `{ content? }` | `{ memory, rerun }`；能看见任务的人都可以提，未经负责人的只成为提议 |
 | `GET /projects/:id/templates` | — | 模板与待确认的系统提议 |
-| `POST /projects/:id/templates/:taskType` | `{ name, criteria, constraints, budget?, autonomy?, subtasks }`（`subtasks[].executor?` 指定由谁做） | `{ template }` |
+| `POST /projects/:id/templates/:taskType` | `{ name, criteria, constraints, budget?, autonomy?, subtasks, autoConfirm? }`（`subtasks[].executor?` 指定由谁做；`autoConfirm: { sources, dailyLimit }` 让这些触发来源的任务按模板自动确认契约） | `{ template }` |
 | `POST /projects/:id/templates/:taskType/status` · `DELETE /projects/:id/templates/:taskType` | `{ active }` · — | `{ template }` · 删除结果 |
 | `POST /tasks/:id/template` | `{ name? }` | `{ template }`，非负责人得到 `{ proposal }`，等负责人确认；限能操作该任务的人，契约须已确认 |
 | `POST /template-proposals/:id/confirm` · `/dismiss` | `{ body? }`（改过的模板）· — | `{ template }` · `{}` |

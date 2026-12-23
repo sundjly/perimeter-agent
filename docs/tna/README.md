@@ -280,6 +280,8 @@ tna verify-export tna-export-2026-01-31.ndjson
 
 恢复时，还没确认的任务自动取消，已开工的记一条说明。`tna/` 分支与外部 fork 上的失败不建任务。
 
+触发建的任务默认等人确认契约。项目负责人可以在契约模板里为指定来源开 `autoConfirm`，按模板直接开工，验收照旧要人，条件见 [technical-design.md](technical-design.md) 6.0.1。
+
 ## 需要的网关设置
 
 TNA 只支持 demo 模式、`LocalBackend` 的网关（见下面的限制），两者在同一台机器上。

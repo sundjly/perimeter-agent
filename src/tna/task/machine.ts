@@ -1,5 +1,5 @@
 import { TnaError, type TnaErrorCode } from "../db.ts";
-import { TASK_STATES } from "../types.ts";
+import { IRREVERSIBLE_EFFECTS, TASK_STATES } from "../types.ts";
 import type {
 	Actor, BallHolder, Budget, DecisionRequest, Release, ResourceGrant, Scope, Task, TaskEvent, TaskEventBody, TaskEventType, TaskState,
 } from "../types.ts";
@@ -184,7 +184,12 @@ type Guard<K extends TaskEventType> = (t: Task, b: Extract<TaskEventBody, { type
 const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 	"contract.drafted": (_t, b) => need(b.draft?.contract && Array.isArray(b.draft.subtasks), "契约草案不完整"),
 	"contract.confirmed": (t, b, actor) => {
-		if (b.inheritedFrom === undefined) {
+		if (b.auto !== undefined) {
+			need(t.state === "clarifying" && t.kind === "task" && b.inheritedFrom === undefined && b.subtasks.length === 0, "这个任务不能自动确认契约", "invalid_transition");
+			need(actor.kind === "system" && text(b.auto.source) && text(b.auto.setBy) && text(b.auto.templateId), "自动确认要写明来源与开启它的人", "forbidden");
+			need(["L2", "L3"].includes(b.contract?.autonomy) && b.contract.criteria?.some((c) => c.check === "machine")
+				&& !b.scope?.effects?.some((e) => IRREVERSIBLE_EFFECTS.has(e)), "只有 L2、L3、带机器判据且没有不可逆副作用的契约能自动确认", "forbidden");
+		} else if (b.inheritedFrom === undefined) {
 			need(t.state === "clarifying", "只有继承契约才能从 draft 直接确认", "invalid_transition");
 			need(actor.kind === "human", "契约必须由人确认", "forbidden");
 		} else need(b.inheritedFrom === t.relations.parent, "inheritedFrom 必须是本任务的父任务");

@@ -35,6 +35,8 @@ export interface TemplateBody {
 	budget?: Budget;
 	autonomy?: AutonomyLevel;
 	subtasks: TemplateSubtask[];
+	/** 这些触发来源建的任务直接按模板确认契约，不等人。只有负责人在这里开才算数，配置文件里写的不认 */
+	autoConfirm?: { sources: string[]; dailyLimit: number };
 }
 
 export interface TemplateConfig extends TemplateBody { taskType: string }
@@ -200,7 +202,23 @@ export class Templates {
 			name: body.name.trim(), constraints: body.constraints, subtasks: body.subtasks,
 			criteria: body.criteria.map(({ text, check, checkId, repo }) => ({ text, check, ...(check === "machine" && checkId ? { checkId } : {}), ...(repo ? { repo } : {}) })),
 			...(body.budget ? { budget: body.budget } : {}), ...(body.autonomy ? { autonomy: body.autonomy } : {}),
+			...(body.autoConfirm ? { autoConfirm: this.#rule(body.autoConfirm) } : {}),
 		};
+	}
+
+	#rule({ sources, dailyLimit }: NonNullable<TemplateBody["autoConfirm"]>): NonNullable<TemplateBody["autoConfirm"]> {
+		if (!sources.length || sources.length > 20 || !sources.every((s) => /^[\w.-]{1,80}$/.test(s)) || !Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 100) {
+			throw new TnaError("invalid_input", "自动确认要列出触发来源，并给 1 到 100 的每日上限");
+		}
+		return { sources, dailyLimit };
+	}
+
+	/** 这个来源现在能不能自动确认：规则要是现任负责人存的、模板启用着 */
+	autoRule(tenantId: string, projectId: string, taskType: string, source: string): { setBy: string; dailyLimit: number; template: TemplateView | Omit<TemplateView, "usage"> } | undefined {
+		const project = this.#core.project(tenantId, projectId);
+		const t = project && this.#current(tenantId, project, taskType);
+		if (!t || t.status !== "active" || !t.autoConfirm?.sources.includes(source) || !t.updatedBy || !project.owners.includes(t.updatedBy)) return undefined;
+		return { setBy: t.updatedBy, dailyLimit: t.autoConfirm.dailyLimit, template: t };
 	}
 
 	#append(ctx: Ctx, project: string, taskType: string, status: Row["status"], source: Row["source"], body: TemplateBody): void {
@@ -223,9 +241,9 @@ export class Templates {
 			const now = this.#current(plain.tenantId, project, taskType);
 			if (!now) throw new TnaError("not_found", "没有这个模板");
 			if ((now.status === "active") !== active) {
-				const { name, criteria, constraints, budget, autonomy, subtasks } = now;
+				const { name, criteria, constraints, budget, autonomy, subtasks, autoConfirm } = now;
 				this.#append(plain, projectId, taskType, active ? "active" : "disabled", now.source === "system" ? "system" : "human",
-					{ name, criteria, constraints, subtasks, ...(budget ? { budget } : {}), ...(autonomy ? { autonomy } : {}) });
+					{ name, criteria, constraints, subtasks, ...(budget ? { budget } : {}), ...(autonomy ? { autonomy } : {}), ...(autoConfirm ? { autoConfirm } : {}) });
 			}
 			return this.#one(plain, projectId, taskType);
 		});

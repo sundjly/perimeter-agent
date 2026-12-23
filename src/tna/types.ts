@@ -460,13 +460,21 @@ export interface Task {
 	version: number;
 }
 
+export interface AutoConfirm {
+	/** 触发来源 */
+	source: string;
+	/** 开启它的项目负责人 */
+	setBy: string;
+	templateId: string;
+}
+
 // ─────────────────────────── 任务事件 ───────────────────────────
 
 /** 事件体。状态只能经由这些事件改变；投影是 (Task|undefined, TaskEvent) => Task 的纯函数 */
 export type TaskEventBody =
 	| { type: "task.created"; kind: Task["kind"]; taskType: string; project: string; title: string; intent: Task["intent"]; ownership: Ownership; parent?: string; dependsOn?: string[] }
 	| { type: "contract.drafted"; draft: ContractDraft }
-	| { type: "contract.confirmed"; contract: Contract; scope: Scope; size?: RequirementSize; subtasks: SubtaskPlan[]; inheritedFrom?: string; tookMs?: number }
+	| { type: "contract.confirmed"; contract: Contract; scope: Scope; size?: RequirementSize; subtasks: SubtaskPlan[]; inheritedFrom?: string; tookMs?: number; /** 没有人确认：按负责人在模板上开的规则自动确认 */ auto?: AutoConfirm }
 	| { type: "run.started"; runId: string; manifestId: string; model: string; reason: "first" | "changes" | "self_check_failed" | "checks_weak" | "context_corrected" | "upstream_changed" | "recovered" | "resumed" }
 	| { type: "plan.updated"; plan: PlanStep[] }
 	| { type: "checkpoint.saved"; checkpoint: CheckpointRef }
