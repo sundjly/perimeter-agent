@@ -57,7 +57,8 @@ export const ROUTE_1: RoutingPolicy = {
 	usagePenalty: 0.1,
 };
 
-export const DEFAULT_POLICY: RoutingPolicy = { ...ROUTE_1, version: "route-2", fullShare: 0.5 };
+/** 目录够一千来条各占一行。它在提示词里位置稳定，能走缓存 */
+export const DEFAULT_POLICY: RoutingPolicy = { ...ROUTE_1, version: "route-2", indexBudget: 24_000 };
 /** 目录里一行标题最多多少 token */
 const TITLE_TOKENS = 32;
 
@@ -282,7 +283,7 @@ export function routeEntries(input: CompileInput): { decisions: Map<string, Deci
 	const query = [task.goal, task.background ?? "", ...task.criteria, ...task.constraints, task.taskType, ...task.repos].join("\n");
 	const queryTokens = tokenize(query);
 	const queryVector = vectorizer.embed(query);
-	const tiered = policy.fullShare !== undefined;
+	const tiered = policy.indexBudget !== undefined;
 
 	const live: MemoryEntry[] = [];
 	const native: { entry: MemoryEntry; path: string }[] = [];
@@ -379,24 +380,28 @@ export function routeEntries(input: CompileInput): { decisions: Map<string, Deci
 			take(c, part);
 		}
 	} else {
-		// 全文：置顶（可用满预算），然后任务与组织、个人的规则，再按分数；后两类合起来只占 fullShare
+		// 全文：置顶，然后任务与组织、个人的规则，再按分数；装不下的进目录
 		const rule = (c: Candidate): boolean => ["task", "working", "org", "user"].includes(c.entry.layer);
-		const fullCap = Math.floor(policy.tokenBudget * policy.fullShare!);
 		const rest: Candidate[] = [];
+		let pinnedOverflow = false;
 		for (const c of [...candidates].sort((a, b) => Number(b.pinned) - Number(a.pinned) || Number(rule(b)) - Number(rule(a)))) {
 			const part = parts.get(c)!;
-			const cap = c.pinned ? policy.tokenBudget : fullCap;
-			if ((c.pinned || rule(c) || c.score >= policy.minScore) && tokensUsed + part.tokens <= cap) take(c, part);
-			else rest.push(c);
+			if (!pinnedOverflow && (c.pinned || rule(c) || c.score >= policy.minScore) && tokensUsed + part.tokens <= policy.tokenBudget) take(c, part);
+			else {
+				// 人置顶的都没装下，别的不能抢在它前面装全文
+				pinnedOverflow ||= c.pinned;
+				rest.push(c);
+			}
 		}
 		let full = false;
+		const end = tokensUsed + policy.indexBudget!;
 		for (const c of rest.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.score - a.score || byId(a.entry, b.entry))) {
 			const content = indexTitle(c.entry);
 			const outdated = parts.get(c)!.outdated;
 			const tokens = estimateTokens(renderItem({ cite: "M000", layer: c.entry.layer, content, outdated }));
-			full ||= tokensUsed + tokens > policy.tokenBudget;
+			full ||= tokensUsed + tokens > end;
 			if (full) {
-				skip(c.entry.id, "budget", `超出令牌预算 ${policy.tokenBudget}，目录也放不下；memory_search 仍能查到`);
+				skip(c.entry.id, "budget", "全文与目录都放不下；memory_search 仍能查到");
 				continue;
 			}
 			take(c, { content, form: "index", tokens, outdated });
@@ -422,7 +427,7 @@ export function inputHashOf(input: CompileInput): string {
 	return hashOf({
 		tenantId: input.tenantId, task: input.task, runId: input.run.runId, model: input.run.model,
 		// 使用次数只通过「是否降权」影响结果
-		entries: [...input.entries].sort(byId).map(({ stats, ...e }) => (input.policy.fullShare === undefined ? { ...e, penalized: isPenalized({ ...e, stats }) } : e)),
+		entries: [...input.entries].sort(byId).map(({ stats, ...e }) => (input.policy.indexBudget === undefined ? { ...e, penalized: isPenalized({ ...e, stats }) } : e)),
 		removed: [...input.removed].sort(), policy: input.policy, now: input.now, snapshot: input.snapshot,
 		vectorizer: (input.vectorizer ?? ngramVectorizer).id,
 		// 只在有值时计入：旧清单的摘要不能因为多了一个字段就对不上

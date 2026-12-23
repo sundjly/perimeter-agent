@@ -638,8 +638,8 @@ export interface RoutingPolicy {
 	fullFormMaxTokens: number;
 	/** 多次装载却从不被引用的条目降权 */
 	usagePenalty: number;
-	/** 有它才分层装载（放得下全装；放不下全文加目录），数值是全文部分占预算的比例。没有 = 按相关度阈值的旧版 */
-	fullShare?: number;
+	/** 有它才分层装载（放得下全装；放不下的在目录里占一行），数值是目录在 tokenBudget 之外另有的预算。没有 = 按相关度阈值的旧版 */
+	indexBudget?: number;
 }
 
 // ───────────────────────────── 审阅 ─────────────────────────────

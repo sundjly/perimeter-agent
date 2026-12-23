@@ -43,7 +43,7 @@ test("放得下就全装：和任务字面无关的也在，不再因为「不�
 
 test("放不下：规则与命中的装全文，其余每条一行目录，内容在指令段里叫 agent 展开", () => {
 	const entries = [...filler(80), entry("zz", "登录相关改动必须带灰度开关。其余细节见发布手册"), entry("org1", "客户数据不得发送到境外服务", { namespace: "org" })];
-	const policy = { ...DEFAULT_POLICY, tokenBudget: 1500 };
+	const policy = { ...DEFAULT_POLICY, tokenBudget: 750, indexBudget: 750 };
 	const { manifest, sections } = compileContext(input(entries, "改一下登录页的按钮文案", { policy }));
 	const by = new Map(manifest.items.map((i) => [i.memoryId, i]));
 	assert.equal(by.get("org1")!.form, "full");
@@ -76,7 +76,7 @@ test("没有记忆工具的运行不给目录；旧版策略照旧按阈值排�
 
 test("稀有词比常见词分量重；按词查不要求顺序与连续", () => {
 	const entries = [...Array.from({ length: 30 }, (_, i) => entry(`c${i}`, `页面列表 ${i}`)), entry("rare", "页面灰度")];
-	const { manifest } = compileContext(input(entries, "页面灰度", { policy: { ...DEFAULT_POLICY, tokenBudget: 60 } }));
+	const { manifest } = compileContext(input(entries, "页面灰度", { policy: { ...DEFAULT_POLICY, tokenBudget: 30, indexBudget: 30 } }));
 	assert.ok(manifest.items.some((i) => i.memoryId === "rare" && i.form === "full"));
 	const docs = [entry("a", "支付回调超时要对账"), entry("b", "超时重试支付渠道"), entry("c", "深色模式")];
 	assert.deepEqual(rankByWords("对账 支付 超时", docs).map((x) => x.entry.id), ["a", "b"]);
@@ -206,7 +206,7 @@ const frozen = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures/tna-r
 	fillerRules: string[];
 };
 
-/** 目录行只算 agent 看得见，不算用上了；真模型会不会打开对的那一行没有测过 */
+/** 目录行只算 agent 看得见，不算用上了；真模型选得对不对见技术设计 §5 */
 test("冻结评测集：30/180/500/1000 条时该看见的各在全文、目录还是看不见", (t) => {
 	const needed = frozen.tasks.reduce((n, [, wanted]) => n + wanted.length, 0);
 	assert.deepEqual([frozen.memories.length, frozen.tasks.length, needed], [30, 20, 31]);
@@ -226,7 +226,7 @@ test("冻结评测集：30/180/500/1000 条时该看见的各在全文、目录�
 			ms += performance.now() - start;
 			tokens += manifest.tokensUsed;
 			rows += manifest.items.filter((i) => i.form === "index").length;
-			assert.ok(manifest.tokensUsed <= DEFAULT_POLICY.tokenBudget);
+			assert.ok(manifest.tokensUsed <= DEFAULT_POLICY.tokenBudget + DEFAULT_POLICY.indexBudget!);
 			for (const key of wanted) {
 				const form = manifest.items.find((i) => i.memoryId === key)?.form;
 				sum[form === undefined ? "missing" : form === "index" ? "index" : "full"]++;
@@ -243,4 +243,4 @@ test("冻结评测集：30/180/500/1000 条时该看见的各在全文、目录�
 	}
 });
 
-const FLOOR: Record<number, { full: number; visible: number }> = { 180: { full: 31, visible: 31 }, 500: { full: 15, visible: 21 }, 1000: { full: 14, visible: 17 } };
+const FLOOR: Record<number, { full: number; visible: number }> = { 180: { full: 31, visible: 31 }, 500: { full: 17, visible: 31 }, 1000: { full: 15, visible: 31 } };

@@ -59,7 +59,7 @@ test("前缀稳定：任务层条目变化不改变其前面的 org 与项目内
 test("预算：总量不超限；置顶超限时按确认时间装载，其余记 budget", () => {
 	const pinned = ["old", "mid", "new"].map((id, i) => entry(id, "project:web", `${id} ${"x".repeat(200)}`, { pinnedFor: ["bug-fix"], confirmedAt: NOW - (3 - i) * 1000 }));
 	const extra = entry("tiny", "project:web", "pnpm");
-	const { manifest } = compileContext(input([...pinned, extra], { policy: { ...DEFAULT_POLICY, tokenBudget: 120 } }));
+	const { manifest } = compileContext(input([...pinned, extra], { policy: { ...DEFAULT_POLICY, tokenBudget: 120, indexBudget: 0 } }));
 	assert.deepEqual(manifest.items.map((i) => i.memoryId).sort(), ["mid", "new"]);
 	assert.ok(manifest.tokensUsed <= 120);
 	assert.equal(manifest.excludedCounts.budget, 2);
@@ -68,7 +68,7 @@ test("预算：总量不超限；置顶超限时按确认时间装载，其余�
 test("置顶仍受权限约束；并列分数按 id 决定", () => {
 	const hidden = entry("h", "project:api", "pnpm", { pinnedFor: ["bug-fix"] });
 	const twins = [entry("b", "project:web", "pnpm same"), entry("a", "project:web", "pnpm same")];
-	const { manifest } = compileContext(input([hidden, ...twins], { policy: { ...DEFAULT_POLICY, tokenBudget: 9 } }));
+	const { manifest } = compileContext(input([hidden, ...twins], { policy: { ...DEFAULT_POLICY, tokenBudget: 9, indexBudget: 0 } }));
 	assert.deepEqual(manifest.items.map((i) => i.memoryId), ["a"]);
 	assert.equal(manifest.excludedCounts.permission, 1);
 });
@@ -98,7 +98,7 @@ test("性能：5000 条编译低于 1.5s", (t) => {
 	const { manifest } = compileContext(input(entries));
 	const ms = performance.now() - start;
 	t.diagnostic(`compile ${ms.toFixed(0)}ms`);
-	assert.ok(manifest.tokensUsed <= DEFAULT_POLICY.tokenBudget);
+	assert.ok(manifest.tokensUsed <= DEFAULT_POLICY.tokenBudget + DEFAULT_POLICY.indexBudget!);
 	assert.ok(ms < 1500, `耗时 ${ms.toFixed(0)}ms`);
 });
 

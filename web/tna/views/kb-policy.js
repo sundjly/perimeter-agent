@@ -7,7 +7,7 @@ import { button, empty, field, input, section, tag } from "../ui.js";
 const FROM = labels({ project: "这个项目单独设置的", tenant: "跟随租户的设置", default: "系统缺省" });
 /** 数字框的键 → 策略里的位置 */
 const FIELDS = labels([
-	["tokenBudget", "一次最多装多少 token"], ["fullFormMaxTokens", "单条超过多少 token 就只装摘要"], ["minScore", "低于几分不装"], ["recencyHalfLifeDays", "时效半衰期（天）"], ["usagePenalty", "常装却不用的降多少分（只对旧版策略）"], ["fullShare", "放不下时全文最多占预算几成，其余给目录"],
+	["tokenBudget", "一次最多装多少 token"], ["fullFormMaxTokens", "单条超过多少 token 就只装摘要"], ["minScore", "低于几分不装"], ["recencyHalfLifeDays", "时效半衰期（天）"], ["usagePenalty", "常装却不用的降多少分（只对旧版策略）"], ["indexBudget", "放不下的条目每条一行标题，目录最多多少 token"],
 	["weights.structure", "权重：结构关系"], ["weights.keyword", "权重：关键词"], ["weights.vector", "权重：语义相近"], ["weights.recency", "权重：时效"], ["weights.pinned", "权重：人置顶"],
 ]);
 const read = (policy, name) => name.split(".").reduce((o, k) => o?.[k], policy);

@@ -394,7 +394,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `POST /projects/:id/calibration/start` | `{ verifier, humans }` | `{ started }` |
 
 - `/import/` 下的请求体上限 2 MB；历史需求只提炼常见验收标准与术语，原文不入库。
-- `change` 只写要改的参数：`tokenBudget`、`minScore`、`recencyHalfLifeDays`、`fullFormMaxTokens`、`usagePenalty`（只对没有 `fullShare` 的旧版策略）、`fullShare`、`weights`。比现行参数让标注样本装进更多不该装的记忆的，不能切换。
+- `change` 只写要改的参数：`tokenBudget`、`minScore`、`recencyHalfLifeDays`、`fullFormMaxTokens`、`usagePenalty`（只对没有 `indexBudget` 的旧版策略）、`indexBudget`、`weights`。比现行参数让标注样本装进更多不该装的记忆的，不能切换。
 - 埋点混在本人的 `GET /inbox` 里，形状与真任务相同，走同一组 `/tasks/:id…` 接口。作出决定（`accept`、`request-changes`、`reject`，含 `/batch/accept` 的单条结果）时，响应多一个 `calibration` 字段，说明这是埋点、缺陷是什么、有没有发现。对埋点做其他写操作会让它作废，不计入结果。其他人访问同一编号得到 404。
 
 ## 14. 手机与桌面设备

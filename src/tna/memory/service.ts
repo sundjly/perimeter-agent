@@ -575,12 +575,12 @@ export class MemoryService {
 		return { cite, memoryId: item.memoryId, version: item.version, content: neutralize(loaded.content), rendered: isData(loaded) ? fenceData(line) : line };
 	}
 
-	/** 运行中按查询增量装载，记入同一清单并标记 addedMidRun */
 	#opened(tenantId: string, item: ManifestItem): void {
 		item.opened = true;
 		this.store.bumpStats(tenantId, item.memoryId, { opened: 1, usedAt: this.#db.clock.now() });
 	}
 
+	/** 运行中按查询增量装载，记入同一清单并标记 addedMidRun */
 	loadMore(ctx: Ctx, manifestId: string, query: string): { items: ManifestItem[]; sections: CompileResult["sections"] } {
 		return this.#db.tx(() => {
 			const r = this.#record(ctx, manifestId);
