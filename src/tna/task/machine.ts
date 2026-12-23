@@ -58,7 +58,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"criteria.evaluated": { from: OPEN_STATES, actors: ["human", "system", "verifier"] },
 	"verifier.reported": { from: OPEN_STATES, actors: ["system", "verifier"] },
 	"risk.assessed": { from: OPEN_STATES, actors: ["system"] },
-	"autonomy.changed": { from: LIVE_STATES, actors: HS },
+	"autonomy.changed": { from: OPEN_STATES, actors: HS },
 	"executor.changed": { from: OPEN_STATES, actors: HS },
 	"ownership.changed": { from: OPEN_STATES, actors: HS },
 	"comment.withdrawn": { from: OPEN_STATES, actors: HS },

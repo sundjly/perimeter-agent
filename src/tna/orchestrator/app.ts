@@ -53,6 +53,7 @@ export class TnaApp implements TnaCommands {
 		this.learning = new Learning(this.#core, this);
 		this.#core.pump = () => pump(this.#core);
 		this.#core.store.subscribe((e) => this.#onEvent(e));
+		this.#core.autonomy.onChange = (ctx, unit, why) => this.#tighten(ctx.tenantId, unit, why);
 	}
 
 	get store(): TaskStore { return this.#core.store; }
@@ -436,25 +437,49 @@ export class TnaApp implements TnaCommands {
 		});
 	}
 
+	/** 落下新的自主等级，并停掉这个等级下不该继续的运行 */
+	#relevel(ctx: Ctx, task: Task, level: AutonomyLevel, reason: string): void {
+		const core = this.#core;
+		const { tenantId, id } = task;
+		const next = core.store.append(ctx, id, [{ type: "autonomy.changed", level, reason }]);
+		const purpose = core.state(tenantId, id).activeRun?.purpose;
+		if (level === "L0" && (next.state === "running" || next.state === "waiting") && !humanExecuted(next) && !isParent(next)) {
+			// 停掉在跑的运行；没有运行可停的等待由调度器在答复后接手
+			if (purpose) restartRun(core, tenantId, id, "resumed");
+			if (core.store.get(ctx, id).state === "running") core.store.append(ctx, id, [{ type: "waiting.entered", on: { kind: "human", reason: L0_WAIT } }]);
+		} else if (purpose === "work" && (needsPlan(core, next) || (level === "L1" && task.contract!.autonomy > "L1"))) {
+			// 计划没批过却在改代码，或降到逐步审批而这次运行没开审批：停掉重开
+			restartRun(core, tenantId, id, "resumed");
+			core.update(tenantId, id, (s) => { delete s.repair; });
+		} else if (level !== "L0" && next.waitingOn?.reason === L0_WAIT) {
+			core.store.append(ctx, id, [{ type: "waiting.left", to: "running", reason: "自主等级已调高" }]);
+		}
+	}
+
+	/** 授权收紧立即作用到这个单元里所有未结束的任务；只降不抬 */
+	#tighten(tenantId: string, unit: { taskType: string; repo: string }, why: string): void {
+		const core = this.#core;
+		const ctx = core.sys(tenantId);
+		for (const listed of core.store.list(ctx, { states: ["ready", "running", "waiting", "verifying", "in_review", "changes_requested", "failed"] })) {
+			if (listed.taskType !== unit.taskType) continue;
+			const task = core.store.get(ctx, listed.id);
+			const current = task.contract?.autonomy;
+			if (current === undefined) continue;
+			const repos = writableRepos(task.scope);
+			if (repos.length === 0 && core.project(tenantId, task.project)) repos.push(repoOf(core, task));
+			if (unit.repo !== "*" && !repos.includes(unit.repo)) continue;
+			const level = messages.lowestAutonomy(current, ...repos.map((repo) => core.autonomy.effective(ctx, task.taskType, repo, current)));
+			if (level !== current) this.#relevel(ctx, task, level, `授权收紧：${why}`);
+		}
+	}
+
 	setAutonomy(ctx: Ctx, taskId: string, level: AutonomyLevel, reason: string): Task {
 		const core = this.#core;
 		return core.once(ctx, "setAutonomy", { taskId, level, reason }, (plain) => {
 			const task = core.actable(plain, taskId);
 			if (!task.contract) throw new TnaError("invalid_transition", "契约确认后才能调整自主等级");
 			for (const t of [task, ...liveChildren(core, task).filter((c) => !settled(c))]) {
-				const capped = this.#cappedAutonomy(plain, t, writableRepos(t.scope), level);
-				const next = core.store.append(plain, t.id, [{ type: "autonomy.changed", level: capped, reason: reason ?? "" }]);
-				if (capped === "L0" && (next.state === "running" || next.state === "waiting") && !humanExecuted(next) && !isParent(next)) {
-					// 停掉在跑的运行；没有运行可停的等待由调度器在答复后接手
-					if (core.state(plain.tenantId, t.id).activeRun) restartRun(core, plain.tenantId, t.id, "resumed");
-					if (core.store.get(plain, t.id).state === "running") core.store.append(plain, t.id, [{ type: "waiting.entered", on: { kind: "human", reason: L0_WAIT } }]);
-				} else if (needsPlan(core, next) && core.state(plain.tenantId, t.id).activeRun?.purpose === "work") {
-					// 计划没批过却在改代码：停掉，先出计划
-					restartRun(core, plain.tenantId, t.id, "resumed");
-					core.update(plain.tenantId, t.id, (s) => { delete s.repair; });
-				} else if (capped !== "L0" && next.waitingOn?.reason === L0_WAIT) {
-					core.store.append(plain, t.id, [{ type: "waiting.left", to: "running", reason: "自主等级已调高" }]);
-				}
+				this.#relevel(plain, t, this.#cappedAutonomy(plain, t, writableRepos(t.scope), level), reason ?? "");
 			}
 			return core.store.get(plain, taskId);
 		});

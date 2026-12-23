@@ -744,3 +744,51 @@ it("大 diff 分批验证不会被单次时限掐断；超时后中止，不再�
 	await new Promise((r) => setTimeout(r, 50));
 	assert.deepEqual([calls, aborted], [1, 1]);
 });
+
+it("授权收紧立即作用到已开工与排队的任务；调高不抬已有任务", async (h) => {
+	h.executor.script = async (run) => {
+		await run.onAbort;
+		return { kind: "aborted" };
+	};
+	const running = await h.delegate("甲");
+	h.confirm(running);
+	const queued = await h.delegate("乙");
+	h.confirm(queued);
+	await h.until(() => h.executor.starts.length === 1);
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L0", sampleRate: 1 });
+	await h.idle();
+	for (const id of [running, queued]) assert.equal(h.task(id).contract!.autonomy, "L0");
+	assert.equal([...h.executor.runs.values()][0]!.run.aborted, true);
+	assert.equal(h.task(running).state, "waiting");
+	assert.equal(h.task(queued).state, "ready");
+	assert.equal(h.executor.starts.length, 1);
+	const changed = h.events(queued).find((e) => e.body.type === "autonomy.changed")!.body as { reason: string };
+	assert.match(changed.reason, /授权收紧.*bug-fix.*site/);
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L3", sampleRate: 0 });
+	await h.idle();
+	for (const id of [running, queued]) assert.equal(h.task(id).contract!.autonomy, "L0");
+}, { slots: 1 });
+
+it("回滚授权把进行中任务压回默认上限；降到 L1 重开成逐步审批；失败的任务重试时也是新等级", async (h) => {
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0 });
+	h.executor.script = async (run) => {
+		await run.onAbort;
+		return { kind: "aborted" };
+	};
+	const id = await h.delegate("甲");
+	h.confirm(id, { autonomy: "L4" });
+	await h.until(() => h.executor.starts.length === 1);
+	h.app.autonomy.rollback(as("olivia"), { by: "unit", taskType: "bug-fix", repo: "site", reason: "出过事" });
+	assert.equal(h.task(id).contract!.autonomy, "L3");
+	assert.equal(h.executor.starts.length, 1);
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L1", sampleRate: 1 });
+	await h.until(() => h.executor.starts.length === 2);
+	assert.equal(h.executor.specs[1]!.stepApproval, true);
+	assert.equal([...h.executor.runs.values()][0]!.run.aborted, true);
+	h.executor.script = async () => ({ kind: "failed", reason: "崩了" });
+	const failed = await h.delegate("乙");
+	h.confirm(failed);
+	await h.until(() => h.task(failed).state === "failed");
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L0", sampleRate: 1 });
+	assert.equal(h.task(failed).contract!.autonomy, "L0");
+});

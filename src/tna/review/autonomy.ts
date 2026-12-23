@@ -74,6 +74,8 @@ export class AutonomyService {
 	readonly #db: TnaDb;
 	readonly #defaultMax: AutonomyLevel;
 	readonly #seed: string;
+	/** 任何一次授权变动在同一事务里通知：收紧要立刻作用到进行中的任务 */
+	onChange: ((ctx: Ctx, unit: Unit, why: string) => void) | undefined;
 
 	constructor(db: TnaDb, opts: { defaultMax?: AutonomyLevel } = {}) {
 		this.#db = db;
@@ -110,6 +112,7 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 			ctx.tenantId, g.id, unit.taskType, unit.repo, g.level, g.confirmedBy, g.confirmedAt, g.status, g.reason, g.sampleRate);
 		this.#db.run("INSERT INTO review_grant_history (tenant_id,task_type,repo,grant_id,action,level,status,sample_rate,reason,actor_kind,actor_id,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
 			ctx.tenantId, unit.taskType, unit.repo, g.id, action, g.level, g.status, g.sampleRate, g.reason ?? "", ctx.actor.kind, ctx.actor.id, this.#db.clock.now());
+		this.onChange?.(ctx, unit, `${action === "grant" ? `授权定为 ${g.level}` : action === "rollback" ? "授权回滚" : "授权降级"}（${unit.taskType} × ${unit.repo}，${ctx.actor.id}）${g.reason ? `：${g.reason}` : ""}`);
 		return toGrant(this.#row(ctx.tenantId, unit)!);
 	}
 
