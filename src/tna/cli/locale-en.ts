@@ -210,7 +210,7 @@ Object.assign(SERVER_EN, {
 	"注意：没有认出这个仓库的测试命令，在 package.json 的 scripts.test 或 Makefile 的 test 里写上才查得成": "Note: no test command was found in this repository. Add one as scripts.test in package.json or a test target in the Makefile, or nothing can be checked",
 	"不想要了：tna guard --off": "To remove it: tna guard --off",
 
-	// ── 任务 D：认测试命令与帮助 ──
+	// ── 认测试命令与帮助 ──
 	"看过这些地方：package.json 里的 test、test:ci、test:unit、unit 脚本和 vitest、jest、mocha、ava 依赖；deno.json；go.mod；Cargo.toml；pytest 配置和 test_*.py；Makefile 和 justfile 里的 test；Gemfile 里的 rspec；phpunit；.NET 测试项目；gradlew；pom.xml；mix.exs": "Looked for: test, test:ci, test:unit or unit scripts and vitest, jest, mocha or ava in package.json; deno.json; go.mod; Cargo.toml; pytest settings and test_*.py files; a test target in a Makefile or justfile; rspec in a Gemfile; phpunit; a .NET test project; gradlew; pom.xml; mix.exs",
 	"查测试靠不靠得住（不用账号和配置，不动你的文件）": "Check the tests (no account or config, your files are not touched)",
 	"测试是通过了，但有没有改测试凑绿、哪些行没人看守": "Were tests bent to go green? Which lines are untested?",
@@ -222,4 +222,16 @@ Object.assign(SERVER_EN, {
 	"交办一件事": "Hand off a task",
 	"验收成果": "Accept the work",
 	"tna help --all 列出全部命令，tna help <名字> 看细节": "tna help --all lists every command; tna help <name> for details",
+	// check --history
+	"读了 {0} 个提交，{1} 个动过测试": "{0} {0|commit|commits} · {1} changed tests",
+	"历史太大，只读到最近 {0} 个提交": "The history is large, so only the latest {0} {0|commit was|commits were} read",
+	"读过的 {0} 个提交里，没有值得回头看的测试改动": "Read {0} {0|commit|commits}. No test change worth a second look",
+	"读过的 {0} 个提交都没动过测试": "Read {0} {0|commit|commits}. None touched a test file",
+	"查现在的改动：": "Check your current changes: ",
+	"{0} 个提交里挑出 {1} 个值得再看一眼。每个都改了代码，也改了测试的期望": "{1} of {0} commits worth a second look. Each changed the code and what its tests expect",
+	"{0} 个提交值得再看一眼。每个都改了代码，也改了测试的期望": "{0} {0|commit|commits} worth a second look. Each changed the code and what its tests expect",
+	"测试文件删掉了，原有 {0} 条断言": "test file deleted, {0} {0|assertion|assertions}",
+	"测试被跳过": "test skipped",
+	"改测试常常是对的。这几个值得确认一下：": "Changing a test is often right. These are the ones to be sure about: ",
+	"下一次在发生时就抓住：": "Catch the next one as it happens: ",
 });

@@ -52,5 +52,7 @@ test("不冤枉人：格式化、挪动、只加不减、用例改名、写在�
 	assert.deepEqual(bent(body, wrap("expect(a).toBe('x');", "expect(b).toBe(2);", "expect(c).toBe(3);")), []);
 	assert.deepEqual(bent(body, body.replace('test("a"', 'test("更清楚的名字"')), []);
 	assert.deepEqual(bent(wrap("expect(oldName(1)).toBe(2);"), wrap("expect(newName(1)).toBe(2);")).map((b) => b[0]), ["rewrite"]);
+	assert.deepEqual(bent(wrap("assert.equal(a(), SEVEN);"), wrap("assert.strictEqual(a(), SEVEN);")).map((b) => b[0]), ["rewrite"]);
+	assert.deepEqual(bent(wrap("assert.equal(a(), SEVEN);"), wrap("assert.ok(a());")).map((b) => b[0]), ["value"], "放宽了就不只是换写法");
 	assert.deepEqual(bent('const s = "should assert things";\n', 'const s = "other";\n'), []);
 });

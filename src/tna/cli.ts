@@ -455,7 +455,7 @@ const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; m
 	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
-	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" } }, guard: { off: { type: "boolean" } }, help: { all: { type: "boolean" } },
+	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" } }, guard: { off: { type: "boolean" } }, help: { all: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
 };
 
@@ -476,6 +476,16 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 	}
 	const seconds = globals.seconds === undefined ? undefined : Number(globals.seconds);
 	if (seconds !== undefined && !(seconds > 0 && seconds <= 480)) throw new UsageError("--seconds 要在 1 到 480 之间");
+	if (globals.history === true) {
+		const { renderHistory, scanHistory } = await import("./cli/history.ts");
+		try {
+			const history = scanHistory(dir);
+			console.log(globals.json ? JSON.stringify(history, null, 2) : renderHistory(history, invokedAs()));
+			return 0;
+		} catch (err) {
+			throw err instanceof CheckProblem ? new Stop(err.message, 2) : err;
+		}
+	}
 	const demo = globals.demo === true ? demoRepo() : undefined;
 	const root = demo ? undefined : gitRoot(dir);
 	const stop = new AbortController();

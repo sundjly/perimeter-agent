@@ -41,6 +41,14 @@ const plain = (text: string): string => text.replace(/["'`]/g, '"').replace(/[;,
 /** 一行里写死的值：数字、字符串、真假空 */
 const values = (text: string): string => (text.match(/(["'`])(?:\\.|(?!\1)[^\\])*\1|\b\d[\w.]*\b|\b(?:true|false|null|undefined|None|True|False|nil)\b/g) ?? []).map((v) => v.replace(/["'`]/g, '"')).join("\0");
 
+const EXACT = /\bassert\.(?:strict|deep|deepStrict)?[eE]qual\b|\bassertEqual|\.to(?:Be|Equal|StrictEqual)\s*\(/;
+const VAGUE = /\bassert(?:\.ok|\.match)?\s*\(|\bassertTrue|\.toBe(?:Truthy|Falsy|Defined|GreaterThan\w*|LessThan\w*)\b|\.to(?:Contain|Match|MatchObject)\s*\(/;
+/** 从「正好等于」变成「差不多就行」，或者多给了一条出路 */
+export function loosens(from: string, to: string): boolean {
+	const out = /\|\||\bexpect\.any|\.toBe(?:Truthy|Defined)\b/;
+	return (EXACT.test(from) && !EXACT.test(to) && VAGUE.test(to)) || (out.test(to) && !out.test(from));
+}
+
 /** 开头与结尾相同的部分占多少 */
 function alike(a: string, b: string): number {
 	const short = Math.min(a.length, b.length);
@@ -117,7 +125,7 @@ export function bentTests(files: readonly DiffFile[], isTest: (path: string) => 
 			if (rest.length === pool().length) for (const g of rest) paired.set(g, take(pool()[0]));
 			for (const [g, to] of paired) {
 				if (to && plain(to.text) === plain(g.text)) continue;
-				out.push({ ...at(g, to), to: to?.text ?? "", kind: !to ? "removed" : values(to.text) === values(g.text) && alike(g.text, to.text) >= 0.6 ? "rewrite" : "value" });
+				out.push({ ...at(g, to), to: to?.text ?? "", kind: !to ? "removed" : values(to.text) === values(g.text) && alike(g.text, to.text) >= 0.6 && !loosens(g.text, to.text) ? "rewrite" : "value" });
 			}
 			// 没有断言的用例整个没了：冒烟测试也是测试
 			if (lost.length === 0) for (const g of gone.filter((g) => isCase(g.text) && !isSkip(g.text) && !isAssert(path, g.text) && !moved(g.text) && !skips.some((s) => s.from === g.text))) {

@@ -40,7 +40,7 @@ export interface CheckReport {
 }
 
 /** 从 git 钩子里调用时，继承来的 GIT_DIR 之类会指到别的仓库 */
-const gitEnv = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), ...extra });
+export const gitEnv = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), ...extra });
 const gitIn = (root: string, extra?: Record<string, string>) => (...args: string[]): string => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", env: gitEnv(extra), maxBuffer: MAX_DIFF, stdio: ["ignore", "pipe", "pipe"] }).trimEnd();
 const tryGit = (root: string, ...args: string[]): string | undefined => {
 	try {
@@ -168,7 +168,7 @@ export const found = ({ result: r }: CheckReport): boolean => r !== undefined &&
 
 // ───────────────────────────── 给人看 ─────────────────────────────
 
-const one = (text: string): string => clean(text).replace(/\s+/g, " ").trim().slice(0, 160);
+export const one = (text: string): string => clean(text).replace(/\s+/g, " ").trim().slice(0, 160);
 const spots = (items: Missed[]): string[] => items.flatMap((m) => [`      ${cyan(`${clean(m.path)}:${m.line}`)}`, `        ${red(`- ${one(m.from)}`)}`, `        ${m.to ? green(`+ ${one(m.to)}`) : dim(ts("（删掉了）"))}`]);
 
 /** 不写成一减一加：那像是在建议人这样改 */
