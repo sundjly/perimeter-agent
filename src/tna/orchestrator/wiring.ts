@@ -1,11 +1,11 @@
 /** 用模型客户端装配起草、归属与独立验证，服务端与演示共用。 */
-import { routeAttribution } from "./attribution.ts";
+import { judgeConflicts, routeAttribution } from "./attribution.ts";
 import { draftContract } from "./drafter.ts";
 import { TnaApp } from "./app.ts";
 import { ModelError } from "./model-client.ts";
 import type { ModelClient } from "./ports.ts";
 import type { Usage } from "../types.ts";
-import type { DraftFn, Meter, RouteFn, TnaAppOptions, VerifyFn } from "./settings.ts";
+import type { DraftFn, Meter, RouteFn, JudgeFn, TnaAppOptions, VerifyFn } from "./settings.ts";
 import { activeSpan } from "../trace/store.ts";
 import { verify } from "./verifier.ts";
 
@@ -18,7 +18,7 @@ export interface TnaModels {
 	verifier?: { same?: ModelClient; different?: ModelClient | readonly ModelClient[] };
 }
 
-export interface CreateTnaOptions extends Omit<TnaAppOptions, "draft" | "route" | "verify"> {
+export interface CreateTnaOptions extends Omit<TnaAppOptions, "draft" | "route" | "verify" | "judge"> {
 	models?: TnaModels;
 	attribution?: { threshold: number; margin: number };
 }
@@ -84,5 +84,6 @@ export function createTna(options: CreateTnaOptions): TnaApp {
 	};
 
 	const calibrateSameModel = Boolean(models.verifier?.same) && [models.verifier?.different ?? []].flat().length > 0;
-	return new TnaApp({ ...rest, draft, route, verify: check, ...(calibrateSameModel ? { calibrateSameModel } : {}) });
+	const judge: JudgeFn | undefined = models.attribution && ((request, meter) => judgeConflicts({ ...request, ...timeout, model: metered(models.attribution, meter)! }));
+	return new TnaApp({ ...rest, draft, route, verify: check, ...(calibrateSameModel ? { calibrateSameModel } : {}), ...(judge ? { judge } : {}) });
 }

@@ -262,3 +262,54 @@ describe("长任务与超长对话", () => {
 		assert.equal(h.task(id).runs, 1);
 	});
 });
+
+/** 只认下面这对说法矛盾的假模型 */
+const judge = (seen: { content: string; others: { id: string; content: string }[] }[], answer?: unknown) => async (request: { content: string; others: { id: string; content: string }[] }): Promise<string[]> => {
+	seen.push(request);
+	return (answer as string[] | undefined) ?? request.others.filter((o) => /pnpm|yarn/.test(o.content) && /pnpm|yarn/.test(request.content)).map((o) => o.id);
+};
+const asked: Parameters<ReturnType<typeof judge>>[0][] = [];
+const write = (h: Harness, content: string) => h.app.writeMemory(owner, { namespace: "project:web", layer: "project", content, source: { kind: "human_stated", ref: "doc:x@1", author: "olivia" } });
+
+describe("字面看不出的矛盾交给模型看一眼", () => {
+	test("只提醒不取代；负责人选一条；清单里看得到", async (h) => {
+		asked.length = 0;
+		const a = write(h, "包管理器用 pnpm").memory.id;
+		const b = write(h, "包管理器用 yarn").memory.id;
+		await h.app.idle();
+		assert.equal(asked.length, 1);
+		assert.deepEqual(asked[0]!.others.map((o) => o.id), [a]);
+		const notices = h.app.memory.notices(owner);
+		assert.deepEqual(notices.map((n) => [n.kind, n.memoryId, n.otherId]), [["possible_conflict", b, a]]);
+		assert.deepEqual(h.app.memory.list(owner).map((m) => m.status), ["active", "active"]);
+		h.executor.script = silent;
+		const id = await h.run("配置包管理器 pnpm yarn");
+		assert.deepEqual(h.app.memory.manifest(alice, latest(h, id)).conflicts, [[b, a]]);
+		h.app.learning.resolveConflict(owner, notices[0]!.id, "both", "前端仓库");
+		const current = h.app.memory.list(owner).filter((m) => m.status === "active").map((m) => m.content).sort();
+		assert.deepEqual(current, ["包管理器用 pnpm", "包管理器用 yarn（只适用于：前端仓库）"]);
+	}, { judge: judge(asked) });
+
+	test("模型答得不成样子就当没说", async (h) => {
+		write(h, "包管理器用 pnpm");
+		write(h, "包管理器用 yarn");
+		await h.app.idle();
+		assert.deepEqual(h.app.memory.notices(owner), []);
+	}, { judge: judge([], ["mem_不存在", 3] as unknown) });
+
+	test("每次写入不扫整个范围", async (h) => {
+		const save = (i: number) => h.app.memory.write(owner, { namespace: "project:web", layer: "project", content: `模块${i} 的接口超时时间按网关配置读取，不在代码里写死 ${i}`, source: { kind: "human_stated", ref: "doc:x@1", author: "olivia" } });
+		const batch = (from: number): number => {
+			const start = performance.now();
+			h.db.tx(() => {
+				for (let i = from; i < from + 200; i++) save(i);
+			});
+			return performance.now() - start;
+		};
+		const took = Array.from({ length: 8 }, (_, i) => batch(i * 200));
+		// 范围里已有一千多条时，一批的耗时不该跟着条数翻几倍
+		assert.ok(took[7]! < took[1]! * 2.5, took.map((t) => Math.round(t)).join(","));
+		assert.equal(save(7).entry.content.startsWith("模块7 "), true);
+		assert.equal(h.app.memory.list(owner).length, 1600);
+	});
+});

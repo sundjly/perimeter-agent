@@ -1,7 +1,9 @@
 import type { SQLInputValue } from "node:sqlite";
 import type { Actor, ContextManifest, Ctx, MemoryEntry, MemoryLayer, RoutingPolicy } from "../types.ts";
-import type { TnaDb } from "../db.ts";
+import { hashOf, type TnaDb } from "../db.ts";
 import type { CompileTask, SourceState } from "./compiler.ts";
+import { topic } from "./contradiction.ts";
+import { normalizeForDedupe } from "./gate.ts";
 
 export const ERASED = "[已删除]";
 
@@ -90,6 +92,17 @@ CREATE TABLE memory_outdated (tenant_id TEXT NOT NULL, memory_id TEXT NOT NULL, 
  * 记忆存储：只做租户隔离，不做可见性判断（那是 MemoryService 的事）。
  * 版本表只追加；唯一的例外是 erase。使用次数单独存放，不产生版本。
  */
+/** 写入时找重复与相近条目用，免得每次都把整个范围读一遍。只收现行与待确认的 */
+const LOOKUP = `
+CREATE TABLE memory_lookup (tenant_id TEXT NOT NULL, memory_id TEXT NOT NULL, namespace TEXT NOT NULL, norm TEXT NOT NULL, terms INTEGER NOT NULL, PRIMARY KEY (tenant_id, memory_id)) STRICT;
+CREATE INDEX memory_lookup_norm ON memory_lookup (tenant_id, namespace, norm);
+CREATE TABLE memory_terms (tenant_id TEXT NOT NULL, namespace TEXT NOT NULL, term TEXT NOT NULL, memory_id TEXT NOT NULL, PRIMARY KEY (tenant_id, namespace, term, memory_id)) STRICT, WITHOUT ROWID;
+CREATE INDEX memory_terms_memory ON memory_terms (tenant_id, memory_id);
+`;
+
+const POSTINGS = 100;
+const COMPARED = 60;
+
 export class MemoryStore {
 	readonly db: TnaDb;
 
@@ -100,7 +113,8 @@ export class MemoryStore {
 		this.#promptInUse = promptInUse;
 		// 删除的页要清零，否则硬删除后内容仍留在库文件里
 		db.raw.exec("PRAGMA secure_delete=ON");
-		db.migrate([{ id: "memory-1", sql: SCHEMA }, { id: "memory-2", sql: PROMPTS }, { id: "memory-3", sql: QUALITY }, { id: "memory-4", sql: EVIDENCE }]);
+		db.migrate([{ id: "memory-1", sql: SCHEMA }, { id: "memory-2", sql: PROMPTS }, { id: "memory-3", sql: QUALITY }, { id: "memory-4", sql: EVIDENCE }, { id: "memory-5", sql: LOOKUP }]);
+		this.#backfill();
 	}
 
 	head(tenantId: string): number {
@@ -118,8 +132,64 @@ export class MemoryStore {
 			const json = JSON.stringify(next);
 			this.db.run("INSERT INTO memory_versions (tenant_id, id, version, gseq, entry, at, actor) VALUES (?,?,?,?,?,?,?)", t, next.id, next.version, gseq, json, next.updatedAt, `${actor.kind}:${actor.id}`);
 			this.db.run("INSERT OR REPLACE INTO memory_current (tenant_id, id, namespace, layer, status, subject, entry) VALUES (?,?,?,?,?,?,?)", t, next.id, next.namespace, next.layer, next.status, next.subject ?? null, json);
+			this.#index(next);
 			return { ...next, stats: this.#statsOf(t, next.id) };
 		});
+	}
+
+	#unindex(tenantId: string, id: string): void {
+		for (const table of ["memory_lookup", "memory_terms"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND memory_id=?`, tenantId, id);
+	}
+
+	#index(e: MemoryEntry): void {
+		this.#unindex(e.tenantId, e.id);
+		if (e.status !== "active" && e.status !== "proposed") return;
+		// 任务与运行内的条目不参与矛盾比对
+		const terms = e.layer === "task" || e.layer === "working" ? [] : [...topic(e.content)];
+		this.db.run("INSERT INTO memory_lookup (tenant_id, memory_id, namespace, norm, terms) VALUES (?,?,?,?,?)", e.tenantId, e.id, e.namespace, hashOf(normalizeForDedupe(e.content)), terms.length);
+		if (terms.length) this.db.run("INSERT OR IGNORE INTO memory_terms (tenant_id, namespace, term, memory_id) SELECT ?, ?, value, ? FROM json_each(?)", e.tenantId, e.namespace, e.id, JSON.stringify(terms));
+	}
+
+	#backfill(): void {
+		const missing = this.db.all<{ entry: string }>(`SELECT entry FROM memory_current c WHERE status IN ('active','proposed')
+			AND NOT EXISTS (SELECT 1 FROM memory_lookup l WHERE l.tenant_id=c.tenant_id AND l.memory_id=c.id)`);
+		if (missing.length) this.db.tx(() => missing.forEach((r) => this.#index(JSON.parse(r.entry) as MemoryEntry)));
+	}
+
+	/** 同一范围里正文归一后相同的现行与待确认条目 */
+	sameText(ctx: Ctx, namespace: string, content: string): MemoryEntry[] {
+		return this.#hydrate(ctx.tenantId, this.db.all<{ entry: string }>(`SELECT c.entry FROM memory_lookup l JOIN memory_current c ON c.tenant_id=l.tenant_id AND c.id=l.memory_id
+			WHERE l.tenant_id=? AND l.namespace=? AND l.norm=? ORDER BY c.id`, ctx.tenantId, namespace, hashOf(normalizeForDedupe(content))));
+	}
+
+	/**
+	 * 同一范围里说的事最相近的几条现行条目：至少共有 minShared 个主题词，按占较短一方的比例排。
+	 * 每个词只看最新的一批、只细比其中最像的一批，开销不随范围大小长
+	 */
+	similar(ctx: Ctx, namespace: string, content: string, minShared: number, limit: number): MemoryEntry[] {
+		const terms = topic(content);
+		const hits = new Map<string, number>();
+		for (const term of terms) {
+			for (const r of this.db.all<{ memory_id: string }>("SELECT memory_id FROM memory_terms WHERE tenant_id=? AND namespace=? AND term=? ORDER BY memory_id DESC LIMIT ?", ctx.tenantId, namespace, term, POSTINGS)) {
+				hits.set(r.memory_id, (hits.get(r.memory_id) ?? 0) + 1);
+			}
+		}
+		const near = [...hits].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? 1 : -1)).slice(0, COMPARED);
+		return near.flatMap(([id]) => {
+			const e = this.get(ctx, id);
+			if (e?.status !== "active") return [];
+			const theirs = topic(e.content);
+			const shared = [...terms].filter((t) => theirs.has(t)).length;
+			return shared >= minShared ? [{ e, score: shared / Math.min(terms.size, theirs.size) }] : [];
+		}).sort((a, b) => b.score - a.score || (a.e.id < b.e.id ? 1 : -1)).slice(0, limit).map((x) => x.e);
+	}
+
+	/** 清单里同时带上、还没人给结论的矛盾对 */
+	openConflicts(tenantId: string, ids: readonly string[]): [string, string][] {
+		const rows = this.db.all<{ memory_id: string; other_id: string }>(`SELECT DISTINCT memory_id, other_id FROM memory_notices n WHERE tenant_id=? AND kind='possible_conflict'
+			AND memory_id IN (SELECT value FROM json_each(?)) AND other_id IN (SELECT value FROM json_each(?))
+			AND id NOT IN (SELECT notice_id FROM memory_notices_done WHERE tenant_id=n.tenant_id) ORDER BY memory_id, other_id`, tenantId, JSON.stringify(ids), JSON.stringify(ids));
+		return rows.map((r) => [r.memory_id, r.other_id]);
 	}
 
 	#statsOf(tenantId: string, id: string): MemoryEntry["stats"] {
@@ -303,6 +373,7 @@ export class MemoryStore {
 		const t = ctx.tenantId;
 		this.db.tx(() => {
 			for (const table of ["memory_versions", "memory_current"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND id=?`, t, id);
+			this.#unindex(t, id);
 			for (const table of ["memory_stats", "memory_idempotency", "memory_restatements", "memory_corrections", "memory_kept", "memory_outdated"]) this.db.run(`DELETE FROM ${table} WHERE tenant_id=? AND memory_id=?`, t, id);
 			for (const row of this.db.all<{ record: string }>("SELECT record FROM memory_manifests WHERE tenant_id=? AND instr(record, ?) > 0", t, id)) {
 				const record = JSON.parse(row.record) as ManifestRecord;

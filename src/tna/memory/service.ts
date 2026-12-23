@@ -7,7 +7,7 @@ import {
 	rankByWords, renderItem, routeEntries, type CompileInput, type CompileResult, type CompileTask, type SourceState, type Vectorizer,
 } from "./compiler.ts";
 import { sourceStates, type Checkout } from "./importer.ts";
-import { contradiction, CONTRADICTION_TEXT } from "./contradiction.ts";
+import { contradiction, CONTRADICTION_TEXT, MIN_SHARED } from "./contradiction.ts";
 import { PolicyStore } from "./policies.ts";
 import { MemoryStore, type ManifestRecord, type MemoryFilter, type MemoryNotice, type PromptInUse } from "./store.ts";
 
@@ -70,7 +70,16 @@ export interface ExpandResult {
 	rendered: string;
 }
 
-const normalizeForDedupe = (s: string): string => s.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").replace(/[\s.。!！;；,，]+$/u, "").trim();
+/** 矛盾比对与交给模型看的条数上限：范围再大，一次写入的开销也不跟着长 */
+const CONFLICT_CANDIDATES = 50;
+const JUDGED_CANDIDATES = 6;
+
+/** 同一主题的新旧、取代关系不算矛盾 */
+const comparable = (entry: MemoryEntry, other: MemoryEntry): boolean =>
+	other.id !== entry.id && !other.supersededBy && entry.supersedes !== other.id && (entry.subject === undefined || entry.subject !== other.subject);
+
+/** 事务提交后调用：判断 entry 与 others 里哪几条矛盾，结论经 judgedConflict 落下 */
+export type ConflictJudge = (entry: MemoryEntry, others: MemoryEntry[]) => void;
 
 /** 取代不能顺带丢掉置顶，否则纠正一条置顶规则后新旧两条都不在上下文里 */
 const mergedPins = (entry: MemoryEntry, victims: MemoryEntry[]): string[] => [...new Set([entry, ...victims].flatMap((e) => e.pinnedFor))];
@@ -88,15 +97,17 @@ export class MemoryService {
 	readonly authority: MemoryAuthority;
 	readonly #db: TnaDb;
 	readonly #vectorizer: Vectorizer;
+	readonly #judge: ConflictJudge | undefined;
 	readonly policies: PolicyStore;
 	/** 运行里有没有查询工具；不填按「有」处理，沿用原来的文字 */
 	readonly #canExpand: { canExpand?: boolean };
 
-	constructor(db: TnaDb, opts: { authority: MemoryAuthority; vectorizer?: Vectorizer; policy?: RoutingPolicy; promptInUse?: PromptInUse; canExpand?: boolean }) {
+	constructor(db: TnaDb, opts: { authority: MemoryAuthority; vectorizer?: Vectorizer; policy?: RoutingPolicy; promptInUse?: PromptInUse; canExpand?: boolean; judge?: ConflictJudge }) {
 		this.#db = db;
 		this.store = new MemoryStore(db, opts.promptInUse);
 		this.authority = opts.authority;
 		this.#vectorizer = opts.vectorizer ?? ngramVectorizer;
+		this.#judge = opts.judge;
 		this.policies = new PolicyStore(db, opts.policy ?? DEFAULT_POLICY);
 		this.#canExpand = opts.canExpand === undefined ? {} : { canExpand: opts.canExpand };
 	}
@@ -205,21 +216,44 @@ export class MemoryService {
 	#flagConflicts(ctx: Ctx, entry: MemoryEntry): string[] {
 		if (entry.layer === "task" || entry.layer === "working") return [];
 		const hits: string[] = [];
-		for (const other of this.store.list(ctx, { namespace: entry.namespace, status: "active" })) {
-			if (other.id === entry.id || other.supersededBy || entry.supersedes === other.id || (entry.subject !== undefined && entry.subject === other.subject)) continue;
+		for (const other of this.store.similar(ctx, entry.namespace, entry.content, MIN_SHARED, CONFLICT_CANDIDATES)) {
+			if (!comparable(entry, other)) continue;
 			const why = contradiction(entry.content, other.content);
 			if (!why) continue;
 			hits.push(other.id);
-			const people = new Set([other.source.author ?? other.proposedBy, entry.source.author ?? entry.proposedBy, entry.confirmedBy, other.confirmedBy]);
-			for (const recipient of people) {
-				if (!recipient || recipient.startsWith("agent:")) continue;
-				const reader: Ctx = { tenantId: ctx.tenantId, actor: { kind: "human", id: recipient } };
-				// 看不见其中一条的人不通知：通知本身也会泄露它的存在
-				if (!this.#canView(reader, entry) || !this.#canView(reader, other)) continue;
-				this.store.addNotice(ctx.tenantId, { recipient, kind: "possible_conflict", memoryId: entry.id, otherId: other.id, message: `记忆 ${entry.id} 与 ${other.id} 可能矛盾（${CONTRADICTION_TEXT[why]}），两条都还在用，请选一条` });
-			}
+			this.#noticeConflict(ctx.tenantId, entry, other, CONTRADICTION_TEXT[why]);
+		}
+		// 字面看不出来的（换了个工具、换了种语言）交给模型看最相近的几条
+		if (this.#judge) {
+			const others = this.store.similar(ctx, entry.namespace, entry.content, 1, JUDGED_CANDIDATES + hits.length).filter((o) => comparable(entry, o) && !hits.includes(o.id)).slice(0, JUDGED_CANDIDATES);
+			if (others.length) this.#db.afterCommit(() => this.#judge!(entry, others));
 		}
 		return hits;
+	}
+
+	#noticeConflict(tenantId: string, entry: MemoryEntry, other: MemoryEntry, why: string): void {
+		const people = new Set([other.source.author ?? other.proposedBy, entry.source.author ?? entry.proposedBy, entry.confirmedBy, other.confirmedBy]);
+		for (const recipient of people) {
+			if (!recipient || recipient.startsWith("agent:")) continue;
+			const reader: Ctx = { tenantId, actor: { kind: "human", id: recipient } };
+			// 看不见其中一条的人不通知：通知本身也会泄露它的存在
+			if (!this.#canView(reader, entry) || !this.#canView(reader, other)) continue;
+			this.store.addNotice(tenantId, { recipient, kind: "possible_conflict", memoryId: entry.id, otherId: other.id, message: `记忆 ${entry.id} 与 ${other.id} 可能矛盾（${why}），两条都还在用，请选一条` });
+		}
+	}
+
+	/** 模型认为矛盾：只提醒，不取代。回答到的时候条目可能已经变了，变了就作罢 */
+	judgedConflict(tenantId: string, entry: MemoryEntry, others: readonly MemoryEntry[]): void {
+		this.#db.tx(() => {
+			const ctx: Ctx = { tenantId, actor: { kind: "system", id: "orchestrator" } };
+			const same = (was: MemoryEntry): MemoryEntry | undefined => {
+				const now = this.store.get(ctx, was.id);
+				return now && now.content === was.content && (now.status === "active" || now.status === "proposed") && !now.supersededBy ? now : undefined;
+			};
+			const fresh = same(entry);
+			if (!fresh) return;
+			for (const other of others.flatMap((o) => same(o) ?? [])) this.#noticeConflict(tenantId, fresh, other, "模型判断");
+		});
 	}
 
 	#withConflicts(ctx: Ctx, r: WriteResult): WriteResult {
@@ -249,11 +283,8 @@ export class MemoryService {
 				return r;
 			};
 
-			const wanted = normalizeForDedupe(n.content);
-			const duplicate = supersedes ? undefined : this.store.list(ctx, { namespace: n.namespace }).find((e) =>
-				(e.status === "active" || e.status === "proposed")
-				&& (n.subject === undefined || e.subject === n.subject)
-				&& normalizeForDedupe(e.content) === wanted
+			const duplicate = supersedes ? undefined : this.store.sameText(ctx, n.namespace, n.content).find((e) =>
+				(n.subject === undefined || e.subject === n.subject)
 				&& hashOf([...e.visibleTo].sort()) === hashOf([...n.visibleTo].sort())
 				&& this.#canView({ tenantId: ctx.tenantId, actor: { kind: "human", id: proposedBy } }, e));
 			if (duplicate) {
@@ -550,7 +581,7 @@ export class MemoryService {
 
 	#redact(ctx: Ctx, record: ManifestRecord, manifest: ContextManifest): ContextManifest {
 		const viewer = this.#viewer(ctx, record);
-		return {
+		const redacted = {
 			...manifest,
 			items: manifest.items.map((item): ManifestItem => {
 				const current = this.store.get(ctx, item.memoryId);
@@ -564,6 +595,8 @@ export class MemoryService {
 				return { ...rest, content: HIDDEN, source: { kind: item.source.kind, ref: HIDDEN }, reason: HIDDEN };
 			}),
 		};
+		const conflicts = this.store.openConflicts(ctx.tenantId, redacted.items.flatMap((i) => (i.content === HIDDEN ? [] : [i.memoryId])));
+		return conflicts.length ? { ...redacted, conflicts } : redacted;
 	}
 
 	manifest(ctx: Ctx, id: string): ContextManifest {

@@ -48,6 +48,7 @@ function manifestOf(app: TnaAppPort, view: View, id: string): ContextManifest {
 			const { usage: _usage, ...rest } = item;
 			return { ...rest, content: HIDDEN, source: { kind: item.source.kind, ref: HIDDEN }, reason: HIDDEN };
 		}),
+		...(m.conflicts ? { conflicts: m.conflicts.filter((pair) => pair.every((id) => view.memoryVisible({ namespace: m.items.find((i) => i.memoryId === id)!.namespace } as MemoryEntry))) } : {}),
 		// 看不见的条目连 id 都不给；总数仍在 excludedCounts 里
 		excludedSample: m.excludedSample.filter((e) => orHidden(() => view.memory(e.memoryId)) !== undefined),
 	};

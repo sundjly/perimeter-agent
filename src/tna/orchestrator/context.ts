@@ -8,7 +8,7 @@ import { PaceMonitor } from "../review/pace.ts";
 import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
 import { TraceStore } from "../trace/store.ts";
-import type { Actor, Ctx, DecisionRequest, InboxItem, Task, TaskEventBody, Usage } from "../types.ts";
+import type { Actor, Ctx, DecisionRequest, InboxItem, Task, TaskEventBody, Usage, MemoryEntry } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
 import type { RunHandle, WorkBase, WorkspaceDiff } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
@@ -262,7 +262,8 @@ export class Core {
 		this.#tenants = new Map(settings.tenants.map((t) => [t.id, t]));
 		this.store = new TaskStore(db, { requireTwoPeople: settings.requireTwoPeople });
 		this.tasks = new TaskService(this.store, db);
-		this.memory = new MemoryService(db, { authority: this.#authority(), promptInUse: (tenantId, blob) => this.#promptInUse(tenantId, blob), canExpand: settings.agentTools });
+		this.memory = new MemoryService(db, { authority: this.#authority(), promptInUse: (tenantId, blob) => this.#promptInUse(tenantId, blob), canExpand: settings.agentTools,
+			...(settings.judge ? { judge: (entry, others) => this.#judge(entry, others) } : {}) });
 		this.autonomy = new AutonomyService(db);
 		this.pace = new PaceMonitor(db);
 		this.focus = new FocusStore(db);
@@ -271,6 +272,16 @@ export class Core {
 		this.templates = new Templates(this);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
 		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));
+	}
+
+	/** 后台问一次模型；花费记在这条记忆出自的任务上（人直接写的没有任务可记） */
+	#judge(entry: MemoryEntry, others: MemoryEntry[]): void {
+		const { tenantId } = entry;
+		const taskId = /^(?:task|review):([^#]+)/.exec(entry.source.ref)?.[1];
+		void this.job(`judge\0${tenantId}\0${entry.id}@${entry.version}`, async () => {
+			const found = await this.withTimeout(this.settings.judge!({ content: entry.content, others: others.map(({ id, content }) => ({ id, content })) }, taskId ? this.meter(tenantId, taskId) : () => {}));
+			this.memory.judgedConflict(tenantId, entry, others.filter((o) => found.includes(o.id)));
+		});
 	}
 
 	#authority(): MemoryAuthority {

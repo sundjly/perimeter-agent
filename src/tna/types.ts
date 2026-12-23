@@ -662,6 +662,8 @@ export interface ContextManifest {
 	items: ManifestItem[];
 	excludedSample: ExcludedItem[];
 	excludedCounts: Record<ExclusionCause, number>;
+	/** 这份清单里同时带上、还没人给结论的矛盾对 [后写的, 先有的]；读取时算，不存 */
+	conflicts?: [string, string][];
 	/** 编译输入的内容哈希；回放一致性校验用 */
 	inputHash: string;
 }

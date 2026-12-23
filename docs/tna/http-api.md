@@ -201,6 +201,8 @@ Preview = { available: boolean, sameMachine: boolean, state: "off"|"starting"|"r
 
 清单条目的 `form`：`full`、`summary_with_pointer`、`index`（上下文里只有一行标题）、`native`（没装，agent 自己从仓库文件读，`tokens=0`）。`opened`＝本次运行里展开或查出来读过；`usage.cited`＝agent 在报告里说用到了；`outdated`＝来源文件里已经没有这句话；`scores` 是打分明细。清理队列的 `reason`：`often_removed`、`source_changed`、`no_sign_of_use`、`long_unused`。指标 `memory_cite_rate` 的分母是装了全文、被展开或被引用的条目（目录行与 `native` 不算），分子是 agent 自称引用的。
 
+清单里同时带上、还没人给结论的矛盾对在 `conflicts`（`[后写的, 先有的][]`）。
+
 `was` 取 `wrong`（原来就是错的）或 `outdated`（从今以后不适用，缺省）。`recall` 是追回记录的 id，收件箱里对应一项（`InboxItem.recall`）。登记逃逸缺陷也会建。
 
 `MemoryView = MemoryEntry & { canDecide: boolean }`。`rerun=true` 表示有任务带着修正后的上下文重跑。带 `manifestId` = 人是在那个任务的清单上动手的：能操作该任务时，它装过这一条就重跑，不看 agent 自述引用。经 `/confirm` 或 `POST /memories` 同主题新写取代旧条目时同样重跑（响应不带 `rerun`）。任务层记忆只有能操作该任务的人能生效、确认、置顶、标过期，其他人写入或纠正只成为提议。
@@ -388,7 +390,7 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 | `POST /projects/:id/import/requirements` | `{ file, format: "csv"\|"json", text }` | `{ imports }` |
 | `POST /memories/batch` | `{ items: { id, action: "confirm"\|"reject"\|"stale"\|"keep", content? }[] }`，最多 200 条 | `{ done, failed: { id, code, message }[] }`，逐条生效，权限同单条接口 |
 | `POST /memories/:id/amend` | `{ visibleTo?, tags?, expiresAt?: number\|null }` | `{ memory }` |
-| `POST /memories/notices/:id/resolve` | `{ keep?: "new"\|"old"\|"both" }` | `{ rerun }`；`keep` 只用于「可能矛盾」的通知，不带则只关闭 |
+| `POST /memories/notices/:id/resolve` | `{ keep?: "new"\|"old"\|"both", scope? }` | `{ rerun }`；`keep` 只用于「可能矛盾」的通知，不带则只关闭；`both` 带 `scope` 时把适用范围写进后写那条 |
 | `POST /tasks/:id/comments/:commentId/remember` | `{ content? }` | `{ memory, rerun }`；能看见任务的人都可以提，未经负责人的只成为提议 |
 | `GET /projects/:id/templates` | — | 模板与待确认的系统提议 |
 | `POST /projects/:id/templates/:taskType` | `{ name, criteria, constraints, budget?, autonomy?, subtasks, autoConfirm? }`（`subtasks[].executor?` 指定由谁做；`autoConfirm: { sources, dailyLimit }` 让这些触发来源的任务按模板自动确认契约） | `{ template }` |

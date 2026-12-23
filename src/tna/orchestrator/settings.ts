@@ -73,6 +73,9 @@ export interface AgentCatalog {
 	list: { id: string; name: string; model?: string; planModel?: string; models?: string[]; remote?: boolean; kind?: string }[];
 }
 
+/** 返回 others 里与 content 不能同时照做的条目 id；花费经 meter 报给编排器 */
+export type JudgeFn = (request: { content: string; others: { id: string; content: string }[] }, meter: Meter) => Promise<string[]>;
+
 export interface TnaAppOptions {
 	db: TnaDb;
 	tenants: TenantConfig[];
@@ -102,6 +105,8 @@ export interface TnaAppOptions {
 	sweepMs?: number;
 	/** 执行端已把 AgentMemory 接成 agent 工具；没接时长条目直接装全文，不叫 agent 去展开 */
 	agentTools?: boolean;
+	/** 不给就只按字面找矛盾 */
+	judge?: JudgeFn;
 	/** 冷启动导入：读一个仓库里的约定文档与工具配置 */
 	readRepo?: ReadRepo;
 	/** 运行前看一眼仓库里的说明文件：agent 自己读什么、导入过的规则还在不在。没有它就都照装 */
@@ -112,7 +117,7 @@ export interface TnaAppOptions {
 	evidence?: EvidenceCollector;
 }
 
-type Optional = "agents" | "evidence" | "repoCheckout" | "repoSource" | "calibrateSameModel";
+type Optional = "agents" | "evidence" | "judge" | "repoCheckout" | "repoSource" | "calibrateSameModel";
 export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOptions, Optional>;
 
 export function withDefaults(options: TnaAppOptions): Settings {

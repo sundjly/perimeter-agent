@@ -176,8 +176,8 @@ export class Learning {
 	}
 
 	/** 两条可能矛盾的记忆由人选一条，或者说明两条都对 */
-	resolveConflict(ctx: Ctx, noticeId: string, keep: "new" | "old" | "both"): { rerun: boolean } {
-		return this.#core.once(ctx, "resolveConflict", { noticeId, keep }, (plain) => {
+	resolveConflict(ctx: Ctx, noticeId: string, keep: "new" | "old" | "both", scope?: string): { rerun: boolean } {
+		return this.#core.once(ctx, "resolveConflict", { noticeId, keep, scope }, (plain) => {
 			const { memory } = this.#core;
 			const notice = memory.notices(plain).find((n) => n.id === noticeId);
 			if (!notice) throw new TnaError("not_found", "通知不存在");
@@ -187,6 +187,8 @@ export class Learning {
 			if (keep === "both") {
 				// 「两条都对」会替所有收到通知的人关掉它，要能管这一层的人才算数
 				memory.keep(plain, memoryId);
+				// 都对但各管一摊：把后写那条的适用范围写进它的正文，agent 看得到
+				if (scope) rerun = this.#commands.correctMemory(plain, memoryId, `${memory.get(plain, memoryId).content}（只适用于：${scope}）`).rerun;
 			} else {
 				const [winner, loser] = keep === "new" ? [memoryId, otherId] : [otherId, memoryId];
 				rerun = this.#commands.staleMemory(plain, loser, winner).rerun;

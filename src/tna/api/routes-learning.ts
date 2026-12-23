@@ -88,8 +88,8 @@ export function learningRoutes(app: TnaAppPort, learning: Learning): Route[] {
 		route("POST", "/memories/:id/amend", { body: obj({ visibleTo: opt(arr(str(256), 32)), tags: opt(arr(str(256), 32)), expiresAt: expiry }) }, (r) => ({
 			memory: r.view.memoryView(app.memory.amend(r.ctx, r.view.memory(r.params.id!).id, r.body)),
 		})),
-		route("POST", "/memories/notices/:id/resolve", { body: obj({ keep: opt(oneOf(["new", "old", "both"])) }) }, (r) => {
-			if (r.body.keep !== undefined) return learning.resolveConflict(r.ctx, r.params.id!, r.body.keep);
+		route("POST", "/memories/notices/:id/resolve", { body: obj({ keep: opt(oneOf(["new", "old", "both"])), scope: opt(str(500)) }) }, (r) => {
+			if (r.body.keep !== undefined) return learning.resolveConflict(r.ctx, r.params.id!, r.body.keep, r.body.scope);
 			app.memory.closeNotice(r.ctx, r.params.id!);
 			return { rerun: false };
 		}),

@@ -11,10 +11,10 @@ const OPPOSITES: readonly (readonly [RegExp, RegExp])[] = [
 	[/同步(?!到|给)|\bsync(?:hronous)?\b/iu, /异步|\basync(?:hronous)?\b/iu],
 ];
 
-const MIN_SHARED = 3;
+export const MIN_SHARED = 3;
 const SAME_TOPIC = 0.6;
 
-const topic = (text: string): Set<string> => tokenize(text.replace(NEGATION, " ").replace(NUMBER, " "));
+export const topic = (text: string): Set<string> => tokenize(text.replace(NEGATION, " ").replace(NUMBER, " "));
 
 /** 两段文字说的是不是同一件事：共有词占较短一方的比例 */
 export function topicOverlap(a: string, b: string): number {

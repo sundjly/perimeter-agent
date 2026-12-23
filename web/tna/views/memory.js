@@ -167,7 +167,8 @@ function query(ctx) {
 function noticeRow(ctx, n, byId) {
 	const key = `notice:${n.id}`;
 	const resolve = (keep, message) => ctx.act(key, async () => {
-		const out = await ctx.api.write(`/memories/notices/${encodeURIComponent(n.id)}/resolve`, keep ? { keep } : {});
+		const scope = keep === "both" ? ctx.draft(`${key}:scope`, "").trim() : "";
+		const out = await ctx.api.write(`/memories/notices/${encodeURIComponent(n.id)}/resolve`, keep ? { keep, ...(scope ? { scope } : {}) } : {});
 		if (message) ctx.say(out.rerun ? tr`已处理，受影响的任务正在重跑。` : message);
 		await ctx.reload();
 	});
@@ -180,7 +181,7 @@ function noticeRow(ctx, n, byId) {
 	return h("li", { className: "kb-card", data: { notice: n.id } },
 		h("p", null, h("strong", null, tr`这两条可能矛盾，请选一条`), h("span", { className: "hint" }, ` ${formatTime(n.at)}`)),
 		h("div", { className: "conflict" }, side(tr`后写的`, fresh, "new"), side(tr`先有的`, old, "old")),
-		(fresh.canDecide || old.canDecide) ? h("div", { className: "row" }, button(ctx, tr`两条都对`, () => resolve("both", tr`记下了，不再提醒。`), { kind: "quiet", busyKey: key, key: `${key}:both` }))
+		(fresh.canDecide || old.canDecide) ? h("div", { className: "row" }, fresh.canDecide && field(tr`两条都对时，后写那条只适用于哪里（可不填）`, input(ctx, `${key}:scope`, { maxLength: 500 })), button(ctx, tr`两条都对`, () => resolve("both", tr`记下了，不再提醒。`), { kind: "quiet", busyKey: key, key: `${key}:both` }))
 			: h("p", { className: "hint" }, tr`由能管理这类记忆的人来选。`));
 }
 

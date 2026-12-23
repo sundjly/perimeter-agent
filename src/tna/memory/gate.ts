@@ -187,3 +187,6 @@ export function gateWrite(input: MemoryInput, context: GateContext): GateResult 
 		},
 	};
 }
+
+/** 判断两条正文是不是同一句话 */
+export const normalizeForDedupe = (s: string): string => s.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").replace(/[\s.。!！;；,，]+$/u, "").trim();

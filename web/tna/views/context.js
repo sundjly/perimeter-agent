@@ -137,6 +137,11 @@ export const contextView = {
 			latest && latest !== manifest.id && h("div", { className: "notice warn" }, tr`这是之前一次运行的清单。`,
 				button(ctx, tr`看最新的`, () => ctx.go({ view: "context", id: latest, task: ctx.route.task }))),
 			changed === "rerun" && h("div", { className: "notice", role: "status" }, tr`任务正在重跑，新一次运行会生成新的清单。`),
+			(manifest.conflicts ?? []).map(([a, b]) => {
+				const text = (id) => manifest.items.find((i) => i.memoryId === id)?.content.slice(0, 60) ?? id;
+				return h("div", { className: "notice warn" }, tr`这次同时带上了两条可能矛盾的记忆：「${text(a)}」与「${text(b)}」。`, " ",
+					button(ctx, tr`去选一条`, () => ctx.go({ view: "memory" }), { kind: "link", key: `conflict:${a}:${b}` }));
+			}),
 			manifest.items.length === 0 ? empty(tr`这次运行没有装载任何记忆。`)
 				: h("ul", { className: "memory-list" }, manifest.items.map((i) => item(ctx, manifest, i, byId.get(i.memoryId), memories, { removed, taskType: task.taskType, citedBy: citedBy[i.memoryId] ?? [] }))),
 			section(tr`没带上 ${total} 条`,
