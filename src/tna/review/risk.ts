@@ -4,6 +4,8 @@
  */
 import { IRREVERSIBLE_EFFECTS, type EffectClass, type RiskAssessment, type RiskLevel, type Task, type VerifierReport } from "../types.ts";
 import { unaccounted } from "./accounted.ts";
+import { definiteHits } from "./content.ts";
+import { MAX_SCRIPTS, type RepoFiles } from "./scripts.ts";
 import { analyzeCommand, type CommandHit, destructiveCode, destructiveSql, destructiveSqlAll } from "./commands.ts";
 import { counterGaps, type CounterInfo, isCode, vouches } from "../evidence/counter.ts";
 import { type DiffFile, parseDiff } from "./diff.ts";
@@ -27,6 +29,8 @@ export interface RiskInput {
 	verifier?: VerifierReport;
 	history: { accepted: number; rejected: number; escaped: number };
 	knownExtensions: string[];
+	/** 命令要跑的仓库内脚本、Makefile 与 package.json：读得到才说得清跑了什么 */
+	scripts?: RepoFiles;
 	/** 判据命令涉及的文件：路径、`repo:路径`、以 / 结尾的目录或带 * 的通配 */
 	criteriaCommandFiles: string[];
 	/** 反证的结果：能证明改过的检查没有变松，改了测试就不再等于「通过结论不可靠」 */
@@ -42,7 +46,7 @@ const TEST_DIR = /(^|\/)(tests?|__tests__|spec|e2e|fixtures|testdata)\//i;
 const TEST_NAME = /[._-](test|spec)\.(ts|tsx|js|jsx|mjs|cjs|py|go|rb|java|kt|rs|php|cs|swift|scala|c|cc|cpp)$|(^|\/)test_[^/]+\.py$/i;
 const PROSE = /\.(md|rst|adoc|txt)$|(^|\/)(LICENSE|CHANGELOG)$/i;
 const CI_PATH = /(^|\/)\.(github|circleci)\/|(^|\/)(\.gitlab-ci\.yml|Jenkinsfile)$/i;
-const MIGRATION_DIR = /(^|\/)(migrations?|migrate)\//i;
+const MIGRATION_DIR = /(^|\/)(migrations?|migrate)\/|(^|\/)alembic\/versions\//i;
 /** 给 agent 看的指令改了就是行为改了；mdx 里能写会执行的代码 */
 const AGENT_FILE = /(^|\/)(AGENTS|CLAUDE|GEMINI|SKILL)\.md$|(^|\/)\.(claude|cursor|codex|agents)\//i;
 const SECRET_PATH = /(^|\/)\.env(\.[^/]*)?$|(^|[/_.-])(secrets?|credentials?|keys?|keystore|vault)([/_.-]|$)|\.(pem|key|p12|pfx)$/i;
@@ -168,7 +172,7 @@ function contentHits(path: string, kind: FileKind, file: DiffFile): CommandHit[]
 		if (kind === "sql") continue;
 		const block = added.join("\n");
 		if (kind === "script" || kind === "dependency") hits.push(...scriptHitsOfBlock(path, block));
-		else hits.push(...destructiveCode(block.replace(/^\s*(\/\/|#|\*).*$/gm, "")).filter((h) => !h.why.includes("DELETE") && !h.why.startsWith("SQL ")));
+		else hits.push(...destructiveCode(block.replace(/^\s*(\/\/|#|\*).*$/gm, "")).filter((h) => !h.why.includes("WHERE") && !h.why.startsWith("SQL ")));
 	}
 	return hits;
 }
@@ -199,9 +203,10 @@ function inspectFile(file: DiffFile, out: Findings): void {
 			out.reasons.add(`改动内容涉及${surface}：${path}`);
 		}
 	}
-	for (const hit of contentHits(path, kind, file)) {
+	const definite = definiteHits(path, file);
+	for (const hit of [...definite, ...contentHits(path, kind, file)]) {
 		// 脚本、SQL、迁移会被直接执行；普通源码里只是「含有调用」，按敏感面处理
-		const executes = kind === "script" || kind === "dependency" || kind === "sql" || (kind === "migration" && hit.effect === "data_delete");
+		const executes = definite.includes(hit) || kind === "script" || kind === "dependency" || kind === "sql" || (kind === "migration" && hit.effect === "data_delete");
 		if (hit.effect === undefined) {
 			out.opaque = true;
 			out.reasons.add(`分析失败：${path} ${hit.why}`);
@@ -265,8 +270,8 @@ function analyze(input: RiskInput): RiskAssessment {
 	/** 已经认定不可逆或无法分析的命令，不再重复说看不出 */
 	const unexplained = new Set<string>();
 	for (const command of input.commands) {
-		const hits = analyzeCommand(command);
-		if (hits.length === 0) for (const what of unaccounted(command)) unexplained.add(what);
+		const hits = analyzeCommand(command, 0, input.scripts);
+		if (hits.length === 0) for (const what of unaccounted(command, 0, input.scripts)) unexplained.add(what);
 		for (const hit of hits) {
 			const shown = command.length > 120 ? `${command.slice(0, 120)}…` : command;
 			if (hit.effect === undefined) {
@@ -372,6 +377,29 @@ function analyze(input: RiskInput): RiskAssessment {
 		novelty,
 		engineVersion: ENGINE_VERSION,
 	};
+}
+
+/** 按命令把要跑的脚本读进来：记下分析时问过哪些路径，读到后再分析一遍（脚本里还会调脚本），最多三层 */
+export async function readScripts(commands: string[], read: (path: string) => Promise<string | null | undefined>): Promise<RepoFiles> {
+	const files = new Map<string, string>();
+	const tried = new Set<string>();
+	for (let round = 0; round < 3; round++) {
+		const wanted = new Set<string>();
+		const record = { has: (path: string) => (files.has(path) ? true : (wanted.add(path), false)), get: (path: string) => files.get(path) } as RepoFiles;
+		for (const command of commands) {
+			analyzeCommand(command, 0, record);
+			unaccounted(command, 0, record);
+		}
+		const next = [...wanted].filter((path) => !tried.has(path));
+		if (next.length === 0) break;
+		for (const path of next) {
+			if (tried.size >= MAX_SCRIPTS) return files;
+			tried.add(path);
+			const text = await read(path);
+			if (typeof text === "string") files.set(path, text);
+		}
+	}
+	return files;
 }
 
 export function assessRisk(input: RiskInput): RiskAssessment {

@@ -77,3 +77,16 @@ it("counterMs 为 0 时不开副本", async (h) => {
 	assert.equal(h.task(id).state, "in_review");
 	assert.deepEqual(counters(h, id), []);
 }, { counterMs: 0 });
+
+it("执行过的仓库脚本：从工作区副本里读出来按内容判", async (h) => {
+	h.executor.script = async (run) => {
+		run.write("scripts/sync.sh", "aws s3 rm s3://prod-assets --recursive\n");
+		run.hooks.onCommand("bash scripts/sync.sh");
+		return run.complete({});
+	};
+	h.executor.forkWith(() => true);
+	const id = await h.run();
+	const risk = h.task(id).risk!;
+	assert.equal(risk.level, "R3");
+	assert.match(risk.reasons.join("\n"), /执行了不可逆命令：scripts\/sync\.sh：/);
+});

@@ -95,6 +95,20 @@ export const SERVER_REVIEW_EN = {
 	"没有检查实际跑到过这处改动：{0}": "No check actually exercises this change: {0}", "这处改动有的行改坏了没被发现，或没来得及试：{0}": "Some lines here could be broken unnoticed, or weren't tried: {0}",
 	"这些行改坏不了，没有被检查证明过：{0} 第 {1} 行": "These lines can't be broken on purpose, so no check has proven them: {0}, lines {1}",
 	"看不出这条命令做了什么：{0}": "Couldn't tell what this does: {0}", "还有 {0} 条命令看不出做了什么": "Couldn't tell what {0} more {0|command does|commands do}",
+	// 不可逆动作的类别
+	"下载后直接交给 shell 执行": "Downloads something and pipes it straight into a shell", "授予通配或集群管理员权限": "Grants wildcard or cluster-admin permissions",
+	"关掉删除保护": "Turns off delete protection", "对象到期自动删除": "Objects get deleted automatically when they expire", "向所有人开放访问": "Opens access to everyone",
+	"默认角色设为管理员": "Makes administrator the default role", "不带条件的批量删除": "Bulk delete with no condition", "敏感端口向全网开放": "Opens a sensitive port to the whole internet",
+	"CI 里加了发布动作 {0}": "Adds a publishing action to CI: {0}", "CI 里推送镜像": "CI now pushes an image", "功能开关全量打开或默认打开": "Turns a feature flag fully on, or on by default",
+	"鉴权检查改成一律放行": "An authorization check now always allows", "定时任务里删数据": "A scheduled job deletes data", "批量{0}": "In bulk: {0}",
+	"无 WHERE 的 UPDATE": "UPDATE without WHERE", "SQL GRANT 放开权限": "SQL GRANT widens permissions", "SQL RENAME 改名": "SQL rename", "SQL 改列类型": "SQL column type change",
+	"SQL 默认权限设为管理员": "SQL makes administrator the default", "代码对外部地址发 DELETE 请求": "Code sends a DELETE request to an external address", "代码对外部地址发 {0} 请求": "Code sends a {0} request to an external address",
+	"gh api 修改权限或可见性": "gh api changes permissions or visibility", "{0} 向所有人开放访问": "{0} opens access to everyone", "{0} 改成公开可见": "{0} makes something public", "{0} 授予角色": "{0} assigns a role",
+	"rclone sync 会删掉目标上多出的文件": "rclone sync deletes extra files at the destination", "ldcli 改线上开关": "ldcli changes a live feature flag", "{0} {1} 放开权限": "{0} {1} widens permissions",
+	"{0} 发布软件包或版本": "{0} publishes a package or release", "skopeo 删除镜像": "skopeo deletes an image", "{0} 回退或清空数据库": "{0} rolls back or wipes a database",
+	"crontab -r 删掉全部定时任务": "crontab -r removes every scheduled job", "安装定时任务": "Installs a scheduled job", "启用定时任务": "Enables a scheduled job", "salt 在多台主机上执行": "salt runs on many hosts",
+	"{0} 删除卷": "{0} removes a volume", "删除 Kafka 主题": "Deletes a Kafka topic", "用空内容覆盖数据文件": "Overwrites a data file with nothing", "重定向覆盖数据文件": "A redirect overwrites a data file",
+	"执行了读不到内容、名字像不可逆操作的脚本 {0}": "Ran a script we couldn't read, named like an irreversible action: {0}",
 	// 反证里跳过、删文件的说法
 	"测试被跳过了：{0} 第 {1} 行": "Tests were skipped: {0}, lines {1}", "测试文件被删掉了（{0} 条断言）：{1}": "Test file deleted ({0} {0|assertion|assertions}): {1}",
 };

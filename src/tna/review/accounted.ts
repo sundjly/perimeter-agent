@@ -3,6 +3,7 @@
  * 清单之外的一律算看不出来：任务要让人看一眼，但不因此算不可逆。
  */
 import { base, headIndex, parseShell, positionals } from "./commands.ts";
+import { chdir, type RepoFiles, scriptBody, scriptRef } from "./scripts.ts";
 
 const words = (s: string): Set<string> => new Set(s.split(/\s+/).filter(Boolean));
 
@@ -31,6 +32,11 @@ const SUBCOMMANDS: Readonly<Record<string, Set<string>>> = {
 	flutter: words("test analyze build pub format doctor"),
 	dart: words("test analyze format pub"),
 	pip: words("install list show freeze check download config"),
+	poetry: words("install add update lock show check"),
+	uv: words("sync add lock tree venv"),
+	pdm: words("install add update lock list sync"),
+	rails: words("test routes about stats"),
+	openssl: words("rand dgst version x509"),
 	gem: words("install list env search info"),
 	bundle: words("install check list show update lock outdated"),
 	composer: words("install show validate outdated require update dump-autoload test"),
@@ -87,6 +93,7 @@ function known(name: string, args: string[], depth: number): boolean {
 		return GIT.has(sub);
 	}
 	if (/^(npm|pnpm|yarn|bun)$/.test(prog)) {
+		if (prog === "yarn" && first === "workspaces") return pos[1] === "list" || pos[1] === "info";
 		if (/^(install|i|ci|add|remove|uninstall|rm|ls|list|outdated|view|info|audit|why|explain|pack|test|t|link|dedupe|update|up|prune|rebuild|init|create)?$/.test(first)) return !args.includes("-g") && !args.includes("--global");
 		if (first === "exec" || first === "dlx") return pos.length > 1 && known(base(pos[1]!), args.slice(args.indexOf(pos[1]!) + 1), depth);
 		return SAFE_TARGET.test(first === "run" || first === "run-script" ? pos[1] ?? "" : prog === "npm" ? "\0" : first);
@@ -146,18 +153,28 @@ const shown = (argv: string[]): string => {
 };
 
 /** 返回这条命令里说不清的每一段 */
-export function unaccounted(command: string, depth = 0): string[] {
+export function unaccounted(command: string, depth = 0, files?: RepoFiles, cwd = ""): string[] {
 	if (command.length > 64 * 1024 || depth > 4) return [shown([command.slice(0, 120)])];
 	const { segments, nested, heredocs } = parseShell(command);
-	const out = nested.flatMap((inner) => unaccounted(inner, depth + 1));
+	let dir = cwd;
+	const out = nested.flatMap((inner) => unaccounted(inner, depth + 1, files, dir));
 	for (const { body, owners } of heredocs) {
-		if (owners.some((w) => /^(sh|bash|zsh|dash)$/.test(base(w)))) out.push(...unaccounted(body, depth + 1));
+		if (owners.some((w) => /^(sh|bash|zsh|dash)$/.test(base(w)))) out.push(...unaccounted(body, depth + 1, files, dir));
 	}
 	for (const { argv, outs } of segments) {
 		const head = headIndex(argv);
 		const word = argv[head] ?? "";
 		if (/^\w+=/.test(word) && head === argv.length - 1) continue;
-		if (outs.some(outside) || !known(base(word), argv.slice(head + 1), depth) || (/^\.{0,2}\//.test(word) && !/(^|\/)(gradlew|mvnw)$|(^|\/)node_modules\/\.bin\//.test(word))) out.push(shown(argv));
+		if (base(word) === "cd") dir = chdir(dir, argv[head + 1]);
+		// 读到了内容的脚本和目标按内容算；程序代码读到也说不清它做什么
+		const ref = argv.length > head ? scriptRef(argv.slice(head), dir) : undefined;
+		const found = ref && scriptBody(ref, files);
+		const explained = found && ref!.kind !== "code" && !/^#!.*\b(python|node|ruby|perl)/.test(found.body)
+			? ref!.kind === "sql" ? found.body.replace(/--.*$/gm, "").split(";").every((s) => !s.trim() || READ_SQL.test(s))
+				: unaccounted(found.body, depth + 1, files, dir).length === 0
+			: undefined;
+		const fine = explained ?? (known(base(word), argv.slice(head + 1), depth) && !(/^\.{0,2}\//.test(word) && !/(^|\/)(gradlew|mvnw)$|(^|\/)node_modules\/\.bin\//.test(word)));
+		if (outs.some(outside) || !fine) out.push(shown(argv));
 		if (out.length >= 20) break;
 	}
 	return out;

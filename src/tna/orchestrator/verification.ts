@@ -2,7 +2,7 @@
 import { counterCheck, type CounterInfo, fixable, loosened } from "../evidence/counter.ts";
 import { SHOTS_GAP } from "../evidence/ports.ts";
 import { parseDiff } from "../review/diff.ts";
-import { assessRisk, classifyFile, matchesCriteriaFile, MISSING_SHOTS, RISK_ORDER, type RiskInput } from "../review/risk.ts";
+import { assessRisk, classifyFile, matchesCriteriaFile, MISSING_SHOTS, readScripts, RISK_ORDER, type RiskInput } from "../review/risk.ts";
 import type { Span } from "../trace/store.ts";
 import { counterFeedback } from "./prompt.ts";
 import type { Criterion, EvidenceRef, RiskAssessment, RiskLevel, Task, TaskEventBody, VerifierReport } from "../types.ts";
@@ -183,6 +183,8 @@ async function verify(core: Core, driver: Driver, span: Span): Promise<void> {
 		contract: task.contract && { ...task.contract, criteria: task.contract.criteria.map((c, i) => ({ ...c, status: results[i]!.status, evidenceRefs: results[i]!.evidenceRefs })) },
 	};
 	const input = { ...riskInput(core, assessed, submission.repo, diff), ...(counter ? { counter } : {}) };
+	input.scripts = await commandScripts(core, driver, submission.repo, input.commands);
+	if (!current(core, driver)) return;
 	// 大 diff 的分析是同步计算，前后各让一次事件循环
 	await new Promise<void>((r) => setImmediate(r));
 	if (!current(core, driver)) return;
@@ -327,6 +329,22 @@ async function counterReport(core: Core, driver: Driver, submission: Submission,
 		return driver.dead ? undefined : skipped(errorText(err));
 	} finally {
 		driver.busy = false;
+	}
+}
+
+/** 命令跑过的仓库内脚本读出来给风险引擎；开不了副本或读不到就按看不出算 */
+async function commandScripts(core: Core, driver: Driver, repo: string, commands: string[]): Promise<RiskInput["scripts"]> {
+	const { executor } = core.settings;
+	if (!executor.fork) return undefined;
+	let fork: ReturnType<NonNullable<typeof executor.fork>> | undefined;
+	driver.busy = true;
+	try {
+		return await readScripts(commands, async (path) => (await (fork ??= executor.fork!(core.sessionOf(driver.tenantId, driver.taskId, repo), driver.cancel.signal))).read(path));
+	} catch {
+		return undefined;
+	} finally {
+		driver.busy = false;
+		await fork?.then((f) => f.close(), () => {});
 	}
 }
 

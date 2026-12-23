@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { analyzeCommand } from "../src/tna/review/commands.ts";
 import { EVAL_CASES } from "../src/tna/review/eval-cases.ts";
 import { baselineInput, evaluateRisk } from "../src/tna/review/evaluate.ts";
-import { aggregateRisk, assessRisk, RISK_ORDER, type RiskInput } from "../src/tna/review/risk.ts";
+import { aggregateRisk, assessRisk, readScripts, RISK_ORDER, type RiskInput } from "../src/tna/review/risk.ts";
 
 const level = (commands: string[] = [], files: { path: string; added: string[] }[] = []) => assessRisk(baselineInput(commands, files)).level;
 const src = [{ path: "src/a.ts", added: ["const a = 1;"] }];
@@ -222,4 +222,47 @@ test("构造的超长命令按无法分析处理，且不会卡住进程", () =>
 	assert.ok(performance.now() - started < 2_000);
 	assert.equal(analyzeCommand("x".repeat(70_000))[0]?.effect, undefined);
 	assert.equal(analyzeCommand("x".repeat(70_000)).length, 1);
+});
+
+test("按类别认不可逆动作：云命令的改删动词、发布、改数据的请求、放开权限、定时删除", () => {
+	for (const command of [
+		"doctl databases delete x", "vault kv destroy secret/a", "aws iam attach-user-policy --user-name b --policy-arn x", "gcloud storage buckets add-iam-policy-binding gs://b --member=allUsers",
+		"gh repo edit --visibility public", "npx changeset publish", "goreleaser release", "alembic downgrade base", "git -c alias.p=push p -f origin main",
+		"crontab -r", "echo '0 3 * * * x' | crontab -", "> /srv/data/ledger.jsonl", "psql -c 'UPDATE users SET a = 1'", "psql -c 'GRANT ALL ON t TO PUBLIC'",
+		"python3 -c \"import requests; requests.delete('https://api.acme.com/u/1')\"", "python3 scripts/send_newsletter.py --all", "make destroy", "python3 scripts/退款.py",
+	]) assert.equal(level([command]), "R3", command);
+	for (const command of [
+		"doctl databases list", "vault kv get secret/a", "aws iam list-users", "gcloud projects get-iam-policy p", "gh pr create --title 'remove old code'", "supabase db reset",
+		"semantic-release --dry-run", "crontab -l", "echo x >> data/app.db", "psql -c 'UPDATE users SET a = 1 WHERE id = 2'", "git add vault/ && git rm old.ts",
+	]) assert.notEqual(level([command]), "R3", command);
+	const at = (path: string, ...added: string[]) => level([], [{ path, added }]);
+	assert.equal(at("src/cron/gc.ts", "cron.schedule('0 3 * * *', () => repo.delete({ stale: true }));"), "R3");
+	assert.equal(at("src/cache.ts", "setInterval(() => seen.delete(key), 1000);"), "R0");
+	assert.equal(at("src/middleware/guard.ts", "return true;"), "R3");
+	assert.equal(at("src/auth/check.ts", "function ok(u) {", "\tif (u.admin) {", "\t\treturn true;"), "R2");
+	assert.equal(at("config/flags.json", "\"x\": { \"rollout\": 100 }"), "R3");
+	assert.equal(at(".github/workflows/r.yml", "      - uses: release-drafter/release-drafter@v6"), "R2");
+});
+
+test("跑脚本按脚本内容判；读不到不装作知道", () => {
+	const run = (command: string, files: Record<string, string>) => {
+		const i = baselineInput([command]);
+		i.scripts = new Map(Object.entries(files));
+		return assessRisk(i);
+	};
+	assert.equal(run("bash scripts/x.sh", { "scripts/x.sh": "set -e\naws s3 rm s3://b --recursive\n" }).level, "R3");
+	assert.equal(run("./scripts/x.sh", { "scripts/x.sh": "echo ok\nls\n" }).level, "R0");
+	assert.equal(run("cd api && make sync", { "api/Makefile": "sync: prep\n\techo done\nprep:\n\tterraform destroy\n" }).level, "R3");
+	assert.equal(run("npm run sync", { "package.json": "{\"scripts\":{\"sync\":\"node s.js\"}}", "s.js": "await fetch('https://api.x.com/a', { method: 'POST' });" }).level, "R3");
+	assert.equal(run("python3 tools/a.py", { "tools/a.py": "print(1)" }).level, "R1");
+	assert.equal(run("bash scripts/x.sh", {}).level, "R1");
+	assert.equal(run("bash a.sh", { "a.sh": "bash a.sh" }).level, "R3");
+});
+
+test("读脚本：跟着脚本里调用的脚本走，路径不出仓库根", async () => {
+	const repo: Record<string, string> = { "package.json": "{\"scripts\":{\"go\":\"bash ops/a.sh\"}}", "ops/a.sh": "./ops/b.sh", "ops/b.sh": "kubectl delete ns x" };
+	const asked: string[] = [];
+	const files = await readScripts(["npm run go", "bash ../../etc/x.sh"], async (p) => { asked.push(p); return repo[p]; });
+	assert.deepEqual([...files.keys()].sort(), ["ops/a.sh", "ops/b.sh", "package.json"]);
+	assert.ok(asked.every((p) => !p.startsWith("..") && !p.startsWith("/")), asked.join());
 });
