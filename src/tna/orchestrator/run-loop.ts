@@ -4,6 +4,7 @@ import type { BudgetDimension } from "../task/service.ts";
 import { IRREVERSIBLE_EFFECTS, type ChangeGroup, type DecisionRequest, type Task, type TaskEventBody } from "../types.ts";
 import { type ActiveRun, approversOf, clip, type Core, type Driver, errorText, type OrchState, writableRepos } from "./context.ts";
 import { anchorText, captureOptions } from "./evidence.ts";
+import { declareWait } from "./wait.ts";
 import { clearJournal, journal, journalNote, ranOutside, recordEffect } from "./journal.ts";
 import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
@@ -492,6 +493,7 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		// 运行期间又有人补充了话：这份结果没有考虑它，带上再跑一轮
 		if (report.status === "done" && !sameMessages(core, fresh, run.messageIds)) core.update(tenantId, taskId, (s) => { s.nextReason = "changes"; });
 		else if (report.status === "decision") askDecision(core, fresh, run, decision!);
+		else if (report.status === "blocked" && report.wait) enterWait(core, fresh, run, report.summary, report.wait);
 		else if (report.status === "blocked") askBlocked(core, fresh, run, report.summary);
 		else if (run.purpose === "plan") askPlan(core, fresh, run, report, !parsed.ok);
 		else if (skippedOperations(core, fresh).length > 0) askSkipped(core, fresh, run, report, diff, !parsed.ok);
@@ -560,7 +562,18 @@ export function askDecision(core: Core, task: Task, run: ActiveRun, decision: Pi
 	}, "decision");
 }
 
-function askBlocked(core: Core, task: Task, run: ActiveRun, summary: string): void {
+/** 接受不了的等待照旧问人 */
+function enterWait(core: Core, task: Task, run: ActiveRun, summary: string, wait: NonNullable<AgentReport["wait"]>): void {
+	const on = declareWait(core, task, wait);
+	if (typeof on === "string") return askBlocked(core, task, run, `${summary}（不能自动等待：${on}）`);
+	core.update(task.tenantId, task.id, (s) => {
+		s.waits = (s.waits ?? 0) + 1;
+		s.nextReason = "resumed";
+	});
+	core.append(task.tenantId, core.agent(task).actor, task.id, { type: "waiting.entered", on });
+}
+
+export function askBlocked(core: Core, task: Task, run: Pick<ActiveRun, "runId">, summary: string): void {
 	ask(core, task, run, {
 		kind: "choice", question: clip(`agent 被卡住了：${summary}`, 500),
 		options: [{ label: "已处理，继续", consequence: "agent 带着你的备注接着做" }, { label: "停止任务", consequence: "任务取消，已产出的内容保留" }],

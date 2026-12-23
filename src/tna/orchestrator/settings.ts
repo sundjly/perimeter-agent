@@ -130,6 +130,10 @@ export const ABORT_GRACE_MS = 30_000;
 export const STARVATION_MS = 10 * 60_000;
 export const AGENT_DECISION_TIMEOUT_MIN = 30;
 export const PLAN_TIMEOUT_MIN = 24 * 60;
+/** agent 声明的外部等待最长这么久，之后交给人 */
+export const MAX_WAIT_MS = 7 * 86_400_000;
+/** 一个任务自己最多等这么多次：每次续跑都花钱 */
+export const MAX_WAITS = 10;
 /** 同一任务连续接不回运行这么多次就停下来交给人 */
 export const MAX_LOST_RUNS = 3;
 /** 交付重试的退避（分钟），超出后按最后一档 */

@@ -57,6 +57,7 @@ const RULES = `你在一个隔离的代码工作区里执行一项已经由人�
 "decision":{"question":"问题","options":[{"label":"选项","consequence":"后果"}],"recommended":0}}
 \`\`\`
 除 status 与 summary 外都可省略；decision 仅在 status=decision 时给出。
+只是在等外部的事（不需要人做什么）时，用 status=blocked 加 wait，条件成立后系统自动让你接着做：{"time":"带时区的 ISO 时间"}、{"task":"任务 id"} 或 {"pr":{"repo":"仓库 id","number":1,"event":"merged|checks"}}。最长等 7 天。
 方案之间的差别一眼看得出来时，给选项加 preview：{"markdown":"…"}，或 {"file":"工作区内的相对路径"}（png、jpg、webp、html、md，1 MB 以内；html 按静态页展示，脚本与外部资源不会加载）。`;
 
 const MEMORY_TOOLS = "你有三个记忆工具：memory_search 按关键词查更多约定与决定，memory_expand 按编号读全文，memory_note 记下后面几轮还用得上的事。动手前拿不准约定时先查。";

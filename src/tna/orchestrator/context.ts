@@ -83,6 +83,8 @@ export interface OrchState {
 	sessionGone?: boolean;
 	/** 换了全新会话，下一轮要带上历次人工决定与修改意见 */
 	replayHistory?: boolean;
+	/** agent 声明过几次外部等待 */
+	waits?: number;
 	/** 打断额度用完时扣下的 agent 提问 */
 	heldQuestion?: { run: ActiveRun; decision: Pick<DecisionRequest, "question" | "options" | "recommended"> };
 	/** 要求修改时没有勾选的评论 */

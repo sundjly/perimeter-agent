@@ -14,6 +14,8 @@ export interface AgentReport {
 	cited?: { cite: string; step?: string }[];
 	learned?: { content: string; subject?: string }[];
 	decision?: { question: string; options: ReportOption[]; recommended: number };
+	/** status=blocked 时：在等外部的事，不用打扰人 */
+	wait?: { at: number } | { task: string } | { pr: { repo: string; number: number; event: "merged" | "checks" } };
 }
 
 /** file 是工作区内的相对路径，此时还没读过，只校验了写法 */
@@ -107,6 +109,24 @@ function parseDecision(value: unknown): NonNullable<AgentReport["decision"]> | s
 	return { question, options, recommended };
 }
 
+function parseWait(value: unknown): AgentReport["wait"] {
+	const w = asObject(value);
+	if (!w) return undefined;
+	const time = cleanText(own(w, "time"), 40);
+	if (time) {
+		// 不带时区的时间说不清是哪一刻
+		const at = /T.*(Z|[+-]\d\d:?\d\d)$/.test(time) ? Date.parse(time) : NaN;
+		return Number.isFinite(at) ? { at } : undefined;
+	}
+	const task = cleanText(own(w, "task"), 64);
+	if (task) return { task };
+	const pr = asObject(own(w, "pr"));
+	const repo = pr && cleanText(own(pr, "repo"), 100);
+	const number = pr && own(pr, "number");
+	const event = pr && own(pr, "event");
+	return repo && typeof number === "number" && Number.isInteger(number) && number > 0 && (event === "merged" || event === "checks") ? { pr: { repo, number, event } } : undefined;
+}
+
 export function parseReport(finalText: string): ReportResult {
 	try {
 		const fence = trailingFence(String(finalText));
@@ -163,6 +183,9 @@ export function parseReport(finalText: string): ReportResult {
 			return subject ? { content, subject } : { content };
 		});
 		if (learned) report.learned = learned;
+
+		const wait = status === "blocked" ? parseWait(own(o, "wait")) : undefined;
+		if (wait) report.wait = wait;
 
 		// 格式错误的决策不能送到人面前：只要带了 decision 字段就按严格规则校验
 		const rawDecision = own(o, "decision");

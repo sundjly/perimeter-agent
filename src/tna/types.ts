@@ -146,6 +146,16 @@ export interface WaitingOn {
 	decisionId?: string;
 	/** kind=dependency 时：在等哪些任务 */
 	taskIds?: string[];
+	/** agent 声明的外部等待：条件成立自己续跑 */
+	until?: WaitUntil;
+}
+
+/** at、task、pr 三者之一；过了 deadline 还没等到就问人 */
+export interface WaitUntil {
+	deadline: number;
+	at?: number;
+	task?: string;
+	pr?: { repo: string; number: number; event: "merged" | "checks" };
 }
 
 export interface CheckpointRef {

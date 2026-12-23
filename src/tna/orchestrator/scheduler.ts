@@ -2,10 +2,11 @@
 import { RISK_ORDER } from "../review/risk.ts";
 import type { Task } from "../types.ts";
 import { type Core, L0_WAIT, driverKey, humanExecuted, isParent } from "./context.ts";
-import { launchRun } from "./run-loop.ts";
+import { askBlocked, launchRun } from "./run-loop.ts";
 import { STARVATION_MS } from "./settings.ts";
 import { aggregate } from "./subtasks.ts";
 import { launchVerification } from "./verification.ts";
+import { happened } from "./wait.ts";
 
 interface Candidate { task: Task; start: () => void }
 
@@ -83,6 +84,7 @@ function consider(core: Core, task: Task, out: Candidate[]): void {
 		// 只有「运行停在网关审批上」需要接回去，而且不占执行槽
 		const run = core.state(tenantId, id).activeRun;
 		if (run && run.runId === task.currentRunId) launchRun(core, tenantId, id);
+		else if (task.waitingOn?.until) checkWait(core, task);
 		return;
 	}
 	if (humanExecuted(task) || !task.contract) return;
@@ -107,4 +109,17 @@ function consider(core: Core, task: Task, out: Candidate[]): void {
 		}
 	}
 	out.push({ task, start: () => launchRun(core, tenantId, id) });
+}
+
+/** 等到了就带着结果续跑；超过上限交给人 */
+function checkWait(core: Core, task: Task): void {
+	const { tenantId, id } = task;
+	const { reason, until } = task.waitingOn!;
+	const news = happened(core, task, until!);
+	if (news === undefined && core.now() < until!.deadline) return;
+	core.tx(() => {
+		if (news === undefined) return askBlocked(core, task, { runId: task.currentRunId! }, `${reason}，超过上限还没等到`);
+		core.update(tenantId, id, (s) => { s.feedback = `你之前在${reason}。结果：${news}`; });
+		core.append(tenantId, core.sys(tenantId).actor, id, { type: "waiting.left", to: "running", reason: news });
+	});
 }
