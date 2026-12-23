@@ -210,6 +210,8 @@ test("重启恢复：续跑任务链仍在跑时发 prompt，受理（带 text �
 			// placed 回显照常到达（durable 放置时机未变），排队条目随放置清空
 			await waitForUserEcho(next.events, NEW_TEXT, "placed 回显（等续跑链结束）");
 			assert.ok(next.events.some((event) => event.type === "message.end" && event.text === RESUMED_TEXT), "续跑 run 应已结束");
+			// 同一次提交里先发消息、再发队列更新，两者是两帧：回显到了，清空那一帧可能还在路上
+			await wait(() => next.events.reduce(reduce, initialState()).inbox.length === 0, "placed 后排队条目应清空", 5_000);
 			const finalState = next.events.reduce(reduce, initialState());
 			assert.deepEqual(finalState.inbox, [], "placed 后排队条目应清空");
 			assert.ok(finalState.messages.some((message) => message.role === "user" && message.text === NEW_TEXT && message.actor === "owner"),
