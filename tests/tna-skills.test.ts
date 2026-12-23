@@ -10,7 +10,7 @@ const code = (c: string) => (err: unknown) => err instanceof TnaError && err.cod
 
 const steps: Script = async (run) => {
 	const file = `src/list/${run.spec.taskId}.ts`;
-	run.write(file, "export const ok = true;");
+	run.write(file, "export const over = (n: number) => n > 1;");
 	return run.complete({ changeGroups: [
 		{ intent: "先写失败用例", summary: "用真实请求复现，断言返回码", files: [file] },
 		{ intent: "再改查询条件", summary: "把条件下推到查询里", files: [file] },
@@ -19,6 +19,8 @@ const steps: Script = async (run) => {
 
 async function withApp(run: (h: Harness) => Promise<void>) {
 	const h = harness();
+	// 只从低风险任务提炼：改动要有检查盯着
+	h.executor.proven();
 	h.executor.script = steps;
 	try {
 		await h.app.start();
