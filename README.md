@@ -2,21 +2,29 @@
 
 [简体中文](README.zh-CN.md) · [Docs](docs/tna/README.md) · [HTTP API](docs/tna/http-api.md) · [Changelog](CHANGELOG.md)
 
-Run this in any git repository, after any agent has been at work:
+Has it already happened in your repository? This reads your git history and runs nothing:
+
+```bash
+npx tna-cli check --history
+```
+
+Then check the change in front of you. It runs your **original tests** on the new code:
 
 ```bash
 npx tna-cli check
 ```
 
-![tna check --demo: the agent said all tests pass, but it had changed one of them, and two broken versions of its code went unnoticed](docs/images/check-en.webp)
+![tna check --demo: the tests pass only because one expected value was changed, and two broken versions of the new code went unnoticed](docs/images/check-en.webp)
 
-In a copy of your repository, it runs your **original tests** on the new code, runs the new tests on the old code, and breaks the new code on purpose to see which lines no test is watching. There's no account, API key, model or configuration, and your files aren't touched. You need Node.js 22.19+ and git. It doesn't matter who wrote the change: Claude Code, Codex, Cursor, T3 Code, Orca or you.
+And have Claude Code checked every time it says it's done:
 
-- **See it first, without a repository:** `npx tna-cli check --demo`
-- **Have Claude Code do it by itself:** `npx tna-cli guard`. When it says it's done, its tests are checked, and it goes back once to close the gaps.
-- **On pull requests:** [a GitHub Action](#on-pull-requests) marks the exact lines. It needs no token.
+```bash
+npx tna-cli guard
+```
 
-[What it checks, and what it can't](#checking-the-checks)
+There's no account, API key, model, configuration or usage tracking. Tests run in a copy, so your files aren't touched. It doesn't matter who wrote the change: Claude Code, Codex, Cursor, T3 Code, Orca or you. You need Node.js 22.19+ and git.
+
+No repository at hand? `npx tna-cli check --demo` shows an example. There's also [a GitHub Action](#on-pull-requests). [What it checks, and what it can't](#checking-the-checks)
 
 ## Running more agents than you can watch?
 
@@ -52,11 +60,15 @@ Agents write their own tests now, so a green check mark proves less than it used
 | Runs the **new tests** on the old code | New tests that would pass without the change |
 | **Breaks the new code on purpose**, line by line | Lines you'd have to read yourself, because no test is watching them |
 
-It looks at your uncommitted changes. If there are none, it looks at your branch, or else at the last commit. `--base main` compares with something else, `--command "npm test"` names the test command, and `--for-agent` prints the findings as instructions you can paste into any agent. It exits with 1 when something needs a look and 2 when it couldn't check.
+The first line is the verdict. Bent tests are a problem: one was skipped, deleted or loosened, or your original tests no longer pass. Lines that no test is watching are only pointed out, because honest changes have them too. `--strict` counts both.
+
+It looks at your uncommitted changes. If there are none, it looks at your branch, or else at the last commit. `--base main` compares with something else, `--command "npm test"` names the test command, and `--for-agent` prints the findings as instructions you can paste into any agent. It exits with 1 when tests were bent and 2 when it couldn't run them. Even then it tells you what the changes alone give away.
+
+`--history` reads your last 300 commits and picks up to five that changed the code and loosened, skipped or rewrote a test along with it. Changing a test is often right, so treat it as a short reading list, not a verdict.
 
 When your suite is slow, it tries the related test files first and runs the full suite only when they notice nothing. It has been tried with the real Vitest, Jest, Mocha, pytest, Go and Node test runners, on small sample projects.
 
-**Limits.** Original tests that fail aren't proof of cheating: maybe you asked for new behavior, so it shows you the changed assertions and asks. Some harmless edits get flagged, and passing doesn't mean bug-free. Rust tests that sit in the same file as the code can't be told apart from it. The tests run on your machine as you, with variables that look like credentials removed. Code that deletes files or uses the network isn't broken on purpose. On Windows, run it in WSL.
+**Limits.** Original tests that fail aren't proof of cheating: maybe you asked for new behavior, so it shows you the changed assertions and asks. Some harmless edits get flagged, and passing doesn't mean bug-free. Rust tests that sit in the same file as the code can't be told apart from it. The tests run on your machine as you, with variables that look like credentials removed. Functions that delete files or use the network aren't broken on purpose. On Windows, run it in WSL.
 
 Breaking code to test the tests is called mutation testing, and it isn't new. [teeth](https://pypi.org/project/teeth/) and [Veritas](https://github.com/Jacobious52/veritas) are good tools for that part. TNA starts with the other question, whether your original tests still hold.
 
@@ -68,7 +80,7 @@ Inside TNA, this happens on every task. Gaps go back to the agent once, and what
 npx tna-cli guard
 ```
 
-This adds a Stop hook to `.claude/settings.local.json`, which only affects your computer. It stops Claude Code at most once per turn, doesn't check the same change twice, and stays out of the way when it can't check. `npx tna-cli guard --off` removes it. For other agents, ask them to run `npx tna-cli check --for-agent` before they finish.
+This adds a Stop hook to `.claude/settings.local.json`, which only affects your computer. When tests were bent, Claude Code goes back once to restore them or explain why. Lines no test is watching are only shown to you, unless you install it with `--strict`. It never stops the same turn twice or checks the same change twice. `npx tna-cli guard --off` removes it. For other agents, ask them to run `npx tna-cli check --for-agent` before they finish.
 
 ### On pull requests
 
@@ -88,7 +100,7 @@ jobs:
       - uses: sundjly/perimeter-agent@v1.0.0
 ```
 
-Findings show up on the changed lines and in the job summary. The job only fails if you add `with: { fail: true }`.
+Findings show up on the changed lines and in the job summary. Add `with: { fail: true }` to fail the job when tests were bent.
 
 ## Design
 

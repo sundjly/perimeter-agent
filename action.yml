@@ -15,7 +15,7 @@ inputs:
     description: How long to spend breaking the new code on purpose (1-480).
     default: "120"
   fail:
-    description: Set to true to fail the job when something needs a look. By default it only marks the lines.
+    description: Set to true to fail the job when tests were bent. By default it only marks the lines.
     default: "false"
   version:
     description: Which tna-cli version to run.
@@ -37,6 +37,6 @@ runs:
         [ -z "$INPUT_BASE" ] || args+=(--base "$INPUT_BASE")
         code=0
         npx -y "tna-cli@$INPUT_VERSION" check "${args[@]}" || code=$?
-        # 1 = something to look at, 2 = could not check
+        # 1 = tests were bent, 2 = could not run them
         if [ "$code" -eq 1 ] && [ "$INPUT_FAIL" != true ]; then code=0; fi
         exit "$code"

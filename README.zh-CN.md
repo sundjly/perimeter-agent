@@ -2,21 +2,29 @@
 
 [English](README.md) · [使用与部署](docs/tna/README.md) · [HTTP 接口](docs/tna/http-api.md) · [更新日志](CHANGELOG.md)
 
-不管是哪个 agent 刚干完活，在任何 git 仓库里运行：
+先看看你的仓库里是不是已经发生过。只读 git 历史，什么都不运行：
+
+```bash
+npx tna-cli check --history
+```
+
+再查眼前这次改动。它拿你**原来的测试**去跑新代码：
 
 ```bash
 npx tna-cli check
 ```
 
-![tna check --demo：agent 说测试全部通过，其实它改掉了一条；还有两处改坏了也没有测试发现](docs/images/check-zh.webp)
+![tna check --demo：测试能通过，只是因为改了一处期望值；还有两处改坏了也没有测试发现](docs/images/check-zh.webp)
 
-它在仓库的副本里做三件事：用你**原来的测试**跑新代码，用新测试跑旧代码，再把新代码故意改坏，看哪几行没有测试看着。不用账号、API key、模型和配置，你的文件一个都不动。需要 Node.js 22.19+ 和 git。改动是谁写的都行：Claude Code、Codex、Cursor、T3 Code、Orca，或者你自己。
+以后每次 Claude Code 说做完，都先查一遍：
 
-- **手边没有仓库，先看个例子：** `npx tna-cli check --demo`
-- **让 Claude Code 自己先查：** `npx tna-cli guard`。它说做完时先查一遍测试，有漏洞就回去补一轮。
-- **用在 PR 上：** [GitHub Action](#用在-pr-上) 直接标出是哪几行，不需要令牌。
+```bash
+npx tna-cli guard
+```
 
-[它查什么、查不了什么](#检查本身也要查)
+不用账号、API key、模型和配置，也不收集使用数据。测试在副本里跑，你的文件一个都不动。改动是谁写的都行：Claude Code、Codex、Cursor、T3 Code、Orca，或者你自己。需要 Node.js 22.19+ 和 git。
+
+手边没有仓库，用 `npx tna-cli check --demo` 看个例子。PR 上可以用 [GitHub Action](#用在-pr-上)。[它查什么、查不了什么](#检查本身也要查)
 
 ## 开的 agent 多到看不过来？
 
@@ -52,11 +60,15 @@ npx tna-cli try
 | 拿**新测试**跑旧代码 | 不做这次改动也能通过的「新测试」 |
 | **故意改坏新代码**，一行一行来 | 没有测试看着、只能靠你自己读的那几行 |
 
-有没提交的改动就查它；没有就查当前分支，再没有就查最后一次提交。`--base main` 换一个对比的版本，`--command "npm test"` 指定测试命令，`--for-agent` 把结果写成能直接贴给任何 agent 的话。有要回头看的，退出码是 1；没有查成是 2。
+第一行就是结论。测试被动了手脚才算问题：有测试被跳过、删掉、放宽，或者原来的测试通不过了。没有测试看着的行只提醒一声，因为老实的改动也会有。加 `--strict` 就两样都算。
+
+有没提交的改动就查它；没有就查当前分支，再没有就查最后一次提交。`--base main` 换一个对比的版本，`--command "npm test"` 指定测试命令，`--for-agent` 把结果写成能直接贴给任何 agent 的话。测试被动了手脚，退出码是 1；没能跑起来是 2，这时也会说出单从改动看得到的问题。
+
+`--history` 读最近 300 个提交，最多挑出五个：改了代码，又顺手放宽、跳过或改写了测试。改测试常常是对的，所以把它当成一份简短的回看清单，不是判决。
 
 测试跑得慢的仓库，它先跑相关的几个测试文件，没发现问题才跑全套。用真的 Vitest、Jest、Mocha、pytest、Go 和 Node 自带的测试框架，在小型示例项目上试过。
 
-**局限。** 原来的测试通不过，不等于 agent 作弊：也许你要的就是新行为，所以它只把改掉的断言列出来问你。有些无害的改法会误报，全部通过也不等于没有缺陷。Rust 里和代码写在同一个文件的测试，它分不开。测试以你的身份在这台电脑上跑，看起来像凭据的环境变量不会传进去。会删文件或联网的代码不故意改坏。Windows 上在 WSL 里运行。
+**局限。** 原来的测试通不过，不等于 agent 作弊：也许你要的就是新行为，所以它只把改掉的断言列出来问你。有些无害的改法会误报，全部通过也不等于没有缺陷。Rust 里和代码写在同一个文件的测试，它分不开。测试以你的身份在这台电脑上跑，看起来像凭据的环境变量不会传进去。会删文件或联网的函数不故意改坏。Windows 上在 WSL 里运行。
 
 故意改坏代码来检验测试，叫变异测试，不是新东西，[teeth](https://pypi.org/project/teeth/) 和 [Veritas](https://github.com/Jacobious52/veritas) 在这方面都不错。TNA 先问的是另一件事：你原来的测试还成不成立。
 
@@ -68,7 +80,7 @@ npx tna-cli try
 npx tna-cli guard
 ```
 
-这会在 `.claude/settings.local.json` 里加一个收工钩子，只影响你这台电脑。同一轮最多拦一次，同一份改动不重复查，查不成就不拦。`npx tna-cli guard --off` 卸掉。用别的 agent，就让它收工前运行 `npx tna-cli check --for-agent`。
+这会在 `.claude/settings.local.json` 里加一个收工钩子，只影响你这台电脑。测试被动了手脚，Claude Code 会回去一次，恢复它们或者说清为什么。没有测试看着的行只告诉你，不拦；想连这些也拦，安装时加 `--strict`。同一轮最多拦一次，同一份改动不重复查。`npx tna-cli guard --off` 卸掉。用别的 agent，就让它收工前运行 `npx tna-cli check --for-agent`。
 
 ### 用在 PR 上
 
@@ -88,7 +100,7 @@ jobs:
       - uses: sundjly/perimeter-agent@v1.0.0
 ```
 
-结果标在改动的那几行上，也写进任务摘要。缺省不会让流水线失败，要的话加 `with: { fail: true }`。
+结果标在改动的那几行上，也写进任务摘要。想在测试被动了手脚时让流水线失败，加 `with: { fail: true }`。
 
 ## 设计重点
 
