@@ -8,11 +8,11 @@ TNA puts the coding agents you already use to work: Claude Code, Codex, OpenCode
 npx tna-cli
 ```
 
-Run it inside a git repository. It finds your installed agents, recognizes your test command and opens the browser. You need Node.js 22.19+, git and one signed-in agent, but no API key and no Docker. TNA sends no usage data. Your code goes only to the model providers your agents already use. Prefer the terminal? [Everything works there too](#from-the-terminal).
+Run it inside a git repository. It finds your installed agents, recognizes your test command and opens the browser. You need Node.js 22.19+, git and one signed-in agent, but no API key and no Docker. If you'd rather skip the terminal, install the [desktop app](#desktop-and-phone), which includes its own runtime. TNA sends no usage data. Your code goes only to the model providers your agents already use. Prefer the terminal? [Everything works there too](#from-the-terminal).
 
 ![Reviewing a change: verdict, risk and evidence on one screen](docs/images/review-en.webp)
 
-[Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams)
+[Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Desktop and phone](#desktop-and-phone) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams)
 
 ## Design
 
@@ -27,7 +27,7 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 
 ## Compared with T3 Code and Orca
 
-[T3 Code](https://github.com/pingdotgg/t3code) and [Orca](https://github.com/stablyai/orca) are both strong, MIT-licensed and more mature than TNA. They give you a better place to **work with agents**. TNA gives you a way to **hand work over and check it**. All three run the agents you've already signed in to.
+[T3 Code](https://github.com/pingdotgg/t3code) and [Orca](https://github.com/stablyai/orca) are both strong, MIT-licensed and far more widely used than TNA. They give you a better place to **work with agents**. TNA gives you a way to **hand work over and check it**. All three run the agents you've already signed in to.
 
 | | TNA | T3 Code | Orca |
 |---|---|---|---|
@@ -43,7 +43,8 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 | Change agent midway | Yes, with contract, evidence and feedback | Yes, in the same thread | [Yes, by handing off the chat](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/native-chat.mdx) |
 | Starts work by itself | GitHub and Linear issues, failed CI, alerts | [Schedules, webhooks, issues and PRs](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) | Slack, GitHub, Linear, [schedules](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/automations.mdx) |
 | Command line | Every feature, checked by a test | [Threads and workflows](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#host-scripts-t3-thread) | [Broad, and agents can use it too](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/overview.mdx) |
-| Apps | Web app you can install | Desktop, web, iOS, Android | Desktop, iOS, Android, and a browser client for a paired server |
+| Apps | Desktop, web, iOS, Android; the phone apps aren't in the stores yet | Desktop, web, iOS, Android | Desktop, iOS, Android, and a browser client for a paired server |
+| How the phone reaches your computer | Local network, Tailscale or your own domain; no relay service | Local network, Tailscale, or [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) with an account | Local network, Tailscale, or [Orca Relay](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) with an account |
 | Agents | 3 tested end to end, others through ACP | 9 or more built in, others through ACP | Any agent that runs in a terminal |
 | Company use | Self-hosted server with SSO, tenants and audit export | [Managed policy per machine](https://github.com/pingdotgg/t3code/blob/main/docs/user/managed-policy.md) | [Managed configuration with SSO](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/managed-configuration.mdx) |
 | Usage data | None sent | [Minimal by default](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md), can be turned off | [Optional](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/telemetry.mdx), can be turned off |
@@ -51,11 +52,11 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 
 Checked on 23 December 2026 against each project's own documentation. Both ship quickly, so follow the links for the current state, and [tell us](https://github.com/sundjly/perimeter-agent/issues) if a row is wrong.
 
-**Choose T3 Code** if you like to steer agents turn by turn, want polished native apps, or work from your phone.
+**Choose T3 Code** if you like to steer agents turn by turn, or want to sign in once and connect from anywhere without managing the network yourself.
 
 **Choose Orca** if you want a full workbench: terminals, editor, browser and design mode, SSH and cloud machines, bots in Slack, and the widest choice of agents.
 
-**Choose TNA** if you have more work running than you can watch, and the slow part is specifying it clearly and trusting the result. TNA is new, its interface is web only, and it delivers pull requests only to GitHub.
+**Choose TNA** if you have more work running than you can watch, and the slow part is specifying it clearly and trusting the result. TNA is new, its apps have only just been built, and it delivers pull requests only to GitHub.
 
 Others worth knowing: [Paradev](https://github.com/paradevai/paradev) (formerly Superset) is another desktop workspace for parallel agents, with paid cloud machines. [Claude Squad](https://github.com/smtg-ai/claude-squad) does the same in a terminal, using tmux. [Vibe Kanban](https://github.com/BloopAI/vibe-kanban) also organizes work as tasks, but has announced it is shutting down.
 
@@ -66,6 +67,16 @@ Others worth knowing: [Paradev](https://github.com/paradevai/paradev) (formerly 
 3. **Do something else.** You're interrupted only for real choices, each with options, consequences and a recommendation. There's a daily limit per person, and the rest goes into a digest.
 4. **Review on one screen.** A verdict per criterion, before and after screenshots, the independent check, the reasons for the risk level, and what wasn't verified. Accept low-risk work in bulk.
 5. **Ship.** Push a branch, or open a GitHub pull request and follow its CI. A release always takes two confirmations from a person.
+
+## Desktop and phone
+
+![The phone app: inbox, approving a command, confirming a contract, and work saved while offline](docs/images/phone.webp)
+
+**Desktop** (macOS, Windows, Linux): get the installer from [Releases](https://github.com/sundjly/perimeter-agent/releases). It includes its own runtime. Agents keep working after you close the window, and a badge and a notification tell you when something needs you. On Windows, local agents run in WSL.
+
+**Phone** (iOS, Android): scan the code under Settings → Phones and devices on your computer. You answer decisions in the app and open the web view for evidence. When you're offline you still see the last inbox, and anything you delegate is saved and sent once you reconnect. Away from your network, use Tailscale or your own domain. Without the app, scan the same code with your camera to use the browser.
+
+Installing, pairing, notifications and security are covered in [Desktop and phone apps](docs/tna/apps.md) (in Chinese).
 
 ## From the terminal
 

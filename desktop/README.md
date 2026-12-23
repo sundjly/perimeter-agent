@@ -1,5 +1,7 @@
 # Perimeter 桌面壳
 
+> 这是 Perimeter 网关的纯显示壳。TNA 的桌面应用在 [`apps/desktop`](../apps/desktop)，说明见 [apps.md](../docs/tna/apps.md)。
+
 [mygo](https://github.com/egoist/mygo) 纯显示壳：只加载网关会话页或 TNA 任务页，代码与状态留在 Data Plane。无本地文件、无离线编辑。
 
 ## 使用

@@ -8,11 +8,11 @@
 npx tna-cli
 ```
 
-在一个 git 仓库的目录里运行：自动找到装好的 agent、认出测试命令、打开浏览器。需要 Node.js 22.19+、git 和一个已登录的 agent，不需要 API key，也不需要 Docker。TNA 不收集使用数据，你的代码只会发给这些 agent 本来就在用的模型服务商。习惯用终端的话，[所有功能都有命令](#只用命令行)。
+在一个 git 仓库的目录里运行：自动找到装好的 agent、认出测试命令、打开浏览器。需要 Node.js 22.19+、git 和一个已登录的 agent，不需要 API key，也不需要 Docker。不想用终端就装[桌面应用](#桌面和手机应用)，自带运行时。TNA 不收集使用数据，你的代码只会发给这些 agent 本来就在用的模型服务商。习惯用终端的话，[所有功能都有命令](#只用命令行)。
 
 ![审阅一个改动：结论、风险、证据在同一屏](docs/images/review-zh.webp)
 
-[设计重点](#设计重点) · [和 T3 Code、Orca 的对比](#和-t3-codeorca-的对比) · [一个任务怎么走](#一个任务怎么走) · [命令行](#只用命令行) · [安全](#安全) · [支持的 agent](#支持的-agent) · [团队](#给团队用)
+[设计重点](#设计重点) · [和 T3 Code、Orca 的对比](#和-t3-codeorca-的对比) · [一个任务怎么走](#一个任务怎么走) · [桌面和手机](#桌面和手机应用) · [命令行](#只用命令行) · [安全](#安全) · [支持的 agent](#支持的-agent) · [团队](#给团队用)
 
 ## 设计重点
 
@@ -27,7 +27,7 @@ npx tna-cli
 
 ## 和 T3 Code、Orca 的对比
 
-[T3 Code](https://github.com/pingdotgg/t3code) 和 [Orca](https://github.com/stablyai/orca) 都很强，都是 MIT 开源，也都比 TNA 成熟。它们给你一个更好的地方**和 agent 一起干活**；TNA 给你一套办法**把活交出去、再验收回来**。三者用的都是你已经登录好的 agent。
+[T3 Code](https://github.com/pingdotgg/t3code) 和 [Orca](https://github.com/stablyai/orca) 都很强，都是 MIT 开源，用的人也都比 TNA 多得多。它们给你一个更好的地方**和 agent 一起干活**；TNA 给你一套办法**把活交出去、再验收回来**。三者用的都是你已经登录好的 agent。
 
 | | TNA | T3 Code | Orca |
 |---|---|---|---|
@@ -43,7 +43,8 @@ npx tna-cli
 | 中途换 agent | 可以，契约、证据、打回意见都带过去 | 可以，在同一个线程里换 | [可以，把对话交接过去](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/native-chat.mdx) |
 | 自动开工 | GitHub 与 Linear issue、CI 失败、告警 | [定时、webhook、issue 与 PR](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) | Slack、GitHub、Linear、[定时](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/automations.mdx) |
 | 命令行 | 覆盖每个功能，由测试保证 | [线程与工作流](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#host-scripts-t3-thread) | [覆盖很广，agent 也能用](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/overview.mdx) |
-| 应用 | 网页，可装成应用 | 桌面、网页、iOS、Android | 桌面、iOS、Android，配对服务器后可用浏览器 |
+| 应用 | 桌面、网页、iOS、Android；手机应用还没上架商店 | 桌面、网页、iOS、Android | 桌面、iOS、Android，配对服务器后可用浏览器 |
+| 手机怎么连回电脑 | 局域网、Tailscale 或你自己的域名；没有中转服务 | 局域网、Tailscale，或登录账号走 [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) | 局域网、Tailscale，或登录账号走 [Orca Relay](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) |
 | 支持的 agent | 3 个完整实测，其余走 ACP | 内置 9 个以上，其余走 ACP | 任何能在终端里跑的 agent |
 | 公司使用 | 私有部署的服务端：单点登录、多租户、审计导出 | [按机器下发的管理策略](https://github.com/pingdotgg/t3code/blob/main/docs/user/managed-policy.md) | [统一下发的配置，支持单点登录](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/managed-configuration.mdx) |
 | 使用数据 | 不发送 | [默认发送最少量](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md)，可关 | [可选](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/telemetry.mdx)，可关 |
@@ -51,11 +52,11 @@ npx tna-cli
 
 以上按各项目自己的文档核对，日期是 2026 年 12 月 23 日。两家更新都很快，现状以链接为准；哪一行写错了，请[告诉我们](https://github.com/sundjly/perimeter-agent/issues)。
 
-**选 T3 Code**：你喜欢一轮一轮地带着 agent 走，想要打磨得很好的原生应用，或者常在手机上处理。
+**选 T3 Code**：你喜欢一轮一轮地带着 agent 走，或者想登录一个账号就在哪里都连得上，不用自己管网络。
 
 **选 Orca**：你想要一个完整的工作台，终端、编辑器、浏览器与设计模式、SSH 与云主机、Slack 里的 Bot 都在一处，可选的 agent 也最多。
 
-**选 TNA**：同时在跑的活多到盯不过来，慢的地方是交代清楚和放心验收。TNA 还很新，界面只有网页，PR 目前只能开到 GitHub。
+**选 TNA**：同时在跑的活多到盯不过来，慢的地方是交代清楚和放心验收。TNA 还很新，应用刚做出来，PR 目前只能开到 GitHub。
 
 同类里还可以看看：[Paradev](https://github.com/paradevai/paradev)（原名 Superset）也是并行 agent 的桌面工作区，付费提供云主机；[Claude Squad](https://github.com/smtg-ai/claude-squad) 用 tmux 在终端里做同样的事；[Vibe Kanban](https://github.com/BloopAI/vibe-kanban) 也按任务组织，但已宣布停止运营。
 
@@ -66,6 +67,16 @@ npx tna-cli
 3. **去忙别的。** 只有真正要你选的才会打断你，每个问题都带选项、后果和推荐；每人每天有打断上限，超出的并进摘要。
 4. **一屏审阅。** 逐条验收结论、改动前后截图、独立验证结论、风险理由，没验证到的部分写在明处。低风险的可以批量接受。
 5. **交付。** 推出一个分支，或在 GitHub 上开 PR、看 CI；上线永远要人确认两次。
+
+## 桌面和手机应用
+
+![手机应用：收件箱、批准一条命令、确认契约、断线时存下的事](docs/images/phone.webp)
+
+**桌面**（macOS、Windows、Linux）：安装包在 [Releases](https://github.com/sundjly/perimeter-agent/releases)。自带运行时；关掉窗口 agent 接着干活，要你时角标和通知会提醒。Windows 上本机的 agent 跑在 WSL 里。
+
+**手机**（iOS、Android）：在电脑的「设置 → 手机与设备」里扫码配对。要你选的事就地作答，看证据进网页版；断线时看得到上次的内容，交办先存着，连上再发。不在同一个网络时用 Tailscale 或自己的域名。没装应用，用相机扫同一个码就能在浏览器里用。
+
+安装、配对、通知与安全细节见[桌面应用与手机应用](docs/tna/apps.md)。
 
 ## 只用命令行
 
