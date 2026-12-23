@@ -6,7 +6,8 @@ import { chainSameRepo } from "../src/tna/orchestrator/drafter.ts";
 import { alice, harness, type Harness, type HarnessOptions } from "./fixtures/tna-fakes.ts";
 
 const it = (name: string, body: (h: Harness) => Promise<void>, options: HarnessOptions = {}) => test(name, async () => {
-	const h = harness(options);
+	// 巡检关掉：该接着走的要当场接着走，不能靠下一次巡检碰巧补上
+	const h = harness({ sweepMs: 600_000, ...options });
 	await h.app.start();
 	try {
 		await body(h);

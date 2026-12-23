@@ -774,7 +774,11 @@ export class TnaApp implements TnaCommands {
 				type: "decision.recorded",
 				decision: { id: core.newId("dec"), at: core.now(), by: plain.actor, question: `分支 tna/${taskId}（${repo}）的交付`, choice: "放弃自动交付", rationale: why, alternatives: ["重试"] },
 			}]);
-			core.settings.db.afterCommit(() => release(core, task));
+			core.settings.db.afterCommit(() => {
+				release(core, task);
+				// 接着它做的那个在等：马上告诉人它也推不了
+				if (task.relations.parent !== undefined) startDeliveries(core);
+			});
 			return task;
 		});
 	}
