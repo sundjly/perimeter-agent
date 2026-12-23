@@ -76,6 +76,7 @@ export class Bridge {
 	/** 换了网、刚从睡眠里醒来：重新找一条 */
 	reset() {
 		this.#path = undefined;
+		this.#finding = undefined;
 		this.#fetch.close?.();
 	}
 	close() {
@@ -85,11 +86,16 @@ export class Bridge {
 	}
 
 	#find() {
-		return this.#finding ??= findPath(this.#urls, this.#fetch).then((path) => {
+		if (this.#finding) return this.#finding;
+		const finding = this.#finding = findPath(this.#urls, this.#fetch).then((path) => {
+			// 找的时候换了网：那是旧网络的结果，跟新的那次走
+			if (this.#finding !== finding) return this.#find();
+			this.#finding = undefined;
 			this.#path = path;
 			this.#checkedAt = this.#now();
 			return path;
-		}).finally(() => { this.#finding = undefined; });
+		});
+		return finding;
 	}
 	async #choose() {
 		if (!this.#path) return this.#find();

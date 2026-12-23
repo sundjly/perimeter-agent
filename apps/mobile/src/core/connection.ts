@@ -38,6 +38,7 @@ export class Connection {
 	#url: string | undefined;
 	#checkedAt = 0;
 	#finding: Promise<string> | undefined;
+	#abandon: (() => void) | undefined;
 	#stream: { stop(): void; kick(): void } | undefined;
 	#settle: ReturnType<typeof setTimeout> | undefined;
 	#retry: ReturnType<typeof setTimeout> | undefined;
@@ -93,15 +94,19 @@ export class Connection {
 
 	async #address(): Promise<string> {
 		if (this.#url && this.#deps.now() - this.#checkedAt < TRUST_MS) return this.#url;
-		return this.#finding ??= (async () => {
-			const found = await findAddress(this.#state.server, this.#credential, this.#deps.fetch, () => this.#deps.uuid().replaceAll("-", ""));
+		if (this.#finding) return this.#finding;
+		const moved = new Promise<undefined>((done) => { this.#abandon = () => done(undefined); });
+		return this.#finding = Promise.race([moved, findAddress(this.#state.server, this.#credential, this.#deps.fetch, () => this.#deps.uuid().replaceAll("-", ""))]).then((found) => {
+			// 找的时候网络又变了：那是旧网络的结果，等着的都跟新的那次走
+			if (!found) return this.#address();
+			this.#finding = undefined;
 			if (found.removed) this.#removed();
 			if (!found.url) throw new Error("unreachable");
 			this.#url = found.url;
 			this.#checkedAt = this.#deps.now();
 			this.#set({ url: found.url });
 			return found.url;
-		})().finally(() => { this.#finding = undefined; });
+		});
 	}
 
 	async #request(path: string, init: RequestInit): Promise<Response> {
@@ -151,6 +156,8 @@ export class Connection {
 	/** 换了 Wi-Fi、开了 VPN：旧地址可能已经是别人的 */
 	networkChanged(): void {
 		this.#url = undefined;
+		this.#finding = undefined;
+		this.#abandon?.();
 		if (!this.#stream && this.#state.status !== "removed") return;
 		this.stop();
 		this.start();

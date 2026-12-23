@@ -237,6 +237,30 @@ test("不在同一个网络就自动走中转：换得过去也换得回来，�
 	await use({ mode: "proxy", url: "https://tna.example.test" });
 });
 
+test("找地址的时候网络变了：旧网络的结果不算数", async () => {
+	const { server, credential } = await pair({ urls: [h.base], code: await code() }, PHONE, fetch);
+	const far = h.base.replace("127.0.0.1", "localhost");
+	let home = false;
+	let release = () => {};
+	const held = new Promise<void>((done) => { release = done; });
+	// 在外面：近的不通，远的要等一会儿才回
+	const net = (async (url: string, init?: RequestInit) => {
+		if (url.startsWith(h.base) && !home) throw new TypeError("unreachable");
+		if (url.startsWith(far) && !home) await held;
+		return fetch(url.replace(far, h.base), init);
+	}) as typeof fetch;
+	const c = connect({ ...server, urls: [h.base, far] }, credential, { fetch: net });
+	c.start();
+	await new Promise((r) => setTimeout(r, 50));
+	home = true;
+	c.networkChanged();
+	await until("走近的", () => c.snapshot().url === h.base && c.snapshot().status === "live");
+	release();
+	await new Promise((r) => setTimeout(r, 300));
+	assert.equal(c.snapshot().url, h.base);
+	c.stop();
+});
+
 test("noble 与 WebCrypto 算出来的一样", async () => {
 	const web = webSuite();
 	const noble = nobleSuite((n) => crypto.getRandomValues(new Uint8Array(n)));
