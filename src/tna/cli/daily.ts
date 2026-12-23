@@ -5,7 +5,7 @@ import {
 	AUTONOMY_LABELS, BLOCK_LABELS, categoryLabel, confirmRequest, contractForm, contractProblem, criterionLabel, decisionTiming, describeEvent,
 	EFFECT_LABELS, formatDuration, formatTime, formatUsd, label, progressText, riskInfo, stateLabel, VERIFIER_LABELS,
 } from "../../../web/tna/model.js";
-import { answer } from "../../../web/tna/review-model.js";
+import { answer, stoppers } from "../../../web/tna/review-model.js";
 import { qrText } from "../../../web/tna/qr.js";
 import { connectStream } from "../../../web/tna/sse.js";
 import type { ContractDraft, DecisionRequest, InboxItem, ReviewCard, Task } from "../types.ts";
@@ -137,6 +137,11 @@ const review: Handler = async (c) => {
 	if (raw(c, out)) return;
 	const { card } = out;
 	console.log(cardHead(card, []));
+	for (const s of stoppers(card)) console.log(`  ${red("✗")} ${text(s)}`);
+	if (card.rivals) {
+		console.log(`${heading("几个 agent 各做了一份")}\n${table(card.rivals.map((r) => [`  ${r.taskId === card.taskId ? cyan("▸") : " "} ${shortId(r.taskId)}`, clean(r.executor), stateLabel(r.state),
+			r.state === "in_review" ? `${label(VERIFIER_LABELS, r.verifier ?? "unavailable")} · ${r.passed}/${r.total} · ${r.risk ?? ""}` : "", formatUsd(r.costUsd)]))}`);
+	}
 	for (const id of Object.keys(SECTIONS)) console.log(section(card, id));
 	if (card.evidence.length) console.log(`${heading("证据")}\n${table(card.evidence.map((e) => [`  ${e.ok === false ? "✗" : "✓"} ${e.id}`, e.kind, ts(e.title)]))}`);
 	const open = card.comments.filter((x) => x.status === "open");

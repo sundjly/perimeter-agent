@@ -22,10 +22,11 @@ flow() {
 	maestro test --env "LINK=$link" --debug-output "$shots/debug" "$here/$1" && return
 	# 截图要登录才下得到，日志里也留一份屏幕上有什么
 	maestro hierarchy 2>/dev/null | grep -oE '"(text|accessibilityText|title)" ?: ?"[^"]+"' | sort -u | head -80 || true
+	node "$here/failure.ts" "$shots/debug" || true
 	if [ "$platform" = android ]; then
-		adb exec-out screencap -p > failed.png || true
-		adb logcat -d -t 4000 > logcat.txt || true
-		grep -E "chromium|ReactNativeJS|AndroidRuntime" logcat.txt | tail -40 || true
+		adb shell dumpsys webviewupdate | grep -i current || true
+		adb logcat -d > logcat.txt || true
+		grep -E " (chromium|cr_|ReactNativeJS|ReactNative|WebView|DEBUG|ActivityManager: (ANR|Process .* has died))|io.github.sundjly.tna.*(died|ANR)" logcat.txt | cut -c1-400 | tail -60 || true
 	else
 		xcrun simctl io booted screenshot failed.png || true
 		xcrun simctl spawn booted log show --last 5m --predicate 'process == "TNA"' > app.log 2>&1 || true

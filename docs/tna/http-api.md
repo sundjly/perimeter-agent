@@ -95,8 +95,11 @@ ConfirmRequest = {
   criteria?: { id?: string, text: string, check: "machine"|"human", checkId?: string, repo?: string }[],
   constraints?: string[], budget?: Budget, autonomy?: AutonomyLevel,
   subtasks?: SubtaskPlan[],
+  rivals?: { agent: string, model?: string }[],   // 比稿：再找这几个各做一份，最多 3 个
 }
 ```
+
+**比稿。** 带 `rivals` 时同一份契约复制成几个任务，执行者各不相同（同一个 agent 的同一个模型返回 400），互相记在 `task.relations.rivals`。各自执行、各自检查、各自独立验证，不参与自动验收与批量接受。都送审时收件箱只占一格；`ReviewCard.rivals` 列出每一份的验证结论、通过的标准、风险、文件数与花费，证据更足的在前。接受其中一份，其余的自动取消。拆成子任务的需求、来自 issue / 流水线 / 告警的任务、`L0` 任务不能比稿。
 
 机器判据的命令不能由请求直接给出：`id` 指向草案里已有的判据则沿用其命令；新增机器判据只能用 `checkId` 引用项目配置里的检查。
 
@@ -390,20 +393,22 @@ Preferences = { theme: "graphite"|"ocean"|"forest"|"dusk"|"amber"|"rose", mode: 
 
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
-| `GET /remote` | — | `{ configurable, mode: "off"\|"network"\|"proxy", listening, port?, url?, routes: { url, kind: "lan"\|"tailscale"\|"url" }[], error? }`；生产部署 `configurable: false`，`routes` 是公开地址 |
+| `GET /remote` | — | `{ configurable, mode: "off"\|"network"\|"proxy"\|"relay", listening, port?, url?, routes: { url, kind: "lan"\|"tailscale"\|"url"\|"relay" }[], addresses: string[], relay?: { url, state: "connecting"\|"online"\|"failed", error?, web, key: boolean }, error? }`；生产部署 `configurable: false`，`routes` 是公开地址。`addresses` 是应用实际用的地址，直连与中转都带着加密钥匙，写法见 [relay.md](relay.md#地址) |
 | `POST /remote` | `{ mode, url? }`（`url` 必须是 https，`proxy` 时必填） | 同上；只限管理员，不能从设备上改 |
-| `POST /devices/pairings` | — | `{ code, expiresAt, link, urls, name }`；一次性，10 分钟。`link` 就是二维码内容。不能从设备上发 |
+| `POST /remote/relay` | `{ url?, key? }`；`key` 是中转的登记口令，不给 `url` 就是不用中转了 | 同上；最多等 8 秒看连没连上，权限同 `POST /remote` |
+| `POST /devices/pairings` | — | `{ code, expiresAt, link, urls, name }`；一次性，10 分钟。`link` 就是二维码内容，`#` 后面的 `k` 是隧道钥匙、`r` 是中转地址，都不会发给任何服务器；`urls` 只有手输得动的直连地址。不能从设备上发 |
 | `GET /devices?all=1` | — | `{ devices: { id, owner, name, platform, createdAt, lastSeenAt, expiresAt, push, current }[] }`；`all` 只限管理员 |
 | `POST /devices/:id/revoke` | — | `{}`；本人或管理员 |
 | `POST /devices/push` · `DELETE /devices/push` | `{ token, lang: "zh"\|"en" }`（Expo 推送令牌）· — | `{}`；只有设备自己能调 |
-| `POST /session/web` | — | `{ code }`，60 秒内打开 `/auth/web?code=…&to=#/…` 换网页会话；只有设备自己能调 |
+| `POST /session/web` | — | `{ code }`，60 秒内打开 `/auth/web?code=…&to=#/…` 换网页会话；只有设备自己能调。`?for=home-screen` 的码给 iPhone「添加到主屏幕」用，10 分钟内有效 |
 
 登录之前的三个地址，不在 `/api/v1` 下：
 
 - `POST /auth/device`：`{ code, name, platform: "ios"\|"android"\|"macos"\|"windows"\|"linux"\|"web" }` → `{ device, credential, server: { id, name, urls } }`。只有 `ios`、`android` 返回 `credential`，其余下发 HttpOnly cookie（一直在用就自动续期）。一分钟内猜错 20 次后全部拒绝一分钟。
 - `GET /auth/hello?device=…&nonce=…` → `{ server, proof }`，`proof = base64url(HMAC-SHA256(SHA-256(credential), "tna-hello\0" + device + "\0" + nonce))`。局域网地址会换主人，设备换到一个地址时先核对它，对上了才发凭证。
 - `GET /auth/web`：见上。
+- `GET /tna/app.json`：整个网页界面打成一份。浏览器经中转打开时，壳页面用它从电脑取界面代码。
 
-**独立端口。** 本机模式的主端口始终只听回环，共享令牌只在那里有效。打开手机访问后另开一个端口（首次选定后不变）：只认设备凭证，只接受内网、链路本地与 Tailscale（`100.64.0.0/10`）来源，Host 只认内网 IP、`.local`、单段主机名、`*.ts.net` 与配置的公开地址；没有 `/hooks`、`/mcp`、`/auth/cli`。`proxy` 模式只听回环，由 `tailscale serve` 或自己的反向代理接入。局域网直连是明文 http，在不信任的 Wi-Fi 上请走 Tailscale 或 https。
+**独立端口。** 本机模式的主端口始终只听回环，共享令牌只在那里有效。打开手机访问后另开一个端口（首次选定后不变）：只认设备凭证，只接受内网、链路本地与 Tailscale（`100.64.0.0/10`）来源，Host 只认内网 IP、`.local`、单段主机名、`*.ts.net` 与配置的公开地址；没有 `/hooks`、`/mcp`、`/auth/cli`。`proxy` 模式只听回环，由 `tailscale serve` 或自己的反向代理接入。`relay` 模式不开端口，只经中转。应用的接口在局域网里也走加密隧道，内嵌的网页界面仍是明文 http，见 [relay.md](relay.md#谁看得到什么)。
 
 **手机应用的推送。** 每台手机自己开，经 Expo 转给苹果和谷歌，这条路没有端到端加密，缺省只含类别、任务编号、待办数和服务器编号；`push.includeTitle: true` 才带标题，`push.mobileApp: false` 整个关掉。

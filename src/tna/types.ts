@@ -227,6 +227,8 @@ export interface TaskRelations {
 	dependsOn: string[];
 	related: string[];
 	duplicateOf?: string;
+	/** 同一份契约，别的 agent 各做的那几份 */
+	rivals?: string[];
 }
 
 export interface Ownership {
@@ -465,7 +467,7 @@ export type TaskEventBody =
 	/** 下一次运行起换成这个 agent；工作区不变 */
 	| { type: "executor.changed"; executor: ExecutorChoice; reason: string }
 	| { type: "ownership.changed"; ownership: Ownership; reason: string }
-	| { type: "relation.added"; relation: "child" | "dependsOn" | "related" | "duplicateOf"; taskId: string }
+	| { type: "relation.added"; relation: "child" | "dependsOn" | "related" | "duplicateOf" | "rival"; taskId: string }
 	| { type: "relation.removed"; relation: "child" | "dependsOn" | "related" | "duplicateOf"; taskId: string }
 	/** 契约确认前人对目标与背景的修订 */
 	| { type: "intent.revised"; goal: string; background?: string; title?: string }
@@ -660,6 +662,24 @@ export interface ReviewCard {
 	mustInspect: string[];
 	/** 接受率异常高且审阅过快时的提示 */
 	paceWarning?: string;
+	/** 几个 agent 各做了一份：含自己，证据更足的在前 */
+	rivals?: CardRival[];
+}
+
+/** 比稿里的一份；没做完的只有状态与花费 */
+export interface CardRival {
+	taskId: string;
+	executor: string;
+	state: TaskState;
+	verifier?: VerifierReport["conclusion"];
+	blockers: number;
+	total: number;
+	passed: number;
+	failed: number;
+	risk?: RiskLevel;
+	files: number;
+	costUsd: number;
+	activeMs: number;
 }
 
 export type ReviewAction = "accept" | "request_changes" | "take_over" | "reject";

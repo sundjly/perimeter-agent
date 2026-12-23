@@ -13,7 +13,7 @@ if (out === root || root.startsWith(`${out}/`)) throw new Error("输出目录不
 
 rmSync(out, { recursive: true, force: true });
 execFileSync(process.execPath, [join(root, "node_modules/typescript/bin/tsc"), "-p", join(root, "tsconfig.build.json"), "--outDir", out], { stdio: "inherit" });
-for (const path of ["web/tna", "relay", "config/policy.yaml", "config/tna.example.yaml", "docs/tna/README.md", "docs/tna/http-api.md", "README.md", "README.zh-CN.md", "CHANGELOG.md", "LICENSE"]) {
+for (const path of ["web/tna", "relay", "config/policy.yaml", "config/tna.example.yaml", "docs/tna/README.md", "docs/tna/http-api.md", "docs/tna/apps.md", "docs/tna/relay.md", "README.md", "README.zh-CN.md", "CHANGELOG.md", "LICENSE"]) {
 	mkdirSync(dirname(join(out, path)), { recursive: true });
 	cpSync(join(root, path), join(out, path), { recursive: true, filter: (from) => !from.endsWith(".d.ts") && !/node_modules|\.wrangler/.test(from) });
 }

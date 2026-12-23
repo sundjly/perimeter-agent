@@ -136,6 +136,7 @@ Object.assign(SERVER_EN, {
 	"agent 照剧本走，不调用模型也不联网；策略、测试、改动和审阅都是真的。按 Ctrl-C 结束，什么都不留下。": "The agents follow a script, so no model is called and nothing goes online. Policy, tests, diffs and review are real. Press Ctrl-C to quit; nothing is kept.",
 	"正在收拾，练习用的文件都会删掉": "Cleaning up. Every practice file is deleted",
 	"练习没有准备好，请再试一次": "The practice run didn't get ready. Please try again",
+	"几个 agent 各做了一份": "Several agents did this",
 	"用法：{0}": "Usage: {0}",
 	"出错了：{0}": "Something went wrong: {0}",
 });

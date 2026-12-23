@@ -8,7 +8,15 @@
 npx tna-cli
 ```
 
-在一个 git 仓库的目录里运行：自动找到装好的 agent、认出测试命令、打开浏览器。需要 Node.js 22.19+、git 和一个已登录的 agent，不需要 API key，也不需要 Docker。不想用终端就装[桌面应用](#桌面和手机应用)，自带运行时。TNA 不收集使用数据，你的代码只会发给这些 agent 本来就在用的模型服务商。习惯用终端的话，[所有功能都有命令](#只用命令行)。
+在一个 git 仓库的目录里运行。只想先看看，就用下面这条：打开一个示例项目，agent 照剧本走，不用装 agent、不用登录、不用联网，就能把整个流程走一遍，退出后什么都不留：
+
+```bash
+npx tna-cli try
+```
+
+![tna try：测试通过了，另一个模型查出问题，一键打回，修好后再接受](docs/images/try-zh.webp)
+
+正式用时，它会自动找到装好的 agent、认出测试命令、打开浏览器。需要 Node.js 22.19+、git 和一个已登录的 agent，不需要 API key，也不需要 Docker。不想用终端就装[桌面应用](#桌面和手机应用)，自带运行时。TNA 不收集使用数据，你的代码只会发给这些 agent 本来就在用的模型服务商。习惯用终端的话，[所有功能都有命令](#只用命令行)。
 
 ![审阅一个改动：结论、风险、证据在同一屏](docs/images/review-zh.webp)
 
@@ -40,11 +48,12 @@ npx tna-cli
 | 记忆 | 个人、项目、组织分层，带来源、有效期和审批 | 交给各 agent 自己 | 交给各 agent 自己；[Bot 用 Markdown 记忆](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx) |
 | 隔离 | 每个任务一份克隆；可选本机[微型虚拟机](#用-docker-sandboxes-隔离) | 每个线程可用独立工作树 | 工作树；可选在你的云账号里[每个工作区一台虚拟机](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/ways-to-run.mdx) |
 | 跨仓库 | 按依赖拆成子任务，合成一次审阅 | [一个线程覆盖多个仓库](https://github.com/pingdotgg/t3code/blob/main/docs/user/multi-repo-projects.md) | [一个任务目录覆盖多个仓库](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/model/multi-repo-projects.mdx) |
+| 几个 agent 做同一件事 | 同一份契约各做一份，TNA 逐份检查与复核，按证据排好，你接受其中一份 | [子 agent 分担不同部分](https://github.com/pingdotgg/t3code/blob/main/docs/user/subagents.md) | [协调者把活拆开派出去](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx) |
 | 中途换 agent | 可以，契约、证据、打回意见都带过去 | 可以，在同一个线程里换 | [可以，把对话交接过去](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/native-chat.mdx) |
 | 自动开工 | GitHub 与 Linear issue、CI 失败、告警 | [定时、webhook、issue 与 PR](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) | Slack、GitHub、Linear、[定时](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/automations.mdx) |
 | 命令行 | 覆盖每个功能，由测试保证 | [线程与工作流](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#host-scripts-t3-thread) | [覆盖很广，agent 也能用](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/overview.mdx) |
 | 应用 | 桌面、网页、iOS、Android；手机应用还没上架商店 | 桌面、网页、iOS、Android | 桌面、iOS、Android，配对服务器后可用浏览器 |
-| 手机怎么连回电脑 | 局域网、Tailscale 或你自己的域名；没有中转服务 | 局域网、Tailscale，或登录账号走 [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) | 局域网、Tailscale，或登录账号走 [Orca Relay](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) |
+| 手机怎么连回电脑 | 能直连就直连，不能就走[端到端加密的中转](docs/tna/relay.md)，一条命令部署到你自己名下，不用注册 TNA 账号；也可以用 Tailscale 或自己的域名 | 局域网、Tailscale，或登录账号走 [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) | 局域网、Tailscale，或登录账号走 [Orca Relay](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) |
 | 支持的 agent | 3 个完整实测，其余走 ACP | 内置 9 个以上，其余走 ACP | 任何能在终端里跑的 agent |
 | 公司使用 | 私有部署的服务端：单点登录、多租户、审计导出 | [按机器下发的管理策略](https://github.com/pingdotgg/t3code/blob/main/docs/user/managed-policy.md) | [统一下发的配置，支持单点登录](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/managed-configuration.mdx) |
 | 使用数据 | 不发送 | [默认发送最少量](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md)，可关 | [可选](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/telemetry.mdx)，可关 |
@@ -52,18 +61,18 @@ npx tna-cli
 
 以上按各项目自己的文档核对，日期是 2026 年 12 月 23 日。两家更新都很快，现状以链接为准；哪一行写错了，请[告诉我们](https://github.com/sundjly/perimeter-agent/issues)。
 
-**选 T3 Code**：你喜欢一轮一轮地带着 agent 走，或者想登录一个账号就在哪里都连得上，不用自己管网络。
+**选 T3 Code**：你喜欢一轮一轮地带着 agent 走，或者想用现成的中转，登录就行；TNA 的中转要自己部署。
 
 **选 Orca**：你想要一个完整的工作台，终端、编辑器、浏览器与设计模式、SSH 与云主机、Slack 里的 Bot 都在一处，可选的 agent 也最多。
 
-**选 TNA**：同时在跑的活多到盯不过来，慢的地方是交代清楚和放心验收。TNA 还很新，应用刚做出来，PR 目前只能开到 GitHub。
+**选 TNA**：同时在跑的活多到盯不过来，慢的地方是交代清楚和放心验收。TNA 还很新，应用刚做出来、还没上架，PR 目前只能开到 GitHub。
 
 同类里还可以看看：[Paradev](https://github.com/paradevai/paradev)（原名 Superset）也是并行 agent 的桌面工作区，付费提供云主机；[Claude Squad](https://github.com/smtg-ai/claude-squad) 用 tmux 在终端里做同样的事；[Vibe Kanban](https://github.com/BloopAI/vibe-kanban) 也按任务组织，但已宣布停止运营。
 
 ## 一个任务怎么走
 
 1. **交办。** 写一句话，或者让带标签的 GitHub / Linear issue、失败的流水线、线上告警自己建任务。
-2. **确认契约。** 目标、验收标准、约束、预算、自主程度、由哪个 agent 做。要改哪条就点哪条。
+2. **确认契约。** 目标、验收标准、约束、预算、自主程度、由哪个 agent 做。拿不准的事可以多勾几个 agent，各做一份，接受其中一份，其余自动取消。要改哪条就点哪条。
 3. **去忙别的。** 只有真正要你选的才会打断你，每个问题都带选项、后果和推荐；每人每天有打断上限，超出的并进摘要。
 4. **一屏审阅。** 逐条验收结论、改动前后截图、独立验证结论、风险理由，没验证到的部分写在明处。低风险的可以批量接受。
 5. **交付。** 推出一个分支，或在 GitHub 上开 PR、看 CI；上线永远要人确认两次。
@@ -74,7 +83,9 @@ npx tna-cli
 
 **桌面**（macOS、Windows、Linux）：安装包在 [Releases](https://github.com/sundjly/perimeter-agent/releases)。自带运行时；关掉窗口 agent 接着干活，要你时角标和通知会提醒。Windows 上本机的 agent 跑在 WSL 里。
 
-**手机**（iOS、Android）：在电脑的「设置 → 手机与设备」里扫码配对。要你选的事就地作答，看证据进网页版；断线时看得到上次的内容，交办先存着，连上再发。不在同一个网络时用 Tailscale 或自己的域名。没装应用，用相机扫同一个码就能在浏览器里用。
+**在外面也连得上**：`tna relay deploy` 把中转放进你自己的 Cloudflare 账号，免费套餐就够。电脑主动连出去，不用开端口；手机能直连就直连，不能就走中转，中转只搬运密文。目前只在 Cloudflare 的本地运行时里测过，还没往真实账号上部署过。原理与限制见[中转](docs/tna/relay.md)。
+
+**手机**（iOS、Android）：在电脑的「设置 → 手机与设备」里扫码配对。要你选的事就地作答，看证据进网页版；断线时看得到上次的内容，交办先存着，连上再发。没装应用，用相机扫同一个码就能在浏览器里用；配了中转，还可以添加到 iPhone 主屏幕当应用用。
 
 安装、配对、通知与安全细节见[桌面应用与手机应用](docs/tna/apps.md)。
 

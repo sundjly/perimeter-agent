@@ -1,6 +1,8 @@
 /** 证据包与审阅体验的英文，并入 locale-en.js；写法见那里的说明。 */
 
 export const UI_REVIEW_EN = {
+	"再找几个各做一份（可选）": "Have others do it too (optional)", "同一份契约，互相看不见，各自检查、各自独立验证。你接受其中一份，其余的自动取消。每多一份，预算多用一份。": "Same contract, no peeking, each checked and verified on its own. Accept one and the rest are cancelled. Every extra one uses its own budget.",
+	"确认，{0} 份一起开工": "Confirm and start all {0}", "独立验证{0}": "Independent verification: {0}", "标准 {0}/{1} 通过": "{0}/{1} criteria passed", "改 {0} 个文件": "{0} {0|file|files} changed", "正在看": "You're here", "看这份": "Open", "各做的几份": "Same task, several agents", "按证据排序。接受其中一份，其余的自动取消。": "Strongest evidence first. Accept one and the rest are cancelled.", "另一个 agent 按同一份契约也做一份": "Another agent is doing the same contract",
 	"错在哪": "What's wrong", "标准没通过：{0}": "Criterion failed: {0}", "用这些理由打回": "Send back with this", "还有 {0} 条，见独立验证": "{0} more under Independent verification",
 	"{0} 项未验证": "{0} not verified", "独立验证有异议": "Independent verification has objections",
 	"批量审阅": "Batch review", "这台设备没能打开推送。": "Couldn't turn on push for this device.", "已发出，几秒内会弹出来。": "Sent. It should appear within a few seconds.",

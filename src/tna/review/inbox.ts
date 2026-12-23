@@ -77,7 +77,7 @@ export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: Inb
 		}
 		// 只聚合审阅；契约待确认的子任务若也隐藏，没人会知道它停着
 		if (task.state === "in_review" && !aggregated) {
-			push(task, "review", `review:${task.id}`, "审阅结果并决定是否接受", task.stateSince ?? task.updatedAt);
+			push(task, "review", `review:${task.id}`, task.relations.rivals?.length ? "几个 agent 各做了一份：比一比，接受其中一份" : "审阅结果并决定是否接受", task.stateSince ?? task.updatedAt);
 		}
 	}
 

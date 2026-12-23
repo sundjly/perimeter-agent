@@ -553,6 +553,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "ownership.changed": t.ownership = b.ownership; break;
 		case "relation.added":
 			if (b.relation === "duplicateOf") t.relations.duplicateOf = b.taskId;
+			else if (b.relation === "rival") addUnique((t.relations.rivals ??= []), b.taskId);
 			else addUnique(t.relations[b.relation === "child" ? "children" : b.relation], b.taskId);
 			break;
 		case "relation.removed":

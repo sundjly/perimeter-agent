@@ -2,7 +2,7 @@
 import { h, icon } from "../dom.js";
 import { tr, ts } from "../i18n.js";
 import {
-	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, EFFECT_LABELS, formatTime, label, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
+	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
 } from "../model.js";
 import { anchorLabel, answer, cardFacts, deepReview, quoteFate, reviewQueue, stoppers } from "../review-model.js";
 import { button, checkbox, empty, field, heading, input, lazyBlock, riskChip, select, tag } from "../ui.js";
@@ -405,6 +405,26 @@ function verdictHero(ctx, card) {
 		wrong(ctx, card));
 }
 
+/** 几个 agent 各做了一份：摆在一起比。只列查到的事实，证据更足的在前，挑哪份由人定 */
+function rivalsView(ctx, card) {
+	if (!card.rivals) return null;
+	const row = (r) => {
+		const ready = r.state === "in_review" || r.state === "accepted";
+		const bad = r.blockers > 0 || r.failed > 0 || r.verifier === "fail";
+		const here = r.taskId === card.taskId;
+		return h("li", { className: here ? "rival here" : "rival" },
+			h("strong", null, executorName(ctx.me.agents ?? [], r.executor)),
+			ready
+				? h("span", { className: `fact fact-${bad ? "bad" : r.verifier === "pass" ? "ok" : "ask"}` }, tr`独立验证${label(VERIFIER_LABELS, r.verifier ?? "unavailable")}`)
+				: h("span", { className: "hint" }, stateLabel(r.state)),
+			h("span", { className: "rival-facts" }, ready && tr`标准 ${r.passed}/${r.total} 通过`, ready && r.risk && riskChip(r.risk), ready && h("span", null, tr`改 ${r.files} 个文件`), h("span", null, `${formatUsd(r.costUsd)} · ${formatDuration(r.activeMs)}`)),
+			here ? h("span", { className: "hint" }, tr`正在看`) : button(ctx, tr`看这份`, () => ctx.go({ view: ready ? "review" : "task", id: r.taskId }), { key: `rival:${r.taskId}` }));
+	};
+	return h("section", { className: "rivals", ariaLabel: tr`各做的几份` },
+		h("ul", null, card.rivals.map(row)),
+		card.state === "in_review" && h("p", { className: "hint" }, tr`按证据排序。接受其中一份，其余的自动取消。`));
+}
+
 const SHOWN = 3;
 /** 错在哪直接写在第一屏；多半就是要打回的理由，一键带进修改要求 */
 function wrong(ctx, card) {
@@ -473,6 +493,7 @@ export const reviewView = {
 				queueNav(ctx, card),
 				button(ctx, tr`看过程`, () => ctx.go({ view: "task", id: card.taskId }), { kind: "link" })),
 			verdictHero(ctx, card),
+			rivalsView(ctx, card),
 			card.state === "in_review" && deepReview(card) && h("p", { className: "notice phone-only" }, tr`这件要细看，建议到电脑上审。`, " ", button(ctx, tr`复制链接`, () => copyText(ctx, location.href), { kind: "link" })),
 			card.sampled && h("p", { className: "notice warn" }, tr`抽中复核：这个任务本可自动验收，请仔细审阅后再决定。`),
 			card.paceWarning && h("p", { className: "notice warn" }, ts(card.paceWarning)),

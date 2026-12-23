@@ -1,10 +1,11 @@
 /** 契约确认：先看待澄清的问题，再看验收标准，一个主按钮确认。 */
 import { h } from "../dom.js";
 import { tr, ts } from "../i18n.js";
-import { agentOptions, AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, rebaseContract, restoreSubtask, stateLabel } from "../model.js";
+import { agentOptions, AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, rebaseContract, restoreSubtask, rivalOptions, stateLabel } from "../model.js";
 import { button, empty, field, heading, input, section, select, tag } from "../ui.js";
 
 const openedAt = new Map();
+const MAX_RIVALS = 3;
 /** 校验没过时该看哪一栏；按提示里的词找，顺序有意义（子任务在前，免得被别的词抢走） */
 const PLACES = [[/子任务|subtask/i, ".subtasks-edit"], [/标准|criteri/i, ".criteria-edit"], [/预算|budget/i, ".grid-fields"], [/规模|size/i, ".sizes"]];
 const path = (id, action) => `/tasks/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
@@ -69,6 +70,8 @@ function renderForm(ctx, task) {
 	const gone = droppedRepos(draft, form);
 	const resources = draft.scope.resources.filter((r) => !(r.kind === "repo" && r.access === "write" && gone.has(r.id)));
 	const busyKey = `confirm:${task.id}`;
+	const others = rivalOptions(ctx.me.agents ?? [], task, form);
+	form.rivals = form.rivals.filter((v) => others.some(([value]) => value === v));
 	const confirm = () => {
 		const problem = contractProblem(task, form);
 		if (problem) {
@@ -159,15 +162,34 @@ function renderForm(ctx, task) {
 				}, Object.entries(AUTONOMY_LABELS).map(([v, t]) => h("option", { value: v }, t)))),
 				(ctx.me.agents ?? []).length > 1 && field(tr`由谁执行`, h("select", {
 					value: form.executor, data: { key: "executor" },
-					on: { change: (e) => (form.executor = e.target.value) },
+					on: {
+						change: (e) => {
+							form.executor = e.target.value;
+							ctx.render();
+						},
+					},
 				}, [["", tr`默认`], ...agentOptions(ctx.me.agents)].map(([v, t]) => h("option", { value: v }, t))))),
+			others.length > 0 && h("fieldset", { className: "rivals-pick" },
+				h("legend", null, tr`再找几个各做一份（可选）`),
+				others.map(([value, name]) => h("label", { className: "check" },
+					h("input", {
+						type: "checkbox", checked: form.rivals.includes(value), disabled: !form.rivals.includes(value) && form.rivals.length >= MAX_RIVALS, data: { key: `rival:${value}` },
+						on: {
+							change: (e) => {
+								form.rivals = e.target.checked ? [...form.rivals, value] : form.rivals.filter((v) => v !== value);
+								ctx.render();
+							},
+						},
+					}),
+					h("span", null, name))),
+				h("p", { className: "hint" }, tr`同一份契约，互相看不见，各自检查、各自独立验证。你接受其中一份，其余的自动取消。每多一份，预算多用一份。`)),
 			field(tr`约束（每行一条）`, h("textarea", { rows: 3, value: form.constraints, data: { key: "constraints" }, on: { input: (e) => (form.constraints = e.target.value) } }))),
 		section(tr`它能碰什么`,
 			h("p", { className: "scope" },
 				resources.map((r) => tag(`${r.access === "write" ? tr`可改` : tr`只读`} ${r.id}`)),
 				draft.scope.effects.map((e) => tag(EFFECT_LABELS[e] ?? e, ["prod_deploy", "data_delete", "external_send", "payment"].includes(e) ? "strong" : "")))),
 		h("div", { className: "action-bar" },
-			button(ctx, ctx.isBusy(busyKey) ? tr`提交中` : tr`确认并开始`, confirm, { kind: "primary", busyKey, key: "confirm", disabled: outdated }),
+			button(ctx, ctx.isBusy(busyKey) ? tr`提交中` : form.rivals.length > 0 ? tr`确认，${form.rivals.length + 1} 份一起开工` : tr`确认并开始`, confirm, { kind: "primary", busyKey, key: "confirm", disabled: outdated }),
 			button(ctx, tr`取消任务`, () => ctx.setOpen(`${key}:cancel`, !ctx.isOpen(`${key}:cancel`)), { kind: "quiet" }),
 			ctx.isOpen(`${key}:cancel`) && h("div", { className: "add-row wide" },
 				input(ctx, `${key}:reason`, { placeholder: tr`为什么取消`, ariaLabel: tr`取消原因` }),

@@ -24,10 +24,16 @@ const call = (path, { method = "GET", headers = {}, body } = {}) => new Promise(
 });
 before(async () => {
 	h = await harness({ auth: DEMO, allowedOrigins: [] });
+	const { port } = await main("/remote", { mode: "network" });
 	relay = createRelay({ webRoot: "." });
-	await new Promise((done) => relay.listen(0, "127.0.0.1", done));
-	await main("/remote", { mode: "network" });
-	const { port, addresses } = await main("/remote/relay", { url: `http://127.0.0.1:${relay.address().port}` });
+	const listen = () => new Promise((done) => relay.listen(0, "127.0.0.1", done));
+	await listen();
+	// Windows 允许 127.0.0.1 和 0.0.0.0 同时占一个端口，碰巧撞上就换一个
+	while (relay.address().port === port) {
+		await new Promise((done) => relay.close(done));
+		await listen();
+	}
+	const { addresses } = await main("/remote/relay", { url: `http://127.0.0.1:${relay.address().port}` });
 	viaRelay = addresses.find((a) => a.startsWith("relay:"));
 	direct = `e2e:http://127.0.0.1:${port}#${viaRelay.split("#")[1]}`;
 	bridge = new Bridge([viaRelay, direct], createTunnelFetch({ suite: webSuite(), WebSocket }));

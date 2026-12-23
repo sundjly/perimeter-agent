@@ -54,6 +54,31 @@ jobs:
       - run: docker build -q -t tna:ci -f deploy/tna.Dockerfile dist
       - run: docker run --rm tna:ci --version
 
+  # Cloudflare 版中转：在 workerd 里跑和 Node 版同一套用例
+  relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TNA_TEST_RELAY: http://127.0.0.1:8797
+      TNA_TEST_RELAY_KEY: ci-only
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Start the Workers relay
+        working-directory: relay
+        run: |
+          npx --yes wrangler@4 dev --port 8797 --var "RELAY_KEY:$TNA_TEST_RELAY_KEY" > /tmp/relay.log 2>&1 &
+          for _ in $(seq 60); do curl -sf "$TNA_TEST_RELAY/healthz" && exit 0; sleep 1; done
+          cat /tmp/relay.log; exit 1
+      - run: node --test --test-timeout=60000 tests/tna-relay.test.ts
+
   test:
     name: test (${{ matrix.shard }}/6)
     runs-on: ubuntu-24.04

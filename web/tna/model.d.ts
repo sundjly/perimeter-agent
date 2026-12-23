@@ -45,6 +45,8 @@ export function batchEligibility(card: object): string;
 export function describeChanges(before: object | undefined, after: object | undefined): string[];
 export interface FormCriterion { key: string; id?: string; text: string; check: "machine" | "human"; checkId?: string; repo?: string; command?: string }
 export interface ContractForm {
+	/** 再找谁各做一份，值同 agentOptions */
+	rivals: string[];
 	criteria: FormCriterion[];
 	constraints: string;
 	budget: { timeMin: string; costUsd: string; interrupts: string };
@@ -53,6 +55,7 @@ export interface ContractForm {
 	subtasks: { key: string; goal: string; repo: string; criteriaIds: string[]; dependsOn: string[] }[];
 	added: number;
 }
+export function rivalOptions(agents: object[], task: object, form: ContractForm): [string, string][];
 export function contractForm(task: object): ContractForm;
 export function contractEdited(base: ContractForm, form: ContractForm): boolean;
 export function rebaseContract(base: ContractForm, mine: ContractForm, task: object): ContractForm;

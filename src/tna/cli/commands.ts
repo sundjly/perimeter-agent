@@ -21,7 +21,7 @@ const DAILY: Row[] = [
 	["inbox", "GET /inbox", "现在需要你处理的事", "What needs you right now"],
 	["tasks", "GET /tasks", "任务列表", "List tasks"],
 	["show <id>", "GET /tasks/:id", "一个任务的现状：契约草案、进度、待决定的问题", "Where a task stands: draft contract, progress, open questions"],
-	["confirm <id>", "POST /tasks/:id/confirm", "确认契约，开始执行", "Confirm the contract and start work"],
+	["confirm <id>", "POST /tasks/:id/confirm", "确认契约，开始执行；加 --rivals '[{\"agent\":\"codex\"}]' 让别的 agent 也各做一份", "Confirm the contract and start work; add --rivals '[{\"agent\":\"codex\"}]' to have other agents do it too"],
 	["decide <taskId> [option]", "POST /decisions/:taskId/:requestId/resolve", "回答 agent 的问题；选项从 1 数", "Answer the agent's question; options are numbered from 1"],
 	["wait <id>", "", "等到这个任务需要你，或者结束；结果不好时退出码是 1", "Wait until a task needs you or ends; exits 1 if it went badly"],
 	["review <id>", "GET /tasks/:id/card", "看审阅卡", "Read the review card"],

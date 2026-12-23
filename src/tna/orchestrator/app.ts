@@ -27,6 +27,7 @@ import { askDecision, deliverApprovals, needsPlan, repoOf, resolveSkipped, sameM
 import { pump } from "./scheduler.ts";
 import { type TnaAppOptions, withDefaults } from "./settings.ts";
 import { createChildren, narrow, planSubtasks, reopenParent } from "./subtasks.ts";
+import { checkRivals, enterRivals, liveRivals, oneSeat } from "./rivals.ts";
 
 const SURFACES = ["contract", "decision", "review", "other"] as const;
 
@@ -291,11 +292,17 @@ export class TnaApp implements TnaCommands {
 			};
 			// 草案分解引用的判据可能被人删掉了，planSubtasks 之后按现存判据取
 			const plans = planSubtasks(task.intent.goal, scope, contract, input.subtasks ?? draft.subtasks);
+			const rivals = (input.rivals ?? []).map((r) => this.#executor(r));
+			checkRivals(core, task, contract, rivals, plans.length > 0);
 			const confirmed = core.store.append(plain, taskId, [
 				{ type: "contract.confirmed", contract, scope, subtasks: plans, ...(input.size ? { size: input.size } : {}), ...(millis(input.tookMs) ? { tookMs: millis(input.tookMs) } : {}) },
 				...(millis(input.tookMs) ? [{ type: "attention.recorded" as const, actor: plain.actor.id, surface: "contract" as const, ms: millis(input.tookMs) }] : []),
 			], { expectedVersion: input.expectedVersion });
 			if (plans.length) createChildren(core, confirmed, plans);
+			if (rivals.length) {
+				const names = new Map(this.agents().map((a) => [a.id, a.name]));
+				enterRivals(core, plain, { ...confirmed, draft }, contract, scope, rivals.map((executor) => ({ executor, name: executor.model ? `${names.get(executor.agent)} ${executor.model}` : names.get(executor.agent)! })));
+			}
 			return core.store.get(plain, taskId);
 		});
 	}
@@ -514,13 +521,14 @@ export class TnaApp implements TnaCommands {
 		}
 		for (const p of this.learning.inboxProposals(ctx)) extra(p.task, "notice", p.id, p.ask, p.since);
 		const byId = new Map(tasks.map((t) => [t.id, t]));
+		const seated = oneSeat(tasks);
 		const quick = (items: InboxItem[]) => items.map((i) => this.learning.quickConfirm(i, byId.get(i.taskId)));
 
 		extras.push(...(core.inboxExtras?.(ctx, (t) => projects.has(t.project) && mine(t)) ?? []));
 
 		const day = localDay(prefs.timeZone, now);
 		const today = db.all<{ item: string }>("SELECT item FROM tna_orch_interrupts WHERE tenant_id=? AND actor=? AND day=?", ctx.tenantId, actor, day).map((r) => r.item);
-		const input: InboxInput = { tasks, blocking: (id) => core.tasks.blockingCount(ctx, id), actor, now, interruptLimit, interruptsToday: 0, notices, hold: focus.hold };
+		const input: InboxInput = { tasks: seated, blocking: (id) => core.tasks.blockingCount(ctx, id), actor, now, interruptLimit, interruptsToday: 0, notices, hold: focus.hold };
 		const all = buildInbox(input);
 		const open = new Set([...all.items, ...all.digest].map((i) => i.id));
 		// 已处理掉的那些打断也占今天的额度
@@ -529,7 +537,7 @@ export class TnaApp implements TnaCommands {
 			items: quick([...items, ...extras.filter((i) => !focus.hold(i))].sort((a, b) => b.score - a.score || a.since - b.since)),
 			digest: quick([...digest, ...extras.filter((i) => focus.hold(i))]),
 			// 抽检是自动验收的刹车，抽中的必须逐个看
-			groups: groupHomogeneous(tasks.filter((t) => mine(t) && !isSampledNow(core, t))),
+			groups: groupHomogeneous(tasks.filter((t) => mine(t) && !isSampledNow(core, t) && !t.relations.rivals?.length)),
 			interruptsToday: today.length,
 			interruptLimit,
 			...(focus.quietUntil === undefined ? {} : { quietUntil: focus.quietUntil }),
@@ -606,6 +614,7 @@ export class TnaApp implements TnaCommands {
 			else core.store.append(plain, taskId, [{ type: "task.accepted", confirmations: [] }]);
 			finishAccepted(core, plain, taskId, core.state(plain.tenantId, taskId).reworked || liveChildren(core, task).some((c) => core.state(plain.tenantId, c.id).reworked) ? "accepted_after_changes" : "accepted_as_is");
 			if (sampled) recordOutcome(core, plain, task, "spot_check_pass");
+			for (const rival of liveRivals(core, task)) this.#cancel(plain, rival, "已接受另一个 agent 做的那份");
 			return { task: core.store.get(plain, taskId), confirmed: required, required };
 		});
 	}

@@ -206,6 +206,13 @@ export function parseExecutor(value) {
 	return at < 0 ? { agent: value } : { agent: value.slice(0, at), model: value.slice(at + 1) };
 }
 
+/** 还能再找谁各做一份：去掉已经选来做的那个。拆开的、从外面来的、人自己做的都不行（服务端同样拦） */
+export function rivalOptions(agents, task, form) {
+	if (task.origin || form.subtasks.length > 0 || form.autonomy === "L0") return [];
+	const first = form.executor || agents.find((a) => a.default)?.id;
+	return agentOptions(agents).filter(([value]) => value !== first);
+}
+
 /** 归属里的执行者 → 给人看的名字 */
 export function executorName(agents, executor) {
 	const { agent, model } = parseExecutor(executor.replace(/^agent:/, ""));
@@ -226,6 +233,7 @@ export function contractForm(task) {
 		budget: { timeMin: String(c.budget.timeMin), costUsd: String(c.budget.costUsd), interrupts: String(c.budget.interrupts) },
 		autonomy: c.autonomy,
 		executor: "",
+		rivals: [],
 		size: "",
 		subtasks: draft.subtasks.map((s) => ({ ...s })),
 		dropped: [],
@@ -299,6 +307,7 @@ export function rebaseContract(base, mine, task) {
 	}
 	for (const name of Object.keys(next.budget)) if (mine.budget[name] !== base.budget[name]) next.budget[name] = mine.budget[name];
 	for (const name of ["autonomy", "executor", "size"]) if (mine[name] !== base[name]) next[name] = mine[name];
+	next.rivals = mine.rivals;
 
 	const counterpart = (key) => {
 		const old = base.subtasks.find((s) => s.key === key);
@@ -326,6 +335,7 @@ export function confirmRequest(task, form, tookMs) {
 	if (differs(budget, task.draft.contract.budget)) request.budget = budget;
 	if (form.autonomy !== base.autonomy) request.autonomy = form.autonomy;
 	if (form.executor) request.executor = parseExecutor(form.executor);
+	if (form.rivals.length > 0) request.rivals = form.rivals.map(parseExecutor);
 	if (form.size) request.size = form.size;
 	const kept = new Set(form.criteria.map((c) => c.id).filter(Boolean));
 	const keys = new Set(form.subtasks.map((s) => s.key));
@@ -387,7 +397,7 @@ const EVENTS = {
 	"executor.changed": (b) => tr`改由 ${[b.executor.agent, b.executor.model].filter(Boolean).join("/")} 执行：${b.reason}`,
 	"autonomy.changed": (b) => tr`自主等级改为 ${b.level}：${b.reason}`,
 	"ownership.changed": (b) => tr`移交：${b.reason}`,
-	"relation.added": () => tr`添加了关联任务`,
+	"relation.added": (b) => (b.relation === "rival" ? tr`另一个 agent 按同一份契约也做一份` : tr`添加了关联任务`),
 	"relation.removed": () => tr`移除了关联任务`,
 	"utterance.attached": () => tr`归入一条新消息`,
 	"utterance.detached": () => tr`移出一条消息`,

@@ -6,6 +6,7 @@ import type { Ctx, ReviewCard, Task } from "../types.ts";
 import { DELIVERY_BACKOFF_MIN } from "./settings.ts";
 import { type Core, clip, driverKey, errorText, isParent, sessionRefOf, writableRepos } from "./context.ts";
 import type { DeliverInput } from "./ports.ts";
+import { compareRivals } from "./rivals.ts";
 import { repoOf } from "./run-loop.ts";
 
 export const childrenOf = (core: Core, task: Task): Task[] => task.relations.children.map((id) => core.store.get(core.sys(task.tenantId), id));
@@ -14,7 +15,7 @@ export const liveChildren = (core: Core, task: Task): Task[] => childrenOf(core,
 /** 同一个人看卡片与点接受走的是同一个函数：mustInspect 与节奏提档不能两样 */
 export function cardFor(core: Core, ctx: Ctx, task: Task): ReviewCard {
 	const pace = ctx.actor.kind === "human" ? core.pace.assess(ctx, ctx.actor.id) : { depthBump: 0 as const };
-	return buildCard({
+	const card = buildCard({
 		task,
 		...(isParent(task) ? { children: liveChildren(core, task) } : {}),
 		reviewDepthBump: pace.depthBump,
@@ -22,6 +23,7 @@ export function cardFor(core: Core, ctx: Ctx, task: Task): ReviewCard {
 		requireTwoPeople: core.settings.requireTwoPeople,
 		sampled: task.state === "in_review" && isSampledNow(core, task),
 	});
+	return task.relations.rivals?.length ? { ...card, rivals: compareRivals(core, task) } : card;
 }
 
 /** 自主授权的单元：任务类型 × 仓库；父任务按子任务计 */
@@ -48,6 +50,8 @@ export const isSampledNow = (core: Core, task: Task): boolean => {
 export function autoDecide(core: Core, tenantId: string, taskId: string): void {
 	const ctx: Ctx = { tenantId, actor: { kind: "policy", id: "auto-accept" } };
 	const task = core.store.get(ctx, taskId);
+	// 比稿要人挑：先做完的那份不能因为够格自动验收就赢了
+	if (task.relations.rivals?.length) return;
 	const card = buildCard({ task, ...(isParent(task) ? { children: liveChildren(core, task) } : {}), requireTwoPeople: core.settings.requireTwoPeople });
 	const decision = core.autonomy.decideAutoAccept(ctx, task, card);
 	if (decision.sampled) core.update(tenantId, taskId, (s) => { s.sampled = s.submission!.seq; });

@@ -26,7 +26,8 @@ export interface Deps { fetch: Fetch; uuid: () => string; storage: Storage; now?
 /** 换过网络以后，核对过的地址最多再信这么久 */
 const TRUST_MS = 10 * 60_000;
 const SETTLE_MS = 250;
-const RETRY_MS = 15_000;
+/** 连不上时先试得勤，一直连不上再放慢 */
+const RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
 const network = (err: unknown): boolean => (err as ApiError).status === 0;
 
 export class Connection {
@@ -40,6 +41,7 @@ export class Connection {
 	#stream: { stop(): void; kick(): void } | undefined;
 	#settle: ReturnType<typeof setTimeout> | undefined;
 	#retry: ReturnType<typeof setTimeout> | undefined;
+	#misses = 0;
 	#refreshing: Promise<void> | undefined;
 	#again = false;
 	#flushing = false;
@@ -178,6 +180,7 @@ export class Connection {
 		try {
 			const [me, { projects }, inbox, { tasks }] = await Promise.all([this.api.get("/me"), this.api.get("/projects"), this.api.get("/inbox"), this.api.get("/tasks?limit=200")]) as [Me, { projects: Project[] }, Inbox, { tasks: TaskSummary[] }];
 			const at = this.#deps.now();
+			this.#misses = 0;
 			this.#set({ status: "live", me, projects, inbox, tasks, at });
 			void this.#deps.storage.set(`${this.#key}.cache`, JSON.stringify({ me, projects, inbox, tasks, at }));
 			void this.#learn();
@@ -185,7 +188,7 @@ export class Connection {
 		} catch {
 			if (this.#state.status === "removed") return;
 			this.#set({ status: "offline" });
-			if (this.#stream) this.#retry = setTimeout(() => void this.refresh(), RETRY_MS);
+			if (this.#stream) this.#retry = setTimeout(() => void this.refresh(), RETRY_MS[Math.min(this.#misses++, RETRY_MS.length - 1)]);
 		}
 	}
 

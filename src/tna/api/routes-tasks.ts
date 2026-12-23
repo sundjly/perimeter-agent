@@ -38,6 +38,7 @@ const CONFIRM = obj({
 	budget: opt(obj({ timeMin: num(0, 1e6), costUsd: num(0, 1e6), interrupts: int(0, 1000) })),
 	autonomy: opt(oneOf(AUTONOMY)),
 	executor: opt(EXECUTOR),
+	rivals: opt(arr(EXECUTOR, 3)),
 	subtasks: opt(arr(obj({ key: ID, goal: TEXT, repo: ID, criteriaIds: arr(ID, 100), dependsOn: arr(ID, 100) }), 50)),
 });
 

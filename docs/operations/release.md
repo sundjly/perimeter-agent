@@ -24,7 +24,7 @@
 
 ## 应用的签名与上架
 
-都是 GitHub 仓库的 Settings → Secrets and variables → Actions 里的条目。**一项都不配也能发布**，只是少掉对应的东西。
+都是 GitHub 仓库的 Settings → Secrets and variables → Actions 里的条目。**一项都不配也能发布**，只是少掉对应的东西。苹果的几项可以一直不办：Mac 用户第一次打开时多放行一步，iPhone 用户经[中转](../tna/relay.md)扫码、把网页版添加到主屏幕。
 
 | 条目 | 从哪来 | 不配会怎样 |
 |---|---|---|

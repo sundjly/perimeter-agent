@@ -173,6 +173,7 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"POST /session/web": {},
 		"GET /remote": {},
 		"POST /remote": { body: { mode: "off" } },
+		"POST /remote/relay": { body: {} },
 	};
 };
 

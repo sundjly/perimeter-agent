@@ -63,10 +63,10 @@ export class View {
 
 	publicTask(task: Task): Task {
 		const r = task.relations;
-		const hidden = this.#hidden([r.parent, ...r.children, ...r.dependsOn, ...r.related, r.duplicateOf, ...(task.waitingOn?.taskIds ?? [])]);
+		const hidden = this.#hidden([r.parent, ...r.children, ...r.dependsOn, ...r.related, r.duplicateOf, ...(r.rivals ?? []), ...(task.waitingOn?.taskIds ?? [])]);
 		if (hidden.length === 0) return task;
 		const seen = (ids: string[]) => ids.filter((id) => !hidden.includes(id));
-		const out: Task = { ...task, relations: { children: seen(r.children), dependsOn: seen(r.dependsOn), related: seen(r.related) } };
+		const out: Task = { ...task, relations: { children: seen(r.children), dependsOn: seen(r.dependsOn), related: seen(r.related), ...(r.rivals ? { rivals: seen(r.rivals) } : {}) } };
 		if (r.parent !== undefined && !hidden.includes(r.parent)) out.relations.parent = r.parent;
 		if (r.duplicateOf !== undefined && !hidden.includes(r.duplicateOf)) out.relations.duplicateOf = r.duplicateOf;
 		// 依赖类等待的说明可能带着别人任务的标题，整句替换

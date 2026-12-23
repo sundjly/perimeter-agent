@@ -73,6 +73,8 @@ export interface ConfirmInput {
 	autonomy?: AutonomyLevel;
 	executor?: ExecutorChoice;
 	subtasks?: SubtaskPlan[];
+	/** 再找这几个 agent 各做一份，由人挑一份接受 */
+	rivals?: ExecutorChoice[];
 }
 
 export interface AcceptInput {

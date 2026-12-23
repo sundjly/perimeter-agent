@@ -1,5 +1,14 @@
 /* 审阅体验：第一屏的回答、前后对比、文档、性能、复现、批量卡、方案稿。变量都在 app.css */
 
+/* ── 几个 agent 各做一份 ── */
+.rivals { margin: 0 0 var(--s4); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: var(--s2) var(--s4) var(--s3); font-size: 13px; }
+.rivals ul { list-style: none; margin: 0; padding: 0; }
+.rival { display: grid; grid-template-columns: minmax(120px, 1.1fr) auto minmax(0, 2fr) 76px; gap: var(--s3); align-items: center; min-height: 48px; border-bottom: 1px solid var(--line); }
+.rival-facts { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; color: var(--muted); }
+.rivals .hint { margin: var(--s2) 0 0; }
+.rival > .hint { margin: 0; }
+.rival > :last-child { justify-self: end; }
+
 /* ── 第一屏 ── */
 .verdict { flex-wrap: wrap; align-items: flex-start; gap: var(--s2) 10px; }
 .verdict::before { margin-top: .5em; }
@@ -161,6 +170,8 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin-right: 4px;
 	.phone-only { display: revert; }
 	p.notice.phone-only { display: flex; }
 	.facts-strip { gap: var(--s2); }
+	.rival { grid-template-columns: minmax(0, 1fr) auto; padding: var(--s2) 0; }
+	.rival-facts { grid-column: 1; grid-row: 2; }
 	button.fact { min-height: 44px; }
 	.pair-tools { margin-left: 0; width: 100%; justify-content: space-between; }
 	.seg .btn { min-height: 44px; }
