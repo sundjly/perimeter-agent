@@ -3,7 +3,7 @@
  * 「委派 → 确认 → 执行 → 独立验证 → 验收 → 分支」。用法：node scripts/package-smoke.ts <dist 目录>
  */
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -21,6 +21,32 @@ try {
 	run("npm", ["install", "--no-audit", "--no-fund", join(dir, filename)]);
 	const tna = join(dir, "node_modules/.bin/tna");
 	assert.match(run(tna, ["--version"]), /^\d+\.\d+\.\d+/);
+
+	// 刚装好、一个 agent 都没有的机器上，练习也要走得通
+	{
+		const child = spawn(tna, ["try", "--no-open"], { cwd: dir, env: { ...process.env, TNA_HOME: join(dir, "unused"), TNA_LANG: "en" } });
+		let out = "";
+		child.stdout.on("data", (d) => { out += d; });
+		const seen = async <T>(look: () => Promise<T | undefined> | T | undefined): Promise<T> => {
+			for (let i = 0; i < 300; i++) {
+				const found = await look();
+				if (found !== undefined) return found;
+				await new Promise((r) => setTimeout(r, 200));
+			}
+			throw new Error(`练习没有走通：\n${out}`);
+		};
+		try {
+			const [, url, token, actor] = await seen(() => /(http:\S+?)\/#login=([\w-]+)&actor=([\w%.-]+)/.exec(out) ?? undefined);
+			await seen(async () => {
+				const res = await fetch(`${url}/api/v1/inbox`, { headers: { authorization: `Bearer ${token}`, "x-actor": actor! } });
+				return ((await res.json()) as { items: { category: string }[] }).items.find((i) => i.category === "review");
+			});
+			console.log("✓ tna try 走得通");
+		} finally {
+			child.kill("SIGINT");
+			await new Promise((done) => child.once("exit", done));
+		}
+	}
 
 	mkdirSync(join(dir, "shop"));
 	git("init", "-q", "-b", "main");

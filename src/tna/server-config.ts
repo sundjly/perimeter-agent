@@ -94,6 +94,8 @@ export interface ServerConfig {
 	push?: PushConfig;
 	/** 活预览同时最多几个、闲置多久自动停 */
 	previews: { max?: number; idleMs?: number };
+	/** `tna try` 的练习：界面要说清楚 agent 是照剧本走的 */
+	practice?: boolean;
 }
 
 type Obj = Record<string, unknown>;

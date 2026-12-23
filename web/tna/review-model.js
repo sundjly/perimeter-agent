@@ -60,6 +60,14 @@ export function cardFacts(card) {
 	return out;
 }
 
+/** 具体错在哪：没通过的标准，加上验证方指出的问题（有阻断的就只列阻断的）。说不清的不列，免得第一屏变成清单 */
+export function stoppers(card) {
+	const findings = card.verifier?.findings ?? [];
+	const blockers = findings.filter((f) => f.severity === "blocker");
+	const said = blockers.length > 0 ? blockers : card.verifier?.conclusion === "fail" ? findings.filter((f) => f.severity === "warn") : [];
+	return [...card.criteria.filter((c) => c.status === "fail").map((c) => tr`标准没通过：${ts(c.text)}`), ...said.map((f) => ts(f.text))];
+}
+
 /** 「能不能接受」用一句话回答。只说机器查到的事实和还差什么，不替人下结论 */
 export function answer(card, inspected) {
 	const facts = cardFacts(card);

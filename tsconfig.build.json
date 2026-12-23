@@ -8,5 +8,5 @@
     "removeComments": true
   },
   "include": [],
-  "files": ["src/tna/cli.ts", "src/tna/agents/pre-tool-hook.ts"]
+  "files": ["src/tna/cli.ts", "src/tna/agents/pre-tool-hook.ts", "src/tna/practice/agent.ts"]
 }

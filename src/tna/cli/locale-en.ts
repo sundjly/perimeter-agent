@@ -129,6 +129,13 @@ Object.assign(SERVER_EN, {
 	"已登录 {0}，身份是 {1}": "Signed in to {0} as {1}",
 	"没有这个命令，也没有这个目录：{0}{1}\n用 tna help 看全部命令": "No such command or folder: {0}{1}\nRun tna help to see every command",
 	"这是 TNA 正在运行的 agent，不能反过来操作 TNA": "This is an agent run by TNA, so it can't operate TNA",
+	"想先看看它是怎么回事：npx tna-cli try": "Want to see how it works first? npx tna-cli try",
+	"正在准备练习…": "Setting up the practice run…",
+	"\n  TNA 练习": "\n  TNA practice run",
+	"示例仓库里有三件事在等你：选一个方案、确认一份契约、审一件 agent 说做完了的活。": "Three jobs in a sample repository need you: pick an option, confirm a contract, and review work the agent calls done.",
+	"agent 照剧本走，不调用模型也不联网；策略、测试、改动和审阅都是真的。按 Ctrl-C 结束，什么都不留下。": "The agents follow a script, so no model is called and nothing goes online. Policy, tests, diffs and review are real. Press Ctrl-C to quit; nothing is kept.",
+	"正在收拾，练习用的文件都会删掉": "Cleaning up. Every practice file is deleted",
+	"练习没有准备好，请再试一次": "The practice run didn't get ready. Please try again",
 	"用法：{0}": "Usage: {0}",
 	"出错了：{0}": "Something went wrong: {0}",
 });

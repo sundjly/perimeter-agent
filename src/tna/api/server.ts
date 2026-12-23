@@ -60,6 +60,8 @@ export interface TnaServerOptions {
 	/** 授权作用域按「仓库 → 全部所属项目」判断，只看调用者可见的项目不够 */
 	tenants: readonly TenantConfig[];
 	webRoot: string;
+	/** `tna try`：示例仓库加照剧本走的 agent */
+	practice?: boolean;
 	hooks?: Record<string, HookSource>;
 	schedules?: readonly ScheduleTrigger[];
 	/** 代码托管、需求工具与发布；不给就没有这些接口 */
@@ -109,7 +111,7 @@ export function createTnaServer(options: TnaServerOptions): TnaServer {
 	const { learning } = app;
 	const pages = new SandboxPages(db);
 	const base: Route[] = [
-		...taskRoutes(app, db, Math.min(10_000, handlerMs / 2), (r) => (app.isAdmin(r.ctx) ? enterprise.alert(r.ctx.tenantId) : undefined)),
+		...taskRoutes(app, db, Math.min(10_000, handlerMs / 2), (r) => (app.isAdmin(r.ctx) ? enterprise.alert(r.ctx.tenantId) : undefined), options.practice),
 		...memoryRoutes(app),
 		...governanceRoutes(app, options.tenants, stream, now, {
 			db, baselines: enterprise.baselines, sizes: enterprise.sizes,

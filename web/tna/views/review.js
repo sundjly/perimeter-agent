@@ -4,7 +4,7 @@ import { tr, ts } from "../i18n.js";
 import {
 	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, EFFECT_LABELS, formatTime, label, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
 } from "../model.js";
-import { anchorLabel, answer, cardFacts, deepReview, quoteFate, reviewQueue } from "../review-model.js";
+import { anchorLabel, answer, cardFacts, deepReview, quoteFate, reviewQueue, stoppers } from "../review-model.js";
 import { button, checkbox, empty, field, heading, input, lazyBlock, riskChip, select, tag } from "../ui.js";
 import { diffView, loadDiffs } from "./diffview.js";
 import { shippedLine } from "./release.js";
@@ -401,7 +401,28 @@ function verdictHero(ctx, card) {
 	return h("div", { className: `verdict ${tone}` },
 		h("p", { className: "verdict-answer" }, text),
 		h("ul", { className: "facts-strip", ariaLabel: tr`检查结果` }, cardFacts(card).map((f, i) => h("li", null,
-			h("button", { type: "button", className: `fact fact-${f.tone}`, data: { key: `fact:${i}` }, on: { click: () => jump(ctx, card, f.block) } }, h("span", { className: "sr-only" }, MARK[f.tone], " "), f.text)))));
+			h("button", { type: "button", className: `fact fact-${f.tone}`, data: { key: `fact:${i}` }, on: { click: () => jump(ctx, card, f.block) } }, h("span", { className: "sr-only" }, MARK[f.tone], " "), f.text)))),
+		wrong(ctx, card));
+}
+
+const SHOWN = 3;
+/** 错在哪直接写在第一屏；多半就是要打回的理由，一键带进修改要求 */
+function wrong(ctx, card) {
+	const list = stoppers(card);
+	if (list.length === 0) return null;
+	const sendBack = () => {
+		const key = `changes:${card.taskId}`;
+		// 人已经写了的不覆盖
+		if (!ctx.draft(key, "").trim()) ctx.setDraft(key, list.length === 1 ? list[0] : list.map((t) => `- ${t}`).join("\n"));
+		ctx.setDraft(`panel:${card.taskId}`, "changes");
+		ctx.afterRender(() => document.querySelector("#view .panel textarea")?.focus());
+		ctx.render();
+	};
+	return h("div", { className: "wrong" },
+		h("ul", { ariaLabel: tr`错在哪` }, list.slice(0, SHOWN).map((t) => h("li", null, t))),
+		h("div", { className: "row" },
+			card.actions.includes("request_changes") && button(ctx, tr`用这些理由打回`, sendBack, { key: "send-back" }),
+			list.length > SHOWN && h("span", { className: "hint" }, tr`还有 ${list.length - SHOWN} 条，见独立验证`)));
 }
 
 function queueNav(ctx, card) {

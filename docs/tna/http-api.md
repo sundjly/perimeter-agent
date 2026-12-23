@@ -26,7 +26,7 @@
 
 | 方法与路径 | 请求 | 响应 |
 |---|---|---|
-| `GET /me` | — | `{ actor, tenantId, mode: "demo"\|"production"\|"token", csrfToken?, admin: boolean, agent?, scopes? }`（后两项只在用访问令牌时有） |
+| `GET /me` | — | `{ actor, tenantId, mode: "demo"\|"production"\|"token", csrfToken?, admin: boolean, agent?, scopes?, practice? }`（`agent`、`scopes` 只在用访问令牌时有；`practice: true` 表示这是 `tna try` 的练习） |
 | `GET /projects` | — | `{ projects: ProjectView[] }` |
 | `POST /session` | 无请求体；须带 Bearer 凭证且 Origin 命中 | `{}` 并下发会话 cookie |
 | `DELETE /session` | — | `{ logoutUrl? }` 并清除 cookie。给了 `logoutUrl` 就把浏览器带过去，退掉公司账号那边的会话 |

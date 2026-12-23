@@ -77,8 +77,8 @@ test("译文的占位符都在原文里，不留中文，词典没有废键", ()
 	assert.deepEqual(Object.keys(UI_EN).filter((k) => !used.has(k) && !html.includes(k)), []);
 });
 
-/** 给模型看的、写日志的、建表的、写到外部系统的（PR 正文、issue 评论），以及只在拼接里出现的片段，不进词典。埋点样本的中英两版都写在各自文件里；从配置读出的约定是记忆正文；手机推送按每台设备的语言发，两种语言写在一起 */
-const SKIP_FILES = /(?:mcp\/server|push\/expo|integrations\/pull-request|eval-cases|plant-cases|plants|config-facts|main|prompt|evaluate|db)\.ts$/;
+/** 给模型看的、写日志的、建表的、写到外部系统的（PR 正文、issue 评论），以及只在拼接里出现的片段，不进词典。埋点样本的中英两版都写在各自文件里；从配置读出的约定是记忆正文；手机推送按每台设备的语言发，两种语言写在一起；练习 agent 的剧本也是 */
+const SKIP_FILES = /(?:mcp\/server|practice\/script|push\/expo|integrations\/pull-request|eval-cases|plant-cases|plants|config-facts|main|prompt|evaluate|db)\.ts$/;
 const SKIP_TEXT = [
 	/\[tna|CREATE TABLE/, /^(?:\{\d+\}|[\s；：，、。（）])*$/,
 	// 拼进提示词或模型输入

@@ -161,6 +161,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			app, db,
 			auth, devices,
 			tenants: config.tenants,
+			...(config.practice ? { practice: true } : {}),
 			webRoot: join(import.meta.dirname, "../../web/tna"),
 			hooks: config.webhooks,
 			schedules: config.schedules,

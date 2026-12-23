@@ -134,7 +134,7 @@ async function stillRunning(work: Promise<unknown>, ms: number): Promise<boolean
 	}
 }
 
-export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAlert: (r: ApiRequest) => object | undefined = () => undefined): Route[] {
+export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAlert: (r: ApiRequest) => object | undefined = () => undefined, practice = false): Route[] {
 	const command = <B>(path: string, body: Schema<B> | undefined, run: (r: ApiRequest<B>, id: string) => Task) =>
 		route("POST", `/tasks/:id/${path}`, body ? { body } : {}, (r) => onTask(r, (id) => run(r as ApiRequest<B>, id)));
 
@@ -146,6 +146,7 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			...(r.caller.csrfToken === undefined ? {} : { csrfToken: r.caller.csrfToken }), admin: app.isAdmin(r.ctx),
 			// 只有一个固定执行端时没得选
 			...(app.agents().length ? { agents: app.agents() } : {}),
+			...(practice ? { practice } : {}),
 		})),
 		route("GET", "/projects", {}, (r) => ({
 			projects: app.projects(r.ctx).map((p) => ({

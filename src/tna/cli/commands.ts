@@ -171,6 +171,7 @@ const GROUPS: Row[] = [
 
 const LOCAL: Row[] = [
 	["start [dir]", "", "启动并打开浏览器；直接运行 tna 也一样", "Start and open the browser; same as plain tna"],
+	["try", "", "先练一遍：示例仓库、照剧本走的 agent，不用登录也不用装别的，关掉就删", "Practice run: a sample repository and a scripted agent. Nothing to install or sign in to, and nothing is kept"],
 	["up [dir]", "", "在后台启动", "Start in the background"],
 	["stop", "", "停止后台的 TNA；没做完的任务下次启动会接着做", "Stop the background TNA; unfinished tasks resume next time"],
 	["restart", "", "重启后台的 TNA，让改过的配置生效", "Restart the background TNA to pick up configuration changes"],

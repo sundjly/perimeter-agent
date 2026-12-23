@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { parseUnifiedDiff } from "../web/tna/diff.js";
 import { parseBlocks, parseInline } from "../web/tna/markdown.js";
 import {
-	anchorLabel, answer, batchBlocker, cardFacts, deepReview, editorLinks, formatRatio, quoteFate, reproSteps, reviewQueue, shellQuote, shotPairs, splitCommon,
+	anchorLabel, answer, batchBlocker, cardFacts, deepReview, editorLinks, formatRatio, quoteFate, reproSteps, reviewQueue, shellQuote, shotPairs, splitCommon, stoppers,
 } from "../web/tna/review-model.js";
 
 const card = (over: Record<string, unknown> = {}): any => ({
@@ -19,6 +19,10 @@ test("一句话回答：有没通过的先别接受；没看完说还差几处�
 	assert.equal(answer(card({ criteria: [{ status: "fail" }] }), []).tone, "bad");
 	assert.equal(answer(card({ evidence: [{ kind: "perf", ok: false }] }), []).tone, "bad");
 	assert.equal(answer(card({ verifier: { conclusion: "pass", findings: [{ severity: "blocker" }] } }), []).tone, "bad");
+	const findings = [{ severity: "info", text: "顺序正确" }, { severity: "blocker", text: "总价会变成负数" }, { severity: "warn", text: "命名不一致" }];
+	assert.deepEqual(stoppers(card({ criteria: [{ status: "fail", text: "测试通过" }, { status: "pass", text: "x" }], verifier: { conclusion: "fail", findings } })), ["标准没通过：测试通过", "总价会变成负数"]);
+	assert.deepEqual(stoppers(card({ verifier: { conclusion: "fail", findings: findings.filter((f) => f.severity !== "blocker") } })), ["命名不一致"], "没有阻断的才列提醒");
+	assert.deepEqual(stoppers(card({ verifier: { conclusion: "mixed", findings: findings.filter((f) => f.severity !== "blocker") } })), []);
 	assert.equal(answer(card({ mustInspect: ["risk", "changes"] }), ["risk"]).text, "看过 1 处再决定");
 	for (const over of [{ risk: "R2" }, { unverified: ["x"] }, { verifier: undefined }, { criteria: [] }, { criteria: [{ status: "needs_judgment" }] }]) {
 		assert.deepEqual(answer(card(over), []), { tone: "plain", text: "该看的都看过了，由你决定" }, JSON.stringify(over));

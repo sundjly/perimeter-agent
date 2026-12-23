@@ -5,7 +5,7 @@ import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { join, resolve } from "node:path";
-import { resolveLang, setLang, ts } from "../../web/tna/i18n.js";
+import { currentLang, resolveLang, setLang, ts } from "../../web/tna/i18n.js";
 import { canScrub } from "./agents/claude.ts";
 import { AgentModelClient } from "./agents/model-client.ts";
 import { type DetectedAgent, detectAgents, KNOWN_AGENTS, olderThan } from "./agents/detect.ts";
@@ -53,7 +53,7 @@ const usable = (a: DetectedAgent): boolean => !a.outdated && a.signedIn !== fals
 
 function noAgentHelp(found: DetectedAgent[]): string {
 	const lines = found.map((a) => (a.outdated ? `${a.name} ${a.version} 太旧，至少要 ${a.minVersion}` : `${a.name} 还没登录：${ts(a.loginHint)}`));
-	return ["没有找到能用的编码 agent。装好并登录下面任意一个，再运行一次 tna：", `  ${KNOWN_AGENTS.map((a) => a.name).join("、")}`, ...lines].map((l) => ts(l)).join("\n");
+	return ["没有找到能用的编码 agent。装好并登录下面任意一个，再运行一次 tna：", `  ${KNOWN_AGENTS.map((a) => a.name).join("、")}`, ...lines, "想先看看它是怎么回事：npx tna-cli try"].map((l) => ts(l)).join("\n");
 }
 
 /** 登记目录里的仓库；返回配置是否新建或改动 */
@@ -96,12 +96,12 @@ async function alreadyRunning(url: string, token: string): Promise<boolean> {
 	}
 }
 
-function untilSignal(runtime: TnaRuntime): void {
+function untilSignal(runtime: Pick<TnaRuntime, "close">, note = "正在停止；没做完的任务下次启动会接着做（再按一次 Ctrl-C 强制退出）"): void {
 	let stopping = false;
 	const stop = () => {
 		if (stopping) process.exit(1);
 		stopping = true;
-		say("正在停止；没做完的任务下次启动会接着做（再按一次 Ctrl-C 强制退出）");
+		say(note);
 		setTimeout(() => process.exit(1), 15_000).unref();
 		void runtime.close().then(() => process.exit(0), (err: unknown) => {
 			console.error(ts(`关闭失败：${err instanceof Error ? err.message : String(err)}`));
@@ -382,7 +382,7 @@ async function invoke(command: Command, call: Call & { globals: Globals; given: 
 // ───────────────────────────── 入口 ─────────────────────────────
 
 const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean" }>> = {
-	start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
+	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
 };
@@ -407,6 +407,19 @@ async function runLocal(command: Command, params: Record<string, string>, global
 			const relay = await serveRelay({ host, port: globals.port === undefined ? 8790 : port, ...(key ? { key } : {}) });
 			say(`中转在运行：http://${host}:${relay.port}`);
 			for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => void relay.close().then(() => process.exit(0)));
+			return await new Promise<number>(() => {});
+		}
+		case "try": {
+			const { startPractice } = await import("./practice/run.ts");
+			say("正在准备练习…");
+			const practice = await startPractice({ lang: currentLang(), ...(globals.port === undefined ? {} : { port }) });
+			untilSignal(practice, "正在收拾，练习用的文件都会删掉");
+			const link = signInLink(practice.url, practice.token);
+			console.log(bold(ts("\n  TNA 练习")));
+			console.log(`  ${cyan(link)}\n`);
+			say("示例仓库里有三件事在等你：选一个方案、确认一份契约、审一件 agent 说做完了的活。");
+			say("agent 照剧本走，不调用模型也不联网；策略、测试、改动和审阅都是真的。按 Ctrl-C 结束，什么都不留下。");
+			if (globals.open !== false) openBrowser(link);
 			return await new Promise<number>(() => {});
 		}
 		case "push-key": return console.log((await import("./push/webpush.ts")).generateVapidKey()), 0;

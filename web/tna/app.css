@@ -890,3 +890,7 @@ td .goal-state { display: flex; }
 	.knowledge .chips { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; }
 	.knowledge .chip { flex: none; min-height: 44px; }
 }
+
+/* `tna try` 的练习说明：说清楚就行，不抢收件箱的位置 */
+.notice.practice > span:not(.row) { flex: 1 1 420px; color: var(--muted); }
+.notice.practice code { user-select: all; }

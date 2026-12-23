@@ -1,6 +1,7 @@
 /** 证据包与审阅体验的英文，并入 locale-en.js；写法见那里的说明。 */
 
 export const UI_REVIEW_EN = {
+	"错在哪": "What's wrong", "标准没通过：{0}": "Criterion failed: {0}", "用这些理由打回": "Send back with this", "还有 {0} 条，见独立验证": "{0} more under Independent verification",
 	"{0} 项未验证": "{0} not verified", "独立验证有异议": "Independent verification has objections",
 	"批量审阅": "Batch review", "这台设备没能打开推送。": "Couldn't turn on push for this device.", "已发出，几秒内会弹出来。": "Sent. It should appear within a few seconds.",
 	"没有发出去，请稍后再试。": "It wasn't sent. Try again later.", "推送到这台设备": "Push to this device",

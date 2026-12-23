@@ -5,6 +5,7 @@ export function shotPairs(card: Card): ShotPair[];
 export function formatRatio(ratio: number): string;
 export function slower(card: Card): any[];
 export function cardFacts(card: Card): Fact[];
+export function stoppers(card: Card): string[];
 export function answer(card: Card, inspected: string[]): { tone: "ok" | "plain" | "bad"; text: string };
 export function deepReview(card: Card): boolean;
 export function reviewQueue(items: { category: string; taskId: string }[], id: string, at?: number): { total: number; at: number; prev?: string; next?: string };
