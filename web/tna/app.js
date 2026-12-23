@@ -69,6 +69,8 @@ let flash;
 let flashTimer;
 let stream;
 let composing = false;
+/** 正拖着滑杆或在截图上框选：这时换掉元素，拖动就断了 */
+let dragging = false;
 let frame = 0;
 let reloadTimer;
 let refreshTimer;
@@ -225,12 +227,12 @@ function scheduleReload() {
 	reloadTimer = setTimeout(() => (composing ? scheduleReload() : void reload()), 150);
 }
 
-/** 下一帧重绘；输入法组字期间不动 DOM */
+/** 下一帧重绘；输入法组字、拖动期间不动 DOM */
 function render() {
-	if (frame || composing) return;
+	if (frame || composing || dragging) return;
 	frame = requestAnimationFrame(() => {
 		frame = 0;
-		if (!composing) paint();
+		if (!composing && !dragging) paint();
 	});
 }
 
@@ -596,6 +598,14 @@ document.addEventListener("compositionend", () => {
 	composing = false;
 	render();
 });
+document.addEventListener("pointerdown", (e) => (dragging = Boolean(e.target.closest?.(".compare-range, .region-layer"))), true);
+for (const type of ["pointerup", "pointercancel", "blur"]) {
+	window.addEventListener(type, () => {
+		if (!dragging) return;
+		dragging = false;
+		render();
+	});
+}
 
 const syncActive = () => attention.setActive(document.visibilityState === "visible" && document.hasFocus());
 document.addEventListener("visibilitychange", () => {

@@ -62,7 +62,8 @@ const until = async (check: () => unknown, what: string) => {
 const last = (fx: any, suffix: string) => fx.log.filter((e: any) => e.method !== "GET" && e.path.endsWith(suffix)).at(-1)?.body;
 const hash = (page: any) => page.evaluate(() => location.hash);
 const overflow = (page: any) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-const facts = (page: any) => page.locator(".fact").allInnerTexts();
+// 在页面里一次取完：先定位再读，中间正好重绘的话读到的是已移除的元素，文字里就没有换行
+const facts = (page: any) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".fact")].map((e) => e.innerText));
 const wide = (page: any) => page.locator(".pair", { hasText: "1280×800" }).first();
 
 describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwright", concurrency: 2 }, () => {
@@ -104,12 +105,32 @@ describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwri
 		const range = pair.locator(".compare-range");
 		await range.focus();
 		await page.keyboard.press("ArrowRight");
+		const refresh = async () => {
+			await range.evaluate((e: HTMLElement) => (e.dataset.old = ""));
+			s.fx.touch("t-pages");
+		};
+		const repainted = () => until(async () => await page.locator("[data-old]").count() === 0, "后台刷新后重绘");
+		// 按到一半后台刷新：焦点还在，下一下照样算数
+		await refresh();
+		await repainted();
 		await page.keyboard.press("ArrowRight");
-		assert.equal(await pair.locator(".compare").evaluate((e: HTMLElement) => e.style.getPropertyValue("--at")), "52%");
-		// 后台刷新后还停在拖到的位置
-		s.fx.touch("t-pages");
-		await page.waitForTimeout(400);
-		assert.equal(await pair.locator(".compare-range").inputValue(), "52");
+		const at = () => pair.locator(".compare").evaluate((e: HTMLElement) => e.style.getPropertyValue("--at"));
+		assert.equal(await at(), "52%");
+		assert.equal(await range.inputValue(), "52");
+		// 拖到一半后台刷新：不断开，松手后才重绘，停在拖到的位置
+		await range.evaluate((e: HTMLElement) => e.scrollIntoView({ block: "center" }));
+		const box = await range.boundingBox();
+		const drag = (x: number) => page.mouse.move(box.x + box.width * x, box.y + box.height / 2);
+		await drag(0.52);
+		await page.mouse.down();
+		await drag(0.6);
+		await refresh();
+		await page.waitForTimeout(500);
+		await drag(0.8);
+		assert.ok(Math.abs(Number(await range.inputValue()) - 80) <= 3, await range.inputValue());
+		await page.mouse.up();
+		await repainted();
+		assert.ok(Math.abs(Number.parseInt(await at()) - 80) <= 3, await at());
 		await pair.getByRole("button", { name: "并排" }).click();
 		assert.equal(await pair.locator("canvas").count(), 2);
 		assert.match(await page.locator(".same").innerText(), /无可见变化[\s\S]*\/ 1280×800/);

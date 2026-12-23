@@ -35,13 +35,13 @@ export function crop(image, region, label) {
 const place = ({ x, y, w, h: height }) => ({ "--x": `${x * 100}%`, "--y": `${y * 100}%`, "--w": `${w * 100}%`, "--h": `${height * 100}%` });
 
 /** 滑杆铺满整张图：鼠标拖、手指划、方向键都是同一个原生控件 */
-function slider(before, after, at, onMove) {
+function slider(before, after, at, onMove, key) {
 	const box = h("div", { className: "compare", vars: { "--at": `${at}%` } },
 		draw(before, tr`改动前`), draw(after, tr`改动后`, "after"),
 		h("span", { className: "compare-line", ariaHidden: "true" }, h("span", { className: "compare-knob" })),
 		h("span", { className: "compare-name left", ariaHidden: "true" }, tr`改动前`), h("span", { className: "compare-name right", ariaHidden: "true" }, tr`改动后`),
 		h("input", {
-			type: "range", min: "0", max: "100", step: "1", value: String(at), className: "compare-range", ariaLabel: tr`左右拖动，对比改动前后`,
+			type: "range", min: "0", max: "100", step: "1", value: String(at), className: "compare-range", data: key ? { key } : {}, ariaLabel: tr`左右拖动，对比改动前后`,
 			on: {
 				input: (e) => {
 					box.style.setProperty("--at", `${e.target.value}%`);
@@ -111,7 +111,7 @@ function pairView(ctx, card, pair, addComment) {
 					ctx.render();
 				}));
 		}
-		if (mode === "slide") return overlay(slider(images[0].value, images[1].value, ctx.draft(`${base}:at`, 50), (v) => ctx.setDraft(`${base}:at`, v)));
+		if (mode === "slide") return overlay(slider(images[0].value, images[1].value, ctx.draft(`${base}:at`, 50), (v) => ctx.setDraft(`${base}:at`, v), `${base}:at`));
 		return h("div", { className: "shots" }, [[before, tr`改动前`], [after, tr`改动后`]].map(([e, name], i) => e && h("figure", null,
 			h("figcaption", null, name), i === 1 ? overlay(draw(images[1].value, name)) : h("div", { className: "shot-frame" }, draw(images[0].value, name)))));
 	};
