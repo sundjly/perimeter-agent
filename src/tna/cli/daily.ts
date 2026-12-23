@@ -5,7 +5,7 @@ import {
 	addSubtask, AUTONOMY_LABELS, BLOCK_LABELS, categoryLabel, confirmRequest, contractForm, contractProblem, criterionLabel, decisionTiming, describeEvent,
 	type ContractForm, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, progressText, riskInfo, stateLabel, VERIFIER_LABELS,
 } from "../../../web/tna/model.js";
-import { answer, stoppers } from "../../../web/tna/review-model.js";
+import { parseConstraint } from "../../../web/tna/constraints.js";
 import { qrText } from "../../../web/tna/qr.js";
 import { connectStream } from "../../../web/tna/sse.js";
 import type { ContractDraft, DecisionRequest, InboxItem, ReviewCard, Task } from "../types.ts";
@@ -60,7 +60,8 @@ function contractText(task: TaskView, steps: ContractForm["subtasks"] = contract
 		...c.criteria.map((x) => `  ${x.check === "machine" ? green("●") : yellow("○")} ${text(x.text)}${x.repo ? dim(` [${x.repo}]`) : ""}${x.command ? `\n    ${dim(clean(x.command))}` : ""}`),
 		dim(ts("  ● 机器检查  ○ 由你判断")),
 	];
-	if (c.constraints.length) lines.push(heading("约束"), list(c.constraints));
+	// 开工前就说清哪几条系统会核对、哪几条只是嘱咐
+	if (c.constraints.length) lines.push(heading("约束"), ...c.constraints.map((x) => `  - ${text(x)}  ${dim(ts(parseConstraint(x) ? "提交时对照改动核对" : "只写给 agent 看，系统不核对"))}`));
 	if (steps.length) {
 		lines.push(heading("拆成子任务"), ...steps.map((s) => {
 			const notes = [...(s.executor ? [clean(s.executor)] : []), ...(s.dependsOn.length ? [ts(`排在 ${s.dependsOn.map((k) => clean(k)).join("、")} 后面`)] : [])];
@@ -126,15 +127,36 @@ const show: Handler = async (c) => {
 
 // ── 审阅卡 ──
 
+const CONSTRAINT_WORDS = { met: "守住了", violated: "越过了", unknown: "没能核对", advice: "只写给 agent 看，系统不核对" };
+const finding = (f: NonNullable<ReviewCard["verifier"]>["findings"][number]): string => `${f.severity === "blocker" ? red("✗") : f.severity === "warn" ? yellow("!") : "·"} ${text(f.text)}${f.dismissed ? dim(`  ${ts("已标为误报")}`) : ""}`;
+
+/** 一条标准连同推翻它的意见；驳回命令跟在意见后面 */
+function criterionLines(card: ReviewCard, x: ReviewCard["criteria"][number]): string {
+	const against = card.evidence.filter((e) => x.evidenceRefs.includes(e.id) && e.ok === false);
+	const live = against.filter((e) => !e.dismissed);
+	const refuted = x.status === "fail" && live.length > 0 && live.every((e) => e.kind === "verifier");
+	return [
+		`  ${x.status === "pass" ? green("✓") : x.status === "fail" ? red("✗") : yellow("○")} ${text(x.text)}  ${dim(refuted ? ts("被推翻") : criterionLabel(x.status))}`,
+		...against.filter((e) => e.kind === "verifier").map((e) => e.dismissed
+			? dim(`      ${ts("已标为误报")}：${clean(e.dismissed.reason)}`)
+			: `      ${text(e.title)}\n      ${dim(ts(`说错了？tna task dismiss-finding ${shortId(card.taskId)} ${e.id} "为什么"`))}`),
+	].join("\n");
+}
+const constraintLine = (x: ReviewCard["constraints"][number]): string =>
+	`  ${x.status === "met" ? green("✓") : x.status === "violated" ? red("✗") : yellow("○")} ${text(x.text)}  ${dim(ts(CONSTRAINT_WORDS[x.status]))}${x.detail ? `\n      ${dim(text(x.detail))}` : ""}`;
+
 const SECTIONS: Record<string, (card: ReviewCard) => string[]> = {
-	criteria: (c) => c.criteria.map((x) => `  ${x.status === "pass" ? green("✓") : x.status === "fail" ? red("✗") : yellow("○")} ${text(x.text)}  ${dim(criterionLabel(x.status))}`),
+	criteria: (c) => [...c.criteria.map((x) => criterionLines(c, x)), ...c.constraints.map(constraintLine)],
 	unverified: (c) => (c.unverified.length ? [list(c.unverified, yellow("!"))] : []),
 	risk: (c) => [`  ${riskInfo(c.risk).label}`, ...(c.riskReasons.length ? [list(c.riskReasons)] : []), ...(c.sensitiveSurfaces.length ? [ts(`  敏感位置：${c.sensitiveSurfaces.join("、")}`)] : []),
 		...(c.irreversible.length ? [red(ts(`  不可逆：${c.irreversible.map((e) => label(EFFECT_LABELS, e)).join("、")}`))] : [])],
 	notes: (c) => (["tradeoffs", "rejectedOptions", "uncertainties"] as const).flatMap((k) => (c.agentNotes[k].length ? [dim(`  ${ts({ tradeoffs: "权衡", rejectedOptions: "放弃的做法", uncertainties: "没把握的地方" }[k])}`), list(c.agentNotes[k])] : [])),
 	changes: (c) => [...c.changeGroups.flatMap((g) => [`  ${bold(text(g.intent))}`, ...(g.summary ? [`    ${text(g.summary)}`] : []), ...g.files.map((f) => `    ${clean(f)}`)]), dim(`  tna diff ${shortId(c.taskId)}`)],
 	proof: (c) => counterLines(c),
-	verifier: (c) => [`  ${label(VERIFIER_LABELS, c.verifier?.conclusion ?? "unavailable")}${c.verifier ? dim(`  ${clean(c.verifier.model)}`) : ""}`, ...(c.verifier?.findings ?? []).map((f) => `  ${f.severity === "blocker" ? red("✗") : f.severity === "warn" ? yellow("!") : "·"} ${text(f.text)}`)],
+	verifier: (c) => [`  ${label(VERIFIER_LABELS, c.verifier?.conclusion ?? "unavailable")}${c.verifier ? dim(`  ${clean(c.verifier.model)}`) : ""}`, ...(c.verifier?.findings ?? []).map((f) => {
+		const n = c.criteria.findIndex((x) => x.id === f.criterionId);
+		return f.evidenceId && n >= 0 ? `  ${dim(ts(`见第 ${n + 1} 条验收标准`))}` : `  ${finding(f)}${f.evidenceId && !f.dismissed ? dim(`  [${f.evidenceId}]`) : ""}`;
+	})],
 };
 /** 反证：检查没看住的行直接列出来 */
 function counterLines(card: ReviewCard): string[] {
@@ -157,12 +179,13 @@ const section = (card: ReviewCard, id: string): string => {
 	return [heading(label(BLOCK_LABELS, id)), ...(lines.length ? lines : [ts("  没有")])].join("\n");
 };
 
-function cardHead(card: ReviewCard, inspected: string[]): string {
-	const said = answer(card, inspected);
+function cardHead(card: ReviewCard): string {
+	const [first = "", ...rest] = card.verdictParts;
+	const bad = card.criteria.some((x) => x.status === "fail") || card.constraints.some((x) => x.status === "violated") || card.verifier?.conclusion === "fail";
 	return [
 		`${bold(clean(card.title))}  ${dim(card.taskId)}`,
 		`${stateLabel(card.state)} · ${riskInfo(card.risk).label}`,
-		(said.tone === "bad" ? red : said.tone === "ok" ? green : bold)(said.text), text(card.verdictLine),
+		(bad ? red : bold)(text(first)), ...rest.map(text),
 		...(card.paceWarning ? [yellow(text(card.paceWarning))] : []),
 	].join("\n");
 }
@@ -173,8 +196,7 @@ const review: Handler = async (c) => {
 	const out = await cardOf(c);
 	if (raw(c, out)) return;
 	const { card } = out;
-	console.log(cardHead(card, []));
-	for (const s of stoppers(card)) console.log(`  ${red("✗")} ${text(s)}`);
+	console.log(cardHead(card));
 	if (card.rivals) {
 		console.log(`${heading("几个 agent 各做了一份")}\n${table(card.rivals.map((r) => [`  ${r.taskId === card.taskId ? cyan("▸") : " "} ${shortId(r.taskId)}`, clean(r.executor), stateLabel(r.state),
 			r.state === "in_review" ? `${label(VERIFIER_LABELS, r.verifier ?? "unavailable")} · ${r.passed}/${r.total} · ${r.risk ?? ""}` : "", formatUsd(r.costUsd)]))}`);
@@ -191,28 +213,47 @@ const review: Handler = async (c) => {
 	console.log(`\n→ ${cyan(`tna accept ${id}`)}  ${cyan(`tna changes ${id} "…"`)}`);
 };
 
-/** 必看的区块要真的看过：终端里逐块看，脚本里要逐个点名，没有「全部跳过」 */
+/** 一个必看区块里要人逐条过目的东西 */
+function mustSee(card: ReviewCard, id: string): string[] {
+	const items: Partial<Record<string, string[]>> = {
+		criteria: [...card.criteria.filter((x) => x.status !== "pass").map((x) => criterionLines(card, x)), ...card.constraints.filter((x) => x.status === "violated" || x.status === "unknown").map(constraintLine)],
+		unverified: card.unverified.map((u) => `  ${yellow("!")} ${text(u)}`),
+		risk: [...card.irreversible.map((e) => `  ${red(ts(`不可逆：${label(EFFECT_LABELS, e)}`))}`), ...card.riskReasons.map((r) => `  - ${text(r)}`), ...card.sensitiveSurfaces.map((s) => `  ${ts(`敏感位置：${s}`)}`)],
+		notes: card.agentNotes.uncertainties.map((u) => `  ? ${text(u)}`),
+		verifier: card.verifier?.findings.filter((f) => !f.dismissed && !f.evidenceId).map((f) => `  ${finding(f)}`),
+		changes: card.changeGroups.map((g) => [`  ${bold(text(g.intent))} ${text(g.summary)}`, ...g.files.map((f) => `    ${clean(f)}`)].join("\n")),
+	};
+	const found = items[id] ?? [];
+	return found.length ? found : [section(card, id)];
+}
+
+/** 必看的东西要真的看过：终端里一条条确认，脚本里要逐个点名区块，没有「全部跳过」 */
 const accept: Handler = async (c) => {
 	const { globals, body, params } = c.call;
 	const started = Date.now();
 	const { card, version } = await cardOf(c);
 	const must = card.mustInspect;
 	let inspected = ((body.inspected as string[] | undefined) ?? []).flatMap((x) => x.split(","));
-	if (interactive() && !globals.json) {
-		console.log(cardHead(card, inspected));
+	const terminal = interactive() && !globals.json;
+	if (terminal) {
+		console.log(cardHead(card));
 		for (const id of must.filter((x) => !inspected.includes(x))) {
-			console.log(section(card, id));
-			await ask("看过了按回车；按 Ctrl-C 退出");
+			console.log(heading(label(BLOCK_LABELS, id)));
+			for (const item of mustSee(card, id)) {
+				console.log(item);
+				if (!await yes("看过了？")) return say("没有验收"), 1;
+			}
 			inspected.push(id);
 		}
 		if (!must.length) console.log(section(card, "criteria"));
 		if (!await yes(card.confirmations.required > 1 ? `确认验收？（第 ${card.confirmations.by.length + 1} 次，共需 ${card.confirmations.required} 次）` : "确认验收？")) return say("没有验收"), 1;
 	} else {
 		const missing = must.filter((x) => !inspected.includes(x));
-		if (missing.length) throw new UsageError(`这些区块要先看：${missing.map((x) => label(BLOCK_LABELS, x)).join("、")}\n用 tna review ${shortId(card.taskId)} 看过之后，加上 --inspected ${must.join(",")}`);
+		// 不把参数值递到手边：照抄就等于没看
+		if (missing.length) throw new UsageError(`这些区块要先看：${missing.map((x) => label(BLOCK_LABELS, x)).join("、")}\n在终端里运行 tna accept ${shortId(card.taskId)} 逐条确认；脚本里用 --inspected 点名，会记为没查看就接受`);
 	}
 	inspected = inspected.filter((x) => must.includes(x));
-	const out = await c.client.json("POST", taskPath(params.id!, "/accept"), { body: { ...body, expectedVersion: body.expectedVersion ?? version, inspected, ...(interactive() ? { attentionMs: Date.now() - started } : {}) } }) as { task: Task; confirmed: number; required: number };
+	const out = await c.client.json("POST", taskPath(params.id!, "/accept"), { body: { ...body, expectedVersion: body.expectedVersion ?? version, inspected, ...(terminal ? { attentionMs: Date.now() - started } : {}) } }) as { task: Task; confirmed: number; required: number };
 	if (raw(c, out)) return;
 	say(out.confirmed < out.required ? `已确认 ${out.confirmed}/${out.required} 次；这是不可逆的改动，还要再单独确认一次` : `已验收：${clean(out.task.title)}`);
 };

@@ -2,6 +2,15 @@
 import { SERVER_EN } from "../../../web/tna/locale-en.js";
 
 Object.assign(SERVER_EN, {
+	"见第 {0} 条验收标准": "see criterion {0}",
+	"不可逆：{0}": "Irreversible: {0}",
+	"敏感位置：{0}": "Sensitive areas: {0}",
+	"提交时对照改动核对": "checked against the diff at submission",
+	"已标为误报": "marked as false alarm",
+	"说错了？tna task dismiss-finding {0} {1} \"为什么\"": "Wrong? tna task dismiss-finding {0} {1} \"why\"",
+	"看过了？": "Read it?",
+	"这些区块要先看：{0}\n在终端里运行 tna accept {1} 逐条确认；脚本里用 --inspected 点名，会记为没查看就接受": "Read these sections first: {0}\nRun tna accept {1} in a terminal to confirm them one by one. Scripts name them with --inspected, and the accept is recorded as not viewed",
+	"验证意见说错了：标为误报，那条标准回到由你判断": "A verifier finding is wrong: mark it a false alarm and judge the criterion yourself",
 	"这次没有做反证：{0}": "Checks weren't put to the test this time: {0}", "把新代码故意改坏 {0} 处，检查发现了 {1} 处": "Broke the new code on purpose in {0} {0|place|places}; the checks caught {1}",
 	"检查管不管用": "Do the checks actually work?", "改动前的检查放到新代码上照样通过，没有靠改测试凑绿": "The original checks still pass on the new code, so no test was bent to go green", "改动前的检查放到新代码上不通过": "The original checks fail on the new code",
 	"新测试放到旧代码上会失败，认得出这次改动": "The new tests fail on the old code, so they do detect this change", "新测试放到旧代码上也能通过，看不出它测到了什么": "The new tests also pass on the old code, so it's unclear what they test",
@@ -73,11 +82,9 @@ Object.assign(SERVER_EN, {
 	"放弃的做法": "Rejected approaches",
 	"没把握的地方": "Uncertainties",
 	"留言": "Comments",
-	"看过了按回车；按 Ctrl-C 退出": "Press Enter once you have read it, or Ctrl-C to quit",
 	"确认验收？（第 {0} 次，共需 {1} 次）": "Accept? (confirmation {0} of {1})",
 	"确认验收？": "Accept?",
 	"没有验收": "Not accepted",
-	"这些区块要先看：{0}\n用 tna review {1} 看过之后，加上 --inspected {2}": "Read these sections first: {0}\nRun tna review {1}, then add --inspected {2}",
 	"已确认 {0}/{1} 次；这是不可逆的改动，还要再单独确认一次": "Confirmed {0} of {1} times. This change can't be undone, so it needs another separate confirmation",
 	"已验收：{0}": "Accepted: {0}",
 	"现在不需要确认契约（{0}）": "There's no contract to confirm right now ({0})",
