@@ -770,6 +770,18 @@ it("授权收紧立即作用到已开工与排队的任务；调高不抬已有�
 	for (const id of [running, queued]) assert.equal(h.task(id).contract!.autonomy, "L0");
 }, { slots: 1 });
 
+it("问的时候能超时自动选，之后授权降了就一直等人", async (h) => {
+	h.executor.script = async (run) => run.complete({ status: "decision", decision: { question: "用哪个库", options: [{ label: "A", consequence: "小" }, { label: "B", consequence: "大" }], recommended: 0 } });
+	const id = await h.delegate();
+	h.confirm(id, { autonomy: "L3" });
+	await h.until(() => h.task(id).state === "waiting");
+	assert.equal(h.openRequest(id).timeout.defaultOption, 0);
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L2", sampleRate: 1 });
+	h.clock.at += 7 * 24 * 3_600_000;
+	assert.deepEqual(h.app.tasks.sweepDecisions(h.clock.at), []);
+	assert.equal(h.openRequest(id).status, "open");
+});
+
 it("回滚授权把进行中任务压回默认上限；降到 L1 重开成逐步审批；失败的任务重试时也是新等级", async (h) => {
 	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0 });
 	h.executor.script = async (run) => {

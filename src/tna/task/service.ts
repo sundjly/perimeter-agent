@@ -210,6 +210,8 @@ export class TaskService {
 				const bodies: TaskEventBody[] = [];
 				for (const r of open) {
 					const option = r.timeout.defaultOption;
+					// 问的时候可以替人选，之后授权降了：等人答
+					if (r.kind === "choice" && !["L3", "L4"].includes(task.contract?.autonomy ?? "L0")) continue;
 					if (option === "keep_waiting" || now < r.createdAt + r.timeout.afterMin * 60_000) continue;
 					bodies.push({ type: "decision.resolved", requestId: r.id, option, by: ctx.actor, status: "expired", note: "超时，按默认项处理" });
 				}
