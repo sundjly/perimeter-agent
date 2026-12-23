@@ -1,6 +1,9 @@
 /** 证据包与审阅体验的英文，并入 locale-en.js；写法见那里的说明。 */
 
 export const UI_REVIEW_EN = {
+	"会核对": "Checked",
+	"不核对": "Not checked",
+	"提交时系统对照改动核对，越过了会在审阅卡上标出来": "Compared with the diff at submission; a breach shows on the review card",
 	"尚未校准": "Not calibrated yet",
 	"尚未校准：{0}": "Not calibrated yet: {0}",
 	"核对了 {0} 条约束": "Checked {0} {0|constraint|constraints}",

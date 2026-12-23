@@ -1,10 +1,25 @@
 /** 契约确认：先看待澄清的问题，再看验收标准，一个主按钮确认。 */
 import { h } from "../dom.js";
 import { tr, ts } from "../i18n.js";
+import { parseConstraint } from "../constraints.js";
 import { addSubtask, agentOptions, AUTONOMY_LABELS, confirmRequest, contractEdited, contractForm, contractProblem, describeChanges, droppedRepos, dropSubtask, EFFECT_LABELS, formatTime, orderOptions, rebaseContract, restoreSubtask, rivalOptions, splitTask, stateLabel } from "../model.js";
 import { button, empty, field, heading, input, section, select, tag } from "../ui.js";
 
 const openedAt = new Map();
+
+/** 开工前就看得出哪几条系统会对着改动核对、哪几条只是嘱咐 agent；边改边更新，不重绘整页 */
+function constraintsField(form) {
+	const kinds = h("ul", { className: "plain constraint-kinds" });
+	const paint = () => kinds.replaceChildren(...form.constraints.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
+		const checked = Boolean(parseConstraint(line));
+		return h("li", null, tag(checked ? tr`会核对` : tr`不核对`, checked ? "accent" : "quiet"), " ", line, " ",
+			h("span", { className: "hint" }, checked ? tr`提交时系统对照改动核对，越过了会在审阅卡上标出来` : tr`只写给 agent 看，系统不核对`));
+	}));
+	paint();
+	return h("div", null,
+		field(tr`约束（每行一条）`, h("textarea", { rows: 3, value: form.constraints, data: { key: "constraints" }, on: { input: (e) => { form.constraints = e.target.value; paint(); } } })),
+		kinds);
+}
 const MAX_RIVALS = 3;
 /** 校验没过时该看哪一栏；按提示里的词找，顺序有意义（子任务在前，免得被别的词抢走） */
 const PLACES = [[/子任务|subtask/i, ".subtasks-edit"], [/标准|criteri/i, ".criteria-edit"], [/预算|budget/i, ".grid-fields"], [/规模|size/i, ".sizes"]];
@@ -217,7 +232,7 @@ function renderForm(ctx, task) {
 					}),
 					h("span", null, name))),
 				h("p", { className: "hint" }, tr`同一份契约，互相看不见，各自检查、各自独立验证。你接受其中一份，其余的自动取消。每多一份，预算多用一份。`)),
-			field(tr`约束（每行一条）`, h("textarea", { rows: 3, value: form.constraints, data: { key: "constraints" }, on: { input: (e) => (form.constraints = e.target.value) } }))),
+			constraintsField(form)),
 		section(tr`它能碰什么`,
 			h("p", { className: "scope" },
 				resources.map((r) => tag(`${r.access === "write" ? tr`可改` : tr`只读`} ${r.id}`)),

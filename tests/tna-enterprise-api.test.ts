@@ -276,11 +276,11 @@ describe("基线、规模复核、账单、打断设置的接口", () => {
 		const bad = await h.call("alice", "POST", "/baselines", { project: "alpha", format: "csv", content: `${content}\nA,x,y,Z,0,1` });
 		assert.deepEqual([bad.status, /第 2 条/.test(bad.body.error.message)], [400, true]);
 		assert.equal((await h.call("alice", "POST", "/baselines", { project: "alpha", format: "csv", content })).body.baseline.sufficient, false);
-		const id = requirement("老需求");
-		h.app.store.append(HUMAN("alice"), id, [{ type: "attention.recorded", actor: "alice", surface: "review", ms: 3_600_000 }]);
+		// 凑够 5 个有查看记录的需求，才给 VOAH 和倍数
+		for (let i = 0; i < 5; i++) h.app.store.append(HUMAN("alice"), requirement(`老需求 ${i}`), [{ type: "attention.recorded", actor: "alice", surface: "review", ms: 3_600_000 }]);
 		clock.at += 15 * DAY;
 		const row = async () => (await h.call("alice", "GET", "/metrics?project=alpha")).body.groups.voah.find((g: { size: string | null }) => g.size === null);
-		assert.deepEqual([(await row()).value, (await row()).baseline], [3, null]);
+		assert.deepEqual([(await row()).value, (await row()).baseline], [null, null]);
 		assert.equal((await h.call("root", "POST", "/baselines/alpha/1/lock")).status, 200);
 		assert.deepEqual([Math.round((await row()).multiple), (await row()).baseline.version], [30, 1]);
 		const listed = (await h.call("alice", "GET", "/baselines")).body.projects;
