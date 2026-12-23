@@ -1,7 +1,7 @@
 import { h } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
 import { formatTime, LAYER_LABELS, layerLabel, MEMORY_STATUS_LABELS, SOURCE_LABELS } from "../model.js";
-import { button, checkbox, copyable, empty, field, input, lazyBlock, section, select, tag } from "../ui.js";
+import { button, checkbox, copyable, empty, field, input, lazyBlock, section, select, pickWas, tag, wasChoice, wasOf } from "../ui.js";
 import { batchList } from "./batchlist.js";
 
 const mem = (id) => encodeURIComponent(id);
@@ -77,17 +77,22 @@ function row(ctx, m) {
 				button(ctx, tr`否决`, () => run(() => ctx.api.write(`/memories/${mem(m.id)}/reject`), tr`已否决`), { busyKey: key, key: `${key}:reject` }),
 			],
 			button(ctx, tr`纠正`, () => toggle("correct"), { ariaExpanded: String(panel === "correct"), key: `${key}:correct` }),
-			m.status === "active" && button(ctx, tr`标过期`, () => run(() => ctx.api.write(`/memories/${mem(m.id)}/stale`, {}), tr`已标为过期`), { busyKey: key }),
+			m.status === "active" && button(ctx, tr`标过期`, () => toggle("stale"), { ariaExpanded: String(panel === "stale"), key: `${key}:stale` }),
 			m.canDecide && !RUN_LAYERS.includes(m.layer) && ["active", "proposed"].includes(m.status) && button(ctx, tr`范围与有效期`, () => toggle("scope"), { ariaExpanded: String(panel === "scope"), key: `${key}:scope` }),
 			button(ctx, tr`历史`, () => toggle("history"), { ariaExpanded: String(panel === "history"), key: `${key}:history` }),
 			button(ctx, tr`删除`, () => toggle("delete"), { kind: "quiet", ariaExpanded: String(panel === "delete"), key: `${key}:delete` })),
+		panel === "stale" && h("div", { className: "panel" }, wasChoice(ctx, key),
+			button(ctx, tr`确定标过期`, () => (wasOf(ctx, key) ? run(() => ctx.api.write(`/memories/${mem(m.id)}/stale`, { was: wasOf(ctx, key) }), tr`已标为过期`) : ctx.say(pickWas(), "bad")), { kind: "primary", busyKey: key, key: `${key}:stale:go` })),
 		panel === "correct" && h("div", { className: "panel" },
 			field(tr`正确的内容`, input(ctx, `${key}:content`, { tagName: "textarea", rows: 3, maxLength: 8192, initial: m.content })),
+			m.status === "active" && wasChoice(ctx, key),
 			button(ctx, tr`保存纠正`, () => {
 				const content = ctx.draft(`${key}:content`, m.content).trim();
 				if (!content || content === m.content) return ctx.say(tr`内容没有变化`, "bad");
+				if (m.status === "active" && !wasOf(ctx, key)) return ctx.say(pickWas(), "bad");
 				return run(async () => {
-					const out = await ctx.api.write(`/memories/${mem(m.id)}/correct`, { content });
+					const was = wasOf(ctx, key);
+					const out = await ctx.api.write(`/memories/${mem(m.id)}/correct`, { content, ...(was ? { was } : {}) });
 					ctx.clearDraft(`${key}:content`);
 					return out;
 				}, tr`已保存新版本`);

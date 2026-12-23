@@ -553,7 +553,8 @@ export function foldEvents(events) {
 
 /** 收件箱条目该打开哪一页 */
 export const inboxRoute = (item) =>
-	item.category === "review" ? { view: "review", id: item.taskId }
+	item.recall ? { view: "recall", id: item.recall }
+	: item.category === "review" ? { view: "review", id: item.taskId }
 		: item.id.startsWith("contract:") ? { view: "contract", id: item.taskId }
 			: item.id.startsWith("route:") ? { view: "inbox" }
 			: item.id.startsWith("template:") ? { view: "knowledge", id: "templates", task: item.project }

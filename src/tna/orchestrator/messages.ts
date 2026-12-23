@@ -65,7 +65,7 @@ function defaultTaskType(project: ProjectConfig, text: string, preferred?: strin
 	return bug ?? project.taskTypes[0] ?? "task";
 }
 
-function createTask(core: Core, ctx: Ctx, delegator: string, project: ProjectConfig, input: { kind: Task["kind"]; goal: string; background?: string; taskType?: string; utteranceRefs: string[] }): Task {
+export function createTask(core: Core, ctx: Ctx, delegator: string, project: ProjectConfig, input: { kind: Task["kind"]; goal: string; background?: string; taskType?: string; utteranceRefs: string[] }): Task {
 	return core.store.create(ctx, {
 		kind: input.kind, project: project.id, taskType: defaultTaskType(project, input.goal, input.taskType), title: clip(input.goal.split("\n")[0]!, 80),
 		intent: { goal: input.goal, ...(input.background ? { background: input.background } : {}), utteranceRefs: input.utteranceRefs },

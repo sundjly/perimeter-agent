@@ -14,6 +14,7 @@ import type { View } from "./views.ts";
 const CONTENT = str(8 * 1024);
 const STATUS = oneOf(["proposed", "active", "stale", "rejected"]);
 const NAMES = arr(str(256), 32);
+const WAS = oneOf(["wrong", "outdated"]);
 
 function orHidden<T>(read: () => T): T | undefined {
 	try {
@@ -129,18 +130,21 @@ export function memoryRoutes(app: TnaAppPort): Route[] {
 		}),
 		route("POST", "/memories/:id/confirm", {}, (r) => ({ memory: r.view.memoryView(app.confirmMemory(r.ctx, r.view.memory(r.params.id!).id).memory) })),
 		route("POST", "/memories/:id/reject", {}, (r) => ({ memory: r.view.memoryView(app.memory.reject(r.ctx, r.view.memory(r.params.id!).id)) })),
-		route("POST", "/memories/:id/correct", { body: obj({ content: CONTENT, manifestId: opt(ID) }) }, (r) => {
+		route("POST", "/memories/:id/correct", { body: obj({ content: CONTENT, manifestId: opt(ID), was: opt(WAS) }) }, (r) => {
 			const { content, ...at } = r.body;
 			const out = app.correctMemory(r.ctx, r.view.memory(r.params.id!).id, content, at);
 			return { ...out, memory: r.view.memoryView(out.memory) };
 		}),
-		route("POST", "/memories/:id/stale", { body: obj({ replacementId: opt(ID), manifestId: opt(ID) }) }, (r) => {
+		route("POST", "/memories/:id/stale", { body: obj({ replacementId: opt(ID), manifestId: opt(ID), was: opt(WAS) }) }, (r) => {
 			const { id } = r.view.memory(r.params.id!);
 			if (r.body.replacementId !== undefined) r.view.memory(r.body.replacementId);
 			const { replacementId, ...at } = r.body;
 			const out = app.staleMemory(r.ctx, id, replacementId, at);
 			return { ...out, memory: r.view.memoryView(out.memory) };
 		}),
+		route("POST", "/memories/:id/recall", {}, (r) => app.recallMemory(r.ctx, r.view.memory(r.params.id!).id)),
+		route("GET", "/recalls/:id", {}, (r) => app.recall(r.ctx, r.params.id!)),
+		route("POST", "/recalls/:id", { body: obj({ taskId: ID, action: oneOf(["fine", "fix"]) }) }, (r) => app.actRecall(r.ctx, r.params.id!, r.body)),
 		route("DELETE", "/memories/:id", {}, (r) => {
 			// 合规删除：管理员可以删自己看不见的条目，由记忆服务把关
 			if (!app.isAdmin(r.ctx)) r.view.memory(r.params.id!);

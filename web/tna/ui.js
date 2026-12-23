@@ -111,3 +111,8 @@ export function lazyBlock(res, render) {
 	if (res.state === "error") return h("p", { className: "error-text" }, res.error, " ", h("button", { type: "button", className: "link", on: { click: res.retry } }, tr`重试`));
 	return render(res.value);
 }
+
+/** 纠正或作废一条记忆时要说清是哪一种：只有「原来就错」会追查已经做完的任务 */
+export const wasChoice = (ctx, key) => field(tr`原来就错了，还是从今以后不适用？`, select(ctx, `${key}:was`, [["", tr`请选一个`], ["wrong", tr`原来就是错的：追查用过它的任务`], ["outdated", tr`以后不适用：过去做完的不动`]]));
+export const wasOf = (ctx, key) => ctx.draft(`${key}:was`, "");
+export const pickWas = () => tr`先选一下：原来就错，还是以后不适用`;

@@ -194,6 +194,13 @@ export class MemoryService {
 		if (e?.status === "active" && (e.layer === "task" || e.layer === "working")) this.store.save({ ...e, status: "stale" }, ctx.actor);
 	}
 
+	/** 依据可疑（从出错的任务里学到的）：退回待确认，确认前只在提议人自己的任务里作资料用 */
+	suspect(ctx: Ctx, id: string): void {
+		if (ctx.actor.kind !== "system") throw new TnaError("forbidden", "只有系统可以把记忆退回待确认");
+		const e = this.store.get(ctx, id);
+		if (e?.status === "active") this.store.save({ ...e, status: "proposed", confidence: "low", trust: "data" }, ctx.actor);
+	}
+
 	/** 这个人看得见的现行条目里，没有主题键又与它矛盾的。提醒双方，取舍留给人 */
 	#flagConflicts(ctx: Ctx, entry: MemoryEntry): string[] {
 		if (entry.layer === "task" || entry.layer === "working") return [];
@@ -333,6 +340,13 @@ export class MemoryService {
 
 	#requireAuthority(ctx: Ctx, e: MemoryEntry): void {
 		if (!this.#authorityOver(ctx, e)) throw new TnaError("forbidden", "无权对该层记忆做此操作");
+	}
+
+	/** 看得见且能对它拍板，否则抛错 */
+	requireDecide(ctx: Ctx, id: string): MemoryEntry {
+		const e = this.#visible(ctx, id);
+		this.#requireAuthority(ctx, e);
+		return e;
 	}
 
 	confirm(ctx: Ctx, id: string): WriteResult {

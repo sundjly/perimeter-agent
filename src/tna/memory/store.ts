@@ -253,6 +253,12 @@ export class MemoryStore {
 		return r && (JSON.parse(r.record) as ManifestRecord);
 	}
 
+	/** 装过这一条的所有清单记录 */
+	manifestsWith(tenantId: string, memoryId: string): ManifestRecord[] {
+		return this.db.all<{ record: string }>("SELECT record FROM memory_manifests WHERE tenant_id=? AND instr(record, ?) > 0 ORDER BY id", tenantId, `"memoryId":${JSON.stringify(memoryId)}`)
+			.map((r) => JSON.parse(r.record) as ManifestRecord);
+	}
+
 	idempotent(tenantId: string, key: string): { hash: string; memoryId: string } | undefined {
 		const r = this.db.get<{ hash: string; memory_id: string }>("SELECT hash, memory_id FROM memory_idempotency WHERE tenant_id=? AND key=?", tenantId, key);
 		return r && { hash: r.hash, memoryId: r.memory_id };

@@ -20,6 +20,7 @@ import { batchView } from "./views/batch.js";
 import { adminView } from "./views/admin.js";
 import { cockpitView } from "./views/cockpit.js";
 import { contextView } from "./views/context.js";
+import { recallView } from "./views/recall.js";
 import { contractView } from "./views/contract.js";
 import { inboxView } from "./views/inbox.js";
 import { cliView } from "./views/cli.js";
@@ -33,9 +34,9 @@ import { reviewKey } from "./views/review-keys.js";
 import { taskView } from "./views/task.js";
 import { traceView } from "./views/trace.js";
 
-const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView, knowledge: knowledgeView, integrations: integrationsView, batch: batchView, metrics: metricsView, admin: adminView, cli: cliView };
+const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, recall: recallView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView, knowledge: knowledgeView, integrations: integrationsView, batch: batchView, metrics: metricsView, admin: adminView, cli: cliView };
 const SURFACE = { review: "review", contract: "contract" };
-const TITLES = labels({ inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", observe: "运行观测", knowledge: "项目知识", integrations: "集成", batch: "批量审阅", metrics: "度量", admin: "管理", cli: "登录命令行" });
+const TITLES = labels({ inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", recall: "追回", observe: "运行观测", knowledge: "项目知识", integrations: "集成", batch: "批量审阅", metrics: "度量", admin: "管理", cli: "登录命令行" });
 /** 委派框常驻在这些页的底部；其余页的底部留给操作条，按需弹出 */
 const DOCKED = ["inbox", "task"];
 

@@ -156,6 +156,9 @@ export function makeApp(db: TnaDb) {
 			log("staleMemory", ctx, id, replacementId);
 			return { memory: memory.markStale(ctx, id, replacementId), rerun: false };
 		},
+		recallMemory: (ctx, memoryId) => { log("recallMemory", ctx, memoryId); return {}; },
+		recall: (ctx, recallId) => { throw new TnaError("not_found", `没有追回记录 ${recallId}`); },
+		actRecall: (ctx, recallId) => { throw new TnaError("not_found", `没有追回记录 ${recallId}`); },
 		removeFromManifest: (ctx, manifestId, memoryId) => {
 			log("removeFromManifest", ctx, manifestId, memoryId);
 			memory.removeForTask(ctx, manifestId, memoryId);

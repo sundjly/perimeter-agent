@@ -15,7 +15,7 @@ import type {
 } from "../types.ts";
 import { cardFor, childrenOf, DELIVERY_COLUMNS, type DeliveryRow, deliveryJob, finishAccepted, isSampledNow, liveChildren, recordOutcome, release, startDeliveries, startDelivery, unitsOf } from "./acceptance.ts";
 import type {
-	AcceptInput, ConfirmInput, CorrectionContext, MemoryChange, WorkspaceRef, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
+	AcceptInput, ConfirmInput, CorrectionContext, MemoryChange, RecallAction, WorkspaceRef, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
 } from "./commands.ts";
 import { Core, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
 import type { AgentMemory } from "./agent-memory.ts";
@@ -23,7 +23,8 @@ import { type SessionInput, type SessionMemory, sessionMemory } from "./session-
 import { anchorText, evidenceConfig } from "./evidence.ts";
 import { Learning } from "./learning.ts";
 import * as messages from "./messages.ts";
-import { rerunAffected, restartRun } from "./rerun.ts";
+import { causeLabel, openRecall, recallInbox, type RecallView, recallView, resolveRecall } from "./recall.ts";
+import { noteCorrections, rerunAffected, restartRun } from "./rerun.ts";
 import { askDecision, deliverApprovals, needsPlan, repoOf, resolveSkipped, sameMessages, sweepRunTime } from "./run-loop.ts";
 import { clearJournal, settleUnknown } from "./journal.ts";
 import { pump } from "./scheduler.ts";
@@ -514,6 +515,7 @@ export class TnaApp implements TnaCommands {
 			if (task.state !== "accepted") throw new TnaError("invalid_transition", "只有已验收的任务记逃逸缺陷");
 			core.store.append(plain, taskId, [{ type: "defect.escaped", description: text(description, "缺陷描述"), reportedBy: plain.actor.id }]);
 			recordOutcome(core, plain, task, "escaped");
+			openRecall(core, plain, { kind: "defect", taskId }, true);
 			return core.store.get(plain, taskId);
 		});
 	}
@@ -578,6 +580,7 @@ export class TnaApp implements TnaCommands {
 		const quick = (items: InboxItem[]) => items.map((i) => this.learning.quickConfirm(i, byId.get(i.taskId)));
 
 		extras.push(...messages.pendingAsks(core, ctx));
+		extras.push(...recallInbox(core, ctx));
 		extras.push(...(core.inboxExtras?.(ctx, (t) => projects.has(t.project) && mine(t)) ?? []));
 
 		const day = localDay(prefs.timeZone, now);
@@ -892,7 +895,8 @@ export class TnaApp implements TnaCommands {
 			// 只成了提议时旧条目仍然生效，没有什么要重做
 			const rerun = superseded ? rerunAffected(core, plain.actor, plain.tenantId, [memoryId, superseded], { from }) : false;
 			if (superseded) this.learning.skills.onCorrected(plain, memoryId, entry);
-			return { memory: entry, ...(superseded ? { superseded } : {}), rerun };
+			const recall = superseded ? this.#replaced(plain, [superseded], at.was === "wrong") : {};
+			return { memory: entry, ...(superseded ? { superseded } : {}), rerun, ...recall };
 		});
 	}
 
@@ -910,15 +914,74 @@ export class TnaApp implements TnaCommands {
 
 	#afterReplace(ctx: Ctx, { entry, superseded, replaced }: WriteResult): MemoryChange {
 		const rerun = replaced ? rerunAffected(this.#core, ctx.actor, ctx.tenantId, replaced) : false;
-		return { memory: entry, ...(superseded ? { superseded } : {}), rerun };
+		return { memory: entry, ...(superseded ? { superseded } : {}), rerun, ...(replaced ? this.#replaced(ctx, replaced, false) : {}) };
 	}
 
-	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string, at: CorrectionContext = {}): { memory: MemoryEntry; rerun: boolean } {
+	/** 旧条目不再作数之后：没自动重跑的交给人看；原来就是错的话，连已验收的一起追。只追确认过的 */
+	#replaced(ctx: Ctx, memoryIds: string[], wrong: boolean): { recall?: string } {
+		const core = this.#core;
+		const found = memoryIds.flatMap((memoryId) => {
+			const confirmed = core.memory.store.get(ctx, memoryId)?.confirmedAt !== undefined;
+			return confirmed ? openRecall(core, ctx, { kind: "memory", memoryId }, wrong)?.id ?? [] : [];
+		});
+		return found[0] === undefined ? {} : { recall: found[0] };
+	}
+
+	recallMemory(ctx: Ctx, memoryId: string): { recall?: string } {
+		const core = this.#core;
+		return core.once(ctx, "recallMemory", { memoryId }, (plain) => {
+			// 追回会把学到的记忆退回待确认，要能管这条记忆的人才行
+			const e = core.memory.requireDecide(plain, memoryId);
+			const recall = openRecall(core, plain, { kind: "memory", memoryId: e.id }, true);
+			return recall ? { recall: recall.id } : {};
+		});
+	}
+
+	recall(ctx: Ctx, recallId: string): RecallView {
+		return recallView(this.#core, ctx, recallId);
+	}
+
+	actRecall(ctx: Ctx, recallId: string, input: RecallAction): RecallView {
+		const core = this.#core;
+		return core.once(ctx, "actRecall", { recallId, ...input }, (plain) => {
+			const view = recallView(core, plain, recallId);
+			const entry = view.tasks.find((t) => t.taskId === input.taskId);
+			if (!entry) throw new TnaError("not_found", "追回记录里没有这个任务");
+			const task = core.actable(plain, input.taskId);
+			if (entry.resolved) throw new TnaError("conflict", "这个任务已经处理过了");
+			const done = { by: plain.actor.id, at: core.now() };
+			if (input.action === "fine") resolveRecall(core, plain, recallId, task.id, { ...done, action: "fine" });
+			else if (task.state !== "accepted") {
+				rerunAffected(core, plain.actor, plain.tenantId, entry.via, { from: task, only: true });
+				// 失败或还没开跑的任务没有可打断的运行：下一次开跑时带上更正
+				noteCorrections(core, task, new Set(entry.via));
+				resolveRecall(core, plain, recallId, task.id, { ...done, action: "rerun" });
+			} else resolveRecall(core, plain, recallId, task.id, { ...done, action: "fix", fixTaskId: this.#fixTask(plain, view, task, entry.via) });
+			return recallView(core, plain, recallId);
+		});
+	}
+
+	/** 新开一个任务去修；原任务的记录不动 */
+	#fixTask(ctx: Ctx, view: RecallView, task: Task, via: string[]): string {
+		const core = this.#core;
+		const project = core.project(ctx.tenantId, task.project)!;
+		const created = messages.createTask(core, ctx, ctx.actor.id, project, {
+			kind: "task", taskType: task.taskType, utteranceRefs: [], goal: `复查并修正「${task.title}」`,
+			background: `${causeLabel(view.cause)}。已验收的任务 ${task.id} 可能受影响（追回记录 ${view.id}）。只改依赖它的地方，其余保留。`,
+		});
+		// 错在哪一条由提示词按编号取原文：原文不进任务事件，彻底删除时删得掉
+		noteCorrections(core, created, new Set(via), task);
+		core.settings.db.afterCommit(() => void messages.draftTask(core, ctx.tenantId, created.id));
+		return created.id;
+	}
+
+	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string, at: CorrectionContext = {}): { memory: MemoryEntry; rerun: boolean; recall?: string } {
 		const core = this.#core;
 		return core.once(ctx, "staleMemory", { memoryId, replacementId, ...at }, (plain) => {
 			const from = this.#viewing(plain, at.manifestId);
 			const memory = core.memory.markStale(plain, memoryId, replacementId);
-			return { memory, rerun: rerunAffected(core, plain.actor, plain.tenantId, [memoryId], { from }) };
+			const rerun = rerunAffected(core, plain.actor, plain.tenantId, [memoryId], { from });
+			return { memory, rerun, ...this.#replaced(plain, [memoryId], at.was === "wrong") };
 		});
 	}
 

@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 import { tr, ts } from "../i18n.js";
 import { EXCLUSION_LABELS, formatTime, layerLabel, SOURCE_LABELS } from "../model.js";
-import { button, empty, field, input, lazyBlock, section, select, tag } from "../ui.js";
+import { button, empty, field, input, lazyBlock, section, select, pickWas, tag, wasChoice, wasOf } from "../ui.js";
 
 const done = new Map();
 const mem = (id) => encodeURIComponent(id);
@@ -75,22 +75,25 @@ function item(ctx, manifest, i, memory, memories, { removed, taskType, citedBy }
 		!gone && !memory && h("p", { className: "hint" }, tr`读不到这一条的全文，不能在这里纠正。`),
 		memory && panel === "correct" && h("div", { className: "panel" },
 			field(tr`正确的内容`, input(ctx, `${key}:content`, { tagName: "textarea", rows: 3, maxLength: 8192, initial: memory.content })),
+			wasChoice(ctx, key),
 			button(ctx, tr`保存纠正`, () => {
 				const content = ctx.draft(`${key}:content`, memory.content).trim();
 				if (!content || content === memory.content) return ctx.say(tr`内容没有变化`, "bad");
+				if (!wasOf(ctx, key)) return ctx.say(pickWas(), "bad");
 				return run(async () => {
-					const { rerun } = await ctx.api.write(`/memories/${mem(i.memoryId)}/correct`, { content, manifestId: manifest.id });
+					const out = await ctx.api.write(`/memories/${mem(i.memoryId)}/correct`, { content, manifestId: manifest.id, was: wasOf(ctx, key) });
 					ctx.clearDraft(`${key}:content`);
-					afterChange(ctx, rerun, tr`已纠正，下次运行生效。`);
+					afterChange(ctx, out.rerun, tr`已纠正，下次运行生效。`);
 				});
 			}, { kind: "primary", busyKey })),
 		panel === "stale" && h("div", { className: "panel" },
 			field(tr`换成哪一条（可选）`, select(ctx, `${key}:replacement`, [["", tr`没有替代`], ...memories.filter((m) => m.id !== i.memoryId && m.status === "active").map((m) => [m.id, m.content.slice(0, 60)])])),
-			button(ctx, tr`确定标过期`, () => run(async () => {
+			wasChoice(ctx, key),
+			button(ctx, tr`确定标过期`, () => (!wasOf(ctx, key) ? ctx.say(pickWas(), "bad") : run(async () => {
 				const replacementId = ctx.draft(`${key}:replacement`, "");
-				const { rerun } = await ctx.api.write(`/memories/${mem(i.memoryId)}/stale`, { manifestId: manifest.id, ...(replacementId ? { replacementId } : {}) });
+				const { rerun } = await ctx.api.write(`/memories/${mem(i.memoryId)}/stale`, { manifestId: manifest.id, was: wasOf(ctx, key), ...(replacementId ? { replacementId } : {}) });
 				afterChange(ctx, rerun, tr`已标为过期。`);
-			}), { kind: "primary", busyKey })));
+			})), { kind: "primary", busyKey })));
 }
 
 function whySection(ctx, manifest, memories) {

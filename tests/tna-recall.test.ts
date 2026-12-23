@@ -71,3 +71,132 @@ describe("从任务的清单里纠正：没自述引用也重跑", () => {
 		assert.ok(!blobs.some((b) => Buffer.from(b.bytes).toString("utf8").includes("旧版埋点规范")));
 	});
 });
+
+/** 只有点到了那条规矩才自述引用 */
+const citing = async (run: FakeRun) => {
+	run.write("src/a.ts", run.spec.runId);
+	const cite = /\[(M\d+)\] \(/.exec(run.spec.prompt)?.[1];
+	return run.complete(cite ? { cited: [{ cite }] } : {});
+};
+const accepted = async (h: Harness, text: string, script: typeof citing, extra: { project?: string; actor?: string } = {}): Promise<string> => {
+	h.executor.script = script;
+	const id = await h.run(text, extra);
+	h.accept(id, extra.actor ?? "alice");
+	await h.idle();
+	return id;
+};
+const recalls = (h: Harness, who = "olivia") => h.app.inbox(as(who)).items.filter((i) => i.recall);
+const BAD = "修复登录超时要用旧版埋点规范 v1";
+
+describe("追回错过的结论", () => {
+	test("原来就是错的：自述用过与只装过分开列，学到的记忆退回待确认，只出一条收件箱项", async (h) => {
+		const memory = rule(h, BAD);
+		const used = await accepted(h, "修复登录超时", async (run) => {
+			const out = await citing(run);
+			return { ...out, finalText: out.kind === "completed" ? out.finalText.replace('"status"', '"learned":[{"content":"埋点一律走 v1 的 track()","subject":"埋点"}],"status"') : "" };
+		});
+		const learned = h.app.memory.list(owner).find((m) => m.content.includes("track()"))!;
+		h.app.confirmMemory(owner, learned.id);
+		const loaded = await accepted(h, "修复登录超时的提示文案", silent);
+		const later = await accepted(h, "按埋点 track() 补登录页统计", citing);
+
+		const out = h.app.staleMemory(owner, memory, undefined, { was: "wrong" });
+		assert.ok(out.recall);
+		assert.equal(recalls(h).length, 1);
+		assert.match(recalls(h)[0]!.ask, /自述/);
+		const view = h.app.recall(owner, out.recall);
+		assert.deepEqual(view.tasks.map((t) => [t.taskId, t.strength]).sort(), [[used, "cited"], [later, "cited"], [loaded, "loaded"]].sort());
+		assert.ok(view.tasks.find((t) => t.taskId === later)!.via.includes(learned.id), "经由学到的记忆传过来");
+		assert.equal(view.tasks[0]!.strength, "cited");
+		assert.deepEqual(view.learned.map((l) => [l.memoryId, l.demoted, l.status]), [[learned.id, true, "proposed"]]);
+		assert.equal(view.truncated, false);
+		assert.equal(h.task(used).state, "accepted");
+		// 同一起因再来一次仍是那一条
+		assert.equal(h.app.recallMemory(owner, memory).recall, out.recall);
+		assert.equal(recalls(h).length, 1);
+	});
+
+	test("仍然没问题要记名；开修复任务不动已验收的记录；处理完收件箱项消失", async (h) => {
+		const memory = rule(h, BAD);
+		const used = await accepted(h, "修复登录超时", citing);
+		const loaded = await accepted(h, "修复登录超时的提示文案", silent);
+		const recall = h.app.correctMemory(owner, memory, "修复登录超时要用埋点规范 v2", { was: "wrong" }).recall!;
+		const before = h.task(used);
+		const fine = h.app.actRecall(alice, recall, { taskId: loaded, action: "fine" });
+		assert.equal(fine.tasks.find((t) => t.taskId === loaded)!.resolved!.by, "alice");
+		assert.equal(h.task(loaded).decisions.at(-1)!.by.id, "alice");
+		assert.throws(() => h.app.actRecall(alice, recall, { taskId: loaded, action: "fine" }), /已经处理过/);
+		h.executor.script = silent;
+		const fixed = h.app.actRecall(alice, recall, { taskId: used, action: "fix" });
+		const fixId = fixed.tasks.find((t) => t.taskId === used)!.resolved!.fixTaskId!;
+		await h.idle();
+		assert.equal(h.task(used).state, "accepted");
+		assert.equal(h.task(used).submissions, before.submissions);
+		assert.ok(h.task(fixId).intent.background!.includes(used));
+		assert.ok(!h.task(fixId).intent.background!.includes("v1"), "原文不进事件");
+		h.confirm(fixId);
+		await h.idle();
+		assert.match(h.executor.specs.at(-1)!.prompt, /上下文更正[^\n]*v1[^\n]*v2/);
+		assert.deepEqual(recalls(h), []);
+	});
+
+	test("从今以后不适用：不追已验收的；没验收、只装过的列出来，不偷偷重跑", async (h) => {
+		const memory = rule(h, BAD);
+		await accepted(h, "修复登录超时", citing);
+		h.executor.script = silent;
+		const pending = await h.run("修复登录超时的提示文案");
+		const out = h.app.staleMemory(owner, memory);
+		assert.equal(out.rerun, false);
+		const view = h.app.recall(owner, out.recall!);
+		assert.deepEqual(view.tasks.map((t) => [t.taskId, t.strength]), [[pending, "loaded"]]);
+		assert.equal(h.task(pending).runs, 1);
+		h.app.actRecall(alice, out.recall!, { taskId: pending, action: "fix" });
+		await h.idle();
+		assert.equal(h.task(pending).runs, 2);
+		assert.match(h.executor.specs.at(-1)!.prompt, /上下文更正/);
+	});
+
+	test("逃逸缺陷：沿学到的记忆往下找，一条收件箱项", async (h) => {
+		const first = await accepted(h, "修复登录超时", async (run) => {
+			run.write("src/a.ts", "x");
+			return run.complete({ learned: [{ content: "登录超时的重试次数固定为 9", subject: "重试" }] });
+		});
+		h.app.confirmMemory(owner, h.app.memory.list(owner).find((m) => m.content.includes("固定为 9"))!.id);
+		const second = await accepted(h, "调整登录超时的重试次数", citing);
+		h.app.reportDefect(alice, first, "线上重试风暴");
+		assert.equal(recalls(h, "alice").length, 1);
+		const view = h.app.recall(alice, recalls(h, "alice")[0]!.recall!);
+		assert.deepEqual(view.tasks.map((t) => t.taskId), [second]);
+		assert.equal(view.learned[0]!.status, "proposed");
+	});
+
+	test("一层层传下去，到头了要说没走完", async (h) => {
+		const memory = rule(h, "链条第0环：修复登录超时");
+		for (let i = 1; i <= 6; i++) {
+			await accepted(h, `修复登录超时的链条 ${i}`, async (run) => {
+				run.write("src/a.ts", String(i));
+				const cite = new RegExp(`\\[(M\\d+)\\] \\([^\\n]*链条第${i - 1}环`).exec(run.spec.prompt)![1]!;
+				return run.complete({ cited: [{ cite }], learned: [{ content: `链条第${i}环：修复登录超时`, subject: `链${i}` }] });
+			});
+			h.app.confirmMemory(owner, h.app.memory.list(owner).find((m) => m.content.startsWith(`链条第${i}环`))!.id);
+		}
+		const view = h.app.recall(owner, h.app.recallMemory(owner, memory).recall!);
+		assert.equal(view.truncated, true);
+		assert.equal(view.depthCap, 4);
+		assert.equal(view.learned.length, 4);
+	});
+
+	test("看不见的任务和记忆只报个数；旁人没有权限动手", async (h) => {
+		const memory = h.app.writeMemory(as("root"), { namespace: "org", layer: "org", content: BAD, source: { kind: "human_stated", ref: "t", author: "root" } }).memory.id;
+		await accepted(h, "修复登录超时", citing);
+		const hidden = await accepted(h, "修复登录超时", citing, { project: "secret", actor: "mallory" });
+		const recall = h.app.staleMemory(as("root"), memory, undefined, { was: "wrong" }).recall!;
+		const view = h.app.recall(alice, recall);
+		assert.equal(view.hiddenTasks, 1);
+		assert.ok(!JSON.stringify(view).includes(hidden));
+		assert.throws(() => h.app.actRecall(alice, recall, { taskId: hidden, action: "fine" }), /没有这个任务/);
+		assert.throws(() => h.app.actRecall(as("wendy"), recall, { taskId: view.tasks[0]!.taskId, action: "fine" }), /只有委派人/);
+		assert.throws(() => h.app.recall(as("olivia", "t2"), recall), /不存在/);
+		assert.throws(() => h.app.recallMemory(as("wendy"), memory), /无权/);
+	});
+});

@@ -12,6 +12,8 @@ import type {
 import type { TemplateConfig } from "./templates.ts";
 
 /** 自由文本入口的上限：接口层与编排器共用，避免接口放行、编排器又拒绝 */
+import type { RecallView } from "./recall.ts";
+
 export const INPUT_LIMITS = { text: 16 * 1024, title: 500, url: 2000 } as const;
 
 export interface ProjectConfig {
@@ -49,8 +51,12 @@ export interface TenantConfig {
 export interface CorrectionContext {
 	/** 人是在这份清单上动的手：它所属的任务装过就重做 */
 	manifestId?: string;
+	/** wrong = 原来就是错的，追回用过它的结论；outdated（缺省）= 从今以后不适用 */
+	was?: "wrong" | "outdated";
 }
-export interface MemoryChange { memory: MemoryEntry; superseded?: string; rerun: boolean }
+/** recall = 有要人过一遍的任务时，那条追回记录的 id */
+export interface MemoryChange { memory: MemoryEntry; superseded?: string; rerun: boolean; recall?: string }
+export interface RecallAction { taskId: string; action: "fine" | "fix" }
 
 export interface MessageInput {
 	text: string;
@@ -179,7 +185,11 @@ export interface TnaCommands {
 
 	/** 纠正类操作：影响过当前结果的任务会带着修正后的上下文重跑，返回 rerun=true */
 	correctMemory(ctx: Ctx, memoryId: string, content: string, at?: CorrectionContext): MemoryChange;
-	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string, at?: CorrectionContext): { memory: MemoryEntry; rerun: boolean };
+	staleMemory(ctx: Ctx, memoryId: string, replacementId?: string, at?: CorrectionContext): { memory: MemoryEntry; rerun: boolean; recall?: string };
+	/** 这条记忆原来就是错的：找出用过它的任务。没有要看的返回空 */
+	recallMemory(ctx: Ctx, memoryId: string): { recall?: string };
+	recall(ctx: Ctx, recallId: string): RecallView;
+	actRecall(ctx: Ctx, recallId: string, input: RecallAction): RecallView;
 	removeFromManifest(ctx: Ctx, manifestId: string, memoryId: string): { rerun: boolean };
 
 	resolveProposal(ctx: Ctx, proposalId: string, confirm: boolean, content?: string): PolicyProposal;

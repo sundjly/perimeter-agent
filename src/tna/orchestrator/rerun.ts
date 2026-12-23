@@ -19,26 +19,34 @@ export function restartRun(core: Core, tenantId: string, taskId: string, reason:
 	core.settings.db.afterCommit(() => core.abort(tenantId, taskId));
 }
 
+/** 装过这些条目中任一条的最后一份清单 */
+function holding(core: Core, task: Task, ids: ReadonlySet<string>) {
+	const items = (manifestId: string) => core.memory.store.getManifest(task.tenantId, manifestId)?.manifest.items ?? [];
+	const id = task.manifests.findLast((m) => items(m).some((i) => ids.has(i.memoryId)));
+	return id === undefined ? undefined : { id, items: items(id).filter((i) => ids.has(i.memoryId)) };
+}
+
 /**
  * 这条记忆影响过该任务当前的结果吗：条目在当前清单里，并且运行还在进行（它正拿着这条），
- * 或者本任务某次运行的报告引用过它。人是在这个任务的清单上动手的（forced），装过就算，不看 agent 自述。
+ * 或者本任务某次运行的报告引用过它。人指着这个任务动手的（forced），装过就算，不看 agent 自述。
  */
 function influenced(core: Core, task: Task, ids: ReadonlySet<string>, forced: boolean): boolean {
-	const items = (manifestId: string) => core.memory.store.getManifest(task.tenantId, manifestId)?.manifest.items ?? [];
-	const latest = task.manifests.at(-1);
-	if (!latest || !items(latest).some((i) => ids.has(i.memoryId))) return false;
+	const found = holding(core, task, ids);
+	if (!found) return false;
+	if (forced) return true;
+	if (found.id !== task.manifests.at(-1)) return false;
 	const { activeRun, repair } = core.state(task.tenantId, task.id);
-	if (forced || activeRun || repair) return true;
-	return task.manifests.some((m) => items(m).some((i) => ids.has(i.memoryId) && i.usage?.cited));
+	if (activeRun || repair) return true;
+	return task.manifests.some((m) => core.memory.store.getManifest(task.tenantId, m)?.manifest.items.some((i) => ids.has(i.memoryId) && i.usage?.cited));
 }
 
 /** 记下错在哪一条，下一次运行的提示词要说清。只存编号，正文彻底删除时不会在这里留一份 */
-function noteCorrections(core: Core, task: Task, ids: ReadonlySet<string>): void {
-	const latest = task.manifests.at(-1)!;
-	const found = core.memory.store.getManifest(task.tenantId, latest)!.manifest.items.filter((i) => ids.has(i.memoryId));
+export function noteCorrections(core: Core, task: Task, ids: ReadonlySet<string>, source = task): void {
+	const found = holding(core, source, ids);
+	if (!found) return;
 	core.update(task.tenantId, task.id, (s) => {
 		const kept = (s.corrections ?? []).filter((c) => !ids.has(c.memoryId));
-		s.corrections = [...kept, ...found.map((i) => ({ memoryId: i.memoryId, manifestId: latest }))];
+		s.corrections = [...kept, ...found.items.map((i) => ({ memoryId: i.memoryId, manifestId: found.id }))];
 	});
 }
 

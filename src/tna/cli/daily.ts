@@ -13,7 +13,8 @@ import type { TaskSummary } from "../api/views.ts";
 import type { Call, Globals } from "./args.ts";
 import { UsageError } from "./args.ts";
 import { ApiError, type Client } from "./client.ts";
-import { bold, clean, cyan, dim, green, red, shortId, table, yellow } from "./render.ts";
+import type { RecallView } from "../orchestrator/recall.ts";
+import { bold, clean, cyan, dim, generic, green, red, shortId, table, yellow } from "./render.ts";
 
 export interface Context {
 	client: Client;
@@ -334,7 +335,56 @@ const inbox: Handler = async (c) => {
 		console.log(`\n${ts(ask)}`);
 		for (const [i, o] of decision.options.entries()) console.log(`  ${ts(o.label)}  ${cyan(`tna message reassign ${decision.id} ${routes[i] ? `--task-id ${routes[i]}` : "--new-task"}`)}`);
 	}
-	console.log(`\n→ ${cyan(`tna show ${shortId(items[0]!.taskId)}`)}`);
+	console.log(`\n→ ${cyan(items[0]!.recall ? `tna recall show ${items[0]!.recall}` : `tna show ${shortId(items[0]!.taskId)}`)}`);
+};
+
+// ── 记忆与追回 ──
+
+function recallText(r: RecallView): string {
+	const when = (t: RecallView["tasks"][number]): string => [
+		t.acceptedAt === undefined ? stateLabel(t.state) : ts(`验收于 ${formatTime(t.acceptedAt)}（${t.acceptedBy}）`),
+		t.resolved ? ts(t.resolved.action === "fine" ? "仍然没问题" : t.resolved.action === "fix" ? "已开修复任务" : "带着更正重跑") + ` · ${t.resolved.by}` : "",
+	].filter(Boolean).join(" · ");
+	const group = (strength: string, mark: string, title: (n: number) => string): string[] => {
+		const hits = r.tasks.filter((t) => t.strength === strength);
+		return hits.length ? [`  ${mark} ${ts(title(hits.length))}`, ...hits.map((t) => `      ${cyan(shortId(t.taskId))} ${text(t.project)} · ${text(t.title)} · ${when(t)}`)] : [];
+	};
+	return [
+		...(r.causeText ? [`  ${dim(clean(r.causeText))}`] : []),
+		...group("cited", red("✗"), (n) => `${n} 个任务的 agent 自述用过它`),
+		...group("loaded", "·", (n) => `${n} 个任务装过它，没有用过的迹象`),
+		...(r.hiddenTasks ? [`  · ${ts(`另有 ${r.hiddenTasks} 个任务你看不到`)}`] : []),
+		...(r.learned.length ? [`  ${yellow("!")} ${ts(`${r.learned.length} 条记忆是从受影响的任务里学到的：`)}`, ...r.learned.map((l) => `      ${l.memoryId} ${ts(l.demoted ? "已退回待确认" : "请看一眼")} ${dim(clean(l.content))}`)] : []),
+		...(r.hiddenMemories ? [`  ! ${ts(`另有 ${r.hiddenMemories} 条记忆你看不到`)}`] : []),
+		...r.decisions.map((d) => `  ? ${text(d.question)} → ${text(d.choice)} (${clean(d.by)})`),
+		...r.grants.map((g) => `  ${yellow("!")} ${ts(`靠这些任务攒出的自动验收授权仍生效：${g.taskType} · ${g.repo}（要收回用 tna grant rollback）`)}`),
+		...(r.truncated ? [`  ${yellow("!")} ${ts(`只追了 ${r.depthCap} 层，再往后的没有查`)}`] : []),
+		...(r.tasks.some((t) => !t.resolved) ? [`\n→ ${cyan(`tna recall act ${r.id} <taskId> fine|fix`)}`] : []),
+	].join("\n");
+}
+
+const showRecall = async (c: Context, id: string): Promise<void> => {
+	const out = await c.client.json("GET", `/recalls/${encodeURIComponent(id)}`) as RecallView;
+	if (!raw(c, out)) console.log(recallText(out));
+};
+
+const recall: Handler = async (c) => {
+	const out = await c.client.json("POST", `/memories/${encodeURIComponent(c.call.params.id!)}/recall`, { body: {} }) as { recall?: string };
+	if (out.recall) return showRecall(c, out.recall);
+	if (!raw(c, out)) say("没有需要追回的任务");
+};
+const recallShow: Handler = (c) => showRecall(c, c.call.params.id!);
+
+/** 改掉或作废记忆时问清是哪一种；不在终端里又没给 --was 就按「以后不适用」，并说一声 */
+const retire = (verb: "correct" | "stale"): Handler => async (c) => {
+	const { params, body, given, globals } = c.call;
+	let was = body.was as string | undefined;
+	if (!given.has("was") && interactive() && !globals.json) was = await yes("它原来就是错的吗？是：追查用过它的任务；否：只是从今以后不适用") ? "wrong" : "outdated";
+	const out = await c.client.json("POST", `/memories/${encodeURIComponent(params.id!)}/${verb}`, { body: { ...body, ...(was ? { was } : {}) } }) as { recall?: string };
+	if (raw(c, out)) return;
+	console.log(generic(out as Parameters<typeof generic>[0]));
+	if (!was) say("没有追查过去做完的任务；如果它原来就是错的，运行 tna memory recall");
+	if (out.recall) console.log(`\n→ ${cyan(`tna recall show ${out.recall}`)}`);
 };
 
 const tasks: Handler = async (c) => {
@@ -490,6 +540,6 @@ const brief: Handler = async (c) => {
 	console.log(out.markdown.split("\n").map(text).join("\n"));
 };
 
-export const HANDLERS: Record<string, Handler> = { "task brief": brief, "message undo": undo, "device pair": pairDevice, delegate, inbox, tasks, show, confirm, decide, review, accept, diff, watch, wait, "release confirm": releaseConfirm, "task events": events };
+export const HANDLERS: Record<string, Handler> = { "task brief": brief, "message undo": undo, "device pair": pairDevice, delegate, inbox, tasks, show, confirm, decide, review, accept, diff, watch, wait, "release confirm": releaseConfirm, "task events": events, "memory recall": recall, "recall show": recallShow, "memory correct": retire("correct"), "memory stale": retire("stale") };
 /** 命令自己加的旗标 */
 export const EXTRA: Record<string, Record<string, { type: "string" | "boolean"; multiple?: true }>> = { confirm: { step: { type: "string", multiple: true }, assign: { type: "string", multiple: true } }, wait: { timeout: { type: "string" } } };
