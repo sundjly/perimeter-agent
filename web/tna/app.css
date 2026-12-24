@@ -933,3 +933,25 @@ td .goal-state { display: flex; }
 .practice-card a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .practice-rows { margin: 0 0 var(--s4); }
 .practice-rows .practice-card { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--card); }
+.notice.practice > :is(.practice-toggle, .practice-copy) { display: none; }
+@media (max-width: 600px) {
+	.notice.practice { gap: 0 var(--s2); padding: var(--s1) var(--s1) var(--s1) var(--s3); }
+	.notice.practice > strong { display: none; }
+	.notice.practice > .practice-toggle { flex: 1; display: flex; align-items: center; gap: var(--s1); min-width: 0; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-size: 14px; font-weight: 600; text-align: left; white-space: nowrap; cursor: pointer; }
+	.notice.practice.open > .practice-toggle .icon { transform: rotate(180deg); }
+	.notice.practice > .practice-copy { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 13px; white-space: nowrap; }
+	.notice.practice > .practice-copy code { font-size: 11px; }
+	.notice.practice > .practice-copy code { user-select: none; }
+	.notice.practice:not(.open) > span { display: none; }
+	.notice.practice > span:not(.row) { flex-basis: 100%; padding: var(--s1) var(--s2) 0 0; }
+	.notice.practice > .row { margin: var(--s2) 0; }
+	.notice.practice > .row .btn { display: none; }
+	/* 手机上没有回车快捷键可用；省下的地方给项目和类型 */
+	.delegate-tools .keys { display: none; }
+	/* 在任务页交办别的事时有三个选择器：收紧间距，发送按钮不许压扁 */
+	.delegate-tools { gap: 2px; }
+	.delegate-tools select { padding: 0 4px; }
+	.delegate-tools .send { flex: none; }
+	.delegate-tools .voice { margin-left: auto; }
+	.delegate-tools .voice + .send { margin-left: 0; }
+}

@@ -166,6 +166,8 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin-right: 4px;
 @media (prefers-reduced-motion: reduce) { .voice-dot, .spinner { animation: none; } }
 
 @media (hover: none) { .doc-content > .doc-note { opacity: 1; } .review-keys { display: none; } }
+/* 触屏或窄屏按不了单键快捷键 */
+@media (pointer: coarse), (max-width: 600px) { .review-keys { display: none; } }
 @media (max-width: 640px) {
 	.phone-only { display: revert; }
 	p.notice.phone-only { display: flex; }

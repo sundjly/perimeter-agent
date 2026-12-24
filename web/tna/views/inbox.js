@@ -1,5 +1,5 @@
 import { writeClipboard } from "../browser.js";
-import { h } from "../dom.js";
+import { h, icon } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
 import { batchEligibility, categoryLabel, CATEGORY_LABELS, formatDuration, formatTime, inboxRoute, toneOf, verdictView } from "../model.js";
 import { button, empty, field, input, riskChip } from "../ui.js";
@@ -149,12 +149,23 @@ function categoryChips(ctx, items, picked) {
 	return h("div", { className: "chips", role: "group", ariaLabel: tr`按类别看` }, chip("", tr`全部`, items.length), counts.map(([c, n]) => chip(c, categoryLabel(c), n)));
 }
 
-/** `tna try` 的练习：哪些是演的、哪些是真的，都写明白 */
-const practiceNote = (ctx) => h("div", { className: "notice practice" },
-	h("strong", null, tr`这是练习`),
-	h("span", null, tr`示例仓库里三件事同时在进行。agent 照剧本走，会犯错；策略、测试、改动和审阅都是真的。关掉就什么都不留。`),
-	h("span", { className: "row" }, tr`用在自己的仓库里：`, h("code", null, "npx tna-cli"),
-		button(ctx, tr`复制`, () => writeClipboard("npx tna-cli").then(() => ctx.say(tr`已复制`), () => ctx.say(tr`无法自动复制，请选中文字后手动复制。`, "bad")), { kind: "quiet", key: "practice:copy" })));
+/** `tna try` 的练习：哪些是演的、哪些是真的，都写明白。窄屏默认只占一行，点开看全文 */
+const practiceNote = (ctx) => {
+	const open = ctx.isOpen("practice");
+	const copy = () => writeClipboard("npx tna-cli").then(() => ctx.say(tr`已复制`), () => {
+		// 手动复制要看得见那行命令
+		ctx.setOpen("practice", true);
+		ctx.say(tr`无法自动复制，请选中文字后手动复制。`, "bad");
+	});
+	return h("div", { className: open ? "notice practice open" : "notice practice" },
+		h("strong", null, tr`这是练习`),
+		h("button", { type: "button", className: "practice-toggle", ariaExpanded: String(open), data: { key: "practice:toggle" }, on: { click: () => ctx.setOpen("practice", !open) } },
+			tr`这是练习`, icon("down")),
+		button(ctx, [tr`复制`, h("code", null, "npx tna-cli")], copy, { kind: "practice-copy", key: "practice:copy-compact" }),
+		h("span", null, tr`示例仓库里三件事同时在进行。agent 照剧本走，会犯错；策略、测试、改动和审阅都是真的。关掉就什么都不留。`),
+		h("span", { className: "row" }, tr`用在自己的仓库里：`, h("code", null, "npx tna-cli"),
+			button(ctx, tr`复制`, copy, { kind: "quiet", key: "practice:copy" })));
+};
 
 export const inboxView = {
 	async load(ctx) {
