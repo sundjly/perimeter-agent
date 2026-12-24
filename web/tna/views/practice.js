@@ -16,12 +16,10 @@ export function practiceCard(ctx, taskId, goal, open) {
 		h("pre", null, h("code", null, "npx tna-cli")),
 		h("div", { className: "row" },
 			button(ctx, tr`复制命令`, copy, { kind: "primary", key: `practice:${taskId}:copy` }),
-			h("a", {
-				className: "btn", href: "#/inbox", data: { key: `practice:${taskId}:back` },
-				// 看过了：收件箱里不再挡着示例任务
-				on: { click: () => {
-					ctx.setDraft(dismissKey(taskId), "1");
-					ctx.render();
-				} },
-			}, tr`回到示例任务`)));
+			// 看过了：收件箱里不再挡着示例任务
+			button(ctx, tr`回到示例任务`, () => {
+				ctx.setDraft(dismissKey(taskId), "1");
+				ctx.go({ view: "inbox" });
+				ctx.render();
+			}, { key: `practice:${taskId}:back` })));
 }

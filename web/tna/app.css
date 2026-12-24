@@ -930,7 +930,6 @@ td .goal-state { display: flex; }
 .practice-card blockquote { margin: var(--s2) 0 var(--s3); padding-left: var(--s3); border-left: 3px solid var(--line-strong); overflow-wrap: anywhere; }
 .practice-card p { margin: 0 0 var(--s1); }
 .practice-card pre { margin: 0 0 var(--s3); padding: var(--s3) var(--s4); font-size: 20px; font-weight: 600; user-select: all; }
-.practice-card a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .practice-rows { margin: 0 0 var(--s4); }
 .practice-rows .practice-card { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--card); }
 .notice.practice > :is(.practice-toggle, .practice-copy) { display: none; }

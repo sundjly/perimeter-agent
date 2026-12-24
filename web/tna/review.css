@@ -230,7 +230,7 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin-right: 4px;
 /* 右侧图标条指向的区块这时不在页面上 */
 #shell:has(.done-card) #rail { display: none; }
 .done-card { max-width: 560px; margin: var(--s5) auto; padding: 28px var(--s5) var(--s5); text-align: center; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--card); box-shadow: var(--shadow); }
-.done-mark { width: 84px; height: 84px; fill: none; stroke: var(--pass); stroke-width: 4.5; stroke-linecap: round; stroke-linejoin: round; }
+.icon.done-mark { width: 84px; height: 84px; fill: none; stroke: var(--pass); stroke-width: 4.5; stroke-linecap: round; stroke-linejoin: round; }
 .done-mark circle { fill: color-mix(in oklab, var(--pass) 11%, transparent); stroke-width: 3; transform: rotate(-90deg); transform-origin: center; }
 /* --since 是验收到现在的负毫秒数：重绘后从原处接着画 */
 .done-mark circle, .done-mark path { stroke-dasharray: 1 1; animation: done-draw .45s var(--ease) var(--since) backwards; }

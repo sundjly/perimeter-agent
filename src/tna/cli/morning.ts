@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { currentLang } from "../../../web/tna/i18n.js";
 import { drop, keep, type Night, nightsDir } from "./tonight.ts";
 
-const PAGE = join(import.meta.dirname, "../../../web/tna/morning.html");
+const PAGE = join(import.meta.dirname, "morning.html");
 
-export function morningPage(root: string, night: Night, live: string): string {
+export function morningPage(root: string, night: Night, live: string, nonce: string): string {
 	const shelf = join(nightsDir(root), night.id);
 	const show = (id: string, file: string | undefined, side: string): Record<string, string> => {
 		if (!file) return {};
@@ -20,7 +20,7 @@ export function morningPage(root: string, night: Night, live: string): string {
 		cards: night.cards.map((c) => ({ ...c, ...show(c.id, c.before, "before"), ...show(c.id, c.after, "after") })),
 	};
 	// 内容来自 agent，不能让它提前结束这段脚本
-	return readFileSync(PAGE, "utf8").replace('{"cards":[]}', () => JSON.stringify(data).replaceAll("<", "\\u003c"));
+	return readFileSync(PAGE, "utf8").replaceAll("NONCE", nonce).replace('{"cards":[]}', () => JSON.stringify(data).replaceAll("<", "\\u003c"));
 }
 
 const body = async (req: IncomingMessage): Promise<Record<string, unknown>> => {
@@ -36,16 +36,17 @@ export async function serveMorning(root: string, night: Night): Promise<Morning>
 	const same = (given: string) => given.length === key.length && timingSafeEqual(Buffer.from(given), Buffer.from(key));
 	let finish = () => {};
 	const done = new Promise<void>((r) => { finish = r; });
+	const nonce = randomBytes(16).toString("base64");
 	const server = createServer((req, res) => {
 		const send = (status: number, type: string, content: string | Buffer) => void res.writeHead(status, {
 			"content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
-			"content-security-policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+			"content-security-policy": `default-src 'none'; img-src 'self'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'`,
 		}).end(content);
 		void (async () => {
 			const [, given = "", ...rest] = (req.url ?? "").split("?")[0]!.split("/");
 			if (!same(given)) return send(404, "text/plain", "");
 			const path = rest.join("/");
-			if (req.method === "GET" && path === "") return send(200, "text/html; charset=utf-8", morningPage(root, night, key));
+			if (req.method === "GET" && path === "") return send(200, "text/html; charset=utf-8", morningPage(root, night, key, nonce));
 			const pic = /^pic\/(\d+)\/(before|after)\.png$/.exec(path);
 			if (req.method === "GET" && pic) {
 				const file = join(nightsDir(root), night.id, pic[1]!, `${pic[2]}.png`);

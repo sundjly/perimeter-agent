@@ -583,14 +583,9 @@ function wrong(ctx, card, said) {
 
 /** 画一个圈里打勾。页面会重绘，动画按验收时刻接着走，不从头再来 */
 function checkMark() {
-	const svg = (tag, attrs) => {
-		const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-		for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
-		return el;
-	};
-	const mark = svg("svg", { class: "done-mark", viewBox: "0 0 64 64", "aria-hidden": "true" });
+	const mark = icon("done");
+	mark.classList.add("done-mark");
 	mark.style.setProperty("--since", `${receipt.at - Date.now()}ms`);
-	mark.append(svg("circle", { cx: 32, cy: 32, r: 29, pathLength: 1 }), svg("path", { d: "M19 33.5 28 42.5 46 23.5", pathLength: 1 }));
 	return mark;
 }
 

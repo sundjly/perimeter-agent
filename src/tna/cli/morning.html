@@ -4,8 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>昨晚修好的</title>
-<meta name="claude:search" content="A stack of finished fixes to flip through. Each card shows one spot in a product before and after, says what a user ran into there, and asks to keep or drop it. One card fills the screen; keep and drop buttons sit at the bottom.">
-<style>
+<style nonce="NONCE">
 :root{color-scheme:light dark;--bg:light-dark(#fff,#111214);--ink:light-dark(#15171a,#f1f0ec);--soft:light-dark(#646a73,#a3a7ae);--line:light-dark(#dfe1e5,#2c2f34);--field:light-dark(#ffd23f,#ffd23f);--stage:light-dark(#f0f1f3,#1b1d21);--go:light-dark(#15171a,#ffd23f);--on:light-dark(#fff,#15171a)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
@@ -41,8 +40,8 @@ main.out{animation:out .16s ease-in forwards}@keyframes out{to{opacity:0;transfo
 <header><b id="head"></b><span id="sub"></span><span class="n" id="count"></span></header>
 <main id="main" aria-live="polite"></main>
 <footer id="foot"></footer>
-<script id="night" type="application/json">{"cards":[]}</script>
-<script>
+<script nonce="NONCE" id="night" type="application/json">{"cards":[]}</script>
+<script nonce="NONCE">
 {
 const N = JSON.parse(document.getElementById("night").textContent);
 const zh = (N.lang || "zh") === "zh";
@@ -51,9 +50,7 @@ document.documentElement.lang = zh ? "zh" : "en";
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter((k) => k !== undefined && k !== "")); return e; };
 const cards = N.cards;
-const KEY = "tna-morning-" + (N.id || "");
 let at = 0, side = "after", busy = false, note = "";
-if (!N.live) { try { const saved = JSON.parse(localStorage.getItem(KEY) || "{}"); for (const c of cards) if (saved[c.id]) c.state = saved[c.id]; } catch {} }
 const next = () => { at = cards.findIndex((c) => c.state === "new"); if (at < 0) at = cards.length; };
 next();
 $("head").textContent = N.title || t("昨晚修好的", "Fixed last night");
@@ -72,10 +69,7 @@ async function act(state) {
 			c.state = r.ok ? state : "stuck";
 			c.why = r.ok ? "" : r.why;
 		} catch { note = t("没存上：命令行那头已经关了", "Not saved: the command that serves this page has stopped"); busy = false; return draw(); }
-	} else {
-		c.state = state;
-		try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(cards.map((x) => [x.id, x.state])))); } catch {}
-	}
+	} else c.state = state;
 	$("main").style.setProperty("--to", state === "kept" ? "40px" : "-40px");
 	$("main").classList.add("out");
 	setTimeout(() => { $("main").classList.remove("out"); busy = false; side = "after"; next(); draw(); $("main").scrollTop = 0; }, matchMedia("(prefers-reduced-motion:reduce)").matches ? 0 : 160);
