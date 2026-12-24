@@ -163,6 +163,12 @@ jobs:
           fi
           npx expo prebuild --platform android --no-install
           cd android
+          # 只重试取插件，编译失败不重试。第二次起不信上次记下的「找不到」
+          for n in 1 2 3; do
+            ./gradlew help -q --console=plain $([ "$n" = 1 ] || echo --refresh-dependencies) && break
+            [ "$n" = 3 ] && exit 1
+            sleep $((n * 20))
+          done
           ./gradlew assembleRelease ${{ inputs.release && 'bundleRelease' || '' }} -PreactNativeArchitectures=arm64-v8a,x86_64 --console=plain
       - name: Install Maestro
         run: |
@@ -173,6 +179,17 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      # 镜像一个多 GB，下载偶尔会断；先在这里下好，下一步就不用再下
+      - name: Download the emulator image
+        run: |
+          sudo chown -R "$USER" "$ANDROID_HOME"
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes 2>/dev/null | "$sdk" --licenses > /dev/null || true
+          for n in 1 2 3; do
+            "$sdk" --install 'system-images;android-35;google_apis;x86_64' --channel=0 > /dev/null && break
+            [ "$n" = 3 ] && exit 1
+            sleep $((n * 20))
+          done
       - name: Use it in an emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
