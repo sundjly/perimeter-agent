@@ -2,7 +2,7 @@
   "name": "tna-cli",
   "version": "1.0.0",
   "type": "module",
-  "description": "Your coding agent says all tests pass. Did it change the tests? Check any repository with one command, or hand over whole tasks to Claude Code, Codex and others and review the evidence.",
+  "description": "While you sleep, agents who have never seen your product use it, and what trips them up is fixed by morning. Also checks whether your coding agent bent the tests, and hands whole tasks to Claude Code, Codex and others.",
   "keywords": [
     "coding-agent",
     "claude-code",

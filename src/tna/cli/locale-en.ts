@@ -229,6 +229,9 @@ Object.assign(SERVER_EN, {
 	"注意：没有认出这个仓库的测试命令，在 package.json 的 scripts.test 或 Makefile 的 test 里写上才查得成": "Note: no test command was found in this repository. Add one as scripts.test in package.json or a test target in the Makefile, or nothing can be checked",
 	// ── 认测试命令与帮助 ──
 	"看过这些地方：package.json 里的 test、test:ci、test:unit、unit 脚本和 vitest、jest、mocha、ava 依赖；deno.json；go.mod；Cargo.toml；pytest 配置和 test_*.py；Makefile 和 justfile 里的 test；Gemfile 里的 rspec；phpunit；.NET 测试项目；gradlew；pom.xml；mix.exs": "Looked for: test, test:ci, test:unit or unit scripts and vitest, jest, mocha or ava in package.json; deno.json; go.mod; Cargo.toml; pytest settings and test_*.py files; a test target in a Makefile or justfile; rspec in a Gemfile; phpunit; a .NET test project; gradlew; pom.xml; mix.exs",
+	"你睡觉时，让陌生人用你的产品（要有 Claude Code）": "While you sleep, let strangers use your product (needs Claude Code)",
+	"几个没见过它的 agent 来用，撞到的毛病当晚修好": "Agents who have never seen it use it; what trips them up is fixed",
+	"早上看原来和现在，留或扔": "Flip through before and after, keep or drop",
 	"查测试靠不靠得住（不用账号和配置，不动你的文件）": "Check the tests (no account or config, your files are not touched)",
 	"测试是通过了，但有没有改测试凑绿、哪些行没人看守": "Were tests bent to go green? Which lines are untested?",
 	"在过去的提交里查同样的问题": "The same check on past commits",

@@ -384,6 +384,7 @@ function help(words: string[], all = false): number {
 		const part = (title: string, rows: [string, string][]) => `${bold(ts(title))}\n${table(rows.map(([use, text]) => [`  ${use}`, ts(text)]))}`;
 		console.log([
 			`${bold("TNA")} ${version()}`,
+			part("你睡觉时，让陌生人用你的产品（要有 Claude Code）", [["tna tonight", "几个没见过它的 agent 来用，撞到的毛病当晚修好"], ["tna morning", "早上看原来和现在，留或扔"]]),
 			part("查测试靠不靠得住（不用账号和配置，不动你的文件）", [["tna check", "测试是通过了，但有没有改测试凑绿、哪些行没人看守"], ["tna check --history", "在过去的提交里查同样的问题"], ["tna guard", "Claude Code 每次说做完时自动查一遍"]]),
 			part("试一试，再用完整的 TNA 派活", [["tna try", "示例仓库里练一遍，不用登录"], ["tna", "在仓库里启动并打开浏览器；也可以写 tna start"], ["tna delegate <text>", "交办一件事"], ["tna inbox", "现在需要你处理的事"], ["tna review <id>", "看审阅卡"], ["tna accept <id>", "验收成果"]]),
 			ts("tna help --all 列出全部命令，tna help <名字> 看细节"),

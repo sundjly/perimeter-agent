@@ -1,6 +1,28 @@
-# TNA — your agent says all tests pass. Did it change the tests?
+# TNA — while you sleep, strangers use your product. By morning, what tripped them up is fixed
 
 [简体中文](README.zh-CN.md) · [Docs](docs/tna/README.md) · [HTTP API](docs/tna/http-api.md) · [Changelog](CHANGELOG.md)
+
+Before bed, in your repository:
+
+```bash
+npx tna-cli tonight
+```
+
+A few agents who have never seen your product each come to get something done. They use it the way a customer would and aren't allowed to read the source. Wherever they get stuck, misread something or can't tell whether it worked, that gets fixed the same night. Then someone who doesn't know about the fix walks the same route. If it still isn't smooth, you never see it.
+
+In the morning:
+
+```bash
+npx tna-cli morning
+```
+
+![tna morning: flip through before and after, keep or drop, and what you keep lands on its own branch](docs/images/tonight-en.webp)
+
+There's no ticket to write and no bug report to read. You look at before and after, and keep it or drop it. What you keep waits on its own branch for you to merge. What you drop teaches the next night not to bring you more of the same.
+
+The pictures show three fixes to TNA itself, made with the scripts this command grew out of. The command has had one full run so far, on an open-source to-do app we have nothing to do with: 3 "users" hit 4 snags, and all 4 were fixed and confirmed by someone else, in 11 minutes for about $3.50. [How it works, and what it can't do yet](#how-the-night-goes)
+
+## Your agent says all tests pass. Did it change the tests?
 
 Has it already happened in your repository? This reads your git history and runs nothing:
 
@@ -22,13 +44,13 @@ And have Claude Code checked every time it says it's done:
 npx tna-cli guard
 ```
 
-There's no account, API key, model, configuration or usage tracking. Tests run in a copy, so your files aren't touched. It doesn't matter who wrote the change: Claude Code, Codex, Cursor, T3 Code, Orca or you. You need Node.js 22.19+ and git.
+`check` and `guard` need no account, API key, model or configuration, and there's no usage tracking. Tests run in a copy, so your files aren't touched. It doesn't matter who wrote the change: Claude Code, Codex, Cursor, T3 Code, Orca or you. You need Node.js 22.19+ and git.
 
 No repository at hand? `npx tna-cli check --demo` shows an example. There's also [a GitHub Action](#on-pull-requests). [What it checks, and what it can't](#checking-the-checks)
 
 ## Running more agents than you can watch?
 
-That check is one step of the full TNA: hand over whole tasks, and get called only when it's your decision.
+All of this is built from parts of the full TNA: hand over whole tasks, and get called only when it's your decision.
 
 TNA puts the coding agents you already use to work: Claude Code, Codex, OpenCode and others that speak ACP. If you have none, it comes with one built in, called pi. Say what you want, confirm a short contract that spells out what "done" means, and get on with your day. Agents work in parallel in their own checkouts. TNA runs your tests itself, has **a different model** check the result, and shows you the evidence on one screen to accept or send back.
 
@@ -48,7 +70,22 @@ The real thing finds your installed agents, recognizes your test command and ope
 
 ![Reviewing a change: verdict, risk and evidence on one screen](docs/images/review-en.webp)
 
-[Checking the checks](#checking-the-checks) · [Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Desktop and phone](#desktop-and-phone) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams)
+[How the night goes](#how-the-night-goes) · [Checking the checks](#checking-the-checks) · [Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Desktop and phone](#desktop-and-phone) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams)
+
+## How the night goes
+
+| Step | Who does it |
+|---|---|
+| **Use** | Three "users": one who just found it, one who uses it daily and is in a hurry on a phone, and one with long, messy data in Chinese and accented text. Web pages are really opened, clicked and typed into; command-line tools are really run |
+| **Pick** | Duplicates are merged, and at most five of the worst are kept |
+| **Fix** | Each in its own copy, with a picture of the same spot before and after. Projects that have tests get one for the fix |
+| **Use again** | Someone who doesn't know about the fix walks the same route. If it still isn't smooth, or there's no before and after to show, you don't see it |
+
+Every step is a fresh session. Whoever fixes and whoever checks never see what the other said.
+
+**With nobody watching, what stops it?** It works in copies of your last commit. Your files and branches aren't touched, and a branch is only made once you keep something. Every command goes through a policy first: anything that can't be undone, such as pushing or publishing, is refused. Unclear ones are judged by another model, and if that isn't sure, the step is skipped. The browser opens only addresses on your own computer. It isn't a sandbox, though: your product runs on this computer as you, so use sample data and don't point it at production.
+
+**What it can't do yet.** It works only with Claude Code, on your own account and quota, and needs Chrome, Chromium or Edge for web pages. Your product has to start locally by following its README, and anything behind a sign-in or payment is skipped. It has had one full run, on one small app, and most of what it found was friction rather than serious bugs. A model decides what counts as a snag, so it misses some and shows you some you won't care about. It stops starting new work at an estimated $20; change that with `--usd`, and the numbers with `--people` and `--fixes`.
 
 ## Checking the checks
 
@@ -179,7 +216,7 @@ Checked on 23 December 2026 against each project's own documentation. Both ship 
 
 **Choose Orca** if you want a full workbench: terminals, editor, browser and design mode, SSH and cloud machines, bots in Slack, and the widest choice of agents.
 
-**Choose TNA** if you have more work running than you can watch, and the slow part is specifying it clearly and trusting the result. TNA is new, its apps have only just been built and aren't in the stores, and it delivers pull requests only to GitHub.
+**Choose TNA** if you want your product to keep getting smoother while you are busy elsewhere, or if you have more work running than you can watch and the slow part is specifying it clearly and trusting the result. TNA is new, its apps have only just been built and aren't in the stores, and it delivers pull requests only to GitHub.
 
 Others worth knowing: [Paradev](https://github.com/paradevai/paradev) (formerly Superset) is another desktop workspace for parallel agents, with paid cloud machines. [Claude Squad](https://github.com/smtg-ai/claude-squad) does the same in a terminal, using tmux. [Vibe Kanban](https://github.com/BloopAI/vibe-kanban) also organizes work as tasks, but has announced it is shutting down.
 
