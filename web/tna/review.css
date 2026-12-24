@@ -199,6 +199,12 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin-right: 4px;
 .counter-spots ins::before { content: "+ "; }
 .counter-spots del { color: var(--muted); }
 .line.loose { box-shadow: inset 3px 0 0 var(--needs); }
+/* 窄屏放不下并排的提示，换到代码下面 */
+@media (max-width: 640px) {
+	.line.loose { flex-wrap: wrap; }
+	.line.loose code { flex-basis: calc(100% - 66px); }
+	.line .loose-note { margin-left: 66px; }
+}
 .loose-note { margin-left: var(--s4); padding: 0 var(--s2); border-radius: 4px; background: var(--surface); font-size: 11px; color: var(--needs); }
 
 .verdict-why { flex-basis: 100%; margin: 0; padding-left: 18px; font-size: 15px; font-weight: 400; color: var(--text); }

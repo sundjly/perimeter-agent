@@ -26,6 +26,9 @@
 	--pass: light-dark(#0a6430, #72d796);
 	--add: light-dark(#e0f3e5, #17301f);
 	--del: light-dark(#eeecf2, #2f2b38);
+	/* 成对的增删行里，真正变了的那几个字 */
+	--add-strong: light-dark(#a3e0b4, #2b6b41);
+	--del-strong: light-dark(#f7b6ba, #84333c);
 	/* 下面两组只给风险和不可撤销的操作用 */
 	--r2: light-dark(#7a4a00, #ffd27a);
 	--r2-bg: light-dark(#ffefc7, #3b2c08);
@@ -499,10 +502,13 @@ canvas { display: block; width: 100%; height: auto; border: 1px solid var(--line
 .counts { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
 .plus { color: var(--pass); }
 .minus { color: var(--muted); }
-.code { overflow-x: auto; }
-.code-inner { width: max-content; min-width: 100%; }
-.hunk { font-family: var(--mono); font-size: 12px; color: var(--muted); padding: 2px var(--s3); background: var(--sunken); white-space: pre; }
-.line { display: flex; align-items: baseline; font-family: var(--mono); font-size: 12px; line-height: 20px; white-space: pre; cursor: pointer; }
+.hunk { font-family: var(--mono); font-size: 12px; color: var(--muted); padding: 2px var(--s3) 2px calc(var(--s3) + 2ch); text-indent: -2ch; background: var(--sunken); white-space: pre-wrap; overflow-wrap: anywhere; }
+.line { display: flex; align-items: baseline; font-family: var(--mono); font-size: 12px; line-height: 20px; cursor: pointer; }
+.line code { flex: 1; min-width: 0; padding: 0 var(--s2) 0 var(--hang); text-indent: calc(-1 * var(--hang)); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.line .indent { display: inline-block; max-width: 100%; text-indent: 0; }
+.changed { border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.line.add .changed { background: var(--add-strong); }
+.line.del .changed { background: var(--del-strong); color: var(--text); }
 .line.add { background: var(--add); }
 .line.del { background: var(--del); }
 .line.del code { color: var(--muted); }

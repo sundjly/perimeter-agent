@@ -11,6 +11,7 @@ export interface UiDiffFile {
 	size: number;
 }
 export function parseUnifiedDiff(text: string): UiDiffFile[];
+export function changedParts(lines: UiDiffLine[]): Map<UiDiffLine, [number, number]>;
 export function groupByIntent<F extends { path: string; oldPath: string }>(
 	changeGroups: { intent: string; summary: string; files: string[]; taskId?: string }[],
 	files: F[],

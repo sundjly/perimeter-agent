@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { THEMES as SERVER_THEMES } from "../src/tna/api/routes-trace.ts";
 import { createApi } from "../web/tna/api.js";
 import { normalizeAppearance, THEMES } from "../web/tna/appearance.js";
-import { groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
+import { changedParts, groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
 import { addSubtask, splitTask, orderOptions, droppedRepos, dropSubtask, 	acceptState, batchEligibility, confirmRequest, contractForm, contractEdited, contractProblem, rebaseContract, createAttention, createInspection, createLatest,
 	decisionTiming, describeChanges, describeEvent, foldEvents, formatMetric, formatSample, formatUsd, formatWhen, inboxRoute, isStale, progressText, riskInfo, searchEntries,
 	goalState, niceMax, sidebarGroups, verdictView,
@@ -250,6 +250,22 @@ test("相同路径相同内容的改动合并，来源都记着；不同内容�
 	// 几个子任务同名的意图合成一组
 	const same = group([{ intent: "接入", summary: "甲做法", files: ["a.js"], taskId: "2" }, { intent: "接入", summary: "乙做法", files: ["a.js"], taskId: "3" }] as any, merged);
 	assert.deepEqual(same.map((g: any) => [g.summary, g.files.length, g.missing.length]), [["甲做法；乙做法", 2, 0]]);
+});
+
+test("成对的增删行只标出中间变了的部分，按词对齐；几乎不相干的两行不标", () => {
+	const marked = (...rows: [("del" | "add" | "context"), string][]) => {
+		const lines = rows.map(([kind, text]) => ({ kind, text }));
+		const parts = changedParts(lines);
+		return lines.map((l) => parts.has(l) ? l.text.slice(...parts.get(l)!) : null);
+	};
+	assert.deepEqual(marked(["del", "const a = readRate(usd);"], ["add", "const a = loadRate(usd);"]), ["readRate", "loadRate"]);
+	// 纯插入：删掉的那行没有要标的
+	assert.deepEqual(marked(["del", "\tlog(`${total}`);"], ["add", "\tlog(`${total} (about ${euros})`);"]), [null, " (about ${euros})"]);
+	// 缩进相同不算相同内容
+	assert.deepEqual(marked(["del", "\t\treturn items;"], ["add", "\t\tawait save(order)"]), [null, null]);
+	// 按顺序两两配对，多出来的行和隔着上下文的行不标
+	assert.deepEqual(marked(["del", "x = 1;"], ["del", "y = 2;"], ["add", "x = 3;"], ["add", "y = 4;"], ["add", "y = 5;"]), ["1", "2", "3", "4", null]);
+	assert.deepEqual(marked(["del", "x = 1;"], ["context", ""], ["add", "x = 2;"]), [null, null, null]);
 });
 
 test("保留我的修改：只套人改过的部分；复用的判据 id 不会给旧文字配上新命令", () => {

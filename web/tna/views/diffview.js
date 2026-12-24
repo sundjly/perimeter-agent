@@ -1,5 +1,5 @@
 /** 改动查看：按意图分组，点行号留言，大文件分段渲染。 */
-import { groupByIntent, mergeIdentical, parseUnifiedDiff } from "../diff.js";
+import { changedParts, groupByIntent, mergeIdentical, parseUnifiedDiff } from "../diff.js";
 import { h } from "../dom.js";
 import { labels, tr } from "../i18n.js";
 import { CAUSE_LABELS } from "../model.js";
@@ -79,9 +79,10 @@ function fileBody(ctx, card, file, key, addComment) {
 	for (const [hi, hunk] of file.hunks.entries()) {
 		if (shown >= limit) break;
 		rows.push(h("div", { className: "hunk" }, hunk.header));
+		const changed = changedParts(hunk.lines);
 		for (const [li, line] of hunk.lines.entries()) {
 			if (shown++ >= limit) break;
-			rows.push(lineRow(ctx, card, file, `${key}:${hi}:${li}`, line, addComment, line.kind === "add" && loose.get(`${file.path}:${line.newLine}`)));
+			rows.push(lineRow(ctx, card, file, `${key}:${hi}:${li}`, line, addComment, line.kind === "add" && loose.get(`${file.path}:${line.newLine}`), changed.get(line)));
 		}
 	}
 	return h("div", { className: "file-body" },
@@ -93,7 +94,20 @@ function fileBody(ctx, card, file, key, addComment) {
 		}, { kind: "quiet", key: `${key}:more` }));
 }
 
-function lineRow(ctx, card, file, key, line, addComment, loose) {
+/** 续行比本行缩进再多两格。行首空白单独成块，制表符宽度才不受悬挂缩进影响；文字内容原样不变 */
+function codeCell(text, changed) {
+	const indent = /^[ \t]*/.exec(text)[0];
+	const piece = (from, to) => {
+		const [a, b] = (changed ?? [0, 0]).map((i) => Math.min(Math.max(i, from), to));
+		return b > a ? [text.slice(from, a), h("span", { className: "changed" }, text.slice(a, b)), text.slice(b, to)] : [text.slice(from, to)];
+	};
+	const columns = [...indent].reduce((n, c) => (c === "\t" ? n + 4 - (n % 4) : n + 1), 0);
+	// 缩进很深时封顶，窄屏上续行还得有地方写
+	return h("code", { vars: { "--hang": `${Math.min(columns, 16) + 2}ch` } },
+		indent && h("span", { className: "indent" }, piece(0, indent.length)), piece(indent.length, text.length));
+}
+
+function lineRow(ctx, card, file, key, line, addComment, loose, changed) {
 	const number = line.newLine ?? line.oldLine;
 	const comments = card.comments.filter((c) => file.artifactIds.includes(c.anchor?.artifactId) && c.anchor.path === file.path
 		&& c.anchor.line === number && (c.anchor.quote === undefined || c.anchor.quote === quoteOf(line)));
@@ -105,7 +119,7 @@ function lineRow(ctx, card, file, key, line, addComment, loose) {
 		narrow || !addComment ? h("span", { className: "lineno" }, number)
 			: h("button", { type: "button", className: "lineno", ariaLabel: tr`评论第 ${number} 行`, ariaExpanded: String(open), data: { key } }, number),
 		h("span", { className: "sign" }, SIGN[line.kind]),
-		h("code", null, line.text),
+		codeCell(line.text, changed),
 		loose && h("span", { className: "loose-note", title: loose.to ? tr`改成「${loose.to}」，检查照样通过` : tr`删掉它，检查照样通过` }, tr`改坏了没人发现`));
 	if (!open && comments.length === 0) return row;
 	const textKey = `${key}:text`;
