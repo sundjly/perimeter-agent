@@ -19,7 +19,7 @@ h1{font-size:clamp(24px,4vw,38px);line-height:1.12;margin:0;letter-spacing:-.01e
 .stage{flex:1 1 auto;min-height:240px;display:grid;grid-template-columns:1fr 1fr;gap:16px}
 figure{margin:0;display:flex;flex-direction:column;gap:6px;min-height:0}
 figcaption{font-size:14px;color:var(--soft);font-weight:600}figure.now figcaption{color:var(--ink)}
-.pic{flex:1;min-height:0;background:var(--stage);border-radius:10px;display:grid;place-items:center;overflow:auto;padding:10px}
+.pic{flex:1;min-height:0;grid-template:minmax(0,1fr)/minmax(0,1fr);background:var(--stage);border-radius:10px;display:grid;place-items:center;overflow:auto;padding:10px}
 .pic img{max-width:100%;max-height:100%;object-fit:contain;border-radius:4px;display:block}
 .pic pre{margin:0;align-self:start;justify-self:stretch;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,"Noto Sans Mono CJK SC",monospace;white-space:pre-wrap;overflow-wrap:anywhere}
 .flip{display:none}
@@ -33,7 +33,7 @@ details{font-size:14px;color:var(--soft)}summary{cursor:pointer;min-height:28px}
 .end{display:grid;gap:18px;align-content:start}.end ul{list-style:none;margin:0;padding:0;display:grid}.end li{display:flex;gap:14px;justify-content:space-between;border-top:1px solid var(--line);padding:12px 0}.end li span{flex:none;font-weight:600}.end li.dropped{color:var(--soft)}
 .end code{background:var(--stage);border-radius:8px;padding:12px 14px;display:block;overflow:auto;font-size:14px}
 main.out{animation:out .16s ease-in forwards}@keyframes out{to{opacity:0;transform:translateX(var(--to,30px))}}
-@media(max-width:700px){.stage{grid-template-columns:1fr}.stage figure{display:none}.stage figure.on{display:flex}.flip{display:flex;border:1px solid var(--line);border-radius:12px;padding:3px}.flip button{flex:1;min-height:40px;border:0;border-radius:9px;padding:0}.flip button[aria-pressed=true]{background:var(--ink);color:var(--bg)}kbd{display:none}footer button{padding:0 12px}}
+@media(max-width:700px){.stage{grid-template-columns:1fr;flex:none;min-height:0}.pic{overflow:visible;grid-template:auto/minmax(0,1fr)}.pic img{width:100%;max-height:none}.stage figure{display:none}.stage figure.on{display:flex}.flip{display:flex;border:1px solid var(--line);border-radius:12px;padding:3px}.flip button{flex:1;min-height:40px;border:0;border-radius:9px;padding:0}.flip button[aria-pressed=true]{background:var(--ink);color:var(--bg)}kbd{display:none}footer button{padding:0 12px}}
 @media(prefers-reduced-motion:reduce){main.out{animation:none}}
 </style>
 </head>
@@ -56,9 +56,9 @@ let at = 0, side = "after", busy = false, note = "";
 if (!N.live) { try { const saved = JSON.parse(localStorage.getItem(KEY) || "{}"); for (const c of cards) if (saved[c.id]) c.state = saved[c.id]; } catch {} }
 const next = () => { at = cards.findIndex((c) => c.state === "new"); if (at < 0) at = cards.length; };
 next();
-$("head").textContent = t("昨晚修好的", "Fixed last night");
+$("head").textContent = N.title || t("昨晚修好的", "Fixed last night");
 const people = (N.people || []).length;
-$("sub").textContent = people ? t(`${people} 个没见过它的人用了一晚，撞到 ${N.snagCount} 处`, `${people} strangers used it, ${N.snagCount} things got in their way`) : "";
+$("sub").textContent = N.sub || (people ? t(`${people} 个没见过它的人用了一晚，撞到 ${N.snagCount} 处`, `${people} strangers used it, ${N.snagCount} things got in their way`) : "");
 const picture = (src, text, label, cls) => el("figure", { className: cls }, el("figcaption", { textContent: label }), el("div", { className: "pic" }, src ? el("img", { src, alt: label }) : el("pre", { textContent: text || "" })));
 async function act(state) {
 	if (busy || at >= cards.length) return;
