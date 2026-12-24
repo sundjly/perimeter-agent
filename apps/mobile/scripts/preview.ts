@@ -86,7 +86,7 @@ try {
 		await page.getByText("Back to inbox").click();
 
 		// agent 接着干活，走到打标签又停下来问
-		await page.getByText("Allow bash: git tag v1.1 to run?").first().click();
+		await page.getByText("Allow bash: git tag v1.1?").first().click();
 		await page.getByTestId("option-0").click();
 		await shot("5-tool");
 		await page.getByTestId("decide").click();
