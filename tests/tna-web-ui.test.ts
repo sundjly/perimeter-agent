@@ -1046,6 +1046,24 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await s.close();
 	});
 
+	test("任务页：在跑时列出最近几步，新步骤自己出现；没有步骤时仍是转圈", async () => {
+		const s = await open({ hash: "#/task/t-running" });
+		const { page, fx } = s;
+		const rows = page.locator(".activity-step");
+		await rows.first().waitFor();
+		assert.ok((await rows.count()) <= 5);
+		const steps = fx.trace.stepsOf(fx.db.tasks.get("t-running"));
+		steps.push({ ...steps.at(-1), id: "late", kind: "tool", name: "bash npm run late", startedAt: Date.now(), status: "running", endedAt: undefined, attrs: { tool: "bash", command: "npm run late" } });
+		await page.locator(".activity-step.running", { hasText: "npm run late" }).waitFor();
+		steps.length = 0;
+		await page.locator(".now .spinner").waitFor();
+		assert.equal(await page.locator(".activity").count(), 0);
+		await page.locator(".now").getByRole("button", { name: "看链路" }).click();
+		await page.waitForURL(/#\/trace\/t-running$/);
+		assert.deepEqual(s.problems, []);
+		await s.close();
+	});
+
 	test("运行观测：换时间范围、从问题跳到链路、校验日志；非管理员看不到接口耗时", async () => {
 		const s = await open({ hash: "#/observe" });
 		const { page, fx } = s;

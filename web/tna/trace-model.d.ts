@@ -19,3 +19,5 @@ export function usageOf(spans: Span[]): { inputTokens: number; outputTokens: num
 export function detailRows(span: Span): [string, string][];
 export function describeSpan(span: Span, now: number): string;
 export function chainSummary(tasks: { title: string; events: number; chain: { ok: boolean; brokenAt?: number } }[]): { ok: boolean; text: string };
+export function liveSteps(spans: Span[], limit?: number): { steps: Span[]; since: number | undefined };
+export function stepLabel(span: Pick<Span, "name" | "attrs">): string;

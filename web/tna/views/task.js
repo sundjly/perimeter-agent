@@ -1,5 +1,6 @@
 import { h, icon } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
+import { formatSpan, KIND_LABELS, liveSteps, SPAN_STATUS_LABELS, spanFailed, stepLabel } from "../trace-model.js";
 import { agentOptions, AUTONOMY_LABELS, describeChanges, describeEvent, doneCount, executorName, foldEvents, formatDuration, formatTime, formatUsd, parseExecutor, progressText, stateLabel, STATE_LABELS, toneOf } from "../model.js";
 import { button, copyable, field, heading, input, lazyBlock, riskChip, section, select, tag } from "../ui.js";
 import { decisionPanel } from "./decision.js";
@@ -11,6 +12,11 @@ const BALL = labels({ agent: "Agent 在做", human: "等人处理", system: "系
 const ENDED = ["accepted", "cancelled"];
 const PLAN = labels({ pending: "未开始", active: "进行中", done: "完成", skipped: "跳过" });
 const MOVING = ["draft", "ready", "running", "verifying", "changes_requested"];
+/** 这两种状态下列出正在做的步骤 */
+const LIVE = ["running", "verifying"];
+/** 单个步骤不发任务事件，推送叫不醒页面，这期间自己重读 */
+const POLL = 1000;
+const STEP_ICONS = { model: "model", tool: "tool", check: "review", diff: "changes" };
 /** 默认只展开最近这些节点 */
 const RECENT = 14;
 const OPEN_STATES = ["draft", "clarifying", "ready", "running", "waiting", "verifying", "in_review", "changes_requested"];
@@ -158,15 +164,70 @@ function timeline(ctx, task, events) {
 		}));
 }
 
+/** 服务端时钟减本机时钟：步骤的时间戳是服务端打的 */
+let skew = 0;
+let polling = false;
+/** 步骤第一次出现的时刻：页面整块重画时，只有新来的行才滑进来 */
+const firstSeen = new Map();
+
+const elapsed = (ms) => (ms < 60_000 ? tr`${Math.max(0, Math.floor(ms / 1000))} 秒` : formatSpan(ms));
+
+/** 挂在页面上时每秒走一次时间、重读一次；数据没变就不重画，下拉框和选中的文字不受打扰 */
+function watch(ctx, el) {
+	ctx.afterRender(() => {
+		const timer = setInterval(() => {
+			if (!el.isConnected) return clearInterval(timer);
+			for (const t of el.querySelectorAll("[data-since]")) {
+				const ms = Date.now() + skew - Number(t.dataset.since);
+				t.textContent = t.dataset.head ? tr`已用 ${elapsed(ms)}` : formatSpan(ms);
+			}
+			if (polling || document.visibilityState !== "visible") return;
+			polling = true;
+			void ctx.reload().finally(() => (polling = false));
+		}, POLL);
+	});
+	return el;
+}
+
+function liveList(ctx, task, title, spans) {
+	const trace = button(ctx, tr`看链路`, () => ctx.go({ view: "trace", id: task.id }), { kind: "link", key: "live:trace" });
+	const { steps, since } = liveSteps(spans);
+	if (steps.length === 0) return watch(ctx, h("p", { className: "now" }, h("span", { className: "spinner" }), title, " ", trace));
+	const at = Date.now();
+	const row = (span) => {
+		if (!firstSeen.has(span.id)) firstSeen.set(span.id, at);
+		const age = at - firstSeen.get(span.id);
+		const running = span.status === "running";
+		const label = stepLabel(span);
+		const took = span.attrs?.replayed ? "—" : formatSpan((span.endedAt ?? at + skew) - span.startedAt);
+		return h("li", {
+			className: `activity-step${running ? " running" : ""}${age < 300 ? " enter" : ""}`,
+			// 重画后动画从原来的位置接着走
+			vars: { "--age": `${-age}ms`, "--phase": `${-(at % 1600)}ms` },
+		},
+		h("span", { className: "activity-icon" }, icon(STEP_ICONS[span.kind])),
+		h("span", { className: "sr-only" }, KIND_LABELS[span.kind], running ? ` ${SPAN_STATUS_LABELS.running}` : ""),
+		h("code", { className: "activity-label", title: label }, label),
+		spanFailed(span) && h("span", { className: `span-status ${span.status === "denied" ? "warn" : "bad"}` }, SPAN_STATUS_LABELS[span.status]),
+		h("span", { className: "activity-took", data: running ? { since: String(span.startedAt) } : {} }, took));
+	};
+	return watch(ctx, h("section", { className: "panel-card activity", ariaLabel: tr`最近的步骤` },
+		h("div", { className: "activity-head" }, h("span", { className: "activity-dot", ariaHidden: "true", vars: { "--phase": `${-(at % 1600)}ms` } }),
+			h("strong", null, title), h("span", { className: "hint", data: { since: String(since), head: "1" } }, tr`已用 ${elapsed(at + skew - since)}`), trace),
+		h("ol", null, steps.map(row))));
+}
+
 /** 最后一行说清现在怎样：在做哪一步、在等什么、为什么失败、或者一共做了多久 */
-function nowLine(ctx, task, total) {
+function nowLine(ctx, task, total, spans) {
 	if (task.failure) return h("p", { className: "notice bad" }, tr`失败原因：${ts(task.failure.reason)}`);
 	if (task.waitingOn) return h("p", { className: "now" }, h("span", { className: "needs-dot" }), tr`在等：${ts(task.waitingOn.reason)}`);
 	// 接管人自己在做，不转圈
 	if (holding(ctx, task)) return null;
 	if (MOVING.includes(task.state)) {
 		const step = task.plan.find((p) => p.status === "active");
-		return h("p", { className: "now" }, h("span", { className: "spinner" }), step && task.state === "running" ? tr`正在做：${step.text}` : stateLabel(task.state), " ", button(ctx, tr`看链路`, () => ctx.go({ view: "trace", id: task.id }), { kind: "link" }));
+		const title = step && task.state === "running" ? tr`正在做：${step.text}` : stateLabel(task.state);
+		if (LIVE.includes(task.state)) return liveList(ctx, task, title, spans);
+		return h("p", { className: "now" }, h("span", { className: "spinner" }), title, " ", button(ctx, tr`看链路`, () => ctx.go({ view: "trace", id: task.id }), { kind: "link" }));
 	}
 	return total.activeMs >= 60_000 && h("p", { className: "now" }, icon("work"), tr`一共工作了 ${formatDuration(total.activeMs)}`, " ", button(ctx, tr`看链路`, () => ctx.go({ view: "trace", id: task.id }), { kind: "link" }));
 }
@@ -191,11 +252,20 @@ function askDock(ctx, task) {
 export const taskView = {
 	async load(ctx, route) {
 		const [detail, events] = await Promise.all([ctx.api.get(path(route.id)), ctx.api.get(path(route.id, "events"))]);
-		return { ...detail, events: events.events, version: detail.task.version };
+		let spans = [];
+		if (LIVE.includes(detail.task.state) && !holding(ctx, detail.task)) {
+			// 链路只是诊断数据，读不到就退回转圈
+			const trace = await ctx.api.get(path(route.id, "trace")).catch(() => undefined);
+			if (trace) {
+				spans = trace.spans;
+				skew = trace.now - Date.now();
+			}
+		}
+		return { ...detail, events: events.events, spans, version: detail.task.version };
 	},
 	snapshot: (data) => data?.task,
 	describe: describeChanges,
-	render(ctx, { task, progress, children, rollup, events }) {
+	render(ctx, { task, progress, children, rollup, events, spans }) {
 		const briefKey = `brief:${task.id}`;
 		const brief = ctx.isOpen(briefKey) && ctx.lazy(`${briefKey}:${task.version}`, () => ctx.api.get(path(task.id, "brief")));
 		// 有子任务时看合计：预算是分下去花的，决定也多半在子任务里做
@@ -209,7 +279,7 @@ export const taskView = {
 				h("div", { className: "thread" },
 					takeoverPanel(ctx, task),
 					timeline(ctx, task, events),
-					nowLine(ctx, task, total),
+					nowLine(ctx, task, total, spans),
 					spotCheck(ctx, task),
 					releasePanel(ctx, task),
 					askDock(ctx, task)),

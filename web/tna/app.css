@@ -385,6 +385,25 @@ details[open] > summary::after { transform: rotate(45deg); }
 .steps-body li { display: flex; justify-content: space-between; gap: var(--s4); padding: 2px 0; }
 .now { display: flex; align-items: center; gap: var(--s2); margin: var(--s3) 0; color: var(--muted); }
 .now .icon { width: 15px; height: 15px; }
+/* 正在做什么：最近几步 */
+.activity { display: block; margin: var(--s3) 0; padding: var(--s2) var(--s4); }
+.activity-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); min-height: 32px; }
+.activity-head .hint { font-variant-numeric: tabular-nums; }
+.activity-head .btn { margin-left: auto; }
+.activity-dot { flex: none; width: 8px; height: 8px; margin: 0 4px; border-radius: 50%; background: var(--accent); animation: breathe 1.6s ease-in-out var(--phase) infinite; }
+.activity ol { list-style: none; margin: var(--s1) 0 0; padding: 0; border-top: 1px solid var(--line); }
+.activity-step { display: flex; align-items: center; gap: var(--s3); min-height: 34px; padding: 0 var(--s2); margin: 0 calc(-1 * var(--s2)); border-radius: var(--radius); }
+.activity-icon { display: flex; flex: none; color: var(--muted); }
+.activity-icon .icon { width: 16px; height: 16px; }
+.activity-label { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.activity-step .span-status, .activity-took { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.activity-took { color: var(--muted); }
+.activity-step.running { background: var(--active); animation: glow 1.6s ease-in-out var(--phase) infinite; }
+.activity-step.running .activity-icon { color: var(--accent); animation: breathe 1.6s ease-in-out var(--phase) infinite; }
+.activity-step.enter { animation: step-in .3s ease-out var(--age) both; }
+.activity-step.running.enter { animation: step-in .3s ease-out var(--age) both, glow 1.6s ease-in-out var(--phase) infinite; }
+@keyframes glow { 50% { background: var(--hover); } }
+@keyframes step-in { from { opacity: 0; transform: translateY(8px); } }
 .ask-dock { position: sticky; bottom: var(--dock); z-index: 6; margin-top: auto; padding-top: var(--s4); }
 .ask-card { border-radius: var(--radius-lg); max-height: 60vh; overflow: auto; }
 .ask-card + .ask-card { margin-top: var(--s2); }

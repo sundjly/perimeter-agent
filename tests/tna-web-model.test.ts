@@ -11,7 +11,7 @@ import { addSubtask, splitTask, orderOptions, droppedRepos, dropSubtask, 	accept
 } from "../web/tna/model.js";
 import { formatHash, parseHash } from "../web/tna/router.js";
 import { backoffDelay, connectStream, createSseParser } from "../web/tna/sse.js";
-import { breakdown, buildTree, chainSummary, createScale, describeSpan, detailRows, filterSpans, formatSpan, type Span, usageOf } from "../web/tna/trace-model.js";
+import { breakdown, buildTree, chainSummary, createScale, describeSpan, detailRows, filterSpans, formatSpan, liveSteps, type Span, stepLabel, usageOf } from "../web/tna/trace-model.js";
 
 const card = (over: Record<string, unknown> = {}) => ({
 	taskId: "t1", risk: "R2", riskReasons: ["鉴权"], sensitiveSurfaces: [], irreversible: [] as string[], unverified: ["并发"], mustInspect: ["risk", "unverified"],
@@ -484,4 +484,20 @@ test("分工：几个仓库就各做各的；不做草案里的一步，后面�
 	addSubtask(mine, chain.draft, { goal: "做丁" });
 	const next = rebaseContract(base, mine, { ...chain, version: 4 });
 	assert.deepEqual(next.subtasks.map((s) => [s.goal, s.executor, s.dependsOn]), [["做甲", "codex", []], ["做乙", "", ["a"]], ["做丙", "", ["a"]], ["做丁", "", ["c"]]]);
+});
+
+test("任务页的最近步骤：只列动作、取最新几条，计时从最后一次运行算起", () => {
+	const spans = [
+		span({ id: "old", kind: "run", startedAt: 0 }),
+		span({ id: "run", kind: "run", startedAt: 100 }),
+		span({ id: "wait", kind: "human", startedAt: 150 }),
+		...["tool", "model", "check", "diff", "tool", "tool"].map((kind, i) => span({ id: `s${i}`, kind: kind as Span["kind"], startedAt: 200 + i })).reverse(),
+	];
+	const { steps, since } = liveSteps(spans);
+	assert.deepEqual(steps.map((s) => s.id), ["s1", "s2", "s3", "s4", "s5"]);
+	assert.equal(since, 100);
+	assert.deepEqual(liveSteps([spans[1]!]).steps, []);
+	assert.equal(stepLabel({ name: "bash npm test", attrs: { tool: "bash", command: "npm test", path: "a" } }), "npm test");
+	assert.equal(stepLabel({ name: "read /w/CHANGELOG.md", attrs: { tool: "read", path: "/w/CHANGELOG.md" } }), "read CHANGELOG.md");
+	assert.equal(stepLabel({ name: "gpt-x", attrs: {} }), "gpt-x");
 });
