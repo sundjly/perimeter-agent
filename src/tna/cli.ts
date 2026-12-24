@@ -472,7 +472,7 @@ const LOCAL_FLAGS: Record<string, Record<string, { type: "string" | "boolean"; m
 	try: { port: { type: "string" }, open: { type: "boolean" } }, start: { port: { type: "string" }, open: { type: "boolean" } }, up: { port: { type: "string" } }, add: { port: { type: "string" } },
 	doctor: { probe: { type: "boolean" }, fix: { type: "boolean" } }, logs: { lines: { type: "string" } }, login: { token: { type: "string" } },
 	key: { token: { type: "string" }, remove: { type: "boolean" } },
-	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, ask: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" }, ok: { type: "string" }, trust: { type: "string" }, untrust: { type: "string" } }, receipt: { md: { type: "boolean" } }, "receipt verify": { rerun: { type: "boolean" }, seconds: { type: "string" } }, decided: { base: { type: "string" }, asked: { type: "string" }, model: { type: "string" }, "for-agent": { type: "boolean" }, keep: { type: "string" }, change: { type: "string", multiple: true } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, ask: { type: "boolean" }, "no-prompts": { type: "boolean" }, "no-memory": { type: "boolean" } }, help: { all: { type: "boolean" } },
+	check: { base: { type: "string" }, command: { type: "string", multiple: true }, seconds: { type: "string" }, "for-agent": { type: "boolean" }, hook: { type: "boolean" }, ask: { type: "boolean" }, demo: { type: "boolean" }, history: { type: "boolean" }, strict: { type: "boolean" }, stats: { type: "boolean" }, days: { type: "string" }, ok: { type: "string" }, trust: { type: "string" }, untrust: { type: "string" } }, receipt: { md: { type: "boolean" } }, "receipt verify": { rerun: { type: "boolean" }, seconds: { type: "string" } }, decided: { base: { type: "string" }, asked: { type: "string" }, model: { type: "string" }, "for-agent": { type: "boolean" }, keep: { type: "string" }, change: { type: "string", multiple: true } }, tonight: { people: { type: "string" }, fixes: { type: "string" }, usd: { type: "string" }, model: { type: "string" } }, morning: { open: { type: "boolean" } }, guard: { off: { type: "boolean" }, strict: { type: "boolean" }, ask: { type: "boolean" }, "no-prompts": { type: "boolean" }, "no-memory": { type: "boolean" } }, help: { all: { type: "boolean" } },
 	"relay serve": { port: { type: "string" }, host: { type: "string" } }, "relay deploy": { domain: { type: "string" } },
 };
 
@@ -622,6 +622,62 @@ async function runCheck(dir: string, globals: Globals): Promise<number> {
 	}
 }
 /** 退出码：0 没有要你定的，或者都答完了；1 还有没答的；2 没有查成 */
+async function runTonight(dir: string, globals: Globals): Promise<number> {
+	const { tonight } = await import("./cli/tonight.ts");
+	const { CheckProblem } = await import("./cli/check.ts");
+	const { detectAgents } = await import("./agents/detect.ts");
+	const root = gitRoot(dir);
+	if (!root) throw new Stop(`不是 git 仓库：${dir}`, 2);
+	const count = (name: string, fallback: number, max: number): number => {
+		const n = globals[name] === undefined ? fallback : Number(globals[name]);
+		if (!Number.isFinite(n) || n <= 0 || n > max) throw new UsageError(`--${name} 要在 1 到 ${max} 之间`);
+		return n;
+	};
+	const [people, fixes, usd] = [Math.round(count("people", 3, 3)), Math.round(count("fixes", 5, 20)), count("usd", 20, 1000)];
+	const agent = (await detectAgents()).find((a) => a.id === "claude" && !a.outdated && a.signedIn !== false);
+	if (!agent) throw new Stop("tna tonight 目前只会用 Claude Code：装好并登录后再试", 2);
+	const stop = new AbortController();
+	const quit = () => stop.abort();
+	process.once("SIGINT", quit).once("SIGTERM", quit);
+	const started = Date.now();
+	say("开始了，可以走开。它只在副本里动手，拿不准的步骤一律不做");
+	try {
+		const { id, kind, command, args } = agent;
+		const night = await tonight(root, {
+			agent: { id, kind, command, args, passEnv: [], env: {} }, model: String(globals.model ?? "sonnet"), judgeModel: "haiku", people, cards: fixes, maxCostUsd: usd, signal: stop.signal,
+			onEvent: (text) => globals.json || console.log(`${dim(`${String(Math.round((Date.now() - started) / 60_000)).padStart(3)}m`)}  ${text}`),
+		});
+		if (globals.json) return console.log(JSON.stringify(night, null, 2)), 0;
+		say(`\n${bold(ts(`修好 ${night.cards.length} 件，用了 ${Math.round(night.ms / 60_000)} 分钟，折合 $${night.costUsd.toFixed(2)}`))}`);
+		if (night.cards.length) say("看前后对比，留或扔：tna morning");
+		return 0;
+	} catch (err) {
+		if (stop.signal.aborted) throw new Stop("已停止", 130);
+		throw err instanceof CheckProblem || (err instanceof Error && err.name === "ModelError") ? new Stop(err.message, 2) : err;
+	}
+}
+
+async function runMorning(dir: string, globals: Globals): Promise<number> {
+	const { branchOf, lastNight } = await import("./cli/tonight.ts");
+	const root = gitRoot(dir);
+	if (!root) throw new Stop(`不是 git 仓库：${dir}`, 2);
+	const night = lastNight(root);
+	if (!night) throw new Stop("还没有哪一晚：睡前运行 tna tonight", 2);
+	if (globals.json) return console.log(JSON.stringify(night, null, 2)), 0;
+	if (!night.cards.some((c) => c.state === "new")) return say("昨晚的都看过了"), 0;
+	const { serveMorning } = await import("./cli/morning.ts");
+	const page = await serveMorning(root, night);
+	console.log(`  ${cyan(page.url)}`);
+	if (globals.open !== false) openBrowser(page.url);
+	await Promise.race([page.done, new Promise<void>((r) => process.once("SIGINT", () => r()).once("SIGTERM", () => r()))]);
+	// 最后一次回答的结果先送到页面上
+	await new Promise((r) => setTimeout(r, 400));
+	page.close();
+	const kept = night.cards.filter((c) => c.state === "kept").length;
+	if (kept) say(`留下 ${kept} 件，在分支 ${branchOf(night)} 上：git merge ${branchOf(night)}`);
+	return 0;
+}
+
 async function runDecided(dir: string, globals: Globals): Promise<number> {
 	const { answer, askHere, decided, decidedModel, forAgent, nextStep, parseAnswer, render } = await import("./cli/decided.ts");
 	const { CheckProblem } = await import("./cli/check.ts");
@@ -732,6 +788,8 @@ async function runLocal(command: Command, params: Record<string, string>, global
 		}
 		case "check": return await runCheck(resolve(params.dir ?? "."), globals);
 		case "decided": return await runDecided(resolve(params.dir ?? "."), globals);
+		case "tonight": return await runTonight(resolve(params.dir ?? "."), globals);
+		case "morning": return await runMorning(resolve(params.dir ?? "."), globals);
 		case "receipt": return await runReceipt(params.id, globals, false);
 		case "receipt verify": return await runReceipt(params.id, globals, true);
 		case "guard": return await runGuard(globals.off === true, globals.strict === true, globals.ask === true, globals["no-prompts"] !== true, globals["no-memory"] !== true);

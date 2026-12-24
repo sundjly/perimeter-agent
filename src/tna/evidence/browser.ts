@@ -23,8 +23,18 @@ export interface Shot {
 }
 
 export interface ShotRequest { url: string; viewport: Viewport; waitMs: number; timeoutMs: number; signal: AbortSignal }
+/** 一次操作：打开、点、输入、按键、滚动、改窗口大小、拍照 */
+export interface Act { do: "open" | "click" | "type" | "press" | "scroll" | "size" | "wait" | "shot"; /** 网址、要点的字或选择器、按键名 */ on?: string; text?: string; width?: number; height?: number }
+export interface Page {
+	act(step: Act): Promise<Buffer | undefined>;
+	/** 眼前这一屏：看得到的字，和能点的东西 */
+	see(): Promise<string>;
+	close(): Promise<void>;
+}
 export interface Browser {
 	shoot(request: ShotRequest): Promise<Shot>;
+	/** 像人一样用：留着登录与页面状态，直到 close */
+	visit?(viewport: Viewport): Promise<Page>;
 	close(): Promise<void>;
 }
 /** 只放行 origin 这一个来源；没有可用的浏览器返回 undefined */
@@ -176,7 +186,98 @@ export function launcher(path?: string): BrowserLauncher {
 		} finally {
 			clearTimeout(timer);
 		}
-		return { shoot: (request) => shoot(pipe, request, port), close };
+		return { shoot: (request) => shoot(pipe, request, port), visit: (viewport) => visit(pipe, viewport, port), close };
+	};
+}
+
+const KEYS: Record<string, { code: string; key: number; text?: string }> = {
+	Enter: { code: "Enter", key: 13, text: "\r" }, Escape: { code: "Escape", key: 27 }, Tab: { code: "Tab", key: 9 }, Backspace: { code: "Backspace", key: 8 },
+	ArrowDown: { code: "ArrowDown", key: 40 }, ArrowUp: { code: "ArrowUp", key: 38 }, ArrowLeft: { code: "ArrowLeft", key: 37 }, ArrowRight: { code: "ArrowRight", key: 39 },
+};
+
+/** 在页面里找人说的那个东西：先当选择器，再按看得见的字找，越短越贴切 */
+const FIND = `(want) => {
+	const shown = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
+	let hit; try { hit = [...document.querySelectorAll(want)].find(shown); } catch {}
+	if (!hit) {
+		const w = want.trim().toLowerCase();
+		const name = (e) => [e.innerText, e.value && /^(button|submit)$/.test(e.type) ? e.value : "", e.getAttribute("aria-label"), e.placeholder, e.title, e.name, ...[...(e.labels || [])].map((l) => l.innerText)].filter(Boolean).map((t) => t.trim().toLowerCase());
+		const rank = (e) => Math.min(...name(e).map((t) => t === w ? 0 : t.includes(w) ? 1 + t.length : Infinity), Infinity);
+		const pick = (all) => all.filter(shown).map((e) => [rank(e), e]).filter(([r]) => r < Infinity).sort((a, b) => a[0] - b[0])[0]?.[1];
+		hit = pick([...document.querySelectorAll("a,button,input,textarea,select,summary,label,[role],[onclick],[tabindex],[contenteditable]")]) || pick([...document.querySelectorAll("body *")]);
+	}
+	if (!hit) return null;
+	hit.scrollIntoView({ block: "center" });
+	const r = hit.getBoundingClientRect();
+	return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+}`;
+const SEE = `(() => {
+	const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && getComputedStyle(e).visibility !== "hidden"; };
+	const things = [...document.querySelectorAll("a,button,input,textarea,select,summary,[role=button],[role=tab]")].filter(shown).slice(0, 60)
+		.map((e) => e.tagName.toLowerCase() + (e.disabled ? "(disabled)" : "") + ": " + (e.innerText || e.getAttribute("aria-label") || e.placeholder || e.value || e.name || "").trim().replace(/\\s+/g, " ").slice(0, 60));
+	return location.href + "\\n" + document.title + "\\n\\n" + document.body.innerText.trim().slice(0, 5000) + "\\n\\n[controls on screen]\\n" + things.join("\\n");
+})()`;
+
+async function visit(pipe: Pipe, first: Viewport, port: string): Promise<Page> {
+	const { browserContextId } = await pipe.send("Target.createBrowserContext");
+	const { targetId } = await pipe.send("Target.createTarget", { url: "about:blank", browserContextId });
+	const { sessionId } = await pipe.send("Target.attachToTarget", { targetId, flatten: true }) as { sessionId: string };
+	const send = (method: string, params: Params = {}) => Promise.race([
+		pipe.send(method, params, sessionId), new Promise<never>((_, fail) => setTimeout(() => fail(new Error("页面没有反应")), 20_000).unref()),
+	]);
+	const errors: string[] = [];
+	const off = pipe.on((m) => {
+		if (m.sessionId !== sessionId || !m.params) return;
+		const p = m.params as { [k: string]: any };
+		if (m.method === "Fetch.requestPaused") {
+			const ok = permitted(String(p.request.url), port);
+			void send(ok ? "Fetch.continueRequest" : "Fetch.failRequest", { requestId: p.requestId, ...(ok ? {} : { errorReason: "BlockedByClient" }) }).catch(() => {});
+		} else if (m.method === "Page.javascriptDialogOpening") {
+			errors.push(`[dialog] ${String(p.message).slice(0, 200)}`);
+			void send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {});
+		} else if (m.method === "Runtime.exceptionThrown") errors.push(String(p.exceptionDetails?.exception?.description ?? p.exceptionDetails?.text ?? "").split("\n")[0]!.slice(0, 200));
+	});
+	const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+	const size = (width: number, height: number) => send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: width < 600 });
+	const run = async (expression: string): Promise<unknown> => ((await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result as { value?: unknown } | undefined)?.value;
+	await Promise.all([send("Page.enable"), send("Runtime.enable"), send("Fetch.enable", { patterns: [{ urlPattern: "*" }] }), size(first.width, first.height)]);
+	const click = async (on: string) => {
+		const at = await run(`(${FIND})(${JSON.stringify(on)})`) as { x: number; y: number } | null;
+		if (!at) throw new Error(`页面上找不到：${on}`);
+		await pause(120);
+		for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, ...at, ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }) });
+	};
+	return {
+		act: async (step) => {
+			if (step.do === "open") {
+				if (!permitted(step.on ?? "", port)) throw new Error("只能打开本机的地址");
+				const nav = await send("Page.navigate", { url: step.on });
+				if (nav.errorText) throw new Error(`页面打不开：${String(nav.errorText)}`);
+				await pause(1500);
+			} else if (step.do === "click") await click(step.on ?? "");
+			else if (step.do === "type") {
+				if (step.on) await click(step.on);
+				await send("Input.insertText", { text: step.text ?? "" });
+			} else if (step.do === "press") {
+				const name = step.on ?? "Enter";
+				const k = KEYS[name] ?? { code: `Key${name.toUpperCase()}`, key: name.toUpperCase().charCodeAt(0), text: name };
+				const params = { key: name, code: k.code, windowsVirtualKeyCode: k.key };
+				await send("Input.dispatchKeyEvent", { type: "keyDown", ...params, ...(k.text ? { text: k.text } : {}) });
+				await send("Input.dispatchKeyEvent", { type: "keyUp", ...params });
+			} else if (step.do === "scroll") {
+				if (step.on) await run(`(${FIND})(${JSON.stringify(step.on)})`);
+				else await run(`(() => { const h = innerHeight * .8; scrollBy(0, h); for (const e of document.querySelectorAll("main,section,div")) if (e.scrollHeight > e.clientHeight + 40 && e.clientHeight > innerHeight / 2 && /auto|scroll/.test(getComputedStyle(e).overflowY)) { e.scrollBy(0, h); break; } })()`);
+			} else if (step.do === "size") await size(Math.min(1600, Math.max(320, step.width ?? 1280)), Math.min(1200, Math.max(480, step.height ?? 800)));
+			else if (step.do === "wait") await pause(Math.min(15_000, Number(step.text ?? 1) * 1000 || 1000));
+			else if (step.do === "shot") return Buffer.from(String((await send("Page.captureScreenshot", { format: "png" })).data), "base64");
+			await pause(350);
+			return undefined;
+		},
+		see: async () => `${String(await run(SEE) ?? "")}${errors.length ? `\n\n[page errors]\n${errors.splice(0).join("\n")}` : ""}`,
+		close: async () => {
+			off();
+			await pipe.send("Target.disposeBrowserContext", { browserContextId }).catch(() => {});
+		},
 	};
 }
 
