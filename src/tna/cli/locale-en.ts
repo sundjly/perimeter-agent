@@ -452,6 +452,7 @@ Object.assign(SERVER_EN, {
 	"没有这一件": "No such fix",
 	"和前面留下的改到了同一处，叠不上去": "it touches the same lines as one you already kept",
 	"--{0} 要在 1 到 {1} 之间": "--{0} must be between 1 and {1}",
+	"这个仓库还没有提交：tna tonight 从最后一次提交开始做，先提交一次": "This repository has no commits yet. tna tonight starts from the last commit, so commit once first",
 	"tna tonight 目前只会用 Claude Code：装好并登录后再试": "tna tonight only works with Claude Code for now: install it, sign in and try again",
 	"开始了，可以走开。它只在副本里动手，拿不准的步骤一律不做": "Started, you can walk away. It works only in copies and skips any step it isn't sure about",
 	"修好 {0} 件，用了 {1} 分钟，折合 ${2}": "{0} fixed in {1} minutes, about ${2}",

@@ -19,7 +19,7 @@ inputs:
     default: "false"
   version:
     description: Which tna-cli version to run.
-    default: "1"
+    default: "^1.0.0-rc.1"
 runs:
   using: composite
   steps:

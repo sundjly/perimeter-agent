@@ -145,3 +145,16 @@ describe("本机模式", () => {
 		assert.equal(olderThan("2.1.0", "2.1.0"), false);
 	});
 });
+
+test("还没有提交的仓库：tonight 用一句话说清楚，不甩出 git 原文", () => {
+	const empty = mkdtempSync(join(tmpdir(), "tna-empty-"));
+	try {
+		execFileSync("git", ["init", "-q", empty]);
+		const r = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(ROOT, "src/tna/cli.ts"), "tonight", empty], { encoding: "utf8", env: { ...process.env, TNA_LANG: "zh" } });
+		assert.equal(r.status, 2);
+		assert.match(r.stderr + r.stdout, /还没有提交/);
+		assert.doesNotMatch(r.stderr + r.stdout, /fatal/);
+	} finally {
+		rmSync(empty, { recursive: true, force: true });
+	}
+});

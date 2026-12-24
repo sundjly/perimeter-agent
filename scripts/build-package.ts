@@ -43,6 +43,6 @@ writeFileSync(join(out, "package.json"), `${JSON.stringify({
 	name, version, description, keywords, license, homepage, repository, bugs, type, engines,
 	bin: Object.fromEntries(Object.entries(bin as Record<string, string>).map(([k, v]) => [k, v.replace(/\.ts$/, ".js")])),
 	dependencies: { ws: source.dependencies.ws, yaml: source.dependencies.yaml },
-	publishConfig: { access: "public", provenance: true },
+	publishConfig: { access: "public" },
 }, null, 2)}\n`);
 console.log(`${name}@${version} → ${out}`);

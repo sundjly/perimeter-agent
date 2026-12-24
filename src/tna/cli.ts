@@ -1,6 +1,6 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 /** `tna`：在仓库目录里运行就能交办任务；界面上能做的事，命令行里都有对应的命令。 */
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -629,6 +629,7 @@ async function runTonight(dir: string, globals: Globals): Promise<number> {
 	const { detectAgents } = await import("./agents/detect.ts");
 	const root = gitRoot(dir);
 	if (!root) throw new Stop(`不是 git 仓库：${dir}`, 2);
+	if (spawnSync("git", ["-C", root, "rev-parse", "-q", "--verify", "HEAD"], { stdio: "ignore" }).status !== 0) throw new Stop("这个仓库还没有提交：tna tonight 从最后一次提交开始做，先提交一次", 2);
 	const count = (name: string, fallback: number, max: number): number => {
 		const n = globals[name] === undefined ? fallback : Number(globals[name]);
 		if (!Number.isFinite(n) || n <= 0 || n > max) throw new UsageError(`--${name} 要在 1 到 ${max} 之间`);

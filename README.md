@@ -168,7 +168,7 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 24 }
       - run: npm ci
-      - uses: sundjly/perimeter-agent@v1.0.0
+      - uses: sundjly/perimeter-agent@v1.0.0-rc.1
 ```
 
 Findings show up on the changed lines and in the job summary. Add `with: { fail: true }` to fail the job when tests were bent.

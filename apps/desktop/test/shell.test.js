@@ -100,6 +100,9 @@ test("版本比较：只认正式版", () => {
 	assert.equal(newer("1.10.0", "1.9.9"), true);
 	assert.equal(newer("1.0.0", "1.0.0"), false);
 	assert.equal(newer("1.0.0-beta.1", "0.9.0"), false);
+	assert.equal(newer("1.0.0", "1.0.0-rc.1"), true);
+	assert.equal(newer("0.9.0", "1.0.0-rc.1"), false);
+	assert.equal(newer("1.0.0-rc.2", "1.0.0-rc.1"), false);
 	assert.equal(newer("", "1.0.0"), false);
 });
 

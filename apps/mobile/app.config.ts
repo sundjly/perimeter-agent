@@ -11,7 +11,8 @@ const googleServices = process.env.GOOGLE_SERVICES_JSON;
 const config: ExpoConfig = {
 	name: "TNA",
 	slug: "tna",
-	version: pkg.version,
+	// 苹果只认 1.2.3 这样的版本号
+	version: pkg.version.replace(/-.*$/, ""),
 	scheme: "tna",
 	orientation: "default",
 	icon: "./assets/icon.png",

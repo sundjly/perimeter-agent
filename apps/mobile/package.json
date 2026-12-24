@@ -2,7 +2,7 @@
   "name": "tna-mobile",
   "description": "TNA for iOS and Android",
   "license": "Apache-2.0",
-  "version": "1.0.0",
+  "version": "1.0.0-rc.1",
   "main": "index.ts",
   "dependencies": {
     "@expo/metro-runtime": "~58.0.19",

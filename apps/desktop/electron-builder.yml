@@ -9,6 +9,8 @@ extraResources:
   - { from: build/server/node_modules, to: server/node_modules }
 artifactName: "TNA-${version}-${os}-${arch}.${ext}"
 protocols: [{ name: TNA, schemes: [tna] }]
+# 试用版也出 latest*.yml，不另开 rc 通道
+detectUpdateChannel: false
 publish: { provider: github, owner: sundjly, repo: perimeter-agent, releaseType: draft }
 electronFuses:
   # 自带运行时就靠它：本机服务由应用自己的 Node 跑

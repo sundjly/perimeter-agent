@@ -1,7 +1,7 @@
 {
   "name": "tna-desktop",
   "productName": "TNA",
-  "version": "1.0.0",
+  "version": "1.0.0-rc.1",
   "private": true,
   "type": "module",
   "description": "TNA for macOS, Windows and Linux",
