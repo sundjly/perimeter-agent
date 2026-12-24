@@ -209,6 +209,16 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin-right: 4px;
 
 .verdict-why { flex-basis: 100%; margin: 0; padding-left: 18px; font-size: 15px; font-weight: 400; color: var(--text); }
 .verdict-next { flex-basis: 100%; margin: 0; padding-left: 18px; font-size: 13px; font-weight: 500; color: var(--muted); }
+/* ── 上次打回的 ── */
+.returned { padding: var(--s3) var(--s4); }
+.returned h3 { margin: 0 0 var(--s2); font-size: 14px; }
+.returned blockquote { margin: 0; padding-left: var(--s3); border-left: 3px solid var(--line); color: var(--muted); font-size: 13px; line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere; }
+.returned blockquote.folded { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.returned ul { list-style: none; margin: var(--s2) 0 0; padding: 0; }
+.returned li { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); align-items: center; padding: var(--s2) 0 0; border-top: 1px solid var(--line); }
+.returned li + li { margin-top: var(--s2); }
+.returned-change { display: inline-flex; gap: var(--s2); align-items: center; }
+.returned .was { color: var(--muted); font-size: 12px; }
 .finding { margin: var(--s1) 0 var(--s2); padding-left: var(--s3); border-left: 3px solid var(--r3); }
 .finding p { margin: 0 0 var(--s1); }
 .finding input { flex: 1 1 100%; min-width: 0; }

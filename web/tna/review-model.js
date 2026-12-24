@@ -168,6 +168,39 @@ export function editorLinks(path) {
 	];
 }
 
+// ── 上一次打回 ────────────────────────────────────────
+
+/**
+ * 最近一次人打回时说了什么、当时哪些标准没过。按事件重放到打回那一刻：
+ * 后来的提交会把判据清零，现在的卡上看不到上一轮。没有人打回过则返回 undefined。
+ */
+export function lastReturn(events) {
+	const at = events.findLastIndex((e) => e.body.type === "changes.requested" && e.actor.kind === "human");
+	if (at < 0) return undefined;
+	const texts = new Map();
+	const comments = new Map();
+	const evidence = new Map();
+	const results = new Map();
+	const against = (r) => r.evidenceRefs.map((id) => evidence.get(id)).filter((e) => e && e.ok === false && !e.dismissed);
+	for (const { body: b } of events.slice(0, at)) {
+		if (b.type === "contract.confirmed") for (const c of b.contract.criteria) texts.set(c.id, c.text);
+		else if (b.type === "comment.added") comments.set(b.comment.id, b.comment.text);
+		else if (b.type === "evidence.attached") evidence.set(b.evidence.id, { ...b.evidence });
+		else if (b.type === "work.submitted") results.clear();
+		else if (b.type === "criteria.evaluated") for (const r of b.results) results.set(r.criterionId, { ...r });
+		else if (b.type === "finding.dismissed" && evidence.has(b.evidenceId)) {
+			evidence.get(b.evidenceId).dismissed = true;
+			for (const r of results.values()) if (r.status === "fail" && r.evidenceRefs.includes(b.evidenceId) && against(r).length === 0) r.status = "needs_judgment";
+		}
+	}
+	const { seq, actor, body } = events[at];
+	const items = [...results.values()].filter((r) => r.status === "fail").map((r) => {
+		const proof = against(r);
+		return { id: r.criterionId, text: texts.get(r.criterionId), refuted: proof.length > 0 && proof.every((e) => e.kind === "verifier") };
+	});
+	return { seq, by: actor.id, summary: body.summary, comments: body.commentIds.map((id) => comments.get(id)).filter(Boolean), items };
+}
+
 // ── 批量卡 ────────────────────────────────────────────
 
 /** 必看区块在单独审阅里都看过了，也算能进批量 */

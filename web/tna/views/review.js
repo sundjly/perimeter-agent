@@ -4,7 +4,7 @@ import { tr, ts } from "../i18n.js";
 import {
 	acceptState, BLOCK_LABELS, blockSignature, CAUSE_LABELS, criterionLabel, describeChanges, EFFECT_LABELS, executorName, formatDuration, formatTime, formatUsd, label, stateLabel, toneOf, VERIFIER_LABELS, verdictView,
 } from "../model.js";
-import { anchorLabel, answer, cardFacts, deepReview, quoteFate, reviewQueue, stoppers, testsWanted } from "../review-model.js";
+import { anchorLabel, answer, cardFacts, deepReview, lastReturn, quoteFate, reviewQueue, stoppers, testsWanted } from "../review-model.js";
 import { button, checkbox, empty, field, heading, input, lazyBlock, riskChip, select, tag } from "../ui.js";
 import { diffView, loadDiffs } from "./diffview.js";
 import { shippedLine } from "./release.js";
@@ -120,6 +120,33 @@ function criteriaBlock(ctx, card, version) {
 			constraintList(card),
 		],
 	});
+}
+
+/** 上次打回的话，和当时没过的标准现在是什么状态。状态照实写：只有通过才是绿的 */
+function returnedCard(ctx, card, last) {
+	if (!last) return null;
+	const key = `returned:${card.taskId}:${last.seq}`;
+	const open = ctx.isOpen(key);
+	// 只点了评论时，说明是自动填的那句，原话在评论里
+	const auto = last.comments.length > 0 && ts(last.summary) === tr`按评论修改`;
+	const words = [...(auto ? [] : [last.summary]), ...last.comments].join("\n");
+	const quote = h("blockquote", { className: open ? "" : "folded" }, words);
+	const more = button(ctx, open ? tr`收起` : tr`展开全部`, () => ctx.setOpen(key, !open), { kind: "link", key, ariaExpanded: String(open) });
+	// 两行放得下就不给按钮；要画到页面上才量得出来
+	if (!open) ctx.afterRender(() => (more.hidden = quote.scrollHeight <= quote.clientHeight));
+	return h("section", { className: "block returned" },
+		h("h3", null, last.by === ctx.me.actor ? tr`你上次打回的` : tr`${last.by} 上次打回的`),
+		quote, more,
+		last.items.length === 0 ? h("p", { className: "hint" }, tr`上一轮没有标准是未通过或被推翻的。`)
+			: h("ul", null, last.items.map((item) => {
+				const now = card.criteria.find((c) => c.id === item.id);
+				return h("li", null,
+					h("span", { className: "returned-change" },
+						h("span", { className: "was" }, item.refuted ? tr`被推翻` : criterionLabel("fail")),
+						h("span", { ariaHidden: "true" }, "→"), h("span", { className: "sr-only" }, tr`现在`),
+						now ? criterionTag(card, now) : h("span", { className: "was" }, tr`这一版没有这条`)),
+					h("span", null, ts(now?.text ?? item.text ?? item.id)));
+			})));
 }
 
 const CONSTRAINT = () => ({ met: ["pass", tr`守住了`], violated: ["fail", tr`越过了`], unknown: ["needs_judgment", tr`没能核对`], advice: ["pending", tr`只是提示`] });
@@ -559,19 +586,24 @@ export const reviewView = {
 	async load(ctx, route) {
 		const [{ card, version }, { task }] = await Promise.all([ctx.api.get(taskPath(route.id, "card")), ctx.api.get(taskPath(route.id))]);
 		const children = card.batch ? (await ctx.api.get(`/tasks?parent=${encodeURIComponent(route.id)}`)).tasks : [];
-		return { card, version, children, task };
+		// 上一轮只在事件里。读不到不该连卡也打不开
+		const last = card.state === "in_review" ? await ctx.api.get(taskPath(route.id, "events")).then(({ events }) => lastReturn(events), () => undefined) : undefined;
+		return { card, version, children, task, last };
 	},
 	snapshot: (data) => data && { ...data.card, version: data.version },
 	describe: describeChanges,
 	/** 后台刷新换掉了内容：变过的必看区块收起重看，接受按钮短暂停用 */
 	changed(ctx, prev, next, own) {
+		// 打回的活交回来了：变化由「你上次打回的」来说，途中弹过的清单一并收掉
+		const returned = Boolean(next.last) && (prev.card.state !== "in_review" || prev.last?.seq !== next.last.seq);
+		if (returned && ctx.notice?.refreshed) ctx.setNotice(undefined);
 		const changed = Object.keys(BLOCK_LABELS).filter((id) => blockSignature(prev.card, id) !== blockSignature(next.card, id));
 		if (changed.length === 0) return;
 		for (const id of changed) if (next.card.mustInspect.includes(id)) ctx.setOpen(blockKey(next.card, id), false);
 		hold(ctx, 1500);
-		if (!own && !ctx.notice) ctx.setNotice({ tone: "warn", title: tr`内容刚刚更新了。`, changes: describeChanges(prev.card, next.card), foot: tr`请看过再决定。` });
+		if (!own && !returned && !ctx.notice) ctx.setNotice({ refreshed: true, tone: "warn", title: tr`内容刚刚更新了。`, changes: describeChanges(prev.card, next.card), foot: tr`请看过再决定。` });
 	},
-	render(ctx, { card, version, children, task }) {
+	render(ctx, { card, version, children, task, last }) {
 		const me = ctx.me.actor;
 		const mayAct = task.ownership.delegator === me || task.ownership.reviewers.includes(me) || Boolean(ctx.project(task.project)?.isOwner);
 		// 撤回的评论不再带进修改要求，之前勾选过的记录一并丢掉
@@ -602,7 +634,7 @@ export const reviewView = {
 			card.paceWarning && h("p", { className: "notice warn" }, ts(card.paceWarning)),
 			h("div", { className: "review-grid" },
 				h("div", { className: "col col-risk" }, riskBlock(ctx, card), unverifiedBlock(ctx, card), verifierBlock(ctx, card, version), notesBlock(ctx, card), card.stepReview && stepsBlock(ctx, card)),
-				h("div", { className: "col col-main" }, criteriaBlock(ctx, card, version), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment, mayAct)),
+				h("div", { className: "col col-main" }, returnedCard(ctx, card, last), criteriaBlock(ctx, card, version), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment, mayAct)),
 				h("div", { className: "col col-try" }, liveView(ctx, card), reproView(ctx, card))),
 			actionBar(ctx, card, version, task));
 	},

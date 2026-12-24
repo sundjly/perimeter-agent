@@ -14,5 +14,6 @@ export function quoteFate(comment: any, now: { files?: any[]; documents?: { path
 export function reproSteps(repro: any, options: { accepted: boolean; patch: string }): { text: string; commands: string[] }[];
 export function shellQuote(s: string): string;
 export function editorLinks(path: string): [string, string][];
+export function lastReturn(events: any[]): { seq: number; by: string; summary: string; comments: string[]; items: { id: string; text?: string; refuted: boolean }[] } | undefined;
 export function batchBlocker(card: Card, inspected: string[]): string;
 export function splitCommon(perTask: { taskId: string; files: any[] }[]): { common: any[]; rest: Map<string, any[]> };

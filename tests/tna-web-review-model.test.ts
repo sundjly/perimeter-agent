@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { parseUnifiedDiff } from "../web/tna/diff.js";
 import { parseBlocks, parseInline } from "../web/tna/markdown.js";
 import {
-	anchorLabel, answer, batchBlocker, cardFacts, deepReview, editorLinks, formatRatio, quoteFate, reproSteps, reviewQueue, shellQuote, shotPairs, splitCommon, stoppers,
+	anchorLabel, answer, batchBlocker, cardFacts, deepReview, editorLinks, formatRatio, lastReturn, quoteFate, reproSteps, reviewQueue, shellQuote, shotPairs, splitCommon, stoppers,
 } from "../web/tna/review-model.js";
 
 const card = (over: Record<string, unknown> = {}): any => ({
@@ -105,4 +105,27 @@ test("markdown：分块带原文，块号就是留言的位置；看不懂的原
 	assert.deepEqual(parseBlocks("# a\nb\n\nc", { plain: true }).map((b: any) => b.text), ["# a\nb", "c"]);
 	assert.equal(parseBlocks("```\n没有结尾").length, 1);
 	assert.deepEqual(parseInline("看 `a*b` 和 **粗** [文档](javascript:alert(1)) [x](https://a.b \"t\")").map((x: any) => x.kind), ["text", "code", "text", "strong", "text", "link"]);
+});
+
+test("上一次打回：按打回那一刻重放，之后的提交不改它；驳回过的验证意见不算推翻", () => {
+	const event = (seq: number, body: any, kind = "human") => ({ seq, actor: { kind, id: kind === "human" ? "lin" : kind }, body });
+	const evaluated = (...results: [string, string, string[]][]) => ({ type: "criteria.evaluated", results: results.map(([criterionId, status, evidenceRefs]) => ({ criterionId, status, evidenceRefs })) });
+	const events = [
+		event(1, { type: "contract.confirmed", contract: { criteria: ["c1", "c2", "c3", "c4"].map((id) => ({ id, text: id })) } }),
+		event(2, { type: "evidence.attached", evidence: { id: "v1", kind: "verifier", ok: false } }, "system"),
+		event(3, { type: "evidence.attached", evidence: { id: "t1", kind: "test_result", ok: false } }, "system"),
+		event(4, { type: "evidence.attached", evidence: { id: "v2", kind: "verifier", ok: false } }, "system"),
+		event(5, evaluated(["c1", "fail", ["v1"]], ["c2", "fail", ["t1"]], ["c3", "fail", ["v2"]], ["c4", "needs_judgment", []]), "system"),
+		event(6, { type: "finding.dismissed", evidenceId: "v2", reason: "x" }),
+		event(7, { type: "comment.added", comment: { id: "m1", text: "别减成负数" } }),
+		event(8, { type: "changes.requested", summary: "改一下", commentIds: ["m1"] }),
+		event(9, { type: "work.submitted" }, "agent"),
+		event(10, evaluated(["c1", "pass", []]), "system"),
+		event(11, { type: "changes.requested", summary: "系统发起的不算", commentIds: [] }, "system"),
+	];
+	assert.deepEqual(lastReturn(events), {
+		seq: 8, by: "lin", summary: "改一下", comments: ["别减成负数"],
+		items: [{ id: "c1", text: "c1", refuted: true }, { id: "c2", text: "c2", refuted: false }],
+	});
+	assert.equal(lastReturn(events.slice(0, 7)), undefined);
 });
