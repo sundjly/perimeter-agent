@@ -24,6 +24,7 @@ import type { AgentConfig, Authorization, ToolAction } from "../agents/types.ts"
 import { type Act, type Browser, launcher, type Page } from "../evidence/browser.ts";
 import { tnaDir, writeAtomic } from "../evidence/local.ts";
 import { parseJsonObject } from "../orchestrator/model-client.ts";
+import type { ModelClient } from "../orchestrator/ports.ts";
 import { judgeStep } from "../orchestrator/triage.ts";
 import { mask } from "../trace/store.ts";
 import { CheckProblem, gitEnv } from "./check.ts";
@@ -240,7 +241,12 @@ export async function session(o: TonightOptions, cwd: string, prompt: string, go
 		readRoots: [join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects")], writeRoots: [join(tmpdir(), `claude-${process.getuid?.() ?? 0}`)],
 	});
 	const cleared = new Set<string>();
-	const judge = new AgentModelClient(agent, o.judgeModel);
+	const model = new AgentModelClient(agent, o.judgeModel);
+	const judge: ModelClient = { id: model.id, complete: async (request) => {
+		const answer = await model.complete(request);
+		spend(answer.usage.costUsd);
+		return answer;
+	} };
 	const authorize = async (_id: string, action: ToolAction): Promise<Authorization> => {
 		const verdict = guard.judge(action);
 		if (verdict.decision === "allow" && !verdict.review) return { allow: true };
