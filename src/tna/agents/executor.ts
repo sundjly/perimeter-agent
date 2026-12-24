@@ -13,7 +13,7 @@ import type { AuditInput } from "../../audit/log.ts";
 import { TnaError } from "../db.ts";
 import { costOf } from "../orchestrator/model-client.ts";
 import type { Fork } from "../evidence/counter.ts";
-import type { ExecResult, Executor, RunHandle, RunHooks, RunOutcome, RunSpec, WorkBase, WorkspaceDiff } from "../orchestrator/ports.ts";
+import type { ExecResult, Executor, RunHandle, RunHooks, RunOutcome, RunSpec, StepVerdict, WorkBase, WorkspaceDiff } from "../orchestrator/ports.ts";
 import type { CommandPolicy } from "../orchestrator/settings.ts";
 import { mask } from "../trace/store.ts";
 import { ID, SessionGone, type SessionRecord, Store, sweepOnce, WorkspaceGit } from "../orchestrator/workspace-git.ts";
@@ -436,7 +436,7 @@ class AgentRun implements RunHandle {
 			this.#call(() => this.#hooks.onStep?.({ kind: "tool", phase: "start", callId, ...shown }));
 			this.#call(() => this.#hooks.onProgress(label));
 		}
-		if (verdict.decision === "allow") return this.#intend(callId);
+		if (verdict.decision === "allow" && !verdict.review) return this.#intend(callId);
 		if (verdict.decision === "deny") {
 			const denial = { ...shown, rule: verdict.rule, reason: verdict.reason };
 			this.#tools.delete(callId);
@@ -444,9 +444,29 @@ class AgentRun implements RunHandle {
 			this.#call(() => this.#hooks.onToolDenied(denial));
 			return { allow: false, message: `策略拒绝（${verdict.rule}）：${verdict.reason}。不要换写法重试；确实需要的话，在最终报告里说明原因交给人决定。` };
 		}
-		const grant = action.kind === "write" ? `${verdict.rule}\0${shown.path}` : undefined;
+		const rule = verdict.decision === "allow" ? "unclear-step" : verdict.rule;
+		const grant = action.kind === "write" ? `${rule}\0${shown.path}` : undefined;
 		if (grant && this.#granted.has(grant)) return this.#intend(callId);
-		const answer = await this.#ask(callId, shown, label, verdict.reason, verdict.rule);
+		let reason = verdict.decision === "allow" ? "" : verdict.reason;
+		let grantKey: string | undefined;
+		if (verdict.review && this.#hooks.onReview) {
+			const { why, scripts, missing, change } = verdict.review;
+			let said: StepVerdict;
+			try {
+				said = await this.#hooks.onReview({ ...shown, ...(action.cwd ? { cwd: guard.display(".", action.cwd) } : {}), why, listed: verdict.decision !== "allow", ...(scripts?.length ? { scripts } : {}), ...(missing?.length ? { missing } : {}), ...(change === undefined ? {} : { change }) });
+			} catch (err) {
+				said = { allow: false, reason: `过滤没有跑成：${errorText(err)}。${why}` };
+			}
+			if (this.#settled || this.#stop) return { allow: false, message: "这次运行已经结束" };
+			this.#touch();
+			if (said.allow) {
+				// 谁放行的要能查到；审计写不进去就不许执行
+				if (said.by !== "none") this.#audit({ kind: "approval.decision", callId, summary: label, rule, verdict: "allow", approver: said.by });
+				return this.#intend(callId);
+			}
+			({ reason, grantKey } = said);
+		} else if (verdict.decision === "allow") return this.#intend(callId);
+		const answer = await this.#ask(callId, shown, label, reason, rule, grantKey);
 		if (!answer.allow) return answer;
 		if (grant) this.#granted.add(grant);
 		return this.#intend(callId);
@@ -465,7 +485,7 @@ class AgentRun implements RunHandle {
 		this.#call(() => this.#hooks.onEffect?.({ callId, command, action: command ? action.command! : `${action.tool}: ${(action.paths ?? []).join("、")}`, ...(ok === undefined ? {} : { ok }) }));
 	}
 
-	#ask(callId: string, shown: { command?: string; path?: string }, label: string, reason: string, rule: string): Promise<Authorization> {
+	#ask(callId: string, shown: { command?: string; path?: string }, label: string, reason: string, rule: string, grantKey: string | undefined): Promise<Authorization> {
 		const { approvalTimeoutMs } = this.#deps.config;
 		const approvalId = `${this.spec.runId}-${++this.#approvals}`;
 		const expiresAt = Date.now() + approvalTimeoutMs;
@@ -487,7 +507,7 @@ class AgentRun implements RunHandle {
 			};
 			// 先登记再通知：答复可能在通知的回调里就来了
 			this.#pending.set(approvalId, { finish });
-			this.#call(() => this.#hooks.onApproval({ approvalId, summary: label, ...(shown.command ? { command: shown.command } : {}), ...(shown.path ? { path: shown.path } : {}), reason, expiresAt }));
+			this.#call(() => this.#hooks.onApproval({ approvalId, summary: label, ...(shown.command ? { command: shown.command } : {}), ...(shown.path ? { path: shown.path } : {}), reason, expiresAt, ...(grantKey ? { grantKey } : {}) }));
 		});
 	}
 

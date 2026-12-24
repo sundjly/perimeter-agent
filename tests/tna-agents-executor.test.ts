@@ -8,7 +8,7 @@ import { AuditLog } from "../src/audit/log.ts";
 import { PolicyEngine } from "../src/policy/engine.ts";
 import { AgentExecutor, type AgentExecutorConfig } from "../src/tna/agents/executor.ts";
 import type { AgentConfig, AgentKind } from "../src/tna/agents/types.ts";
-import type { ApprovalRequest, RunHooks, RunSpec, RunStep, ToolDenial, Usage } from "../src/tna/orchestrator/ports.ts";
+import type { ApprovalRequest, RunHooks, RunSpec, RunStep, StepRequest, ToolDenial, Usage } from "../src/tna/orchestrator/ports.ts";
 
 const root = mkdtempSync(join(tmpdir(), "tna-agents-"));
 const executors: AgentExecutor[] = [];
@@ -103,6 +103,31 @@ for (const kind of ["claude", "codex", "acp"] as const) {
 			assert.equal((await run.result).kind, "completed");
 			assert.equal(readFileSync(join(workspace, "package.json"), "utf8"), "{}\n");
 			assert.equal(git(workspace, "tag"), "");
+		});
+		it("说不清的先过一遍过滤：放行就执行，拿不准才问人；不可逆的不经过它", async () => {
+			const { executor, workspace } = setup({ kind });
+			const seen: StepRequest[] = [];
+			const r = recorder({
+				onReview: async (step) => {
+					seen.push(step);
+					return step.command?.includes("ok") ? { allow: true, by: "claude/haiku" } : { allow: false, reason: "拿不准", ...(step.command ? { grantKey: "k" } : {}) };
+				},
+			});
+			const run = executor.start(spec("r1", [
+				{ write: "ok.mjs", content: "await import('./x.mjs').catch(() => 0);\n" }, { bash: "node ok.mjs && echo 1 > done1" }, { bash: "node gone.mjs; echo 2 > done2" }, { bash: "echo 3 > done3 && vercel deploy --prod" }, { say: "ok" },
+			]), r.hooks);
+			await until(() => r.approvals.length === 1);
+			assert.equal(existsSync(join(workspace, "done1")), true);
+			assert.deepEqual([r.approvals[0]!.reason, r.approvals[0]!.grantKey], ["拿不准", "k"]);
+			await run.resolveApproval(r.approvals[0]!.approvalId, false, "ann");
+			await until(() => r.approvals.length === 2);
+			assert.match(r.approvals[1]!.reason, /vercel deploy/);
+			assert.equal(r.approvals[1]!.grantKey, undefined);
+			await run.resolveApproval(r.approvals[1]!.approvalId, false, "ann");
+			await run.result;
+			assert.deepEqual([existsSync(join(workspace, "done2")), existsSync(join(workspace, "done3"))], [false, false]);
+			assert.deepEqual(seen.map((s) => s.command), ["node ok.mjs && echo 1 > done1", "node gone.mjs; echo 2 > done2"]);
+			assert.equal(seen[0]!.scripts?.[0]?.path, "ok.mjs");
 		});
 		it("第二次运行续接同一会话，费用不重复计", async () => {
 			const { executor, log } = setup({ kind });

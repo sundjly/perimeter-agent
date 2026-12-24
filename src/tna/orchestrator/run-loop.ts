@@ -10,6 +10,7 @@ import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } fr
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
 import { type AgentReport, parseReport } from "./report.ts";
 import { RunTrace } from "./run-trace.ts";
+import { grantStep, stepFilter } from "./triage.ts";
 import { type Base, baseFor, upstreamOf, workBase } from "./stack.ts";
 import { correctionNotes, usedLate } from "./rerun.ts";
 import { standingInstructions, syncTaskMemory } from "./task-memory.ts";
@@ -318,6 +319,7 @@ function hooksFor(core: Core, driver: Driver, trace: RunTrace): RunHooks {
 		onCommand: (command) => { if (live()) recordCommand(core, driver, command); },
 		onToolDenied: (denial) => { if (live() && denial.command) recordCommand(core, driver, denial.command); },
 		onApproval: (request) => { if (current(core, driver)) requestApproval(core, driver, request); },
+		onReview: stepFilter(core, tenantId, taskId, runId, driver.cancel.signal),
 		onApprovalAnswered: (approvalId) => { if (live()) settleApproval(core, driver, approvalId, 1); },
 		onProgress: (text) => {
 			// 只为换实例续跑留个摘要，不必每条都写
@@ -397,14 +399,15 @@ function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest):
 			type: "decision.requested",
 			request: {
 				id: requestId, taskId, runId, kind: "step_approval", executorApprovalId: approval.approvalId,
-				question: clip(`是否允许执行 ${approval.summary}`, 500),
-				options: [{ label: "允许", consequence: clip(`执行这一步（拦下原因：${approval.reason}）`, 500) }, { label: "拒绝", consequence: "跳过这一步，agent 另想办法" }],
+				question: `是否允许执行 ${clip(approval.summary, 240)}（${clip(approval.reason, 240)}）`,
+				options: [{ label: "允许", consequence: clip(`执行这一步（拦下原因：${approval.reason}）`, 500) }, { label: "拒绝", consequence: "跳过这一步，agent 另想办法" },
+					...(approval.grantKey ? [{ label: "允许，这个任务里不再问", consequence: "只对一模一样的这一步有效，24 小时后或契约变了就重新问" }] : [])],
 				recommended: 1,
 				timeout: { afterMin: Math.max(1, Math.ceil((approval.expiresAt - core.now()) / 60_000)), defaultOption: 1 },
 				createdAt: core.now(), status: "open",
 			},
 		});
-		db.run("INSERT INTO tna_orch_approvals (tenant_id, task_id, run_id, approval_id, request_id, delivered, operation) VALUES (?,?,?,?,?,0,?)", tenantId, taskId, runId, approval.approvalId, requestId, clip(approval.summary, 300));
+		db.run("INSERT INTO tna_orch_approvals (tenant_id, task_id, run_id, approval_id, request_id, delivered, operation, grant_key) VALUES (?,?,?,?,?,0,?,?)", tenantId, taskId, runId, approval.approvalId, requestId, clip(approval.summary, 300), approval.grantKey ?? null);
 		return false;
 	});
 	if (!known) driver.parked = true;
@@ -419,13 +422,14 @@ export function deliverApprovals(core: Core, driver: Driver): void {
 	if (!task || !handle) return;
 	const { db } = core.settings;
 	const { tenantId, taskId, runId } = driver;
-	const rows = db.all<{ approval_id: string; request_id: string }>("SELECT approval_id, request_id FROM tna_orch_approvals WHERE tenant_id=? AND task_id=? AND run_id=? AND delivered=0", tenantId, taskId, runId);
+	const rows = db.all<{ approval_id: string; request_id: string; grant_key: string | null }>("SELECT approval_id, request_id, grant_key FROM tna_orch_approvals WHERE tenant_id=? AND task_id=? AND run_id=? AND delivered=0", tenantId, taskId, runId);
 	for (const row of rows) {
 		const resolution = task.decisionRequests.find((r) => r.id === row.request_id);
 		if (!resolution?.resolution || resolution.status === "withdrawn") continue;
 		db.run("UPDATE tna_orch_approvals SET delivered=1 WHERE tenant_id=? AND task_id=? AND run_id=? AND approval_id=?", tenantId, taskId, runId, row.approval_id);
 		const { option, by } = resolution.resolution;
-		const allow = resolution.status === "resolved" && by.kind === "human" && option === 0;
+		const allow = resolution.status === "resolved" && by.kind === "human" && (option === 0 || (option === 2 && row.grant_key !== null));
+		if (allow && option === 2) grantStep(core, tenantId, taskId, row.grant_key!, by.id);
 		const sent = handle.resolveApproval(row.approval_id, allow, by.id).then(() => {
 			if (allow && current(core, driver)) settleApproval(core, driver, row.approval_id, 1);
 		}, (err) => {

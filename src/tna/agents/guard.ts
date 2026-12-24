@@ -11,7 +11,17 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type { Verdict } from "../../policy/engine.ts";
 import { pathGlobToRegex } from "../../policy/glob.ts";
 import type { CommandPolicy } from "../orchestrator/settings.ts";
+import { cloudReadOnly, gateCommand, WorkspaceScripts } from "./gate.ts";
 import type { ToolAction } from "./types.ts";
+
+/**
+ * 裁决结果。带 review 的可以先给过滤 agent 看：它说放行就放行，说拿不准就问人。
+ * 没有过滤 agent 时只看 decision：allow 的照旧放行，require_approval 的照旧问人。
+ * 不带 review 的 require_approval 一定要人点头
+ */
+export type Judged = Verdict & {
+	review?: { why: string; scripts?: { path: string; text: string }[]; missing?: string[]; change?: string };
+};
 
 export interface GuardOptions {
 	policy: CommandPolicy;
@@ -367,19 +377,29 @@ export class RunGuard {
 		return approval ?? allow;
 	}
 
-	#bash(command: string, cwd?: string): Verdict {
+	#bash(command: string, cwd?: string): Judged {
 		const { policy, repo, team } = this.#options;
 		const verdicts: Verdict[] = [];
 		for (const path of patchTargets(command)) verdicts.push(this.#path("write", path, cwd));
 		for (const text of executed(command)) {
 			if (callsTna(text)) return deny("tna-off-limits", "agent 不能操作 TNA 自己：验收、授权只能由人来做");
-			verdicts.push(policy.evaluate({ tool: "bash", command: text }, { repo, team }));
+			const named = policy.evaluate({ tool: "bash", command: text }, { repo, team });
+			// 名单按程序名拦，只读的查询也会中：看一眼集群状态不值得打断人
+			verdicts.push(named.decision === "require_approval" && named.rule === "irreversible-operations" && cloudReadOnly(text) ? allow : named);
 			const { reads, writes } = commandPaths(text);
 			// 命令读系统目录很正常，只查凭据；写到工作区外一律拒绝
 			for (const path of reads) verdicts.push(this.#path("read", path, cwd, false));
 			for (const path of writes) verdicts.push(this.#path("write", path, cwd));
 		}
-		return verdicts.find((v) => v.decision === "deny") ?? verdicts.find((v) => v.decision === "require_approval") ?? allow;
+		const denied = verdicts.find((v) => v.decision === "deny");
+		if (denied) return denied;
+		const at = canonical(this.#absolute(cwd ?? "."));
+		const gate = gateCommand(command, new WorkspaceScripts(this.#root), inside(this.#root, at) ? relative(this.#root, at) : "");
+		if (gate.to === "human") return { decision: "require_approval", rule: "irreversible-effect", reason: gate.why };
+		const asked = verdicts.find((v) => v.decision === "require_approval");
+		// 名单点名要问的命令都会碰到这台电脑以外的东西（推送、集群、云、凭据），过滤 agent 无权放行
+		if (asked) return asked;
+		return gate.to === "filter" ? { ...allow, review: { why: `程序看不出这几段做什么：${gate.parts.slice(0, 3).join("；")}`, scripts: gate.scripts, missing: gate.missing } } : allow;
 	}
 
 	/** 运行结束后复查实际改动的文件 */
@@ -388,7 +408,7 @@ export class RunGuard {
 		return verdict.decision === "deny" ? verdict : allow;
 	}
 
-	judge(action: ToolAction): Verdict {
+	judge(action: ToolAction): Judged {
 		try {
 			return this.#judge(action);
 		} catch (err) {
@@ -396,13 +416,16 @@ export class RunGuard {
 		}
 	}
 
-	#judge(action: ToolAction): Verdict {
+	#judge(action: ToolAction): Judged {
 		const { readOnly, stepApproval, web } = this.#options;
-		const step = (verdict: Verdict, mutates: boolean): Verdict => {
+		const step = (verdict: Judged, mutates: boolean): Judged => {
 			if (verdict.decision === "deny" || !mutates) return verdict;
 			if (readOnly) return deny("plan-read-only", "现在只出计划，不能改动任何东西");
 			if (stepApproval && verdict.decision === "allow") return { decision: "require_approval", rule: "step-by-step", reason: "自主等级 L1：每一步改动都要人批准" };
-			return verdict;
+			if (!stepApproval || verdict.decision !== "require_approval") return verdict;
+			// 人选了逐步审批：过滤 agent 不插手
+			const { review: _skip, ...plain } = verdict;
+			return plain;
 		};
 		switch (action.kind) {
 			case "tna": case "meta": return allow;
@@ -418,7 +441,9 @@ export class RunGuard {
 			case "write": {
 				if (!action.paths?.length) return deny("unknown-target", "没有说明要改哪个文件");
 				const verdicts = action.paths.map((path) => this.#path("write", path, action.cwd));
-				return step(verdicts.find((v) => v.decision === "deny") ?? verdicts.find((v) => v.decision !== "allow") ?? allow, true);
+				const worst = verdicts.find((v) => v.decision === "deny") ?? verdicts.find((v) => v.decision !== "allow") ?? allow;
+				// 只动工作区里的文件，改动会进 diff；看得到要写什么的，可以先让过滤 agent 看
+				return step(worst.decision === "require_approval" && action.content !== undefined ? { ...worst, review: { why: worst.reason, change: action.content } } : worst, true);
 			}
 			case "bash": {
 				if (!action.command?.trim()) return deny("unknown-command", "没有说明要执行什么命令");

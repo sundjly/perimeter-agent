@@ -17,6 +17,7 @@ import { cardFor, childrenOf, DELIVERY_COLUMNS, type DeliveryRow, deliveryJob, f
 import type {
 	AcceptInput, ConfirmInput, CorrectionContext, MemoryChange, RecallAction, WorkspaceRef, InboxResult, MessageInput, MessageResult, ProjectConfig, TnaCommands, TriggerInput,
 } from "./commands.ts";
+import { flagStep, setFilter } from "./triage.ts";
 import { Core, L0_WAIT, driverKey, humanExecuted, isParent, writableRepos } from "./context.ts";
 import type { AgentMemory } from "./agent-memory.ts";
 import { type SessionInput, type SessionMemory, sessionMemory } from "./session-memory.ts";
@@ -783,6 +784,26 @@ export class TnaApp implements TnaCommands {
 			if (!holder || holder.state !== "in_review") throw new TnaError("invalid_transition", "没有这条可以驳回的验证意见");
 			core.store.append(plain, holder.id, [{ type: "finding.dismissed", evidenceId: input.evidenceId, reason: text(input.reason, "误报原因") }]);
 			return core.store.get(plain, taskId);
+		});
+	}
+
+	flagStep(ctx: Ctx, taskId: string, stepId: string): Task {
+		const core = this.#core;
+		return core.once(ctx, "flagStep", { taskId, stepId }, (plain) => {
+			const task = core.actable(plain, taskId);
+			if (plain.actor.via !== undefined) throw new TnaError("forbidden", "这件事只能本人在界面或命令行做");
+			flagStep(core, plain, task, stepId);
+			return task;
+		});
+	}
+
+	setStepFilter(ctx: Ctx, projectId: string, on: boolean): { on: boolean } {
+		const core = this.#core;
+		return core.once(ctx, "setStepFilter", { projectId, on }, (plain) => {
+			const project = core.project(plain.tenantId, projectId);
+			if (!project || !core.isMember(plain.tenantId, projectId, plain.actor.id)) throw new TnaError("not_found", "没有这个项目");
+			if (plain.actor.via !== undefined || !project.owners.includes(plain.actor.id)) throw new TnaError("forbidden", "只有项目负责人本人能开关过滤 agent");
+			return setFilter(core, plain, projectId, on);
 		});
 	}
 

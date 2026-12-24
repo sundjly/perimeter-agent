@@ -77,7 +77,10 @@ describe("TNA 服务端配置", () => {
 		assert.deepEqual(config.agents!.list[0], { id: "claude", kind: "claude", command: "claude", args: [], passEnv: [], env: {}, model: "sonnet", fastModel: "haiku" });
 		assert.equal(config.agents!.default, "claude");
 		assert.equal(config.agents!.workspaceRoot, join(dir, "ws"));
-		assert.deepEqual(config.models, { verifier: { different: [{ agent: "oc" }], same: { agent: "claude" } }, drafter: { agent: "claude", model: "haiku" }, attribution: { agent: "claude" } });
+		assert.deepEqual(config.models, { verifier: { different: [{ agent: "oc" }], same: { agent: "claude" } }, drafter: { agent: "claude", model: "haiku" }, attribution: { agent: "claude" }, approvals: { agent: "claude", model: "haiku" } });
+		assert.equal(load((c) => { local(c); c.models = { ...c.models, approvals: "off" }; }, { TNA_TOKEN: "t" }).models.approvals, undefined, "写 off 关掉过滤 agent");
+		assert.deepEqual(load((c) => { local(c); c.models = { ...c.models, approvals: { agent: "oc" } }; }, { TNA_TOKEN: "t" }).models.approvals, { agent: "oc" });
+		assert.equal(load((c) => { local(c); delete c.agents.list[0].fastModel; }, { TNA_TOKEN: "t" }).models.approvals, undefined, "没有便宜的模型就不默认开");
 		assert.deepEqual(load((c) => { local(c); c.tenants[0].projects[0].executor = { agent: "oc" }; }).tenants[0]!.projects[0]!.executor, { agent: "oc" });
 		rejects("agents.list[0].kind", /claude/, (c) => { local(c); c.agents.list[0].kind = "x"; });
 		rejects("agents.list[1].command", /缺失/, (c) => { local(c); delete c.agents.list[1].command; });

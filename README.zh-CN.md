@@ -122,7 +122,7 @@ jobs:
 2. **先说好怎样算做完，再动手。** TNA 起草目标、验收标准、约束和预算，由你确认。「不动某个目录」「不新增依赖」这类约束，提交时由程序对着改动核对；核对不了的会写明只是嘱咐。*代价：开工前要先花点时间看一遍。*
 3. **干活的 agent 不给自己打分。** 机器能查的标准由 TNA 亲自运行，然后反过来验证检查本身：拿原来的测试跑新代码，再把新代码故意改坏，看哪几行没有测试看着。漏洞先让 agent 补一轮，你只看剩下的。最后由另一个模型复核。审阅页先给结论，没有验证到的部分写在明处；必看的内容没看完，接受按钮不会亮。*代价：每个任务多花一些时间和 token。*
 4. **你的注意力有预算。** 只有真正要你选的才会打断你，每个问题都带选项、后果和推荐。每人每天有打断上限，其余的并进摘要。*代价：有些问题会比在聊天里答得晚。*
-5. **一份策略管所有 agent，默认先问。** 推送、动基础设施的命令要等你批；读凭据、改 CI 配置直接拒绝。每次裁决都记进哈希链审计。*代价：你会看到一些「完全放行」的 agent 不会问的审批。*
+5. **只拿要紧的几步来问你，不是每条命令都弹窗。** 程序看得懂、确定无害的直接过。认得出的不可逆操作（上线、删数据、发布、付款），以及推送这类影响到你电脑以外的，一定停下来等你。剩下说不清的交给另一个模型先看：它只能答「放行」或「问人」，不可逆的根本不经过它。它放行过哪些，审阅页逐条列出，看走眼了一键关掉。读凭据、改 CI 配置直接拒绝。全部记进哈希链审计。*代价：它要看的那些步骤会慢 2 到 3 秒；规则会有认不出的，不可信的代码请放进沙箱跑。*
 6. **信任靠积累，随时收回。** 你反复接受的同类改动，会变成一条「以后自动验收」的提议，由你授权；不可逆的动作永远不在内。记忆也是这样：每次运行用了哪些、为什么用都列得出来，一次点击就能纠正；发现某条原来就错了，还能列出用过它的已验收任务，逐个决定要不要返工。*代价：刚开始偏谨慎，用出记录之后才会越来越省事。*
 
 ## 和 T3 Code、Orca 的对比
@@ -134,7 +134,7 @@ jobs:
 | 你管理的是 | 带契约的任务，汇总在一个收件箱 | 对话线程 | 工作树（里面是对话或终端里的 agent），另有 Bot |
 | 怎样算做完 | 事先约定的每条标准都有 TNA 取得的证据 | agent 这一轮结束，然后你来审 | agent 或 worker [自己报告完成](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/orchestration.mdx)，然后你来审 |
 | 谁来查 | TNA 跑检查，[再验证检查本身](#检查本身也要查)，最后由另一个模型复核 | 你，看 diff 和 PR 检查；可以写[工作流脚本](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md)（实验功能）加步骤 | 你，看 diff 和 PR 检查；可以自己再派一个 agent |
-| 默认权限 | 由策略裁决，有风险的停下来等你 | [完全放行](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md)，另有三档更严的 | [跳过审批提示](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/supported.mdx)，可改成手动 |
+| 默认权限 | 无害的直接过，不可逆的等你点头，说不清的由另一个模型先筛 | [完全放行](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md)，另有三档更严的 | [跳过审批提示](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/supported.mdx)，可改成手动 |
 | 谁来执行权限 | 一份策略文件管所有 agent | 各家 agent 自己执行，[行为有差异](https://github.com/pingdotgg/t3code/blob/main/docs/user/permission-modes.md#provider-differences) | 各家 agent 自己执行，[Orca 只传递模式](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/security.mdx) |
 | 审计 | 哈希链日志，可导出 | 每个线程里的[活动记录](https://github.com/pingdotgg/t3code/blob/main/docs/user/activity-log.md) | [Agent 动态](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/activity.mdx) |
 | 记忆 | 个人、项目、组织分层，带来源、有效期和审批；错的能追回用过它的任务 | 交给各 agent 自己 | 交给各 agent 自己；[Bot 用 Markdown 记忆](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx) |
@@ -218,7 +218,7 @@ tna confirm 3f9a21c0 --step codex="给登录接口加上限流" --step claude="�
 ## 安全
 
 - agent 只在自己的独立检出里改动，你的工作目录不受影响；你接受之前不推任何东西。
-- 每次工具调用先过策略：读凭据文件、改 CI 配置、推送、危险命令要么拒绝，要么停下来等人。规则在 [`config/policy.yaml`](config/policy.yaml)。
+- 每次工具调用先裁决：读凭据文件、改 CI 配置直接拒绝；认得出的不可逆操作和推送停下来等人；说不清的由过滤 agent 先看。名单在 [`config/policy.yaml`](config/policy.yaml)，不可逆操作的识别规则在代码里，名单写没写都管。
 - 每次裁决都记进哈希链审计，改动或缺行都能查出来。
 - 不可逆的动作永远要人确认，任何自动验收都覆盖不到。
 - 走 ACP 接入的 agent 必须先请求许可才能改文件、跑命令；不问就做的会被停掉。

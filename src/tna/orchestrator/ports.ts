@@ -60,7 +60,30 @@ export interface ApprovalRequest {
 	path?: string;
 	reason: string;
 	expiresAt: number;
+	/** 有它才能选「这个任务里同一步都允许」；不可逆的没有 */
+	grantKey?: string;
 }
+
+/** 程序说不清的一步，执行前先问编排器 */
+export interface StepRequest {
+	tool: string;
+	command?: string;
+	path?: string;
+	cwd?: string;
+	/** 为什么要看：程序说不清哪几段，或名单为什么点名 */
+	why: string;
+	/** 策略名单要求人批的；没有过滤 agent 时照旧问人 */
+	listed: boolean;
+	/** 写文件时要写进去的内容 */
+	change?: string;
+	/** 命令要跑的脚本与它们直接引用的文件 */
+	scripts?: { path: string; text: string }[];
+	/** 要跑但读不到内容的脚本 */
+	missing?: string[];
+}
+
+/** by：过滤 agent 的模型、grant:<人>，或 none（没有过滤 agent，照名单放行） */
+export type StepVerdict = { allow: true; by: string } | { allow: false; reason: string; grantKey?: string };
 
 export interface ToolDenial {
 	tool: string;
@@ -91,6 +114,8 @@ export interface RunHooks {
 	onToolDenied(denial: ToolDenial): void;
 	/** 重连或进程重启后同一审批可能再次上报，按 approvalId 去重 */
 	onApproval(request: ApprovalRequest): void;
+	/** 不接就按名单办：没点名的放行，点了名的问人 */
+	onReview?(step: StepRequest): Promise<StepVerdict>;
 	/** 有人（不是超时）在执行端批复了这个审批 */
 	onApprovalAnswered?(approvalId: string): void;
 	onProgress(text: string): void;

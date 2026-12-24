@@ -17,6 +17,10 @@ const TOOLS = ["Bash", "BashOutput", "KillShell", "Read", "Edit", "Write", "Note
 const READ_TOOLS = ["Bash", "Read", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "Task", "TodoWrite"];
 const META = new Set(["Agent", "Task", "TodoWrite", "BashOutput", "TaskOutput", "KillShell", "TaskStop", "Skill", "ToolSearch"]);
 
+/** 要写进去的内容：Write 给全文，Edit 给前后两段 */
+const changeOf = ({ file_path: _f, path: _p, notebook_path: _n, ...change }: Record<string, unknown>): { content?: string } =>
+	(Object.keys(change).length ? { content: typeof change.content === "string" ? change.content : JSON.stringify(change) } : {});
+
 const text = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
 
 export function claudeAction(tool: string, input: Record<string, unknown>, cwd?: string): ToolAction {
@@ -29,7 +33,7 @@ export function claudeAction(tool: string, input: Record<string, unknown>, cwd?:
 		const pattern = tool === "Glob" ? text(input.pattern) : text(input.glob);
 		return { kind: "read", tool, paths: [path ?? ".", ...(pattern ? [`${path ?? "."}/${pattern}`] : [])], ...at };
 	}
-	if (tool === "Write" || tool === "Edit" || tool === "MultiEdit" || tool === "NotebookEdit") return { kind: "write", tool, paths: path ? [path] : [], ...at };
+	if (tool === "Write" || tool === "Edit" || tool === "MultiEdit" || tool === "NotebookEdit") return { kind: "write", tool, paths: path ? [path] : [], ...changeOf(input), ...at };
 	if (tool === "WebFetch" || tool === "WebSearch") return { kind: "web", tool, ...(text(input.url) ?? text(input.query) ? { command: (text(input.url) ?? text(input.query))! } : {}) };
 	if (tool.startsWith("mcp__tna__")) return { kind: "tna", tool };
 	if (META.has(tool)) return { kind: "meta", tool };

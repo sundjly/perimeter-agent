@@ -54,7 +54,7 @@ export interface FakeRun {
 	aborted: boolean;
 	onAbort: Promise<void>;
 	approvals: { id: string; allow: boolean; actor: string }[];
-	waitApproval(id: string): Promise<boolean>;
+	waitApproval(id: string, extra?: Partial<Parameters<RunHooks["onApproval"]>[0]>): Promise<boolean>;
 	write(path: string, content: string): void;
 	complete(report?: Record<string, unknown>): RunOutcome;
 }
@@ -119,9 +119,9 @@ export class FakeExecutor implements Executor {
 			spec, hooks, aborted: false, onAbort, approvals: [],
 			write: (path, content) => workspace.set(path, content),
 			complete: (report = {}) => ({ kind: "completed", finalText: reportText(report) }),
-			waitApproval: (id) => new Promise((resolve) => {
+			waitApproval: (id, extra = {}) => new Promise((resolve) => {
 				waiting.set(id, resolve);
-				const request = { approvalId: id, summary: `bash: rm ${id}`, reason: "危险命令", expiresAt: 10 ** 13 };
+				const request = { approvalId: id, summary: `bash: rm ${id}`, reason: "危险命令", expiresAt: 10 ** 13, ...extra };
 				this.pending.set(`${spec.runId}/${id}`, request);
 				run.hooks.onApproval(request);
 			}),

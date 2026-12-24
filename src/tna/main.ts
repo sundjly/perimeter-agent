@@ -124,7 +124,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 		const evidence = new EvidenceService({ workspaceRoot: (agents ?? config.gateway!).workspaceRoot, repos: config.repos, policy: config.policy, relayObjects: (ref) => git.relayObjects(ref), ...(boxes ? { boxes } : {}) });
 		const previews = new LivePreviews(evidence, config.previews);
 		closers.push(() => previews.close());
-		const { drafter, attribution, verifier } = config.models;
+		const { drafter, attribution, approvals, verifier } = config.models;
 		const catalog = agents && {
 			default: agents.default,
 			list: [
@@ -148,6 +148,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			models: {
 				...(drafter ? { drafter: client(drafter) } : {}),
 				...(attribution ? { attribution: client(attribution) } : {}),
+				...(approvals ? { triage: client(approvals) } : {}),
 				verifier: {
 					different: verifier.different.map(client),
 					...(verifier.same ? { same: client(verifier.same) } : {}),

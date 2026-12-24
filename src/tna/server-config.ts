@@ -82,7 +82,7 @@ export interface ServerConfig {
 		sandbox?: "sbx";
 	};
 	executorModel: string;
-	models: { drafter?: ModelSource; attribution?: ModelSource; verifier: { same?: ModelSource; different: ModelSource[] } };
+	models: { drafter?: ModelSource; attribution?: ModelSource; approvals?: ModelSource; verifier: { same?: ModelSource; different: ModelSource[] } };
 	scheduler: {
 		slots?: number; interruptLimit?: number; askLimit?: number; requireTwoPeople?: boolean;
 		checkTimeoutMs?: number; modelTimeoutMs?: number; counterMs?: number; sweepMs?: number;
@@ -693,10 +693,14 @@ export function parseServerConfig(input: unknown, env: NodeJS.ProcessEnv, baseDi
 	const drafter = optional("drafter", borrowed);
 	// 归错一次要人来收拾，比模型贵得多：不用便宜的那个
 	const attribution = optional("attribution", main && { agent: main.id });
+	// 每次命令都可能等它：没写 fastModel 就不默认开，免得又慢又贵。写 off 关掉，只按策略名单办
+	const off = ["off", false].includes(m?.raw("approvals") as string | boolean);
+	const approvals = off ? undefined : optional("approvals", borrowed?.model ? borrowed : undefined);
 	const models: ServerConfig["models"] = {
 		verifier: { different, ...(same ? { same: endpoint(same) } : main ? { same: { agent: main.id } } : {}) },
 		...(drafter ? { drafter } : {}),
 		...(attribution ? { attribution } : {}),
+		...(approvals ? { approvals } : {}),
 	};
 	v?.done();
 	m?.done();

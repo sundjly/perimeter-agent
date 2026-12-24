@@ -143,6 +143,8 @@ export function makeApp(db: TnaDb) {
 		recordAttention: (ctx, id, surface, ms) => { onTask("recordAttention")(ctx, id, surface, ms); },
 		observed: () => {},
 		dismissFinding: onTask("dismissFinding"),
+		flagStep: onTask("flagStep"),
+		setStepFilter: (ctx, id, on) => { log("setStepFilter", ctx, id, on); return { on }; },
 		withdrawComment: (ctx, id, commentId) => onTask("withdrawComment")(ctx, id, commentId),
 		retryDelivery: async (ctx, id, repo) => onTask("retryDelivery")(ctx, id, repo),
 		abandonDelivery: (ctx, id, repo, reason) => onTask("abandonDelivery")(ctx, id, repo, reason),

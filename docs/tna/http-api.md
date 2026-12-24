@@ -91,6 +91,8 @@ TaskSummary = Pick<Task, "id"|"kind"|"taskType"|"project"|"title"|"state"|"ball"
 | `POST /tasks/:id/handoff` | `{ to, note }` | `{ task }` |
 | `POST /tasks/:id/executor` | `{ executor: { agent, model? }, reason }`；换 agent 或模型，从现有改动接着做 | `{ task }` |
 | `POST /tasks/:id/autonomy` | `{ level, reason }` | `{ task }` |
+| `POST /tasks/:id/steps/:stepId/flag` | —：`card.stepReview` 里的这一步不该自动放行（只限本人）。过滤 agent 放的：关掉这个项目的过滤 agent；人允许过的：收回这个任务里的允许 | `{ task }` |
+| `POST /projects/:id/step-filter` | `{ on: boolean }`：过滤 agent 开关（只限项目负责人本人） | `{ on }` |
 | `POST /tasks/:id/findings/dismiss` | `{ expectedVersion, evidenceId, reason }`：把验证方的一条阻断意见标为误报（只限本人） | `{ task }` |
 | `POST /tasks/:id/defects` | `{ description }`（验收后发现的缺陷） | `{ task }` |
 

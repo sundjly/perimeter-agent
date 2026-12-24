@@ -7,6 +7,7 @@ import { DELIVERY_BACKOFF_MIN } from "./settings.ts";
 import { type Core, clip, driverKey, errorText, isParent, sessionRefOf, writableRepos } from "./context.ts";
 import type { DeliverInput } from "./ports.ts";
 import { compareRivals } from "./rivals.ts";
+import { stepReview } from "./triage.ts";
 import { repoOf } from "./run-loop.ts";
 import { baseFor } from "./stack.ts";
 
@@ -24,7 +25,8 @@ export function cardFor(core: Core, ctx: Ctx, task: Task): ReviewCard {
 		requireTwoPeople: core.settings.requireTwoPeople,
 		sampled: task.state === "in_review" && isSampledNow(core, task),
 	});
-	return task.relations.rivals?.length ? { ...card, rivals: compareRivals(core, task) } : card;
+	const steps = stepReview(core, task);
+	return { ...card, ...(task.relations.rivals?.length ? { rivals: compareRivals(core, task) } : {}), ...(steps ? { stepReview: steps } : {}) };
 }
 
 /** 自主授权的单元：任务类型 × 仓库；父任务按子任务计 */

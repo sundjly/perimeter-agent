@@ -177,6 +177,10 @@ export interface TnaCommands {
 	reject(ctx: Ctx, taskId: string, input: { expectedVersion: number; reason: string; attentionMs?: number }): Task;
 	/** 人认定验证方的一条阻断意见说错了；taskId 可以是父任务 */
 	dismissFinding(ctx: Ctx, taskId: string, input: { expectedVersion: number; evidenceId: string; reason: string }): Task;
+	/** 没打扰人就放行的一步其实不该放行：记下来，并关掉这个项目的过滤 agent */
+	flagStep(ctx: Ctx, taskId: string, stepId: string): Task;
+	/** 过滤 agent 开关，项目负责人才能改。关着时程序说不清的每一步都问人 */
+	setStepFilter(ctx: Ctx, projectId: string, on: boolean): { on: boolean };
 	/** 人打开了这个任务：之后上报的注意力时长以此为上限 */
 	observed(ctx: Ctx, taskId: string): void;
 	comment(ctx: Ctx, taskId: string, input: { text: string; anchor?: ReviewComment["anchor"]; cause?: ReviewComment["cause"] }): { task: Task; commentId: string };

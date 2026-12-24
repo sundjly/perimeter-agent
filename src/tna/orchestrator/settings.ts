@@ -1,4 +1,5 @@
 /** TnaApp 的构造选项与注入点类型。模型相关能力全部以函数注入，编排器不认识任何模型协议。 */
+import type { StepQuestion } from "./triage.ts";
 import type { RouteHistory } from "./attribution.ts";
 import type { Checkout } from "../memory/importer.ts";
 import type { PolicyContext, Verdict } from "../../policy/engine.ts";
@@ -76,6 +77,13 @@ export interface AgentCatalog {
 /** 返回 others 里与 content 不能同时照做的条目 id；花费经 meter 报给编排器 */
 export type JudgeFn = (request: { content: string; others: { id: string; content: string }[] }, meter: Meter) => Promise<string[]>;
 
+/** 过滤 agent：程序说不清的一步先由它看。抛错与超时都按问人处理 */
+export interface TriageAgent {
+	id: string;
+	timeoutMs: number;
+	judge(question: StepQuestion, meter: Meter, signal: AbortSignal): Promise<{ allow: boolean; reason: string }>;
+}
+
 export interface TnaAppOptions {
 	db: TnaDb;
 	tenants: TenantConfig[];
@@ -107,6 +115,8 @@ export interface TnaAppOptions {
 	agentTools?: boolean;
 	/** 不给就只按字面找矛盾 */
 	judge?: JudgeFn;
+	/** 不给就按策略名单办 */
+	triage?: TriageAgent;
 	/** 冷启动导入：读一个仓库里的约定文档与工具配置 */
 	readRepo?: ReadRepo;
 	/** 运行前看一眼仓库里的说明文件：agent 自己读什么、导入过的规则还在不在。没有它就都照装 */
@@ -117,7 +127,7 @@ export interface TnaAppOptions {
 	evidence?: EvidenceCollector;
 }
 
-type Optional = "agents" | "evidence" | "judge" | "repoCheckout" | "repoSource" | "calibrateSameModel";
+type Optional = "agents" | "evidence" | "judge" | "triage" | "repoCheckout" | "repoSource" | "calibrateSameModel";
 export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOptions, Optional>;
 
 export function withDefaults(options: TnaAppOptions): Settings {

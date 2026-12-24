@@ -27,7 +27,7 @@ function hold(ctx, ms) {
 	setTimeout(ctx.render, ms + 20);
 }
 
-function block(ctx, card, id, { extra, peek, body, ready = true, defaultOpen = false }) {
+function block(ctx, card, id, { title = BLOCK_LABELS[id], extra, peek, body, ready = true, defaultOpen = false }) {
 	const must = card.mustInspect.includes(id);
 	const key = blockKey(card, id);
 	const open = ctx.isOpen(key, !must && defaultOpen);
@@ -42,7 +42,7 @@ function block(ctx, card, id, { extra, peek, body, ready = true, defaultOpen = f
 				},
 			},
 		},
-			h("span", { className: "block-title" }, BLOCK_LABELS[id]),
+			h("span", { className: "block-title" }, title),
 			extra,
 			must && (seen ? tag(tr`已查看`, "quiet") : tag(tr`接受前要看`, "accent")),
 			h("span", { className: "chevron", ariaHidden: "true" }, icon("down"))),
@@ -207,6 +207,31 @@ function riskBlock(ctx, card) {
 			reasons(),
 			card.sensitiveSurfaces.length > 0 && h("p", null, tr`触及：`, card.sensitiveSurfaces.map((s) => tag(ts(s)))),
 			card.decisions.length > 0 && h("div", null, h("h4", null, tr`过程中的决定`), h("ul", { className: "plain" }, card.decisions.map((d) => h("li", null, tr`${ts(d.question)} → ${ts(d.choice)}（${d.by.id}）`)))),
+		],
+	});
+}
+
+/** 没打扰人就放行的：过滤 agent 放的、人在这个任务里允许过的。看走了眼要能当场关掉它 */
+function stepsBlock(ctx, card) {
+	const { total, steps, off, project } = card.stepReview;
+	const busyKey = `steps:${card.taskId}`;
+	const by = (s) => s.by === "none" ? tr`没有过滤 agent，按策略名单放行` : s.by.startsWith("grant:") ? tr`${s.by.slice(6)} 在这个任务里允许过` : tr`过滤 agent 放行（${s.by}）`;
+	const write = (path, body) => ctx.act(busyKey, async () => {
+		await ctx.api.write(path, body);
+		await ctx.reload();
+	});
+	return block(ctx, card, "steps", {
+		title: tr`没打扰你就放行的`,
+		extra: h("span", { className: "hint" }, off ? tr`过滤 agent 已关` : tr`${total} 步`),
+		body: () => [
+			h("p", { className: "hint" }, tr`程序一眼看不出做什么，但没有停下来问你的步骤。不可逆的不在这里：那些每次都会问你。`),
+			off && h("p", { className: "row" }, tr`${off.by} 关掉了这个项目的过滤 agent：现在程序看不出的每一步都会问人。`, button(ctx, tr`重新打开`, () => write(`/projects/${encodeURIComponent(project)}/step-filter`, { on: true }), { busyKey, key: "filter-on" })),
+			h("ul", { className: "plain steps" }, steps.map((s) => h("li", null,
+				h("code", { className: "command" }, s.action),
+				h("p", { className: "hint" }, by(s), s.times > 1 && tr` · ${s.times} 次`, " · ", ts(s.why)),
+				s.flagged ? tag(tr`${s.flagged} 说不该放行`, "strong")
+					: s.by !== "none" && button(ctx, tr`这一步不该放行`, () => write(taskPath(card.taskId, `steps/${encodeURIComponent(s.id)}/flag`), {}), { kind: "link", busyKey, key: `flag:${s.id}` })))),
+			total > steps.length && h("p", { className: "hint" }, tr`重复的合成了一行，最多列 ${steps.length} 行。`),
 		],
 	});
 }
@@ -576,7 +601,7 @@ export const reviewView = {
 			card.sampled && h("p", { className: "notice warn" }, tr`抽中复核：这个任务本可自动验收，请仔细审阅后再决定。`),
 			card.paceWarning && h("p", { className: "notice warn" }, ts(card.paceWarning)),
 			h("div", { className: "review-grid" },
-				h("div", { className: "col col-risk" }, riskBlock(ctx, card), unverifiedBlock(ctx, card), verifierBlock(ctx, card, version), notesBlock(ctx, card)),
+				h("div", { className: "col col-risk" }, riskBlock(ctx, card), unverifiedBlock(ctx, card), verifierBlock(ctx, card, version), notesBlock(ctx, card), card.stepReview && stepsBlock(ctx, card)),
 				h("div", { className: "col col-main" }, criteriaBlock(ctx, card, version), changesBlock(ctx, card, children, addComment), commentsSection(ctx, card, addComment, mayAct)),
 				h("div", { className: "col col-try" }, liveView(ctx, card), reproView(ctx, card))),
 			actionBar(ctx, card, version, task));

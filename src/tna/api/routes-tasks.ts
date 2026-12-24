@@ -289,6 +289,15 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			if (task.relations.children.some((id) => !r.view.canRead(id))) throw new TnaError("forbidden", "含有你无权查看的子任务，无法显示聚合审阅卡");
 			return onTask(r, (id) => app.dismissFinding(r.ctx, id, r.body));
 		}),
+		route("POST", "/tasks/:id/steps/:stepId/flag", {}, (r) => {
+			const task = r.view.task(r.params.id!);
+			if (task.relations.children.some((id) => !r.view.canRead(id))) throw new TnaError("forbidden", "含有你无权查看的子任务，无法显示聚合审阅卡");
+			return onTask(r, (id) => app.flagStep(r.ctx, id, r.params.stepId!));
+		}),
+		route("POST", "/projects/:id/step-filter", { body: obj({ on: bool }) }, (r) => {
+			if (!r.view.projectIds.has(r.params.id!)) throw notFound();
+			return app.setStepFilter(r.ctx, r.params.id!, r.body.on);
+		}),
 		command("reject", obj({ expectedVersion: VERSION, reason: TEXT, attentionMs: opt(MS) }), (r, id) => app.reject(r.ctx, id, r.body)),
 		route("POST", "/tasks/:id/comments", {
 			body: obj({

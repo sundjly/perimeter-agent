@@ -171,8 +171,8 @@ function assertRequest(t: Task, r: DecisionRequest, actor: Actor): void {
 	const d = r.timeout?.defaultOption;
 	need(amount(r.timeout?.afterMin) && r.timeout.afterMin > 0, "超时时长必须为正数");
 	need(d === "keep_waiting" || index(d, r.options.length), "超时默认项非法");
-	// 约定 step_approval 的选项 0 是放行：没人回答绝不等于同意
-	need(r.kind !== "step_approval" || d !== 0, "step_approval 的超时默认不得为放行");
+	// 约定 step_approval 的选项 1 是拒绝，其余是放行：没人回答绝不等于同意
+	need(r.kind !== "step_approval" || d === 1, "step_approval 的超时默认不得为放行");
 	if (r.kind === "budget") {
 		need(actor.kind === "system", "budget 决策只能由系统发起", "forbidden");
 		need(d === "keep_waiting", "budget 决策超时只能继续等");

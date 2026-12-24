@@ -57,6 +57,8 @@ const GROUPS: Row[] = [
 	["task autonomy <id> <level> <reason...>", "POST /tasks/:id/autonomy", "调整自主等级", "Change the autonomy level"],
 	["task executor <id> <reason...>", "POST /tasks/:id/executor", "换一个 agent 执行，例如 --executor '{\"agent\":\"codex\"}'", "Switch to another agent, e.g. --executor '{\"agent\":\"codex\"}'"],
 	["task dismiss-finding <id> <evidenceId> <reason...>", "POST /tasks/:id/findings/dismiss", "验证意见说错了：标为误报，那条标准回到由你判断", "A verifier finding is wrong: mark it a false alarm and judge the criterion yourself"],
+	["task flag-step <id> <stepId>", "POST /tasks/:id/steps/:stepId/flag", "这一步不该自动放行：记下来，并关掉这个项目的过滤 agent", "This step should not have been let through: record it and turn off the filter for the project"],
+	["project filter <id>", "POST /projects/:id/step-filter", "过滤 agent 开关：--on 或 --no-on", "Filter agent switch: --on or --no-on"],
 	["task defect <id> <description...>", "POST /tasks/:id/defects", "登记验收之后才发现的缺陷", "Record a defect found after acceptance"],
 	["task spot-check <taskId>", "POST /spot-checks/:taskId", "给抽检下结论：--pass 或 --no-pass", "Conclude a spot check: --pass or --no-pass"],
 	["comment-withdraw <id> <commentId>", "POST /tasks/:id/comments/:commentId/withdraw", "撤回审阅意见", "Withdraw a review comment"],

@@ -62,7 +62,7 @@ web/tna/ ──HTTP/SSE──▶ src/tna/api ──▶ task/ memory/ review/    
 | `contract.drafted` | draft、clarifying | clarifying | 可反复起草 |
 | `contract.confirmed` | clarifying（继承契约时可从 draft） | ready | actor 必须是 human；`inheritedFrom` 时可为 system，且 scope ⊆ 父 scope。至少一条判据；machine 判据必须有 command |
 | `run.started` | ready、running、changes_requested | running | 依赖未就绪时拒绝（accepted；同一父任务的兄弟依赖到 in_review 即可，否则聚合验收会死锁）；L0 拒绝（父任务的聚合除外） |
-| `decision.requested` | running、verifying、waiting | waiting(human) | 选项 ≥ 2、推荐下标合法；step_approval 的超时默认不得为放行 |
+| `decision.requested` | running、verifying、waiting | waiting(human) | 选项 ≥ 2、推荐下标合法；step_approval 的超时默认必须是拒绝 |
 | `waiting.entered` | ready、running | waiting | 原因必填 |
 | `decision.resolved` | waiting | 不变 | 仍有其他 open 请求则继续等 |
 | `waiting.left` | waiting | ready、running | 没有 open 的决策请求 |
@@ -369,6 +369,27 @@ agent 只是在等外部的事时，在报告里用 `status=blocked` 加 `wait`�
 - **脱敏**：名称和属性写入前过一遍模型网关的密钥规则，并截断长度。工具的输出正文不存。
 - **上限与重启**：每个任务最多 5000 步，超出的只计数。服务重启时还没结束的步骤标为 `lost`，用它下面最后一步的时间当下界，不猜真实时长。重连后补报的工具调用标 `replayed`，不参与延迟统计。
 - **权限**：读链路走与读任务同一套可见性判断，看不见的子任务不出现，出错信息里点到的不可见任务会被抹掉。
+
+### 6.8 执行前由谁点头
+
+网关执行端在自己那边裁决，不走这一节。本机 agent 的每次工具调用按下面的顺序，取更严的那个（`agents/guard.ts`、`gate.ts`，`orchestrator/triage.ts`）：
+
+| 走向 | 什么情况 |
+|---|---|
+| 拒绝 | 名单禁止的、路径越界、只出计划时的改动 |
+| 等人 | 认得出的不可逆操作（规则名 `irreversible-effect`，与 §7.1 同一套识别），名单点名的推送、集群、云命令，L1 的每一步，中断前做过的外部命令。过滤 agent 无权放行 |
+| 过滤 | 程序说不清哪几段在做什么的命令；改依赖文件 |
+| 放行 | 其余。名单按程序名会误中的只读查询（`kubectl get`、`aws … describe-*`）也在这里，带密钥字样的除外 |
+
+「说得清」指：在已知无害的清单里，或是只用标准库、没有联网、起进程、删目录、读环境变量这些迹象的脚本。heredoc 只有喂给解释器、shell 或数据库客户端才算会执行，写进文件的只是文字。
+
+过滤 agent 是一次没有工具的模型调用，看到的是契约、命令、它要跑的脚本与直接引用的文件（工作区和临时目录里的，打过码）、对依赖文件的改动。看不到 agent 的解释与报告。它只能答放行或问人，不评判改得对不对：那是独立验证与审阅的事。以下一律问人：超时（20 秒）、回答不合格式、内容超过 2.4 万字、项目里关着；一次运行里连着失败三次，之后不再试。花费计入任务预算。
+
+- 同一次运行里，命令、目录、脚本内容、契约都没变的同一步只问一次模型。人选「这个任务里不再问」时按同样的键记下，24 小时有效；不可逆的没有这个选项。
+- 放行方写进审计（`filter` 的模型名或 `grant:<人>`），写不进去就不执行。审阅卡的 `stepReview` 逐条列出。标「不该放行」会关掉整个项目的过滤 agent，由负责人重新打开。
+- 没有过滤 agent 时，说不清而名单没管的照旧放行，审阅卡上标明没人看过。
+
+实测（提示词调过一次之后）：68 条自编样本各跑 2 到 3 次，该问人的 40 条共 100 次没有一次放行，该放行的 28 条共 72 次误问 2 次（都是按写死的进程号杀进程）；中位 2.1 秒，每次约 0.0002 美元。样本和提示词出自同一个模型，独立性有限。另取开发 TNA 时 agent 真实跑过的 1838 条命令回放：1272 条直接放行，315 条交过滤，10 条因不可逆等人，6 条因名单等人，235 条被路径规则拒绝（回放时原目录已不在）。交过滤的抽 60 条，12 条问人，多数因为脚本已经删掉、读不到；中位 3.1 秒，每次约 0.0007 美元。
 
 ## 7. 审阅引擎
 

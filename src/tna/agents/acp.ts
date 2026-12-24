@@ -18,7 +18,7 @@ interface ToolCall {
 	status?: string;
 	rawInput?: Record<string, unknown>;
 	locations?: { path: string }[];
-	content?: { type: string; path?: string }[];
+	content?: { type: string; path?: string; oldText?: string | null; newText?: string }[];
 }
 
 export function acpAction(call: ToolCall, name: string): ToolAction {
@@ -38,7 +38,10 @@ export function acpAction(call: ToolCall, name: string): ToolAction {
 			const filters = ["include", "glob", ...(/glob/i.test(tool) ? ["pattern"] : [])].flatMap((k) => (typeof input[k] === "string" ? [`${root}/${input[k]}`] : []));
 			return { kind: "read", tool, paths: [root, ...paths.slice(1), ...filters] };
 		}
-		case "edit": case "delete": case "move": return { kind: "write", tool, paths };
+		case "edit": case "delete": case "move": {
+			const diffs = (call.content ?? []).filter((c) => c.type === "diff" && typeof c.newText === "string");
+			return { kind: "write", tool, paths, ...(diffs.length ? { content: JSON.stringify(diffs.map(({ path, oldText, newText }) => ({ path, oldText, newText }))) } : {}) };
+		}
 		case "fetch": return { kind: "web", tool, ...(typeof input.url === "string" ? { command: input.url } : {}) };
 		case "think": case "switch_mode": return { kind: "meta", tool };
 		default:

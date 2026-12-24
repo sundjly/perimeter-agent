@@ -1,6 +1,12 @@
 /** 证据包与审阅体验的英文，并入 locale-en.js；写法见那里的说明。 */
 
 export const UI_REVIEW_EN = {
+	"没打扰你就放行的": "Let through without asking you", "{0} 步": "{0} {0|step|steps}", "过滤 agent 已关": "filter agent off",
+	"程序一眼看不出做什么，但没有停下来问你的步骤。不可逆的不在这里：那些每次都会问你。": "Steps the rules couldn't read at a glance, that ran without stopping to ask you. Irreversible ones are never here: you're asked about those every time.",
+	"{0} 关掉了这个项目的过滤 agent：现在程序看不出的每一步都会问人。": "{0} turned off the filter agent for this project: every step the rules can't read now asks a person.",
+	"重新打开": "Turn it back on", "没有过滤 agent，按策略名单放行": "no filter agent; allowed by the policy list", "{0} 在这个任务里允许过": "{0} allowed it for this task",
+	"过滤 agent 放行（{0}）": "let through by the filter agent ({0})", " · {0} 次": " · {0} times", "{0} 说不该放行": "{0} says it shouldn't have run", "这一步不该放行": "This shouldn't have run",
+	"重复的合成了一行，最多列 {0} 行。": "Repeats are merged into one line. At most {0} lines are shown.",
 	"会核对": "Checked",
 	"不核对": "Not checked",
 	"提交时系统对照改动核对，越过了会在审阅卡上标出来": "Compared with the diff at submission; a breach shows on the review card",
@@ -95,6 +101,16 @@ export const UI_REVIEW_EN = {
 };
 
 export const SERVER_REVIEW_EN = {
+	"是否允许执行 {0}（{1}）": "Allow {0}? ({1})", "允许，这个任务里不再问": "Allow, and don't ask again in this task",
+	"只对一模一样的这一步有效，24 小时后或契约变了就重新问": "Only for this exact step. You're asked again after 24 hours or if the contract changes",
+	"程序看不出这几段做什么：{0}": "the rules can't tell what this does: {0}", "过滤 agent 拿不准：{0}。{1}": "the filter agent wasn't sure: {0}. {1}",
+	"过滤 agent 在这个项目里关着。{0}": "the filter agent is off for this project. {0}", "过滤 agent 这次没有给出判断。{0}": "the filter agent gave no answer this time. {0}",
+	"过滤 agent 连着出错，这一轮不再问它。{0}": "the filter agent keeps failing, so it isn't used for the rest of this run. {0}", "内容太长，过滤 agent 看不全": "too long for the filter agent to read in full",
+	"你在这个任务里允许过同一步": "you allowed this same step for this task",
+	"过滤 agent 的回答不能用": "The filter agent's answer couldn't be used", "过滤 agent 在这个项目里关着": "the filter agent is off for this project", "过滤 agent 连着出错，这一轮不再问它": "the filter agent keeps failing, so it isn't used for the rest of this run",
+	"过滤 agent 拿不准：{0}": "the filter agent wasn't sure: {0}", "没有说明": "no reason given", "过滤 agent 这次没有给出判断": "the filter agent gave no answer this time", "过滤没有跑成：{0}。{1}": "the filter couldn't run: {0}. {1}",
+	"没有这一步的记录": "There is no record of this step", "这一步没有经过过滤 agent，是按策略名单放行的": "The filter agent didn't look at this step; the policy list allowed it",
+	"这件事只能本人在界面或命令行做": "Only you, in the app or the CLI, can do this", "只有项目负责人本人能开关过滤 agent": "Only a project owner can turn the filter agent on or off", "没有这个项目": "There is no such project",
 	"按任务累计界面记录的审阅时长。另有 {0} 件不到 5 秒就决定了，不计入": "Recorded review time per task. {0} decided in under 5 seconds are left out",
 	"验收时记到查看时间的占比": "Accepts with recorded viewing time",
 	"{0} 次人工验收里 {1} 次记到了；其余是没有记录（没查看就接受），不按 0 秒算": "Recorded for {1} of {0} manual accepts; the rest are not recorded (accepted without viewing), not counted as 0 seconds",

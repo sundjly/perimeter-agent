@@ -10,7 +10,7 @@ import { type AgentResult, type AgentRunContext, type TokenTotals, type ToolActi
 const CALL_TIMEOUT_MS = 60_000;
 
 interface Tokens { inputTokens?: number; cachedInputTokens?: number; outputTokens?: number }
-interface Item { type: string; id: string; text?: string; status?: string; command?: string; cwd?: string; exitCode?: number | null; server?: string; tool?: string; changes?: { path: string; kind?: { move_path?: string | null } }[] }
+interface Item { type: string; id: string; text?: string; status?: string; command?: string; cwd?: string; exitCode?: number | null; server?: string; tool?: string; changes?: { path: string; diff?: string; kind?: { move_path?: string | null } }[] }
 
 const totalsOf = (t: Tokens | undefined): TokenTotals => {
 	const cacheRead = t?.cachedInputTokens ?? 0;
@@ -51,7 +51,7 @@ export async function runCodex(context: AgentRunContext): Promise<AgentResult> {
 					// 要的是整个目录的写权限，不给
 					if (params.grantRoot) return { decision: "decline" };
 					const changes = items.get(params.itemId)?.changes ?? [];
-					return decide(callId, { kind: "write", tool: "apply_patch", paths: changes.flatMap((c) => [c.path, ...(c.kind?.move_path ? [c.kind.move_path] : [])]) });
+					return decide(callId, { kind: "write", tool: "apply_patch", paths: changes.flatMap((c) => [c.path, ...(c.kind?.move_path ? [c.kind.move_path] : [])]), ...(changes.length && changes.every((c) => c.diff) ? { content: changes.map((c) => c.diff).join("\n") } : {}) });
 				}
 				case "item/permissions/requestApproval": return { permissions: {}, scope: "turn" };
 				case "mcpServer/elicitation/request": {

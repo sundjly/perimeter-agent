@@ -47,6 +47,8 @@ export interface ToolAction {
 	tool: string;
 	command?: string;
 	paths?: string[];
+	/** 写文件时：要写进去的改动。agent 没给就没有 */
+	content?: string;
 	/** 命令执行目录，缺省工作区根 */
 	cwd?: string;
 }

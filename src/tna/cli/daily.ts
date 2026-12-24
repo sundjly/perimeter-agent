@@ -154,6 +154,14 @@ const SECTIONS: Record<string, (card: ReviewCard) => string[]> = {
 	notes: (c) => (["tradeoffs", "rejectedOptions", "uncertainties"] as const).flatMap((k) => (c.agentNotes[k].length ? [dim(`  ${ts({ tradeoffs: "权衡", rejectedOptions: "放弃的做法", uncertainties: "没把握的地方" }[k])}`), list(c.agentNotes[k])] : [])),
 	changes: (c) => [...c.changeGroups.flatMap((g) => [`  ${bold(text(g.intent))}`, ...(g.summary ? [`    ${text(g.summary)}`] : []), ...g.files.map((f) => `    ${clean(f)}`)]), dim(`  tna diff ${shortId(c.taskId)}`)],
 	proof: (c) => counterLines(c),
+	steps: (c) => (c.stepReview ? [
+		...(c.stepReview.off ? [`  ${yellow("!")} ${ts(`${clean(c.stepReview.off.by)} 关掉了这个项目的过滤 agent：现在程序看不出的每一步都会问人。`)}\n      ${dim(ts(`重新打开：tna project filter ${clean(c.stepReview.project)} --on`))}`] : []),
+		...c.stepReview.steps.map((s) => [
+			`  ${s.flagged ? red("✗") : "·"} ${clean(s.action.replace(/\s+/g, " ")).slice(0, 160)}${s.times > 1 ? dim(` ×${s.times}`) : ""}`,
+			`      ${dim(`${ts(s.by === "none" ? "没有过滤 agent，按策略名单放行" : s.by.startsWith("grant:") ? `${clean(s.by.slice(6))} 在这个任务里允许过` : `过滤 agent 放行（${clean(s.by)}）`)} · ${text(s.why)}${s.by === "none" ? "" : `  [${s.id}]`}`)}`,
+		].join("\n")),
+		...(c.stepReview.steps.some((s) => s.by !== "none") ? [`  ${dim(ts(`不该放行？tna task flag-step ${shortId(c.taskId)} <id>`))}`] : []),
+	] : []),
 	verifier: (c) => [`  ${label(VERIFIER_LABELS, c.verifier?.conclusion ?? "unavailable")}${c.verifier ? dim(`  ${clean(c.verifier.model)}`) : ""}`, ...(c.verifier?.findings ?? []).map((f) => {
 		const n = c.criteria.findIndex((x) => x.id === f.criterionId);
 		return f.evidenceId && n >= 0 ? `  ${dim(ts(`见第 ${n + 1} 条验收标准`))}` : `  ${finding(f)}${f.evidenceId && !f.dismissed ? dim(`  [${f.evidenceId}]`) : ""}`;
@@ -177,7 +185,8 @@ function counterLines(card: ReviewCard): string[] {
 const section = (card: ReviewCard, id: string): string => {
 	const lines = SECTIONS[id]?.(card) ?? [];
 	if (id === "proof") return lines.length ? [heading("检查管不管用"), ...lines].join("\n") : "";
-	return [heading(label(BLOCK_LABELS, id)), ...(lines.length ? lines : [ts("  没有")])].join("\n");
+	if (id === "steps" && !lines.length) return "";
+	return [heading(id === "steps" ? "没打扰你就放行的" : label(BLOCK_LABELS, id)), ...(lines.length ? lines : [ts("  没有")])].join("\n");
 };
 
 function cardHead(card: ReviewCard): string {

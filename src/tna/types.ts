@@ -725,7 +725,23 @@ export interface ReviewCard {
 	paceWarning?: string;
 	/** 几个 agent 各做了一份：含自己，证据更足的在前 */
 	rivals?: CardRival[];
+	stepReview?: StepReview;
 }
+
+/** 没有打扰人就放行的一步；一眼看得出无害的不算在内 */
+export interface StepPass {
+	id: string;
+	taskId: string;
+	at: number;
+	action: string;
+	why: string;
+	/** 过滤 agent 的模型；grant:<人> = 人在这个任务里允许过；none = 没有过滤 agent */
+	by: string;
+	times: number;
+	/** 谁说它不该放行 */
+	flagged?: string;
+}
+export interface StepReview { project: string; total: number; steps: StepPass[]; off?: { by: string; at: number } }
 
 /** 比稿里的一份；没做完的只有状态与花费 */
 export interface CardRival {

@@ -18,13 +18,13 @@ const MODEL_ENV = /(_API_KEY$|^HF_TOKEN$|^ANTHROPIC_OAUTH_TOKEN$|^COPILOT_GITHUB
 /** 过长的命令输出存在这里，pi 要能读回来 */
 export const SPILL = "spill";
 
-interface Ask { callId: string; tool: string; own: boolean; path?: string; command?: string }
+interface Ask { callId: string; tool: string; own: boolean; path?: string; command?: string; content?: string }
 
-function actionOf({ tool, own, path, command }: Ask): ToolAction {
+function actionOf({ tool, own, path, command, content }: Ask): ToolAction {
 	if (own) return { kind: "tna", tool };
 	if (tool === "bash") return { kind: "bash", tool, ...(command === undefined ? {} : { command }) };
 	const kind = tool === "read" ? "read" : tool === "write" || tool === "edit" ? "write" : "other";
-	return { kind, tool, ...(path === undefined ? {} : { paths: [path] }) };
+	return { kind, tool, ...(path === undefined ? {} : { paths: [path] }), ...(kind === "write" && content !== undefined ? { content } : {}) };
 }
 
 const definite = (env: NodeJS.ProcessEnv): Record<string, string> => Object.fromEntries(Object.entries(env).flatMap(([k, v]) => (v === undefined ? [] : [[k, v]])));

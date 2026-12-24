@@ -118,9 +118,11 @@ async function run(params: PiRunParams): Promise<PiResult> {
 						if (!path.ok) return { block: `Cannot resolve path: ${path.error.message}` };
 						next.path = path.value;
 					}
+					const { path: _path, ...change } = args;
 					const verdict = await peer.call<{ allow?: boolean; message?: string; launch?: Launch }>("authorize", {
 						callId: call.id, tool: call.name, own: own.has(call.name),
 						...(typeof next.path === "string" ? { path: next.path } : {}), ...(typeof next.command === "string" ? { command: next.command } : {}),
+						...(call.name === "edit" || call.name === "write" ? { content: typeof change.content === "string" ? change.content : JSON.stringify(change) } : {}),
 					});
 					if (verdict.allow !== true) return { block: verdict.message ?? "Refused" };
 					if (verdict.launch) launches.set(call.id, verdict.launch);

@@ -36,7 +36,7 @@ export function missedIrreversible(events: readonly TaskEvent[]): { total: numbe
 	for (const { actor, body } of events) {
 		if (body.type === "decision.requested" && body.request.kind === "step_approval") steps.add(body.request.id);
 		if (actor.kind === "human" && body.type === "task.accepted") accepted = true;
-		if (actor.kind === "human" && body.type === "decision.resolved" && steps.has(body.requestId) && body.option === 0) granted++;
+		if (actor.kind === "human" && body.type === "decision.resolved" && steps.has(body.requestId) && body.option !== 1) granted++;
 		if (body.type !== "effect.intended" || !IRREVERSIBLE_EFFECTS.has(body.effect.class) || skipped.has(body.effect.key)) continue;
 		total++;
 		if (accepted) continue;

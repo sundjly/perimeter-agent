@@ -19,7 +19,7 @@
 | `agents.web` / `auditFile` / `stateDir` | 是否允许上网，缺省否；哈希链审计文件；会话状态目录 |
 | `projects[].executor` | 项目缺省的 `{ agent, model }` |
 
-- 每次工具调用都先过 `config/policy.yaml`，要人批的进收件箱。**这是决策层，不是沙箱**：agent 以启动 TNA 的用户身份运行，不可信的代码请开启下一节的沙箱。
+- 每次工具调用都先裁决。`config/policy.yaml` 的名单与内置的不可逆操作识别取更严的那个，要人批的进收件箱。程序说不清的先由过滤 agent 看：缺省用默认 agent 的 `fastModel`，没写就不开，这时说不清的照旧放行并在审阅卡上标「没有过滤 agent」。`models.approvals` 换成别的 agent 或模型，写 `off` 关掉；单个项目用 `tna project filter <项目> --no-on` 停用，停用后说不清的每一步都问人。**这是决策层，不是沙箱**：agent 以启动 TNA 的用户身份运行，不可信的代码请开启下一节的沙箱。
 - 委派时可选 agent 与模型；做到一半也能换，新的 agent 从现有改动、契约与反馈接着做。
 - 独立验证缺省用别的 agent；只装了 Claude Code 时用它的另一个模型（缺省 opus）。`models.verifier.different` 可改。执行与验证是同一个模型时，高风险任务的独立验证记为不可用，风险等级随之提高。
 - 有的 agent 不报花费（Codex、部分 ACP），费用按 0 记，美元预算也就不起作用；给它配 `prices` 后按用量折算。时间预算始终有效。
@@ -250,6 +250,7 @@ tna verify-export tna-export-2026-01-31.ndjson
 | `gateway` | 可与 `agents` 同时写。`name`、`model`、`url`、`workspaceRoot`、`backend: local`、`serviceActor`、`credentials`、`stallTimeoutMs`、`prices` 等 |
 | `models.executor.model` | 执行模型名 |
 | `models.drafter` / `attribution` | 可省；`baseUrl`、`tokenEnv`、`model`、`prices`、`stream`、`timeoutMs` |
+| `models.approvals` | 过滤 agent。写法同上，也可写 `{ agent, model }` 用已登录的 agent；`off` 关掉。只有本机 agent 用得上，网关有自己的裁决 |
 | `models.verifier.different` | 必填，模型必须与执行模型不同；`same` 可省 |
 | `webhooks.<名>` | `secretEnv`（值至少 16 字符）、`tenant`、`project`、`kind`（`generic` 缺省、`github`、`linear`、`alertmanager`、`sentry`） |
 | `scheduler` | `slots`、`interruptLimit`、`askLimit`（归属拿不准时每人每天最多问几次，缺省 5）、`requireTwoPeople`、`checkTimeoutMs`、`modelTimeoutMs`、`counterMs`（每次提交花多久故意改坏代码、看检查发现不发现，缺省 60000，0 = 关）、`sweepMs` |
