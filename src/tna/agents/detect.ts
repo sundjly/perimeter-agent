@@ -16,6 +16,8 @@ export interface KnownAgent {
 	minVersion?: string;
 	loginHint: string;
 	loggedIn?: () => boolean | undefined;
+	/** 登录信息不在常见的地方（云上的密钥、公司的代理）时问它自己；只在上面看不到时才问 */
+	askLogin?: string[];
 }
 
 const home = (...path: string[]) => join(homedir(), ...path);
@@ -27,6 +29,7 @@ export const KNOWN_AGENTS: readonly KnownAgent[] = [
 		id: "claude", name: "Claude Code", kind: "claude", command: "claude", args: [], minVersion: "2.1.0", loginHint: "运行 claude，再输入 /login",
 		// macOS 存在钥匙串里，文件不在不代表没登录
 		loggedIn: () => (env("ANTHROPIC_API_KEY") || env("ANTHROPIC_AUTH_TOKEN") || env("CLAUDE_CODE_OAUTH_TOKEN") || existsSync(join(process.env.CLAUDE_CONFIG_DIR ?? home(".claude"), ".credentials.json")) ? true : process.platform === "darwin" ? undefined : false),
+		askLogin: ["auth", "status"],
 	},
 	{
 		id: "codex", name: "Codex", kind: "codex", command: "codex", args: [], minVersion: "0.170.0", loginHint: "运行 codex login",
@@ -67,6 +70,14 @@ export interface DetectedAgent extends KnownAgent {
 	pi?: { provider: string; source: string; ambient: boolean; tuning: Tuning };
 }
 
+/** 旧版本没有这个子命令，或者答不上来：当作不知道 */
+const saysSignedIn = (path: string, args: string[]): Promise<boolean | undefined> => new Promise((done) => {
+	execFile(path, args, { timeout: 10_000 }, (_err, stdout) => {
+		const said = /"loggedIn"\s*:\s*(true|false)/.exec(stdout)?.[1];
+		done(said === undefined ? undefined : said === "true");
+	});
+});
+
 /** TNA 自带的：有模型密钥或本机模型就能用，不用装 */
 const PI: KnownAgent = { id: "pi", name: "pi", kind: "pi", command: "pi", args: [], loginHint: "运行 tna key openrouter" };
 
@@ -78,7 +89,8 @@ export async function detectAgents(keyFile?: string): Promise<DetectedAgent[]> {
 		if (!path) return undefined;
 		const output = await new Promise<string>((done) => execFile(path, ["--version"], { timeout: 10_000 }, (_err, stdout) => done(stdout)));
 		const version = /\d+\.\d+\.\d+/.exec(output)?.[0];
-		const signedIn = agent.loggedIn?.();
+		const seen = agent.loggedIn?.();
+		const signedIn = seen === true || !agent.askLogin ? seen : await saysSignedIn(path, agent.askLogin) ?? seen;
 		return { ...agent, path, outdated: Boolean(version && agent.minVersion && olderThan(version, agent.minVersion)), ...(version ? { version } : {}), ...(signedIn === undefined ? {} : { signedIn }) };
 	}));
 	const access = await pi;

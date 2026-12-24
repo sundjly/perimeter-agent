@@ -102,6 +102,8 @@ function known(name: string, args: string[], depth: number): boolean {
 		const sub = args[at] ?? "";
 		if (sub === "config") return !args.some((a) => a === "--global" || a === "--system");
 		if (args.slice(at + 1).some((a) => /^(-x|--exec)(=|$)/.test(a)) || (sub === "bisect" && args[at + 1] === "run") || (sub === "submodule" && args.includes("foreach"))) return false;
+		// 删的是没进 git 的文件，找不回来；-n 只是看看
+		if (sub === "clean") return args.slice(at + 1).some((a) => /^-[a-z]*n|^--dry-run$/.test(a)) || !args.slice(at + 1).some((a) => /^-[a-z]*f|^--force$/.test(a));
 		return GIT.has(sub);
 	}
 	if (/^(npm|pnpm|yarn|bun)$/.test(prog)) {

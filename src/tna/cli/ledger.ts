@@ -91,6 +91,15 @@ export function lastAsked(root: string, session: string): { quoted: string; tota
 	return { quoted: JSON.stringify(text.length > 160 ? `${text.slice(0, 160)}…` : text), total: mine.length };
 }
 
+/** 最近那个会话（或指定的）里人交代过的话，新的在后；太长时丢旧的 */
+export function askedLately(root: string, session?: string): string | undefined {
+	const all = read<Asked>(fileIn(root, "asked.jsonl")).filter((a) => typeof a.prompt === "string");
+	const id = session ?? all.at(-1)?.session;
+	const mine = all.filter((a) => a.session === id).map((a) => clean(a.prompt).trim()).filter((t) => t && !t.startsWith("/"));
+	while (mine.length > 1 && mine.join("\n").length > 4000) mine.shift();
+	return mine.length ? mine.join("\n") : undefined;
+}
+
 /** 这一会话上一轮是不是被退回去、还没有下文 */
 export const sentBack = (root: string, session: string): boolean => read<Turn>(fileIn(root, "turns.jsonl")).findLast((t) => t.session === session)?.outcome === "sent_back";
 

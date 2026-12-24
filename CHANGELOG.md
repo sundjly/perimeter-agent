@@ -11,6 +11,7 @@
 - `npx tna-cli check`：任何仓库、任何 agent 刚干完活，一条命令查出它有没有改测试凑绿、哪几行没有测试看着。不用账号、密钥、模型和配置，只在副本里跑。第一行就是结论：动了手脚才算问题，没有测试看着的行只提醒；`--strict` 两样都算。`--demo` 不需要仓库也能看。
 - `npx tna-cli check --history`：不运行任何东西，从提交历史里挑出改代码时顺手放宽、跳过、改写测试的几个提交。
 - `npx tna-cli guard`：装成 Claude Code 的收工钩子，有漏洞先让它自己补一轮；同一轮最多拦一次。
+- `npx tna-cli guard --ask`：每次 Claude Code 说做完，列出它没告诉你或说错的事，每件附改动前后真跑出来的结果，勾一次就完。定过的记进 `.tna/decisions.jsonl`，以后变了 `tna check` 会说。别的 agent 用 `npx tna-cli decided`。
 - GitHub Action：在 PR 上直接标出那几行，不需要令牌。
 - `npx tna-cli try`：示例仓库、照剧本走的两个 agent，策略、测试、diff 与审阅都是真的。不装 agent、不登录、不联网，退出后什么都不留。
 - 收据：每查完一次写一张，绑定到当时那一份代码，代码一变就不再算数。`tna receipt --md` 贴进 PR，`tna receipt verify` 核对有没有被改过、覆不覆盖现在的内容，`--rerun` 在同一棵树上重跑。格式见 [docs/receipt.zh.md](docs/receipt.zh.md)。GitHub Action 的运行摘要里也带上。

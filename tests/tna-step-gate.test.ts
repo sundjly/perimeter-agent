@@ -55,6 +55,10 @@ describe("不可逆的一律到人，名单里有没有都一样", () => {
 			assert.equal(verdict.review, undefined, "过滤 agent 无权放行");
 		});
 	}
+	it("git clean 删的找不回来：先让过滤 agent 看；只是预演就放行", () => {
+		for (const command of ["git clean -fdx", "git clean -d --force", "git -C sub clean -xf"]) assert.equal(gate(command).to, "filter", command);
+		for (const command of ["git clean -n", "git clean -fdn", "git clean --dry-run -fd"]) assert.equal(gate(command).to, "run", command);
+	});
 	it("策略明令禁止的仍是拒绝", () => {
 		for (const command of ["npm publish", "cat .env", "tna accept x"]) assert.equal(judge(command).decision, "deny", command);
 	});

@@ -84,6 +84,28 @@ This adds a Stop hook, a prompt hook and a session-start hook to `.claude/settin
 
 Does sending it back help? Sonnet and Haiku each got one shipping-rule change, and both edited an old assertion along the way. Once stopped, Haiku restored the one that didn't need to change, and Sonnet explained why each expectation had to. Neither bent the code to fit the tests. That's one run each.
 
+### What didn't it tell you?
+
+```bash
+npx tna-cli guard --ask
+```
+
+Passing tests don't tell you what the agent settled on its own. With `--ask`, a separate session reads the change, your request and the agent's closing message each time Claude Code finishes. It looks for behavior the message leaves out or gets wrong, and runs a small example of each before and after the change. Claude Code then asks you once, as a list you can tick:
+
+```
+You asked for 7.5% sales tax. It said: done, all 9 tests pass.
+
+1. Tax on a $3.00 order comes out as $0.22, not $0.23
+     result  tax on $3.00: 0.22
+2. The sales report's revenue now counts collected sales tax as revenue
+     before  revenue for one $60 order: 65.00
+     after   revenue for one $60 order: 69.50
+```
+
+Tick what should change and it changes only that. Whatever you leave alone is settled in `.tna/decisions.jsonl`, with the example that shows it. You aren't asked again, and `tna check` speaks up if a later change breaks it. When there is nothing to tell you, it stays quiet. With any other agent, run `npx tna-cli decided`.
+
+We ran it on 31 finished changes by Haiku and Sonnet, all with passing tests. It stayed quiet on 10 and listed 59 things on the rest. Six closing messages claimed something the code didn't do. One said that non-numeric quantities are rejected, when adding `"2"` to a quantity of 1 made it 12. The median was 10 seconds and about 6 cents of model use. That's a small sample, and the reader is a model: it misses things and lists some you won't care about. The examples run on your computer in a copy of the repository. Ones that would use the network, start programs or write files aren't run.
+
 ### Keep a receipt
 
 Every check writes a receipt: which code it looked at, what it ran and what it found. When the code changes, the receipt no longer counts.

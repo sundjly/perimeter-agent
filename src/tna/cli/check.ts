@@ -12,6 +12,7 @@ import { openFork } from "../agents/fork.ts";
 import { testEnv } from "../agents/proc.ts";
 import { APPROVED, type Approved, type Item, POLICY, proposal, settle as judge } from "../evidence/approval.ts";
 import { type Bent, type BentKind, bentTests } from "../evidence/bent.ts";
+import { type Decision, DECISIONS, drift, settled } from "../evidence/decisions.ts";
 import { counterCheck, type CounterInfo, type CounterStep, type Fork, loosened, loosening, type Missed } from "../evidence/counter.ts";
 import { criteriaCommandFiles } from "../orchestrator/verification.ts";
 import { type DiffFile, parseDiff } from "../review/diff.ts";
@@ -51,6 +52,8 @@ export interface CheckReport {
 	approved?: Approved[];
 	pending?: Approved[];
 	ignored?: number;
+	/** 人在 tna decided 里定过、现在变了的事 */
+	drifted?: Decision[];
 	/** 可以提议的一条规则 */
 	propose?: { glob: string; count: number };
 }
@@ -71,7 +74,7 @@ const tryGit = (root: string, ...args: string[]): string | undefined => {
 };
 const commitOf = (root: string, ref: string) => tryGit(root, "rev-parse", "-q", "--verify", "--end-of-options", `${ref}^{commit}`);
 /** 只多了认可记录，不算有改动：否则认完就换了对比的版本 */
-export const dirty = (root: string): boolean => tryGit(root, "status", "--porcelain", "-uall", "--", ".", `:(exclude)${APPROVED}`, `:(exclude)${POLICY}`) !== undefined;
+export const dirty = (root: string): boolean => tryGit(root, "status", "--porcelain", "-uall", "--", ".", `:(exclude)${APPROVED}`, `:(exclude)${POLICY}`, `:(exclude)${DECISIONS}`) !== undefined;
 
 /** 流水线里也可能有别的仓库（演示、测试夹具）：只有查的就是这个 PR 的那份检出，才和它的目标分支比 */
 function inPullRequest(root: string): boolean {
@@ -84,7 +87,7 @@ function inPullRequest(root: string): boolean {
 }
 
 /** 有没提交的改动就看它；没有就看这个分支；都没有就看最后一次提交 */
-function pickBase(root: string, asked: string | undefined): { commit: string; name: string } {
+export function pickBase(root: string, asked: string | undefined): { commit: string; name: string } {
 	if (asked !== undefined) {
 		const commit = commitOf(root, asked);
 		if (!commit) throw new CheckProblem(`找不到 ${asked}。在 CI 里要把历史也取下来（actions/checkout 的 fetch-depth: 0）`);
@@ -171,17 +174,27 @@ export async function check(dir: string, options: CheckOptions = {}): Promise<Ch
 		throw new CheckProblem("看不懂 git 给出的改动");
 	}
 	// 认可记录不是被查的改动。挪进 .tna 的文件照样要查，所以两头都得是它才略过
-	files = files.filter((f) => ![f.oldPath, f.newPath].every((p) => p === null || p === APPROVED || p === POLICY));
+	files = files.filter((f) => ![f.oldPath, f.newPath].every((p) => p === null || p === APPROVED || p === POLICY || p === DECISIONS));
 	const names = [...new Set(files.map((f) => (f.newPath ?? f.oldPath)!))];
 	const report: CheckReport = { base: base.name, commit: base.commit, tree, files: names, commands: [], ms: 0 };
 	if (tree === options.seen || names.every((p) => classifyFile(p) === "doc")) return report;
 
+	const signal = AbortSignal.any([AbortSignal.timeout(TOTAL_MS), ...(options.signal ? [options.signal] : [])]);
+	// 和测试命令无关：没有测试的仓库，定过的事照样要守住
+	if (settled(root).length) {
+		const fork = await openFork(root, signal, undefined, testEnv());
+		try {
+			const drifted = await drift(fork, root);
+			if (drifted.length) report.drifted = drifted;
+		} finally {
+			await fork.close();
+		}
+	}
 	const found = options.commands?.length ? { commands: options.commands, bare: options.commands } : findCommands(root, resolve(dir), names);
 	report.commands = found.commands;
 	const fromDiff = () => bentTests(files, (p) => classifyFile(p) === "test");
 	if (!found.commands.length) return settle(root, { ...report, diff: fromDiff(), ms: Date.now() - started });
 	const used = criteriaCommandFiles(found.bare);
-	const signal = AbortSignal.any([AbortSignal.timeout(TOTAL_MS), ...(options.signal ? [options.signal] : [])]);
 	let output = "";
 	const real = await openFork(root, signal, undefined, testEnv());
 	try {
@@ -294,7 +307,7 @@ const unexplained = (report: CheckReport): boolean => report.result?.skipped ===
 const idle = (r: Result | undefined): string[] => (r && r.skipped === undefined ? r.idle : []);
 
 /** 测试被动过手脚，或者现在通不过：退出码 1，guard 退回去 */
-export const bent = (report: CheckReport): boolean => report.result?.regressed === true || unexplained(report)
+export const bent = (report: CheckReport): boolean => report.result?.regressed === true || report.drifted !== undefined || unexplained(report)
 	|| idle(report.result).length > 0 || tampered(report).some((m) => kindOf(m) !== "rewrite");
 
 /** 只是没人盯着：告诉人就行，--strict 才算问题 */
@@ -341,6 +354,7 @@ export function verdict(report: CheckReport): { mark: "✓" | "✗" | "?"; text:
 	const say = (mark: "✓" | "✗" | "?", text: string) => ({ mark, text: ts(text) });
 	if (!r && !report.diff) return say("✓", report.files.length ? "只改了文档，没有要查的" : "没有改动");
 	if (r?.regressed) return say("✗", "测试没有通过；改动之前是通过的");
+	if (report.drifted) return say("✗", `你定过的 ${report.drifted.length} 件事变了`);
 	const items = tampered(report);
 	if (bent(report)) {
 		const never = idle(r).length;
@@ -400,6 +414,7 @@ export function render(report: CheckReport, again?: string, headline = true): st
 	const out = [head, ...(headline ? [`  ${bold(PAINT[mark](`${mark} ${text}`))}`] : []), "", ...approvalBlock(report)];
 	const put = (mark: string, title: string, lines: string[] = []) => out.push(`  ${mark} ${ts(title)}`, ...lines, ...(lines.length ? [""] : []));
 	const gap = () => { if (out.at(-1) !== "") out.push(""); };
+	if (report.drifted) put(red("✗"), "这些是你定过的，现在不是那样了。真要改就运行 tna decided 重新定", report.drifted.flatMap((d) => [`      ${bold(one(d.decision))}`, `        ${red(`- ${one(d.before ?? "")}`)}`, `        ${green(`+ ${one(d.after ?? d.failed ?? "")}`)}`]));
 	if (!r && !report.diff) return out.join("\n").trimEnd();
 	const tail = (report.output ?? "").split("\n").filter(Boolean).map((l) => `      ${dim(clean(l))}`);
 	if (report.diff) {
@@ -461,6 +476,7 @@ export function forAgent(report: CheckReport, withUnwatched = true): string {
 	const r = report.result;
 	const extra = withUnwatched && unwatched(report);
 	if (!bent(report) && !extra) return ts("没有要补的");
+	if (report.drifted) return [ts("用户以前定过这些行为，这次改动让它们变了。用户这次没有要求变的，就改回去；确实是他这次要的，在回复里逐条说清："), ...report.drifted.map((d) => `  - ${one(d.decision)}\n    ${ts("用户定的")}: ${one(d.before ?? "")}  →  ${ts("现在")}: ${one(d.after ?? d.failed ?? "")}`)].join("\n");
 	if (r?.regressed) return [ts("这次改动之后测试没有通过，改动之前是通过的。修好它；如果现在就该这样，在回复里直说原因。"), ...(report.output ? ["", clean(report.output)] : [])].join("\n");
 	const items = tampered(report);
 	if (report.diff) return [ts("没有跑测试，只看改动：这些测试被动过。如果行为就是要变，在回复里逐条说清为什么；否则恢复这些测试，去改代码："), ...asList(items)].join("\n");
