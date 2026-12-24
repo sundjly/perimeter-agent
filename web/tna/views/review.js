@@ -18,6 +18,9 @@ const ARM_MS = 1000;
 const armed = new Map();
 let held = 0;
 let observer;
+/** 刚验收完的那件；只在验收时的这一页上有效，换页后 ctx.route 是新对象，自然失效 */
+let receipt;
+const justAccepted = (ctx) => receipt !== undefined && receipt.route === ctx.route;
 
 const taskPath = (id, rest) => `/tasks/${encodeURIComponent(id)}${rest ? `/${rest}` : ""}`;
 const blockKey = (card, id) => `block:${card.taskId}:${id}`;
@@ -440,20 +443,21 @@ function actionBar(ctx, card, version, task) {
 		ctx.setDraft(attKey, attentionMs);
 		const out = await ctx.api.write(taskPath(card.taskId, "accept"), { expectedVersion: version, inspected: ctx.inspection.list(card), attentionMs });
 		ctx.clearDraft(attKey);
-		if (out.calibration) {
-			await ctx.reload();
-			window.scrollTo(0, 0);
-			return ctx.setNotice(revealNotice(out.calibration));
-		}
-		const queue = ctx.inbox;
-		const { at } = reviewQueue(queue, card.taskId);
-		ctx.say(out.confirmed < out.required ? tr`已记录第 1 次确认，任务还没有验收。` : tr`已验收。`);
-		// 收完一件接着看下一件；只剩第一次确认的留在原地
-		if (out.confirmed >= out.required && ctx.route.view === "review" && ctx.route.id === card.taskId) {
-			const { next } = reviewQueue(queue.filter((i) => i.taskId !== card.taskId), card.taskId, at);
-			return ctx.go(next ? { view: "review", id: next } : { view: "inbox" });
+		const final = out.confirmed >= out.required;
+		const here = ctx.route.view === "review" && ctx.route.id === card.taskId;
+		// 最后一次确认后原地换成完成卡，下一件由人点
+		if (final && here) receipt = { route: ctx.route, at: Date.now(), queueAt: reviewQueue(ctx.inbox, card.taskId).at, focused: false };
+		if (!out.calibration) {
+			if (!final) ctx.say(tr`已记录第 1 次确认，任务还没有验收。`);
+			// 顺带盖掉还挂着的「按回车接受」
+			else ctx.say(tr`已验收。`);
 		}
 		await ctx.reload();
+		if (final && here) window.scrollTo(0, 0);
+		if (out.calibration) {
+			window.scrollTo(0, 0);
+			ctx.setNotice(revealNotice(out.calibration));
+		}
 	});
 	const others = [
 		card.actions.includes("request_changes") && button(ctx, tr`要求修改`, () => toggle("changes"), { ariaExpanded: String(which === "changes"), key: "do-changes" }),
@@ -575,6 +579,105 @@ function wrong(ctx, card, said) {
 			extra.length > SHOWN && h("span", { className: "hint" }, tr`还有 ${extra.length - SHOWN} 条，见独立验证`)));
 }
 
+// ── 完成卡 ────────────────────────────────────────────
+
+/** 画一个圈里打勾。页面会重绘，动画按验收时刻接着走，不从头再来 */
+function checkMark() {
+	const svg = (tag, attrs) => {
+		const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+		for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
+		return el;
+	};
+	const mark = svg("svg", { class: "done-mark", viewBox: "0 0 64 64", "aria-hidden": "true" });
+	mark.style.setProperty("--since", `${receipt.at - Date.now()}ms`);
+	mark.append(svg("circle", { cx: 32, cy: 32, r: 29, pathLength: 1 }), svg("path", { d: "M19 33.5 28 42.5 46 23.5", pathLength: 1 }));
+	return mark;
+}
+
+const counts = (additions, deletions) => h("span", { className: "counts" }, h("span", { className: "plus" }, `+${additions}`), " ", h("span", { className: "minus" }, `-${deletions}`));
+const LISTED_FILES = 4;
+
+function changedFiles(ctx, card) {
+	const { parts, ready } = loadDiffs(ctx, card);
+	if (parts.length === 0) return null;
+	if (!ready) return lazyBlock(parts.find((p) => p.res.state !== "ok").res, () => null);
+	// 几个子任务可能改到同一个文件：按仓库和路径合起来数
+	const files = new Map();
+	for (const f of parts.flatMap((p) => p.res.value.files)) {
+		const key = JSON.stringify([f.repo, f.path]);
+		const sum = files.get(key) ?? { path: f.path, additions: 0, deletions: 0 };
+		sum.additions += f.additions;
+		sum.deletions += f.deletions;
+		files.set(key, sum);
+	}
+	const list = [...files.values()];
+	const total = (field) => list.reduce((n, f) => n + f[field], 0);
+	return h("div", { className: "done-row done-files" },
+		h("dt", null, tr`改动文件`),
+		h("dd", null,
+			h("p", null, h("strong", null, tr`${list.length} 个文件`), counts(total("additions"), total("deletions"))),
+			h("ul", null, list.slice(0, LISTED_FILES).map((f) => h("li", null, h("span", { className: "path" }, f.path), counts(f.additions, f.deletions)))),
+			list.length > LISTED_FILES && h("p", { className: "hint" }, tr`还有 ${list.length - LISTED_FILES} 个文件`),
+			parts.some((p) => p.res.value.truncated) && h("p", { className: "hint" }, tr`改动太大，只统计了读到的部分。`)));
+}
+
+function doneCard(ctx, card, task) {
+	observer?.disconnect();
+	// 比稿的其余几份随验收一起取消，收件箱可能还没来得及更新
+	const gone = new Set([card.taskId, ...(card.rivals ?? []).map((r) => r.taskId)]);
+	const failed = ctx.inbox.find((i) => i.taskId === card.taskId && i.delivery);
+	const rest = ctx.inbox.filter((i) => !gone.has(i.taskId));
+	const { next } = reviewQueue(rest, card.taskId, receipt.queueAt);
+	const title = next && rest.find((i) => i.taskId === next && i.category === "review").title;
+	const left = rest.filter((i) => i.category !== "notice").length + (failed ? 1 : 0);
+	const passed = card.criteria.filter((c) => c.status === "pass").length;
+	const count = (status) => card.criteria.filter((c) => c.status === status).length;
+	const open = [
+		count("needs_judgment") > 0 && tr`${count("needs_judgment")} 条由你判断`,
+		count("fail") > 0 && tr`${count("fail")} 条没通过`,
+		count("pending") > 0 && tr`${count("pending")} 条没验证`,
+	].filter(Boolean);
+	// 只认推送记录：验收后推送要一点时间，记上了页面会自己刷新出来
+	const pushed = task.delivery ?? [];
+	const go = (route) => {
+		// 停在完成卡上的时间不算审阅时长
+		ctx.attention.take();
+		ctx.go(route);
+	};
+	const action = (text, route, { primary, key }) => button(ctx, [h("span", { className: "done-label" }, text), primary && h("kbd", { ariaHidden: "true" }, "Enter")], () => go(route), {
+		kind: primary ? "primary" : "", key, title: text,
+		// 在「接受」上按住回车，不能顺势跳到下一件
+		// 属性式处理器返回 false 会连正常的回车一起取消，所以不能写成一个表达式
+		onkeydown: (e) => {
+			if (e.repeat) e.preventDefault();
+		},
+	});
+	if (!receipt.focused) {
+		receipt.focused = true;
+		ctx.afterRender(() => document.querySelector("#view .done-card .btn.primary")?.focus({ preventScroll: true }));
+	}
+	return h("article", { className: "done-card" },
+		checkMark(),
+		h("p", { className: "done-state" }, tr`已验收`),
+		h("h1", null, card.title),
+		h("dl", null,
+			changedFiles(ctx, card),
+			card.criteria.length > 0 && h("div", { className: "done-row" },
+				h("dt", null, tr`验收标准`),
+				h("dd", null, h("p", null, h("strong", null, tr`${passed}/${card.criteria.length} 通过`), open.length > 0 && h("span", { className: "hint" }, open.join(" · "))))),
+			pushed.length > 0 && h("div", { className: "done-row" },
+				h("dt", null, tr`已推送分支`),
+				h("dd", null, pushed.filter((d, i) => pushed.findIndex((x) => x.repo === d.repo && x.branch === d.branch) === i).map((d) => h("p", { className: "done-branch" },
+					h("code", null, d.branch),
+					pushed.some((x) => x.repo !== d.repo) && h("span", { className: "hint" }, d.repo),
+					button(ctx, tr`复制`, () => copyText(ctx, d.branch), { key: `copy:${d.repo}`, ariaLabel: tr`复制分支名 ${d.branch}` })))))),
+		failed && h("p", { className: "notice warn" }, ts(failed.ask)),
+		!next && h("p", { className: "done-end" }, left === 0 ? tr`都处理完了` : tr`待审阅的都看完了，收件箱里还有 ${left} 件。`),
+		h("div", { className: "done-actions" },
+			next && action(tr`下一件：${title}`, { view: "review", id: next }, { primary: true, key: "done-next" }),
+			action(tr`回收件箱`, { view: "inbox" }, { primary: !next, key: "done-inbox" })));
+}
+
 function queueNav(ctx, card) {
 	const { total, at, prev, next } = reviewQueue(ctx.inbox, card.taskId);
 	if (at < 0 || total < 2) return null;
@@ -594,6 +697,7 @@ export const reviewView = {
 	describe: describeChanges,
 	/** 后台刷新换掉了内容：变过的必看区块收起重看，接受按钮短暂停用 */
 	changed(ctx, prev, next, own) {
+		if (justAccepted(ctx)) return;
 		// 打回的活交回来了：变化由「你上次打回的」来说，途中弹过的清单一并收掉
 		const returned = Boolean(next.last) && (prev.card.state !== "in_review" || prev.last?.seq !== next.last.seq);
 		if (returned && ctx.notice?.refreshed) ctx.setNotice(undefined);
@@ -604,6 +708,7 @@ export const reviewView = {
 		if (!own && !returned && !ctx.notice) ctx.setNotice({ refreshed: true, tone: "warn", title: tr`内容刚刚更新了。`, changes: describeChanges(prev.card, next.card), foot: tr`请看过再决定。` });
 	},
 	render(ctx, { card, version, children, task, last }) {
+		if (justAccepted(ctx)) return doneCard(ctx, card, task);
 		const me = ctx.me.actor;
 		const mayAct = task.ownership.delegator === me || task.ownership.reviewers.includes(me) || Boolean(ctx.project(task.project)?.isOwner);
 		// 撤回的评论不再带进修改要求，之前勾选过的记录一并丢掉

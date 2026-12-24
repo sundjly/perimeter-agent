@@ -389,7 +389,11 @@ const side = createSide(ctx, {
 		navigator.setAppBadge?.(n).catch(() => {});
 		tellHost({ type: "waiting", count: n, working: side.rows().working.length });
 	},
-	onItems: (items) => reminders.update(items),
+	onItems(items) {
+		reminders.update(items);
+		// 完成卡上的「下一件」跟着收件箱走
+		if (document.querySelector("#view .done-card")) render();
+	},
 });
 
 function paletteEntries() {

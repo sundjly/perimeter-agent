@@ -103,6 +103,10 @@ export const UI_REVIEW_EN = {
 	"旧测试": "Old test", "测试文件删掉了（{0} 条断言）": "test file deleted ({0} {0|assertion|assertions})", "跳过了测试": "test skipped",
 	"- {0}：恢复被删掉的测试文件（原有 {1} 条断言）": "- {0}: restore the deleted test file ({1} {1|assertion|assertions})", "- {0}：取消跳过「{1}」": "- {0}: stop skipping “{1}”",
 	"{0}：{1} 于 {2} 授权这类任务自动验收。改动有检查盯着、风险为 R0 才会自动通过。": "{0}: {1} authorized auto-accept for this kind of task on {2}. It only passes on its own when checks guard the change and the risk is R0.",
+	// 验收后的完成卡
+	"{0} 个文件": "{0} {0|file|files}", "下一件：{0}": "Next: {0}", "都处理完了": "All done", "待审阅的都看完了，收件箱里还有 {0} 件。": "Nothing left to review. {0} {0|item|items} still in your inbox.",
+	"改动文件": "Files changed", "已推送分支": "Pushed branch", "复制分支名 {0}": "Copy branch name {0}", "还有 {0} 个文件": "{0} more {0|file|files}",
+	"改动太大，只统计了读到的部分。": "The change is too large; only the part that was read is counted.", "{0} 条由你判断": "{0} left to your judgment", "{0} 条没通过": "{0} failed", "{0} 条没验证": "{0} not verified",
 };
 
 export const SERVER_REVIEW_EN = {

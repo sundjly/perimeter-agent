@@ -266,8 +266,50 @@ describe("TNA 审阅体验", { skip: chromium ? false : "没有可用的 Playwri
 		assert.equal(fx.db.tasks.get("t-pages").state, "in_review", "a 本身不接受");
 		await page.keyboard.press("Enter");
 		await until(() => fx.db.tasks.get("t-pages").state === "accepted", "接受");
+		// 原地换成完成卡，不自己跳走
+		const card = page.locator(".done-card");
+		await card.waitFor();
+		assert.equal(await hash(page), "#/review/t-pages");
+		assert.match(await card.innerText(), /已验收[\s\S]*个文件[\s\S]*验收标准[\s\S]*通过/);
+		assert.equal(await page.locator(".action-bar").count(), 0);
+		await until(() => page.evaluate(() => (document.activeElement as HTMLElement)?.dataset.key === "done-next"), "焦点在下一件");
+		assert.match(await card.locator('[data-key="done-next"]').innerText(), /^下一件：\S/);
+		// 点了空白处，回车照样算数
+		await card.locator("h1").click();
+		await page.keyboard.press("Enter");
 		await until(async () => /#\/review\/t-(?!pages)/.test(await hash(page)), "到下一件");
-		await page.locator(".flash", { hasText: "已验收" }).waitFor();
+		await page.locator(".action-bar").waitFor();
+		assert.equal(await page.locator(".done-card").count(), 0);
+		// 回头看验收过的那件，是平常的审阅页，不再是完成卡
+		await go(page, "#/review/t-pages");
+		await page.locator(".action-bar", { hasText: "已验收" }).waitFor();
+		assert.equal(await page.locator(".done-card").count(), 0);
+		await s.done();
+	});
+
+	test("完成卡：分支推上去了才写、能复制；没有别的事就说都处理完了", async () => {
+		const s = await open({ hash: "#/review/t-bug1" });
+		const { page, fx } = s;
+		// 收件箱里只留这一件
+		fx.hooks.inbox = { items: [], digest: [] };
+		await page.reload();
+		await page.locator(".action-bar .btn.accept").waitFor();
+		for (let i = 0; i < 12 && await page.locator(".missing .link").count(); i++) {
+			await page.keyboard.press("a");
+			await page.waitForTimeout(250);
+		}
+		await until(async () => !(await page.locator(".btn.accept").isDisabled()), "接受可用");
+		await page.locator(".btn.accept").click();
+		await page.locator(".done-card").waitFor();
+		assert.equal(await page.locator(".done-branch").count(), 0, "还没有推送记录，不编分支名");
+		fx.touch("t-bug1", (t: any) => (t.delivery = [{ repo: "web-shop", branch: "tna/t-bug1", commit: "1".repeat(40), at: Date.now() }]));
+		await page.locator(".done-branch", { hasText: "tna/t-bug1" }).waitFor();
+		await page.getByRole("button", { name: "复制分支名 tna/t-bug1" }).click();
+		assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "tna/t-bug1");
+		await page.locator(".done-end", { hasText: "都处理完了" }).waitFor();
+		assert.equal(await page.locator('[data-key="done-next"]').count(), 0);
+		await page.locator(".done-card .btn.primary", { hasText: "回收件箱" }).click();
+		await until(async () => (await hash(page)).startsWith("#/inbox"), "回收件箱");
 		await s.done();
 	});
 

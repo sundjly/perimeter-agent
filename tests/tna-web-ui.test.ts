@@ -223,6 +223,7 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await page.locator(".second-step").waitFor();
 		assert.equal(writes(fx, "t-purge/accept").length, 1);
 		assert.equal(state(fx, "t-purge"), "in_review");
+		assert.equal(await page.locator(".done-card").count(), 0);
 		const step = await page.locator(".second-step").innerText();
 		assert.match(step, /删除数据[\s\S]*无法恢复[\s\S]*只会推送分支/, "不可逆类别排在最前");
 		assert.doesNotMatch(step, /会执行上述操作/);
@@ -233,6 +234,8 @@ describe("TNA 界面", { skip: chromium ? false : "没有可用的 Playwright", 
 		await until(async () => !(await final.isDisabled()), "第二步解锁");
 		await final.click();
 		await until(() => state(fx, "t-purge") === "accepted", "R3 验收");
+		// 两次确认：最后一次之后才出完成卡
+		await page.locator(".done-card").waitFor();
 		const keys = writes(fx, "t-purge/accept").map((e: any) => e.headers["idempotency-key"]);
 		assert.equal(new Set(keys).size, 2);
 
