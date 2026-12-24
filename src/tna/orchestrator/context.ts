@@ -3,16 +3,21 @@ import { hashOf, sha256, TnaError } from "../db.ts";
 import type { MemoryAuthority } from "../memory/gate.ts";
 import { MemoryService } from "../memory/service.ts";
 import { AutonomyService } from "../review/autonomy.ts";
+import { FocusStore } from "../review/focus.ts";
 import { PaceMonitor } from "../review/pace.ts";
 import { TaskService } from "../task/service.ts";
 import { TaskStore } from "../task/store.ts";
 import { TraceStore } from "../trace/store.ts";
-import type { Actor, Ctx, Task, TaskEventBody, Usage } from "../types.ts";
+import type { Actor, Ctx, DecisionRequest, InboxItem, Task, TaskEventBody, Usage, MemoryEntry } from "../types.ts";
 import type { ProjectConfig, TenantConfig } from "./commands.ts";
-import type { RunHandle, WorkspaceDiff } from "./ports.ts";
+import type { RunHandle, WorkBase, WorkspaceDiff } from "./ports.ts";
 import type { RunReason } from "./prompt.ts";
+import { RECALL_MIGRATION } from "./recall.ts";
 import type { AgentReport } from "./report.ts";
 import { ABORT_GRACE_MS, type Settings } from "./settings.ts";
+import { TASK_MEMORY_MIGRATION } from "./task-memory.ts";
+import { TRIAGE_MIGRATION } from "./triage.ts";
+import { Templates } from "./templates.ts";
 
 export interface ActiveRun {
 	runId: string;
@@ -23,10 +28,15 @@ export interface ActiveRun {
 	manifestId: string;
 	purpose: "plan" | "work";
 	approvers: string[];
+	/** 开跑时定下的执行者：崩溃后接回必须还是它；旧记录里没有 */
+	executor?: { agent?: string; model?: string; label: string };
+	/** 从哪份成果起步；没有这一项 = 同仓库里没有排在前面的子任务 */
+	base?: WorkBase | null;
 	/** 提示词里带了哪些补充消息 */
 	messageIds: string[];
 	/** 提示词里带了哪些决策答复 */
 	answered?: string[];
+	freshSession?: boolean;
 }
 
 /** 运行做完了但有步骤没人批复：结果先扣着等人决定 */
@@ -40,6 +50,8 @@ export interface Held {
 
 export interface Submission {
 	seq: number;
+	/** 产出这份结果的执行者，独立验证要避开它 */
+	executor?: string;
 	runId: string;
 	repo: string;
 	manual: boolean;
@@ -50,6 +62,10 @@ export interface Submission {
 	unverified: string[];
 }
 
+/** 人指出错了的一条记忆，和它进过的那份清单 */
+/** late = 运行期间改的，正在跑的这次没看到；看不出它用过，先不打断 */
+export interface Correction { memoryId: string; manifestId: string; late?: true }
+
 /** 任务事件表达不了、但重启后必须还在的编排状态 */
 export interface OrchState {
 	nextReason?: RunReason;
@@ -58,6 +74,8 @@ export interface OrchState {
 	repair?: { reason: string; purpose: ActiveRun["purpose"]; messageIds: string[]; answered?: string[] };
 	formatRepairs: number;
 	selfRetries: number;
+	/** 反证找出的缺口已经让 agent 自己补过一轮 */
+	hardened?: boolean;
 	lost: number;
 	seq: number;
 	activeRun?: ActiveRun;
@@ -70,16 +88,34 @@ export interface OrchState {
 	poisoned?: boolean;
 	/** 会话或工作区已经无法恢复 */
 	sessionGone?: boolean;
+	/** 还没有一次做完的运行看过的更正 */
+	corrections?: Correction[];
 	/** 换了全新会话，下一轮要带上历次人工决定与修改意见 */
 	replayHistory?: boolean;
+	/** agent 声明过几次外部等待 */
+	waits?: number;
+	/** 对话超长换过一次新会话；再超长就算失败 */
+	overflowed?: boolean;
+	/** 下一次运行开新的 agent 会话，工作区不换 */
+	freshSession?: boolean;
+	/** 历次指示放不下已经在任务上说过 */
+	historyDropped?: boolean;
 	/** 打断额度用完时扣下的 agent 提问 */
-	heldQuestion?: { run: ActiveRun; decision: NonNullable<AgentReport["decision"]> };
+	heldQuestion?: { run: ActiveRun; decision: Pick<DecisionRequest, "question" | "options" | "recommended"> };
 	/** 要求修改时没有勾选的评论 */
 	ignoredComments?: string[];
+	/** 上一次开跑用的起点（前一个子任务成果的树 id，null = 它没有改动） */
+	baseTree?: string | null;
+	/** 起点换过，还没有一次跑完的运行看过 */
+	moved?: boolean;
 	/** 换过几次全新的会话与工作区 */
 	sessionEpoch?: number;
 	/** 已经带进过提示词的决策请求 */
 	answered: string[];
+	/** 进过提示词的补充消息与评论；工作区重置时清空 */
+	consumed?: string[];
+	/** 撤销归属后还要从成果里拿掉的话，下一次提交后清空 */
+	retracted?: string[];
 	/** 当前提交对应的运行带过的补充消息 */
 	seen?: string[];
 	/** 当前契约草案考虑过的补充消息 */
@@ -104,6 +140,8 @@ export interface Driver {
 	release: () => void;
 	done?: Promise<void>;
 	progressAt: number;
+	/** 本次运行的计时：base = 开跑时已记的活跃时长，ms = 之后没在等人的时间，charged = 巡检代记、执行端还会再报一次的部分 */
+	clock?: { base: number; ms: number; at: number; charged: number };
 	/** 当前这一步没有任何副作用（等模型）：放弃时不必等它结束 */
 	discardable?: boolean;
 	/** 正在送往执行端的审批答复 */
@@ -144,11 +182,23 @@ ALTER TABLE tna_orch_delivery ADD COLUMN escalated INTEGER NOT NULL DEFAULT 0;
 UPDATE tna_orch_delivery SET escalated=1 WHERE status='conflict' OR attempts>=2;
 `;
 
+/** 非空 = 已经推到本机仓库，正在往代码托管送 */
+const DELIVERY_STAGE = "ALTER TABLE tna_orch_delivery ADD COLUMN stage TEXT;";
+
 /** settled = 放行确实送到了执行端，或有人在执行端那边批复过；reported = 已经问过人且按原样提交 */
 const APPROVAL_OUTCOME = `
 ALTER TABLE tna_orch_approvals ADD COLUMN operation TEXT NOT NULL DEFAULT '';
 ALTER TABLE tna_orch_approvals ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tna_orch_approvals ADD COLUMN reported INTEGER NOT NULL DEFAULT 0;
+`;
+
+const JOURNAL = `
+CREATE TABLE tna_orch_journal (tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, run_id TEXT NOT NULL, call_id TEXT NOT NULL, action TEXT NOT NULL, command INTEGER NOT NULL, outside INTEGER NOT NULL, status TEXT NOT NULL, PRIMARY KEY (tenant_id, task_id, run_id, call_id)) STRICT;
+`;
+
+const AUTO_CONFIRMED = `
+CREATE TABLE tna_orch_auto (tenant_id TEXT NOT NULL, project TEXT NOT NULL, task_type TEXT NOT NULL, source TEXT NOT NULL, task_id TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
+CREATE INDEX tna_orch_auto_rule ON tna_orch_auto (tenant_id, project, task_type, source, at);
 `;
 
 export const L0_WAIT = "自主等级为 L0，agent 不执行；请接管或调高等级";
@@ -192,13 +242,19 @@ export class Core {
 	readonly memory: MemoryService;
 	readonly autonomy: AutonomyService;
 	readonly pace: PaceMonitor;
+	readonly focus: FocusStore;
 	readonly trace: TraceStore;
+	readonly templates: Templates;
 	readonly drivers = new Map<string, Driver>();
 	readonly jobs = new Map<string, Promise<void>>();
 	started = false;
 	stopped = false;
 	#tenants: Map<string, TenantConfig>;
 	#pumpQueued = false;
+	/** 推到本机仓库之后的下一站（代码托管）。这个仓库没配就返回空；送的过程抛错按卡住的交付处理 */
+	publisher: (tenantId: string, repo: string) => ((task: Task, commit: string, submission: number, upstream: Task | undefined) => Promise<void>) | undefined = () => undefined;
+	/** 集成模块往收件箱里放的条目 */
+	inboxExtras: ((ctx: Ctx, mine: (task: Task) => boolean) => InboxItem[]) | undefined;
 	/** 由调度器装上 */
 	pump: () => void = () => {};
 
@@ -208,20 +264,38 @@ export class Core {
 		this.#tenants = new Map(settings.tenants.map((t) => [t.id, t]));
 		this.store = new TaskStore(db, { requireTwoPeople: settings.requireTwoPeople });
 		this.tasks = new TaskService(this.store, db);
-		this.memory = new MemoryService(db, { authority: this.#authority(), promptInUse: (tenantId, blob) => this.#promptInUse(tenantId, blob) });
+		this.memory = new MemoryService(db, { authority: this.#authority(), promptInUse: (tenantId, blob) => this.#promptInUse(tenantId, blob), canExpand: settings.agentTools,
+			...(settings.judge ? { judge: (entry, others) => this.#judge(entry, others) } : {}) });
 		this.autonomy = new AutonomyService(db);
 		this.pace = new PaceMonitor(db);
+		this.focus = new FocusStore(db);
 		this.trace = new TraceStore(db);
-		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }]);
+		db.migrate([{ id: "orch-1", sql: SCHEMA }, { id: "orch-2", sql: DELIVERY_RETRY }, { id: "orch-3", sql: DELIVERY_ESCALATION }, { id: "orch-4", sql: APPROVAL_OUTCOME }, { id: "orch-delivery-stage", sql: DELIVERY_STAGE }, { id: "orch-journal", sql: JOURNAL }, { id: "orch-auto-confirm", sql: AUTO_CONFIRMED }, TASK_MEMORY_MIGRATION, RECALL_MIGRATION, TRIAGE_MIGRATION]);
+		this.templates = new Templates(this);
 		// 运行结束总会落事件：借此删掉当时还不能删的已 erase 提示词
 		this.store.subscribe((e) => this.memory.purgePrompts(e.tenantId));
+	}
+
+	/** 后台问一次模型；花费记在这条记忆出自的任务上（人直接写的没有任务可记） */
+	#judge(entry: MemoryEntry, others: MemoryEntry[]): void {
+		const { tenantId } = entry;
+		const taskId = /^(?:task|review):([^#]+)/.exec(entry.source.ref)?.[1];
+		void this.job(`judge\0${tenantId}\0${entry.id}@${entry.version}`, async () => {
+			const found = await this.withTimeout(this.settings.judge!({ content: entry.content, others: others.map(({ id, content }) => ({ id, content })) }, taskId ? this.meter(tenantId, taskId) : () => {}));
+			this.memory.judgedConflict(tenantId, entry, others.filter((o) => found.includes(o.id)));
+		});
 	}
 
 	#authority(): MemoryAuthority {
 		return {
 			isAdmin: (tenantId, actorId) => this.#tenants.get(tenantId)?.admins.includes(actorId) ?? false,
 			isProjectOwner: (tenantId, projectId, actorId) => this.project(tenantId, projectId)?.owners.includes(actorId) ?? false,
+			projectOwners: (tenantId, projectId) => this.project(tenantId, projectId)?.owners ?? [],
 			isProjectMember: (tenantId, projectId, actorId) => this.isMember(tenantId, projectId, actorId),
+			canReadTask: (tenantId, taskId, actorId) => {
+				const task = this.store.find(this.sys(tenantId), taskId);
+				return !!task && this.isMember(tenantId, task.project, actorId);
+			},
 			canActOnTask: (tenantId, taskId, actorId) => {
 				const task = this.store.find(this.sys(tenantId), taskId);
 				return !!task && this.mayAct({ tenantId, actor: { kind: "human", id: actorId } }, task);
@@ -266,15 +340,19 @@ export class Core {
 		const p = this.project(tenantId, projectId);
 		return !!p && (p.members.includes("*") || p.members.includes(actorId) || p.owners.includes(actorId));
 	}
+	#within(ctx: Ctx, project: string): boolean {
+		return this.isMember(ctx.tenantId, project, ctx.actor.id) && (ctx.actor.only === undefined || ctx.actor.only.includes(project));
+	}
+
 	visibleProjects(ctx: Ctx): ProjectConfig[] {
 		if (ctx.actor.kind !== "human") return [];
-		return (this.#tenants.get(ctx.tenantId)?.projects ?? []).filter((p) => this.isMember(ctx.tenantId, p.id, ctx.actor.id));
+		return (this.#tenants.get(ctx.tenantId)?.projects ?? []).filter((p) => this.#within(ctx, p.id));
 	}
 
 	/** 看不见与不存在同样是 not_found */
 	readable(ctx: Ctx, taskId: string): Task {
 		const task = this.#tenants.has(ctx.tenantId) ? this.store.find(ctx, taskId) : undefined;
-		if (!task || ctx.actor.kind !== "human" || !this.isMember(ctx.tenantId, task.project, ctx.actor.id)) throw new TnaError("not_found", "任务不存在");
+		if (!task || ctx.actor.kind !== "human" || !this.#within(ctx, task.project)) throw new TnaError("not_found", "任务不存在");
 		return task;
 	}
 	mayAct(ctx: Ctx, task: Task): boolean {
@@ -291,8 +369,19 @@ export class Core {
 	sys(tenantId: string): Ctx {
 		return { tenantId, actor: { kind: "system", id: "orchestrator" } };
 	}
-	agent(tenantId: string): Ctx {
-		return { tenantId, actor: { kind: "agent", id: `agent:${this.settings.executorModel}` } };
+	/** 这个任务交给谁做；label 同时用于展示、留痕与「是否同一个模型」的判断 */
+	executorOf(task: Pick<Task, "tenantId" | "project" | "contract">, purpose: ActiveRun["purpose"] = "work"): { agent?: string; model?: string; label: string; remote: boolean } {
+		const { agents, executorModel } = this.settings;
+		if (!agents) return { label: executorModel, remote: !this.settings.agentTools };
+		const chosen = task.contract?.executor ?? this.project(task.tenantId, task.project)?.executor;
+		// 配置里已经删掉的 agent 退回默认，不让任务卡死
+		const known = agents.list.find((a) => a.id === chosen?.agent);
+		const agent = known ?? agents.list.find((a) => a.id === agents.default)!;
+		const model = (known && chosen?.model) ?? (purpose === "plan" ? agent.planModel : undefined) ?? agent.model;
+		return { agent: agent.id, ...(model ? { model } : {}), label: model ? `${agent.id}/${model}` : agent.id, remote: agent.remote === true };
+	}
+	agent(task: Pick<Task, "tenantId" | "project" | "contract">): Ctx {
+		return { tenantId: task.tenantId, actor: { kind: "agent", id: `agent:${this.executorOf(task).label}` } };
 	}
 
 	append(tenantId: string, actor: Actor, taskId: string, ...bodies: TaskEventBody[]): Task {

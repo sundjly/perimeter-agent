@@ -52,13 +52,29 @@ export function formatUsd(n) {
 }
 
 export function formatMetric(item) {
-	if (item.value === null || item.value === undefined) return tr`暂无数据`;
+	if (item.value === null || item.value === undefined) return item.pending ? tr`尚未校准` : tr`暂无数据`;
 	const v = item.value;
 	if (item.unit === "ratio") return `${(v * 100).toFixed(1)}%`;
 	if (item.unit === "ms") return v < 1000 ? tr`${Math.round(v)} 毫秒` : v < 60_000 ? tr`${(v / 1000).toFixed(1)} 秒` : formatDuration(v);
 	if (item.unit === "usd") return formatUsd(v);
-	if (item.unit === "points_per_hour") return tr`${v.toFixed(1)} 点/小时`;
-	return String(v);
+	if (item.unit === "points_per_hour") return tr`${v > 0 && v < 1 ? Number(v.toPrecision(2)) : v.toFixed(1)} 点/小时`;
+	return String(Math.round(v * 100) / 100);
+}
+
+/** 目标写不成一个数、或还没有数据时不判断 */
+export function goalState(item) {
+	if (!item.goal || item.value === null || item.value === undefined) return undefined;
+	return (item.goal.op === ">=" ? item.value >= item.goal.value : item.value <= item.goal.value) ? "met" : "missed";
+}
+
+const SPANS = [1, 5, 10, 30, 60, 300, 600, 1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 86_400, 2 * 86_400, 7 * 86_400, 14 * 86_400, 30 * 86_400, 90 * 86_400].map((s) => s * 1000);
+/** 纵轴的上限取整到好读的数 */
+export function niceMax(value, unit) {
+	if (!(value > 0)) return 1;
+	if (unit === "ms") return SPANS.find((s) => s >= value) ?? value;
+	const base = 10 ** Math.floor(Math.log10(value));
+	const nice = [1, 2, 5, 10].map((n) => n * base).find((n) => n >= value - 1e-9);
+	return unit === "ratio" ? Math.min(Math.max(1, value), nice) : nice;
 }
 
 /** 指标的样本量一栏。「每小时点数」的分母是小时，直接显示会是一长串小数 */
@@ -97,7 +113,7 @@ export function decisionTiming(request, now) {
 /** 区块内容的指纹。内容变了，之前的「已查看」作废 */
 export function blockSignature(card, block) {
 	const data = {
-		criteria: [card.criteria, card.evidence],
+		criteria: [card.criteria, card.evidence, card.constraints ?? []],
 		unverified: [card.unverified],
 		risk: [card.risk, card.riskReasons, card.sensitiveSurfaces, card.irreversible],
 		notes: [card.agentNotes],
@@ -126,7 +142,7 @@ export function verdictView(card) {
 	const clean = card.criteria.length > 0 && card.criteria.every((c) => c.status === "pass")
 		&& card.unverified.length === 0 && card.verifier?.conclusion === "pass"
 		&& !card.verifier.findings.some((f) => f.severity === "blocker") && (card.risk === "R0" || card.risk === "R1");
-	let text = ts(String(card.verdictLine));
+	let text = (card.verdictParts ?? [card.verdictLine]).map((s) => ts(String(s)).replace(/[。.]$/, "")).join(tr`。`);
 	if (card.unverified.length > 0 && !String(card.verdictLine).includes("未验证")) text += tr`，${card.unverified.length} 项未验证`;
 	return { text, tone: clean ? "ok" : "plain" };
 }
@@ -175,6 +191,37 @@ export function describeChanges(before, after) {
 	return out;
 }
 
+// ── 执行 agent ────────────────────────────────────────
+
+/** 下拉框的选项；值是「agent」或「agent/模型」 */
+export function agentOptions(agents) {
+	return agents.flatMap((a) => [
+		[a.id, a.model ? tr`${a.name}（${a.model}）` : a.name],
+		...(a.models ?? []).filter((m) => m !== a.model).map((m) => [`${a.id}/${m}`, tr`${a.name}（${m}）`]),
+	]);
+}
+
+export function parseExecutor(value) {
+	const at = value.indexOf("/");
+	return at < 0 ? { agent: value } : { agent: value.slice(0, at), model: value.slice(at + 1) };
+}
+
+export const executorValue = (choice) => (choice ? [choice.agent, choice.model].filter(Boolean).join("/") : "");
+
+/** 还能再找谁各做一份：去掉已经选来做的那个。拆开的、从外面来的、人自己做的都不行（服务端同样拦） */
+export function rivalOptions(agents, task, form) {
+	if (task.origin || form.subtasks.length > 0 || form.autonomy === "L0") return [];
+	const first = form.executor || agents.find((a) => a.default)?.id;
+	return agentOptions(agents).filter(([value]) => value !== first);
+}
+
+/** 归属里的执行者 → 给人看的名字 */
+export function executorName(agents, executor) {
+	const { agent, model } = parseExecutor(executor.replace(/^agent:/, ""));
+	const known = agents.find((a) => a.id === agent);
+	return known ? (model ? tr`${known.name}（${model}）` : known.name) : executor.replace(/^agent:/, "");
+}
+
 // ── 契约确认 ──────────────────────────────────────────
 
 /** 编辑器的初始值；每条判据带一个只在前端用的 key */
@@ -187,8 +234,10 @@ export function contractForm(task) {
 		constraints: c.constraints.map(ts).join("\n"),
 		budget: { timeMin: String(c.budget.timeMin), costUsd: String(c.budget.costUsd), interrupts: String(c.budget.interrupts) },
 		autonomy: c.autonomy,
+		executor: "",
+		rivals: [],
 		size: "",
-		subtasks: draft.subtasks.map((s) => ({ ...s })),
+		subtasks: draft.subtasks.map((s) => ({ ...s, executor: executorValue(s.executor) })),
 		dropped: [],
 		added: 0,
 	};
@@ -196,6 +245,12 @@ export function contractForm(task) {
 
 /** 「不做」一个子任务。它的仓库没别的子任务用了，那个仓库的机器检查一起去掉（否则确认后没人能让它通过） */
 export function dropSubtask(form, subtask) {
+	// 自己加的，去掉就是没加过；排在它后面的改成接它前面的
+	if (subtask.mine) {
+		form.subtasks.splice(form.subtasks.indexOf(subtask), 1);
+		for (const s of form.subtasks) if (s.dependsOn.includes(subtask.key)) s.dependsOn = [...new Set(s.dependsOn.flatMap((k) => (k === subtask.key ? subtask.dependsOn : [k])))];
+		return;
+	}
 	const entry = { subtask, at: form.subtasks.indexOf(subtask), criteria: [] };
 	form.subtasks.splice(entry.at, 1);
 	if (!form.subtasks.some((s) => s.repo === subtask.repo)) {
@@ -216,10 +271,49 @@ export function restoreSubtask(form, entry) {
 	}
 }
 
-/** 原本有子任务、现在一个都不剩的仓库 */
+const writable = (draft) => (draft.scope?.resources ?? []).filter((r) => r.kind === "repo" && r.access === "write").map((r) => r.id);
+
+/** 拆了子任务之后，没有任何子任务会去改的仓库 */
 export function droppedRepos(draft, form) {
 	const kept = new Set(form.subtasks.map((s) => s.repo));
-	return new Set(draft.subtasks.map((s) => s.repo).filter((repo) => !kept.has(repo)));
+	const all = [...draft.subtasks.map((s) => s.repo), ...(form.subtasks.length > 0 ? writable(draft) : [])];
+	return new Set(all.filter((repo) => !kept.has(repo)));
+}
+
+/** 加一步，默认接着最后一步做 */
+export function addSubtask(form, draft, step = {}) {
+	const taken = new Set([...form.subtasks, ...form.dropped.map((d) => d.subtask)].map((s) => s.key));
+	let n = taken.size + 1;
+	while (taken.has(`s${n}`)) n++;
+	const last = form.subtasks.at(-1);
+	form.subtasks.push({ key: `s${n}`, goal: "", repo: last?.repo ?? writable(draft)[0], criteriaIds: [], dependsOn: last ? [last.key] : [], executor: "", mine: true, ...step });
+}
+
+/** 本来没拆的，拆开：一个仓库就分两步接着做，几个仓库就各做各的 */
+export function splitTask(form, draft) {
+	const repos = writable(draft);
+	if (repos.length < 2) for (let i = 0; i < 2; i++) addSubtask(form, draft);
+	else for (const repo of repos) addSubtask(form, draft, { repo, dependsOn: [] });
+	// 拆开之后不能再比稿
+	form.rivals = [];
+}
+
+/** 「排在谁后面」的选项。会绕成圈的不列 */
+export function orderOptions(form, subtask) {
+	const waits = (s, key, seen = new Set()) => s.dependsOn.some((k) => {
+		if (k === key) return true;
+		const next = !seen.has(k) && form.subtasks.find((x) => x.key === k);
+		seen.add(k);
+		return !!next && waits(next, key, seen);
+	});
+	const nth = (key) => form.subtasks.findIndex((s) => s.key === key) + 1;
+	const live = subtask.dependsOn.filter((k) => nth(k) > 0);
+	const text = (s) => (s.repo === subtask.repo ? tr`接着第 ${nth(s.key)} 步的代码做` : tr`等第 ${nth(s.key)} 步做完`);
+	return [
+		["", tr`不用等`],
+		...(live.length > 1 ? [[live.join("\n"), tr`等第 ${live.map(nth).join(tr`、`)} 步都做完`]] : []),
+		...form.subtasks.filter((s) => s !== subtask && !waits(s, subtask.key)).map((s) => [s.key, text(s)]),
+	];
 }
 
 const lines = (s) => s.split("\n").map((x) => x.trim()).filter(Boolean);
@@ -259,7 +353,8 @@ export function rebaseContract(base, mine, task) {
 		].join("\n");
 	}
 	for (const name of Object.keys(next.budget)) if (mine.budget[name] !== base.budget[name]) next.budget[name] = mine.budget[name];
-	for (const name of ["autonomy", "size"]) if (mine[name] !== base[name]) next[name] = mine[name];
+	for (const name of ["autonomy", "executor", "size"]) if (mine[name] !== base[name]) next[name] = mine[name];
+	next.rivals = mine.rivals;
 
 	const counterpart = (key) => {
 		const old = base.subtasks.find((s) => s.key === key);
@@ -267,8 +362,24 @@ export function rebaseContract(base, mine, task) {
 	};
 	const edits = mine.subtasks.map((s) => [counterpart(s.key), s.goal, base.subtasks.find((b) => b.key === s.key)?.goal]);
 	const drops = mine.dropped.map((d) => counterpart(d.subtask.key));
+	for (const s of mine.subtasks) {
+		const old = base.subtasks.find((b) => b.key === s.key);
+		const target = counterpart(s.key);
+		if (target && s.executor !== old.executor) target.executor = s.executor;
+	}
 	for (const [target, goal, old] of edits) if (target && goal !== old) target.goal = goal;
 	for (const target of drops) if (target) dropSubtask(next, target);
+	const keys = new Map(mine.subtasks.map((s) => [s.key, counterpart(s.key)?.key]));
+	for (const s of mine.subtasks) {
+		if (!s.mine) continue;
+		addSubtask(next, task.draft, { goal: s.goal, repo: s.repo, executor: s.executor, dependsOn: s.dependsOn.map((k) => keys.get(k)).filter(Boolean) });
+		keys.set(s.key, next.subtasks.at(-1).key);
+	}
+	for (const s of mine.subtasks) {
+		const old = base.subtasks.find((b) => b.key === s.key);
+		const target = old && next.subtasks.find((x) => x.key === keys.get(s.key));
+		if (target && differs(s.dependsOn, old.dependsOn)) target.dependsOn = s.dependsOn.map((k) => keys.get(k)).filter(Boolean);
+	}
 	return next;
 }
 
@@ -286,14 +397,20 @@ export function confirmRequest(task, form, tookMs) {
 	const budget = { timeMin: Number(form.budget.timeMin), costUsd: Number(form.budget.costUsd), interrupts: Number(form.budget.interrupts) };
 	if (differs(budget, task.draft.contract.budget)) request.budget = budget;
 	if (form.autonomy !== base.autonomy) request.autonomy = form.autonomy;
+	if (form.executor) request.executor = parseExecutor(form.executor);
+	if (form.rivals.length > 0) request.rivals = form.rivals.map(parseExecutor);
 	if (form.size) request.size = form.size;
 	const kept = new Set(form.criteria.map((c) => c.id).filter(Boolean));
 	const keys = new Set(form.subtasks.map((s) => s.key));
-	const subtasks = form.subtasks.map((s) => ({
-		...s, goal: s.goal.trim(),
-		criteriaIds: s.criteriaIds.filter((id) => kept.has(id)), dependsOn: s.dependsOn.filter((k) => keys.has(k)),
-	}));
-	if (differs(subtasks, base.subtasks)) request.subtasks = subtasks;
+	// 去掉的那个，排在它后面的改成接它前面的：不然会从没有前面代码的地方起步
+	const through = (k) => (keys.has(k) ? [k] : form.dropped.find((d) => d.subtask.key === k)?.subtask.dependsOn.flatMap(through) ?? []);
+	const plan = (s) => ({
+		key: s.key, goal: s.goal.trim(), repo: s.repo, criteriaIds: s.criteriaIds.filter((id) => kept.has(id)), dependsOn: [...new Set(s.dependsOn.flatMap(through))],
+		...(s.executor ? { executor: parseExecutor(s.executor) } : {}),
+	});
+	const subtasks = form.subtasks.map(plan);
+	const drafted = base.subtasks.map((s) => ({ key: s.key, goal: s.goal, repo: s.repo, criteriaIds: s.criteriaIds, dependsOn: s.dependsOn, ...(s.executor ? { executor: parseExecutor(s.executor) } : {}) }));
+	if (differs(subtasks, drafted)) request.subtasks = subtasks;
 	return request;
 }
 
@@ -305,16 +422,17 @@ export function contractProblem(task, form) {
 	if (task.kind === "requirement" && !form.size) return tr`请先选定需求规模`;
 	if (task.draft.subtasks.length > 0 && form.subtasks.length === 0) return tr`子任务全部去掉了：至少保留一个，或者取消任务`;
 	if (form.subtasks.some((s) => !s.goal.trim())) return tr`有子任务没写目标`;
+	if (task.draft.subtasks.length === 0 && form.subtasks.length === 1) return tr`只有一个子任务就不用拆，再加一个或去掉它`;
 	return "";
 }
 
 // ── 事件时间线 ────────────────────────────────────────
 
-const RUN_REASON = labels({ first: "首次运行", changes: "按意见返工", self_check_failed: "自检未过，重试", context_corrected: "上下文已纠正，重跑", recovered: "故障后恢复", resumed: "继续执行" });
+const RUN_REASON = labels({ first: "首次运行", changes: "按意见返工", self_check_failed: "自检未过，重试", checks_weak: "检查有漏洞，补上测试", context_corrected: "上下文已纠正，重跑", upstream_changed: "前一个子任务变了，换到新成果上重做", recovered: "故障后恢复", resumed: "继续执行" });
 const EVENTS = {
 	"task.created": (b) => tr`创建任务：${b.title}`,
 	"contract.drafted": () => tr`起草了契约`,
-	"contract.confirmed": (b) => tr`确认契约，${b.contract.criteria.length} 条验收标准`,
+	"contract.confirmed": (b) => (b.auto ? tr`按 ${b.auto.setBy} 的设置自动确认契约（来源 ${b.auto.source}），${b.contract.criteria.length} 条验收标准` : tr`确认契约，${b.contract.criteria.length} 条验收标准`),
 	"run.started": (b) => tr`开始运行（${pick(RUN_REASON, b.reason)}）`,
 	"plan.updated": (b) => tr`更新计划，共 ${b.plan.length} 步`,
 	"checkpoint.saved": (b) => tr`保存进度：${b.checkpoint.summary}`,
@@ -337,16 +455,18 @@ const EVENTS = {
 	"comment.withdrawn": () => tr`撤回了一条评论`,
 	"changes.requested": (b) => tr`要求修改：${b.summary}`,
 	// 摘要里带着记忆 id，时间线上只说发生了什么
-	"rerun.requested": () => tr`记忆已纠正，自动重跑`,
+	"rerun.requested": (b) => (b.utteranceId ? tr`撤销了归错的话，退回重做` : tr`记忆已纠正，自动重跑`),
+	"upstream.changed": (b) => tr`前一个子任务「${b.title}」变了，换到它的新成果上重做`,
 	"review.confirmed": (b) => tr`${b.by} 完成一次确认`,
 	"task.accepted": (b) => (b.policyId ? tr`按自动验收策略验收` : tr`验收通过`),
 	"task.taken_over": (b) => tr`${b.by} 接管`,
 	"task.failed": (b) => tr`失败：${b.reason}`,
 	"task.retried": (b) => tr`重试：${b.reason}`,
-	"task.cancelled": (b) => tr`取消：${b.reason === "rejected" ? tr`审阅时拒绝` : b.reason}`,
+	"task.cancelled": (b) => tr`取消：${b.practiceOnly ? tr`练习里只会做示例任务` : b.reason === "rejected" ? tr`审阅时拒绝` : b.reason}`,
+	"executor.changed": (b) => tr`改由 ${[b.executor.agent, b.executor.model].filter(Boolean).join("/")} 执行：${b.reason}`,
 	"autonomy.changed": (b) => tr`自主等级改为 ${b.level}：${b.reason}`,
 	"ownership.changed": (b) => tr`移交：${b.reason}`,
-	"relation.added": () => tr`添加了关联任务`,
+	"relation.added": (b) => (b.relation === "rival" ? tr`另一个 agent 按同一份契约也做一份` : tr`添加了关联任务`),
 	"relation.removed": () => tr`移除了关联任务`,
 	"utterance.attached": () => tr`归入一条新消息`,
 	"utterance.detached": () => tr`移出一条消息`,
@@ -354,7 +474,18 @@ const EVENTS = {
 	"effect.settled": (b) => (b.outcome === "done" ? tr`外部操作已完成` : b.outcome === "failed" ? tr`外部操作失败` : tr`外部操作未执行`),
 	"delivery.recorded": (b) => tr`已交付到 ${b.delivery.repo} 的 ${b.delivery.branch}`,
 	"attention.recorded": (b) => tr`查看了 ${formatDuration(b.ms)}`,
+	"constraints.checked": (b) => tr`核对了 ${b.results.length} 条约束`,
+	"finding.dismissed": (b) => tr`把一条验证意见标为误报：${b.reason}`,
 	"defect.escaped": (b) => tr`验收后发现缺陷：${b.description}`,
+	"origin.linked": (b) => tr`来自 ${b.origin.label}`,
+	"origin.noted": (b) => tr`来源有变化：${b.text}`,
+	"pull_request.updated": ({ pullRequest: p }) => (p.state === "merged" ? tr`PR #${p.number} 已合并` : p.state === "closed" ? tr`PR #${p.number} 已关闭，没有合并`
+		: p.checks?.state === "failed" ? tr`PR #${p.number} 的检查没有通过` : p.checks?.state === "passed" ? tr`PR #${p.number} 的检查通过` : tr`PR #${p.number} 等待合并`),
+	"release.proposed": (b) => tr`可以发布到「${b.label}」了`,
+	"release.checked": (b) => (b.ok ? tr`发布前检查通过` : tr`发布前检查没有通过：${b.detail}`),
+	"release.confirmed": () => tr`批准发布，完成一次确认`,
+	"release.finished": (b) => (b.outcome === "released" ? tr`发布成功` : b.outcome === "failed" ? tr`发布失败：${b.detail}` : b.outcome === "unknown" ? tr`不确定有没有发布成功：${b.detail}` : tr`放弃发布：${b.detail}`),
+	"release.recorded": (b) => tr`${b.repo} 已上线`,
 	"dependency.resubmitted": (b) => tr`依赖的「${b.title}」已重新提交，现有结果基于旧版`,
 };
 const ACTOR = labels({ human: "", agent: "Agent", verifier: "验证器", system: "系统", policy: "策略" });
@@ -381,13 +512,14 @@ const QUIET = labels({
 	"evidence.attached": ["收集证据", "条"], "criteria.evaluated": ["检查标准", "次"], "verifier.reported": ["独立验证", "次"], "risk.assessed": ["评估风险", "次"],
 	"effect.intended": ["外部操作", "次"], "effect.settled": ["", ""],
 	"waiting.entered": ["", ""], "waiting.left": ["", ""], "utterance.attached": ["补充消息", "条"],
-	"relation.added": ["关联任务", "个"],
+	"relation.added": ["关联任务", "个"], "pull_request.updated": ["PR 有更新", "次"],
 });
 /** 每次模型调用、每次看卡都会记一条；合计在「用量与预算」里，不进过程 */
-const BOOKKEEPING = ["usage.recorded", "attention.recorded"];
+const BOOKKEEPING = ["usage.recorded", "attention.recorded", "constraints.checked"];
 const isQuiet = ({ body }) => Object.hasOwn(QUIET, body?.type)
 	&& !(body.type === "evidence.attached" && body.evidence?.ok === false)
 	&& !(body.type === "effect.settled" && body.outcome === "failed")
+	&& !(body.type === "pull_request.updated" && (body.pullRequest?.state !== "open" || body.pullRequest?.checks?.state === "failed"))
 	&& !(body.type === "verifier.reported" && body.report?.conclusion !== "pass");
 
 function stepsLabel(events) {
@@ -421,9 +553,12 @@ export function foldEvents(events) {
 
 /** 收件箱条目该打开哪一页 */
 export const inboxRoute = (item) =>
-	item.category === "review" ? { view: "review", id: item.taskId }
+	item.recall ? { view: "recall", id: item.recall }
+	: item.category === "review" ? { view: "review", id: item.taskId }
 		: item.id.startsWith("contract:") ? { view: "contract", id: item.taskId }
-			: { view: "task", id: item.taskId };
+			: item.id.startsWith("route:") ? { view: "inbox" }
+			: item.id.startsWith("template:") ? { view: "knowledge", id: "templates", task: item.project }
+				: { view: "task", id: item.taskId };
 
 const askLabel = (item) => (item.id.startsWith("contract:") ? tr`待确认` : item.category === "decision" ? tr`等你决定` : categoryLabel(item.category));
 const SETTLED = ["accepted", "cancelled", "failed"];
@@ -435,7 +570,8 @@ const SETTLED = ["accepted", "cancelled", "failed"];
 export function sidebarGroups(tasks, items, project = "") {
 	const byId = new Map(tasks.map((t) => [t.id, t]));
 	const asked = new Map();
-	for (const item of items) if (item.category !== "notice" && !asked.has(item.taskId)) asked.set(item.taskId, item);
+	// 「归到哪」挂在候选任务上只为过权限，不代表那个任务在等人
+	for (const item of items) if (item.category !== "notice" && !item.id.startsWith("route:") && !asked.has(item.taskId)) asked.set(item.taskId, item);
 	const mine = (x) => !project || x.project === project;
 	const rest = tasks.filter((t) => !asked.has(t.id) && !t.parent && mine(t)).sort((a, b) => b.updatedAt - a.updatedAt);
 	return {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { MemoryEntry, MemoryLayer } from "../src/tna/types.ts";
 import {
-	DEFAULT_POLICY, compileContext, estimateTokens, ngramVectorizer, tokenize, type CompileInput,
+	DEFAULT_POLICY, ROUTE_1, compileContext, estimateTokens, ngramVectorizer, tokenize, type CompileInput,
 } from "../src/tna/memory/compiler.ts";
 import { evaluateRouting } from "../src/tna/memory/evaluate.ts";
 import { EVAL_CASES } from "../src/tna/memory/eval-cases.ts";
@@ -59,7 +59,7 @@ test("前缀稳定：任务层条目变化不改变其前面的 org 与项目内
 test("预算：总量不超限；置顶超限时按确认时间装载，其余记 budget", () => {
 	const pinned = ["old", "mid", "new"].map((id, i) => entry(id, "project:web", `${id} ${"x".repeat(200)}`, { pinnedFor: ["bug-fix"], confirmedAt: NOW - (3 - i) * 1000 }));
 	const extra = entry("tiny", "project:web", "pnpm");
-	const { manifest } = compileContext(input([...pinned, extra], { policy: { ...DEFAULT_POLICY, tokenBudget: 120 } }));
+	const { manifest } = compileContext(input([...pinned, extra], { policy: { ...DEFAULT_POLICY, tokenBudget: 120, indexBudget: 0 } }));
 	assert.deepEqual(manifest.items.map((i) => i.memoryId).sort(), ["mid", "new"]);
 	assert.ok(manifest.tokensUsed <= 120);
 	assert.equal(manifest.excludedCounts.budget, 2);
@@ -68,7 +68,7 @@ test("预算：总量不超限；置顶超限时按确认时间装载，其余�
 test("置顶仍受权限约束；并列分数按 id 决定", () => {
 	const hidden = entry("h", "project:api", "pnpm", { pinnedFor: ["bug-fix"] });
 	const twins = [entry("b", "project:web", "pnpm same"), entry("a", "project:web", "pnpm same")];
-	const { manifest } = compileContext(input([hidden, ...twins], { policy: { ...DEFAULT_POLICY, tokenBudget: 9 } }));
+	const { manifest } = compileContext(input([hidden, ...twins], { policy: { ...DEFAULT_POLICY, tokenBudget: 9, indexBudget: 0 } }));
 	assert.deepEqual(manifest.items.map((i) => i.memoryId), ["a"]);
 	assert.equal(manifest.excludedCounts.permission, 1);
 });
@@ -98,13 +98,14 @@ test("性能：5000 条编译低于 1.5s", (t) => {
 	const { manifest } = compileContext(input(entries));
 	const ms = performance.now() - start;
 	t.diagnostic(`compile ${ms.toFixed(0)}ms`);
-	assert.ok(manifest.tokensUsed <= DEFAULT_POLICY.tokenBudget);
+	assert.ok(manifest.tokensUsed <= DEFAULT_POLICY.tokenBudget + DEFAULT_POLICY.indexBudget!);
 	assert.ok(ms < 1500, `耗时 ${ms.toFixed(0)}ms`);
 });
 
 test("评测集：召回与零违例阈值，且优于全量装载基线", (t) => {
 	assert.ok(EVAL_CASES.length >= 12);
-	const report = evaluateRouting(EVAL_CASES, [DEFAULT_POLICY]);
+	// 阈值版的要求。分层版放得下就全装，「不该装」里的无关噪声会装进来，见 tna-memory-tiers
+	const report = evaluateRouting(EVAL_CASES.map((c) => ({ ...c, input: { ...c.input, policy: ROUTE_1 } })), [ROUTE_1]);
 	const [p] = report.policies;
 	t.diagnostic(`routing recall=${p!.recall} violations=${p!.violations.length} tokens=${p!.tokens} cases=${report.cases}`);
 	t.diagnostic(`baseline recall=${report.baseline.recall} violations=${report.baseline.violations.length} tokens=${report.baseline.tokens}`);

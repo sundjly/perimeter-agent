@@ -1,6 +1,7 @@
 /** 系统提醒：页面在后台时，收件箱里新出现的事弹一条通知。浏览器和桌面壳走同一套。 */
 import { categoryLabel, inboxRoute } from "./model.js";
 import { tr, ts } from "./i18n.js";
+import { tellHost } from "./native.js";
 
 /** 一次冒出很多条时合成一条，别刷屏 */
 const MERGE_OVER = 3;
@@ -35,6 +36,7 @@ export function createReminders({ enabled, go }) {
 					const notice = new Api(title, { body, tag });
 					notice.addEventListener("click", () => {
 						window.focus();
+						tellHost({ type: "show" });
 						go(route);
 						notice.close();
 					});

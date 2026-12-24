@@ -4,15 +4,14 @@ import { test } from "node:test";
 import { THEMES as SERVER_THEMES } from "../src/tna/api/routes-trace.ts";
 import { createApi } from "../web/tna/api.js";
 import { normalizeAppearance, THEMES } from "../web/tna/appearance.js";
-import { groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
-import {
-	acceptState, batchEligibility, confirmRequest, contractForm, contractEdited, contractProblem, rebaseContract, createAttention, createInspection, createLatest,
+import { changedParts, groupByIntent, parseUnifiedDiff } from "../web/tna/diff.js";
+import { addSubtask, splitTask, orderOptions, droppedRepos, dropSubtask, 	acceptState, batchEligibility, confirmRequest, contractForm, contractEdited, contractProblem, rebaseContract, createAttention, createInspection, createLatest,
 	decisionTiming, describeChanges, describeEvent, foldEvents, formatMetric, formatSample, formatUsd, formatWhen, inboxRoute, isStale, progressText, riskInfo, searchEntries,
-	sidebarGroups, verdictView,
+	goalState, niceMax, sidebarGroups, verdictView,
 } from "../web/tna/model.js";
 import { formatHash, parseHash } from "../web/tna/router.js";
 import { backoffDelay, connectStream, createSseParser } from "../web/tna/sse.js";
-import { breakdown, buildTree, chainSummary, createScale, describeSpan, detailRows, filterSpans, formatSpan, type Span, usageOf } from "../web/tna/trace-model.js";
+import { breakdown, buildTree, chainSummary, createScale, describeSpan, detailRows, filterSpans, formatSpan, liveSteps, type Span, stepLabel, usageOf } from "../web/tna/trace-model.js";
 
 const card = (over: Record<string, unknown> = {}) => ({
 	taskId: "t1", risk: "R2", riskReasons: ["鉴权"], sensitiveSurfaces: [], irreversible: [] as string[], unverified: ["并发"], mustInspect: ["risk", "unverified"],
@@ -149,7 +148,7 @@ test("结果不明时重试复用幂等键和请求体，明确拒绝后换新�
 	const replies = [0, 503, 200, 409, 200];
 	let n = 0;
 	const api = createApi({
-		auth: () => ({ token: "t", actor: "小林", csrfToken: "c" }),
+		auth: () => ({ csrfToken: "c" }),
 		uuid: () => `k${++n}`,
 		fetch: async (_url, init) => {
 			sent.push({ key: init.headers["idempotency-key"], body: init.body, headers: init.headers });
@@ -166,8 +165,10 @@ test("结果不明时重试复用幂等键和请求体，明确拒绝后换新�
 	await call(5);
 	assert.deepEqual(sent.map((s) => s.key), ["k1", "k1", "k1", "k2", "k3"]);
 	assert.equal(sent[2]!.body, sent[0]!.body);
-	assert.equal(sent[0]!.headers["x-actor"], encodeURIComponent("小林"));
-	assert.equal(sent[0]!.headers["x-csrf-token"], undefined, "Bearer 请求不需要 CSRF");
+	assert.equal(sent[0]!.headers["x-csrf-token"], "c");
+	replies.push(200);
+	await api.login("t", "小林");
+	assert.deepEqual(sent.at(-1)!.headers, { authorization: "Bearer t", "x-actor": encodeURIComponent("小林") } as never, "头只能是 Latin-1");
 });
 
 test("SSE 解析与带游标续传、reset", async () => {
@@ -249,6 +250,22 @@ test("相同路径相同内容的改动合并，来源都记着；不同内容�
 	// 几个子任务同名的意图合成一组
 	const same = group([{ intent: "接入", summary: "甲做法", files: ["a.js"], taskId: "2" }, { intent: "接入", summary: "乙做法", files: ["a.js"], taskId: "3" }] as any, merged);
 	assert.deepEqual(same.map((g: any) => [g.summary, g.files.length, g.missing.length]), [["甲做法；乙做法", 2, 0]]);
+});
+
+test("成对的增删行只标出中间变了的部分，按词对齐；几乎不相干的两行不标", () => {
+	const marked = (...rows: [("del" | "add" | "context"), string][]) => {
+		const lines = rows.map(([kind, text]) => ({ kind, text }));
+		const parts = changedParts(lines);
+		return lines.map((l) => parts.has(l) ? l.text.slice(...parts.get(l)!) : null);
+	};
+	assert.deepEqual(marked(["del", "const a = readRate(usd);"], ["add", "const a = loadRate(usd);"]), ["readRate", "loadRate"]);
+	// 纯插入：删掉的那行没有要标的
+	assert.deepEqual(marked(["del", "\tlog(`${total}`);"], ["add", "\tlog(`${total} (about ${euros})`);"]), [null, " (about ${euros})"]);
+	// 缩进相同不算相同内容
+	assert.deepEqual(marked(["del", "\t\treturn items;"], ["add", "\t\tawait save(order)"]), [null, null]);
+	// 按顺序两两配对，多出来的行和隔着上下文的行不标
+	assert.deepEqual(marked(["del", "x = 1;"], ["del", "y = 2;"], ["add", "x = 3;"], ["add", "y = 4;"], ["add", "y = 5;"]), ["1", "2", "3", "4", null]);
+	assert.deepEqual(marked(["del", "x = 1;"], ["context", ""], ["add", "x = 2;"]), [null, null, null]);
 });
 
 test("保留我的修改：只套人改过的部分；复用的判据 id 不会给旧文字配上新命令", () => {
@@ -406,4 +423,81 @@ test("5xx 的报错带请求编号，4xx 不带", async () => {
 	const make = (status: number) => createApi({ fetch: reply(status) as any, auth: () => ({}), uuid: () => "u" });
 	await assert.rejects(make(500).get("/x"), { message: "服务出错（请求编号 req-7）" });
 	await assert.rejects(make(404).get("/x"), { message: "服务出错" });
+});
+
+test("度量：有数字目标又有数据才判断；纵轴上限取整到好读的数", () => {
+	const goal = { op: ">=", value: 0.9 };
+	assert.deepEqual([goalState({ value: 0.9, goal }), goalState({ value: 0.89, goal }), goalState({ value: null, goal }), goalState({ value: 1 })], ["met", "missed", undefined, undefined]);
+	assert.equal(goalState({ value: 0, goal: { op: "<=", value: 0 } }), "met");
+	assert.deepEqual([niceMax(0.72, "ratio"), niceMax(0.03, "ratio"), niceMax(9.4, "points_per_hour"), niceMax(95_000, "ms"), niceMax(0, "count")], [1, 0.05, 10, 300_000, 1]);
+	assert.equal(formatMetric({ unit: "points_per_hour", value: 0.0712 }), "0.071 点/小时");
+});
+test("管理页每一块有自己的地址", () => {
+	assert.deepEqual(parseHash("#/admin/billing"), { view: "admin", id: "billing" });
+	assert.deepEqual(parseHash("#/admin"), { view: "admin" });
+	assert.equal(formatHash({ view: "admin", id: "tokens" }), "#/admin/tokens");
+});
+
+test("分工：没拆的拆成几步，默认一步接一步；每步的 agent 随请求发出", () => {
+	const plain = { version: 1, draft: { ...task().draft, subtasks: [], scope: { resources: [{ kind: "repo", id: "r", access: "write" }, { kind: "repo", id: "ref", access: "read" }] } } };
+	const form = contractForm(plain);
+	assert.equal(confirmRequest(plain, form, 1).subtasks, undefined);
+	splitTask(form, plain.draft);
+	assert.match(contractProblem(plain, form), /没写目标/);
+	Object.assign(form.subtasks[0]!, { goal: "后端", executor: "codex" });
+	Object.assign(form.subtasks[1]!, { goal: "前端", executor: "claude/opus" });
+	addSubtask(form, plain.draft, { goal: "测试" });
+	assert.deepEqual(confirmRequest(plain, form, 1).subtasks, [
+		{ key: "s1", goal: "后端", repo: "r", criteriaIds: [], dependsOn: [], executor: { agent: "codex" } },
+		{ key: "s2", goal: "前端", repo: "r", criteriaIds: [], dependsOn: ["s1"], executor: { agent: "claude", model: "opus" } },
+		{ key: "s3", goal: "测试", repo: "r", criteriaIds: [], dependsOn: ["s2"] },
+	]);
+	assert.deepEqual(orderOptions(form, form.subtasks[0]), [["", "不用等"]], "排在它后面的不能选，会绕成圈");
+	assert.deepEqual(orderOptions(form, form.subtasks[2]).map(([v]) => v), ["", "s1", "s2"]);
+	// 去掉中间一步，后面的接到前面去
+	dropSubtask(form, form.subtasks[1]);
+	assert.deepEqual(form.subtasks.map((s) => [s.key, s.dependsOn]), [["s1", []], ["s3", ["s1"]]]);
+	dropSubtask(form, form.subtasks[1]);
+	assert.match(contractProblem(plain, form), /只有一个子任务就不用拆/);
+	dropSubtask(form, form.subtasks[0]);
+	assert.equal(contractProblem(plain, form), "");
+	assert.equal(confirmRequest(plain, form, 1).subtasks, undefined);
+});
+
+test("分工：几个仓库就各做各的；不做草案里的一步，后面的接它前面那步", () => {
+	const scope = { resources: ["web", "api"].map((id) => ({ kind: "repo", id, access: "write" })) };
+	const form = contractForm({ version: 1, draft: { ...task().draft, subtasks: [] } });
+	splitTask(form, { subtasks: [], scope });
+	assert.deepEqual(form.subtasks.map((s) => [s.repo, s.dependsOn]), [["web", []], ["api", []]]);
+	assert.deepEqual([...droppedRepos({ subtasks: [], scope }, { subtasks: form.subtasks.slice(0, 1) })], ["api"]);
+
+	const chain = task();
+	chain.draft.subtasks.push({ key: "c", goal: "做丙", repo: "r", criteriaIds: [], dependsOn: ["b"] } as never);
+	const kept = contractForm(chain);
+	dropSubtask(kept, kept.subtasks[1]);
+	assert.deepEqual((confirmRequest(chain, kept, 1).subtasks as any[]).map((s) => [s.key, s.dependsOn]), [["a", []], ["c", ["a"]]]);
+	// 草案在编辑时更新：选好的 agent、先后和自己加的一步都留着
+	const base = contractForm(chain);
+	const mine = contractForm(chain);
+	mine.subtasks[0]!.executor = "codex";
+	mine.subtasks[2]!.dependsOn = ["a"];
+	addSubtask(mine, chain.draft, { goal: "做丁" });
+	const next = rebaseContract(base, mine, { ...chain, version: 4 });
+	assert.deepEqual(next.subtasks.map((s) => [s.goal, s.executor, s.dependsOn]), [["做甲", "codex", []], ["做乙", "", ["a"]], ["做丙", "", ["a"]], ["做丁", "", ["c"]]]);
+});
+
+test("任务页的最近步骤：只列动作、取最新几条，计时从最后一次运行算起", () => {
+	const spans = [
+		span({ id: "old", kind: "run", startedAt: 0 }),
+		span({ id: "run", kind: "run", startedAt: 100 }),
+		span({ id: "wait", kind: "human", startedAt: 150 }),
+		...["tool", "model", "check", "diff", "tool", "tool"].map((kind, i) => span({ id: `s${i}`, kind: kind as Span["kind"], startedAt: 200 + i })).reverse(),
+	];
+	const { steps, since } = liveSteps(spans);
+	assert.deepEqual(steps.map((s) => s.id), ["s1", "s2", "s3", "s4", "s5"]);
+	assert.equal(since, 100);
+	assert.deepEqual(liveSteps([spans[1]!]).steps, []);
+	assert.equal(stepLabel({ name: "bash npm test", attrs: { tool: "bash", command: "npm test", path: "a" } }), "npm test");
+	assert.equal(stepLabel({ name: "read /w/CHANGELOG.md", attrs: { tool: "read", path: "/w/CHANGELOG.md" } }), "read CHANGELOG.md");
+	assert.equal(stepLabel({ name: "gpt-x", attrs: {} }), "gpt-x");
 });

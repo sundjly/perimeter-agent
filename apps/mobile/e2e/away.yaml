@@ -1,0 +1,17 @@
+# 电脑不再开放直连之后：应用自己换到中转，完整界面也经加密隧道打开
+appId: io.github.sundjly.tna
+---
+- launchApp
+- extendedWaitUntil:
+    visible: { id: "tab-settings" }
+    timeout: 60000
+- tapOn: { id: "tab-settings" }
+- extendedWaitUntil:
+    visible: "Through relay.*"
+    timeout: 60000
+- takeScreenshot: 9-relay
+- tapOn: "Open full interface"
+- extendedWaitUntil:
+    visible: "Cockpit.*"
+    timeout: 60000
+- takeScreenshot: 10-relay-web

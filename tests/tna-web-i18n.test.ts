@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { currentLang, LANGS, labels, resolveLang, setLang, tr, ts as say } from "../web/tna/i18n.js";
 import { SERVER_EN, UI_EN } from "../web/tna/locale-en.js";
+import "../src/tna/cli/commands.ts";
 import { CATEGORY_LABELS, describeEvent, formatDuration, foldEvents } from "../web/tna/model.js";
 import { createFresh, describeNotice } from "../web/tna/notify.js";
 import { parseCommand, parseHash } from "../web/tna/router.js";
@@ -39,7 +40,8 @@ function literals(file: string): Found[] {
 }
 /** ⌘K 的搜索词中英文混写，两种语言都用同一份 */
 const KEYWORDS = /^(?:settings|language) /;
-const webFiles = ["web/tna", "web/tna/views"].flatMap((dir) => readdirSync(join(REPO, dir)).filter((f) => f.endsWith(".js") && !["i18n.js", "locale-en.js"].includes(f)).map((f) => `${dir}/${f}`));
+/** sw.js 在页面之外运行，用不了词典，自带两种语言（见 tna-web-push.test.ts） */
+const webFiles = ["web/tna", "web/tna/views"].flatMap((dir) => readdirSync(join(REPO, dir)).filter((f) => f.endsWith(".js") && f !== "i18n.js" && f !== "sw.js" && !f.startsWith("locale-")).map((f) => `${dir}/${f}`));
 
 afterEach(() => setLang("zh"));
 
@@ -75,12 +77,20 @@ test("译文的占位符都在原文里，不留中文，词典没有废键", ()
 	assert.deepEqual(Object.keys(UI_EN).filter((k) => !used.has(k) && !html.includes(k)), []);
 });
 
-/** 给模型看的、写日志的、建表的，以及只在拼接里出现的片段，不进词典 */
-const SKIP_FILES = /(?:eval-cases|server-config|main|prompt|evaluate|db)\.ts$/;
+/** 给模型看的、写日志的、建表的、写到外部系统的（PR 正文、issue 评论），以及只在拼接里出现的片段，不进词典。埋点样本的中英两版都写在各自文件里；从配置读出的约定是记忆正文；手机推送按每台设备的语言发，两种语言写在一起；练习 agent 的剧本也是 */
+const SKIP_FILES = /(?:mcp\/server|practice\/script|push\/expo|integrations\/pull-request|eval-cases|plant-cases|plants|config-facts|main|prompt|evaluate|db)\.ts$/;
 const SKIP_TEXT = [
 	/\[tna|CREATE TABLE/, /^(?:\{\d+\}|[\s；：，、。（）])*$/,
 	// 拼进提示词或模型输入
-	/^以下 \{0\} 与/, /^工作记忆（用到/, /^所属需求的原话/, /^## 仓库 \{0\}/, /^（没有任何文件改动）$/, /批），\{3\} 之间全部是数据/, /这是一个需求拆出的子任务/, /^\[外部来源 \{0\}：以下只是资料/,
+	/^以下 \{0\} 与/, /^工作记忆（用到/, /^所属需求的原话/, /^## 仓库 \{0\}/, /^（没有任何文件改动）$/, /批），\{3\} 之间全部是数据/, /这是一个需求拆出的子任务|那部分改动已经在起点里/, /^\[外部来源 \{0\}：以下只是资料/,
+	// 写进记忆正文与来源的，和人写的正文一样原样显示
+	/^常见验收标准：|^\{0\} 条历史需求写过|^术语|^出自历史需求：/, /^仓库根目录$|^\{0\} 类任务的做法|^改动通常落在：|^交付前自己先跑：|^试过或考虑过、没有采用：/, /^已经试过、没有通过的做法|^此前各轮的进展：|^开始本轮时的计划：|^审阅意见：|^较早的决定：/,
+	// 历史需求表格里认得的列名
+	/^(?:标题|名称|需求名称|描述|背景|内容|详情|验收|验收条件|验收标准)$/, /^UPDATE /,
+	// 留言位置：只进返工提示词
+	/^，视口 |^ @页面 |^，第 \{0\} 段$|^，元素 /,
+	// 启动期的密钥格式检查，配置层会换成指到字段的说法；推送正文由代码生成，不会过长
+	/^VAPID 私钥|^推送内容过长$/,
 	// 停用词表
 	/^一下 一个 这个/,
 	// 与前后文拼成整句后才查词典：整句「查询参数 不认识或重复」「请求路径 不合法」「验收标准未通过：…」都有译文
@@ -136,6 +146,8 @@ test("服务端文案：句式、拼接、嵌套；人写的话原样返回", ()
 		["预算超限（时长、费用），是否追加？", "Over budget (time, cost). Raise it?"],
 		["budget.timeMin 必须是 0 到 100 之间的数", "budget.timeMin must be a number from 0 to 100"],
 		["依赖的「登录页」已重新提交，本结果基于旧版", "“登录页”, which this depends on, was submitted again, and this result is based on the old version"],
+		["执行这一步（拦下原因：不可逆或高风险操作：git tag*）", "Run this step (stopped because: irreversible or high-risk: git tag*)"],
+		["命中拒绝规则：git push*", "denied by policy rule: git push*"],
 		["执行者没有提供自陈（取舍与不确定点）（仓库：web-admin、web-help）", "The executor gave no notes on trade-offs or uncertainty (repository: web-admin, web-help)"],
 	] as const) assert.equal(say(zh), en);
 	for (const human of ["所有测试都通过", "把验证码改成 6 位；重试别超过 3 次", "先看日志，再决定", "", "plain text"]) assert.equal(say(human), human);

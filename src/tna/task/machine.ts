@@ -1,7 +1,7 @@
 import { TnaError, type TnaErrorCode } from "../db.ts";
-import { TASK_STATES } from "../types.ts";
+import { IRREVERSIBLE_EFFECTS, TASK_STATES } from "../types.ts";
 import type {
-	Actor, BallHolder, Budget, DecisionRequest, ResourceGrant, Scope, Task, TaskEvent, TaskEventBody, TaskEventType, TaskState,
+	Actor, BallHolder, Budget, DecisionRequest, Release, ResourceGrant, Scope, Task, TaskEvent, TaskEventBody, TaskEventType, TaskState,
 } from "../types.ts";
 
 /**
@@ -40,6 +40,7 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"review.ready": { from: ["verifying"], actors: ["system"], to: "in_review" },
 	"changes.requested": { from: ["in_review"], actors: H, to: "changes_requested" },
 	"rerun.requested": { from: ["in_review"], actors: HS, to: "changes_requested" },
+	"upstream.changed": { from: ["in_review"], actors: HS, to: "changes_requested" },
 	"review.confirmed": { from: ["in_review"], actors: H },
 	"task.accepted": { from: ["in_review"], actors: ["human", "policy"], to: "accepted" },
 	"task.taken_over": { from: ["clarifying", "ready", "running", "waiting", "verifying", "in_review", "changes_requested"], actors: H, to: "running" },
@@ -57,10 +58,14 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"criteria.evaluated": { from: OPEN_STATES, actors: ["human", "system", "verifier"] },
 	"verifier.reported": { from: OPEN_STATES, actors: ["system", "verifier"] },
 	"risk.assessed": { from: OPEN_STATES, actors: ["system"] },
-	"autonomy.changed": { from: LIVE_STATES, actors: HS },
+	"constraints.checked": { from: OPEN_STATES, actors: ["system"] },
+	"finding.dismissed": { from: ["in_review"], actors: H },
+	"autonomy.changed": { from: OPEN_STATES, actors: HS },
+	"executor.changed": { from: OPEN_STATES, actors: HS },
 	"ownership.changed": { from: OPEN_STATES, actors: HS },
 	"comment.withdrawn": { from: OPEN_STATES, actors: HS },
-	"intent.revised": { from: ["draft", "clarifying"], actors: H },
+	// system：需求工具里改了正文，同步到还没确认的草案
+	"intent.revised": { from: ["draft", "clarifying"], actors: HS },
 	"utterance.attached": { from: OPEN_STATES, actors: HS },
 	"utterance.detached": { from: OPEN_STATES, actors: HS },
 
@@ -70,10 +75,23 @@ export const RULES: Readonly<Record<TaskEventType, Rule>> = {
 	"effect.intended": { from: EVERY, actors: HS },
 	"effect.settled": { from: EVERY, actors: HS },
 	"delivery.recorded": { from: EVERY, actors: HS },
+	"origin.linked": { from: EVERY, actors: HS },
+	"origin.noted": { from: EVERY, actors: HS },
+	"pull_request.updated": { from: ["accepted"], actors: HS },
+	"release.proposed": { from: ["accepted"], actors: HS },
+	"release.checked": { from: ["accepted"], actors: HS },
+	"release.confirmed": { from: ["accepted"], actors: H },
+	"release.finished": { from: ["accepted"], actors: HS },
+	"release.recorded": { from: EVERY, actors: HS },
 	"attention.recorded": { from: EVERY, actors: HS },
 	"defect.escaped": { from: EVERY, actors: HS },
 	"dependency.resubmitted": { from: OPEN_STATES, actors: HS },
 };
+
+/** 凭访问令牌代人操作的 agent 只能做这些；确认契约、验收、授权、放行、加预算必须本人在界面上做 */
+const DELEGATED: ReadonlySet<TaskEventType> = new Set<TaskEventType>([
+	"task.created", "utterance.attached", "comment.added", "comment.withdrawn", "decision.resolved", "waiting.left", "changes.requested",
+]);
 
 const AUTONOMY = ["L0", "L1", "L2", "L3", "L4"];
 const EFFECTS = ["repo_write", "branch_push", "prod_deploy", "data_delete", "external_send", "payment"];
@@ -88,6 +106,13 @@ const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== 
 const amount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 const index = (v: unknown, length: number): boolean => Number.isInteger(v) && (v as number) >= 0 && (v as number) < length;
 const isBudget = (b: Budget | undefined): boolean => !!b && amount(b.timeMin) && amount(b.costUsd) && amount(b.interrupts);
+export const RELEASE_CONFIRMATIONS = 2;
+export const releaseOf = (t: Task, repo: string): Release | undefined => t.releases?.find((r) => r.repo === repo);
+function needRelease(t: Task, repo: string): Release {
+	const r = releaseOf(t, repo);
+	need(r, "没有这个仓库的发布", "invalid_transition");
+	return r;
+}
 const humanExecutor = (t: Task): boolean => t.ownership.executor.startsWith("human:");
 
 // ───────────────────────────── scope ─────────────────────────────
@@ -146,8 +171,8 @@ function assertRequest(t: Task, r: DecisionRequest, actor: Actor): void {
 	const d = r.timeout?.defaultOption;
 	need(amount(r.timeout?.afterMin) && r.timeout.afterMin > 0, "超时时长必须为正数");
 	need(d === "keep_waiting" || index(d, r.options.length), "超时默认项非法");
-	// 约定 step_approval 的选项 0 是放行：没人回答绝不等于同意
-	need(r.kind !== "step_approval" || d !== 0, "step_approval 的超时默认不得为放行");
+	// 约定 step_approval 的选项 1 是拒绝，其余是放行：没人回答绝不等于同意
+	need(r.kind !== "step_approval" || d === 1, "step_approval 的超时默认不得为放行");
 	if (r.kind === "budget") {
 		need(actor.kind === "system", "budget 决策只能由系统发起", "forbidden");
 		need(d === "keep_waiting", "budget 决策超时只能继续等");
@@ -159,7 +184,12 @@ type Guard<K extends TaskEventType> = (t: Task, b: Extract<TaskEventBody, { type
 const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 	"contract.drafted": (_t, b) => need(b.draft?.contract && Array.isArray(b.draft.subtasks), "契约草案不完整"),
 	"contract.confirmed": (t, b, actor) => {
-		if (b.inheritedFrom === undefined) {
+		if (b.auto !== undefined) {
+			need(t.state === "clarifying" && t.kind === "task" && b.inheritedFrom === undefined && b.subtasks.length === 0, "这个任务不能自动确认契约", "invalid_transition");
+			need(actor.kind === "system" && text(b.auto.source) && text(b.auto.setBy) && text(b.auto.templateId), "自动确认要写明来源与开启它的人", "forbidden");
+			need(["L2", "L3"].includes(b.contract?.autonomy) && b.contract.criteria?.some((c) => c.check === "machine")
+				&& !b.scope?.effects?.some((e) => IRREVERSIBLE_EFFECTS.has(e)), "只有 L2、L3、带机器判据且没有不可逆副作用的契约能自动确认", "forbidden");
+		} else if (b.inheritedFrom === undefined) {
 			need(t.state === "clarifying", "只有继承契约才能从 draft 直接确认", "invalid_transition");
 			need(actor.kind === "human", "契约必须由人确认", "forbidden");
 		} else need(b.inheritedFrom === t.relations.parent, "inheritedFrom 必须是本任务的父任务");
@@ -189,7 +219,10 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(r.status === "open", "决策请求已经结束", "conflict");
 		need(index(b.option, r.options.length), "选项下标越界");
 		need(b.by?.kind === actor.kind && b.by.id === actor.id, "批复人必须是操作者本人", "forbidden");
-		if (b.status === "resolved") need(actor.kind === "human", "只有人能批复决策", "forbidden");
+		if (b.status === "resolved") {
+			need(actor.kind === "human" || actor.onBehalfOf !== undefined, "只有人能批复决策", "forbidden");
+			need(actor.kind === "human" || (r.kind === "choice" && t.risk?.level !== "R3"), "这个决定必须本人在界面上做", "forbidden");
+		}
 		else if (b.status === "expired") {
 			need(actor.kind === "system", "超时结算只能由系统执行", "forbidden");
 			need(b.option === r.timeout.defaultOption, "超时只能按默认项结算");
@@ -237,13 +270,19 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 	},
 	"verifier.reported": (_t, b) => need(text(b.report?.id), "验证报告缺少 id"),
 	"risk.assessed": (_t, b) => need(["R0", "R1", "R2", "R3"].includes(b.risk?.level), "未知的风险等级"),
+	"constraints.checked": (_t, b) => need(Array.isArray(b.results) && b.results.every((r) => text(r.text) && ["met", "violated", "unknown"].includes(r.status)), "约束核对结果格式错误"),
+	"finding.dismissed": (t, b) => {
+		need(text(b.reason), "需要说明为什么是误报");
+		need(t.evidence.some((e) => e.id === b.evidenceId && e.kind === "verifier" && e.ok === false && !e.dismissed), "没有这条可以驳回的验证意见");
+	},
 	"self_check.failed": (_t, b) => need(text(b.reason), "需要说明自检失败原因"),
 	"review.ready": (t) => need(t.risk, "尚未评估风险，不能进入审阅", "invalid_transition"),
 	"changes.requested": (t, b) => {
 		need(text(b.summary) && Array.isArray(b.commentIds), "要求修改需要说明");
 		need(b.commentIds.every((id) => t.comments.some((c) => c.id === id && c.status !== "withdrawn")), "引用了不存在或已撤回的评论");
 	},
-	"rerun.requested": (_t, b) => need(text(b.summary) && Array.isArray(b.memoryIds) && b.memoryIds.length > 0, "重跑需要说明是哪条记忆"),
+	"rerun.requested": (_t, b) => need(text(b.summary) && Array.isArray(b.memoryIds) && (b.memoryIds.length > 0 || text(b.utteranceId)), "重跑需要说明是哪条记忆或哪句话"),
+	"upstream.changed": (t, b) => need(t.relations.parent !== undefined && text(b.taskId) && text(b.title), "需要说明是哪个子任务变了"),
 	"review.confirmed": (_t, b, actor) => need(b.by === actor.id, "只能以本人身份确认", "forbidden"),
 	"task.accepted": (t, b, actor, opts) => {
 		need(Array.isArray(b.confirmations), "confirmations 必须是数组");
@@ -272,6 +311,10 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 		need(t.contract, "没有契约，无法调整自主等级", "invalid_transition");
 		need(AUTONOMY.includes(b.level), "未知的自主等级");
 		need(actor.kind === "human" || b.level < t.contract.autonomy, "系统只能降低自主等级", "forbidden");
+	},
+	"executor.changed": (t, b) => {
+		need(t.contract, "没有契约，无法指定执行 agent", "invalid_transition");
+		need(text(b.executor?.agent), "没有说明换成哪个 agent");
 	},
 	"ownership.changed": (t, b, actor) => {
 		const o = b.ownership;
@@ -304,6 +347,38 @@ const GUARDS: { [K in TaskEventType]?: Guard<K> } = {
 	"effect.settled": (_t, b) => need(["done", "failed", "not_executed"].includes(b.outcome), "未知的结算结果"),
 	"delivery.recorded": (_t, b) => need(text(b.delivery?.repo) && text(b.delivery.commit), "交付记录缺少仓库或提交"),
 	"intent.revised": (_t, b) => need(text(b.goal) && (b.background === undefined || typeof b.background === "string"), "缺少目标"),
+	"origin.linked": (t, b) => {
+		need(!t.origin, "来源只能登记一次", "conflict");
+		need(text(b.origin?.key) && text(b.origin.label), "来源缺少标识");
+	},
+	"origin.noted": (_t, b) => need(text(b.text), "缺少说明"),
+	"pull_request.updated": (t, b) => {
+		const p = b.pullRequest;
+		need(p && text(p.repo) && text(p.url) && text(p.head) && Number.isInteger(p.number), "合并请求缺少字段");
+		need(t.delivery.some((d) => d.repo === p.repo), "这个仓库还没有交付", "invalid_transition");
+	},
+	"release.proposed": (t, b) => {
+		need(text(b.repo) && text(b.label), "发布缺少字段");
+		need(!releaseOf(t, b.repo), "这个仓库的发布已经登记过", "conflict");
+	},
+	"release.checked": (t, b) => {
+		const r = needRelease(t, b.repo);
+		need(["proposed", "ready", "blocked", "failed"].includes(r.status), "当前状态不能重新检查", "invalid_transition");
+		need(!b.ok || (text(b.commit) && text(b.command)), "通过的检查要写明提交与命令");
+	},
+	"release.confirmed": (t, b, actor, opts) => {
+		const r = needRelease(t, b.repo);
+		need(r.status === "ready", "发布前检查没有通过，不能确认发布", "invalid_transition");
+		need(b.attempt === r.attempt && b.commit === r.commit, "发布内容已经变了，请重新查看", "conflict");
+		need(!opts.requireTwoPeople || !r.confirmations.includes(actor.id), "需要另一个人做第二次确认", "forbidden");
+	},
+	"release.finished": (t, b, actor) => {
+		const r = needRelease(t, b.repo);
+		if (b.outcome === "abandoned") return need(actor.kind === "human" && !["releasing", "released", "abandoned"].includes(r.status), "现在不能放弃这次发布", "invalid_transition");
+		// 说不清有没有上线的，只有人去看过才能下结论
+		need(r.status === "releasing" || (r.status === "unknown" && actor.kind === "human" && b.outcome !== "unknown"), "没有正在执行的发布", "invalid_transition");
+	},
+	"release.recorded": (_t, b) => need(text(b.repo) && text(b.ref) && text(b.by) && amount(b.at), "上线记录缺少字段"),
 	"utterance.attached": (_t, b) => need(text(b.utteranceId), "缺少 utteranceId"),
 };
 
@@ -322,7 +397,8 @@ export function assertAllowed(task: Task | undefined, body: TaskEventBody, actor
 	need(task || body.type === "task.created", "任务不存在", "not_found");
 	const from = task?.state ?? "none";
 	need(rule.from.includes(from), `${from} 状态不接受 ${body.type}`, "invalid_transition");
-	need(text(actor.id) && rule.actors.includes(actor.kind), `${actor.kind} 无权执行 ${body.type}`, "forbidden");
+	if (actor.onBehalfOf !== undefined) need(actor.kind === "agent" && text(actor.id) && DELEGATED.has(body.type), "这一步必须本人在界面上做", "forbidden");
+	else need(text(actor.id) && rule.actors.includes(actor.kind), `${actor.kind} 无权执行 ${body.type}`, "forbidden");
 	if (body.type === "task.created") assertCreated(body);
 	else (GUARDS[body.type] as Guard<typeof body.type> | undefined)?.(task!, body as never, actor, opts);
 }
@@ -361,7 +437,25 @@ function createTask(e: TaskEvent, b: Extract<TaskEventBody, { type: "task.create
 	};
 }
 
+/** 归属里的执行者跟着契约走；人接管着的不动 */
+function assignAgent(t: Task): void {
+	const chosen = t.contract?.executor;
+	if (chosen && !humanExecutor(t)) t.ownership.executor = `agent:${chosen.agent}${chosen.model ? `/${chosen.model}` : ""}`;
+}
+
 const addUnique = (list: string[], id: string): void => { if (!list.includes(id)) list.push(id); };
+
+/** 原证据留着、记上谁驳回的；它推翻的标准没有别的反证了就回到由人判断，不回到通过 */
+function dismiss(t: Task, evidenceId: string, by: { by: string; reason: string; at: number }): void {
+	const proof = t.evidence.find((e) => e.id === evidenceId)!;
+	proof.dismissed = by;
+	const finding = t.verifier?.findings.find((f) => f.evidenceId === evidenceId);
+	if (finding) finding.dismissed = true;
+	for (const c of t.contract?.criteria ?? []) {
+		if (c.status !== "fail" || !c.evidenceRefs.includes(evidenceId)) continue;
+		if (!c.evidenceRefs.some((id) => t.evidence.some((e) => e.id === id && e.ok === false && !e.dismissed))) c.status = "needs_judgment";
+	}
+}
 
 function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 	switch (b.type) {
@@ -369,6 +463,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "contract.drafted": t.draft = b.draft; break;
 		case "contract.confirmed":
 			t.contract = b.contract;
+			assignAgent(t);
 			t.scope = b.scope;
 			t.contractConfirmed = true;
 			if (b.size !== undefined) t.size = b.size;
@@ -421,9 +516,13 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			// 上一版产出的结论不能沿用到新版本上
 			delete t.risk;
 			delete t.verifier;
+			delete t.constraintResults;
 			delete t.reviewConfirmations;
 			for (const c of t.contract?.criteria ?? []) { c.status = "pending"; c.evidenceRefs = []; }
-			for (const c of t.comments) if (c.status === "open" && t.reworkCommentIds?.includes(c.id)) c.status = "addressed";
+			for (const c of t.comments) if (c.status === "open" && t.reworkCommentIds?.includes(c.id)) {
+				c.status = "addressed";
+				c.addressedIn = t.submissions + 1;
+			}
 			delete t.reworkCommentIds;
 			break;
 		case "criteria.evaluated":
@@ -435,14 +534,17 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 			break;
 		case "verifier.reported": t.verifier = b.report; break;
 		case "risk.assessed": t.risk = b.risk; break;
+		case "constraints.checked": t.constraintResults = b.results; break;
+		case "finding.dismissed": dismiss(t, b.evidenceId, { by: e.actor.id, reason: b.reason, at: e.at }); break;
 		case "self_check.failed": break;
 		case "review.ready": t.submissions++; break;
 		case "comment.withdrawn": t.comments.find((c) => c.id === b.commentId)!.status = "withdrawn"; break;
 		case "intent.revised":
 			t.intent = { ...t.intent, goal: b.goal, ...(b.background === undefined ? {} : { background: b.background }) };
+			if (b.title) t.title = b.title;
 			break;
 		case "comment.added": t.comments.push(b.comment); break;
-		case "rerun.requested":
+		case "rerun.requested": case "upstream.changed":
 			delete t.reviewConfirmations;
 			break;
 		case "changes.requested":
@@ -472,13 +574,16 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "dependency.resubmitted": addUnique((t.staleUpstream ??= []), b.title); break;
 		case "task.cancelled":
 			t.cancelReason = b.reason;
+			if (b.practiceOnly) t.practiceOnly = true;
 			delete t.reviewConfirmations;
 			withdrawOpen(t, e.at, e.actor);
 			break;
 		case "autonomy.changed": t.contract!.autonomy = b.level; break;
+		case "executor.changed": t.contract!.executor = b.executor; assignAgent(t); break;
 		case "ownership.changed": t.ownership = b.ownership; break;
 		case "relation.added":
 			if (b.relation === "duplicateOf") t.relations.duplicateOf = b.taskId;
+			else if (b.relation === "rival") addUnique((t.relations.rivals ??= []), b.taskId);
 			else addUnique(t.relations[b.relation === "child" ? "children" : b.relation], b.taskId);
 			break;
 		case "relation.removed":
@@ -492,6 +597,36 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "utterance.detached": t.intent.utteranceRefs = t.intent.utteranceRefs.filter((id) => id !== b.utteranceId); break;
 		case "effect.intended": case "effect.settled": break;
 		case "delivery.recorded": t.delivery.push(b.delivery); break;
+		case "origin.linked": t.origin = b.origin; break;
+		case "origin.noted": break;
+		case "pull_request.updated": t.pullRequests = [...(t.pullRequests ?? []).filter((p) => p.repo !== b.pullRequest.repo), b.pullRequest]; break;
+		case "release.proposed": (t.releases ??= []).push({ repo: b.repo, label: b.label, attempt: 0, status: "proposed", checks: [], confirmations: [], at: e.at }); break;
+		case "release.checked": {
+			const { repo, label, attempt } = releaseOf(t, b.repo)!;
+			// 重新检查之后，先前的确认一律作废
+			t.releases = t.releases!.map((r) => (r.repo !== repo ? r : {
+				repo, label, attempt: attempt + 1, status: b.ok ? "ready" : "blocked", checks: b.checks, confirmations: [], at: e.at,
+				...(b.commit === undefined ? {} : { commit: b.commit }), ...(b.command === undefined ? {} : { command: b.command }), ...(b.detail === undefined ? {} : { detail: b.detail }),
+			}));
+			break;
+		}
+		case "release.confirmed": {
+			const r = releaseOf(t, b.repo)!;
+			r.confirmations.push(e.actor.id);
+			r.at = e.at;
+			if (r.confirmations.length >= RELEASE_CONFIRMATIONS) r.status = "releasing";
+			break;
+		}
+		case "release.finished": {
+			const r = releaseOf(t, b.repo)!;
+			r.status = b.outcome;
+			r.at = e.at;
+			delete r.detail;
+			if (b.detail !== undefined) r.detail = b.detail;
+			if (b.log !== undefined) r.log = b.log;
+			break;
+		}
+		case "release.recorded": t.releasedAt = Math.max(t.releasedAt ?? 0, b.at); break;
 		case "attention.recorded": t.attentionMs += b.ms; break;
 		case "defect.escaped": t.escapedDefects++; break;
 	}

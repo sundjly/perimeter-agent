@@ -80,6 +80,51 @@ export function parseUnifiedDiff(text) {
 	return files;
 }
 
+// 标识符和数字整个算一个词，空白连成一个，其余（含汉字）一字一个
+const tokens = (s) => s.match(/[A-Za-z0-9_$]+|\s+|./gsu) ?? [];
+const solid = (list) => list.reduce((n, t) => n + t.trim().length, 0);
+
+/** 两行掐掉按词对齐的相同开头和结尾，各自剩下 [起, 止)。相同部分（不算空白）不到三成时返回 undefined */
+function changedRange(before, after) {
+	const a = tokens(before);
+	const b = tokens(after);
+	const max = Math.min(a.length, b.length);
+	let head = 0;
+	while (head < max && a[head] === b[head]) head++;
+	let tail = 0;
+	while (tail < max - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+	const shared = solid(a.slice(0, head)) + solid(a.slice(a.length - tail));
+	if (shared < 0.3 * Math.max(solid(a), solid(b))) return undefined;
+	const start = a.slice(0, head).join("").length;
+	const end = a.slice(a.length - tail).join("").length;
+	return [[start, before.length - end], [start, after.length - end]];
+}
+
+/** 一段连续删除紧跟一段连续新增时按顺序两两配对，返回「行 → 这行里变了的区间」 */
+export function changedParts(lines) {
+	const parts = new Map();
+	let dels = [];
+	let paired = 0;
+	for (const line of lines) {
+		if (line.kind === "del") {
+			if (paired > 0) {
+				dels = [];
+				paired = 0;
+			}
+			dels.push(line);
+		} else if (line.kind === "add" && paired < dels.length) {
+			const del = dels[paired++];
+			const ranges = changedRange(del.text, line.text);
+			if (!ranges) continue;
+			for (const [i, side] of [del, line].entries()) if (ranges[i][1] > ranges[i][0]) parts.set(side, ranges[i]);
+		} else if (line.kind === "context") {
+			dels = [];
+			paired = 0;
+		}
+	}
+	return parts;
+}
+
 /**
  * 不同子任务在同一路径做了一模一样的改动时只留一份，来源都记在 sources 里。二进制内容看不到，不合并。
  */

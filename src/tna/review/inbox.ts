@@ -21,6 +21,8 @@ export interface InboxInput {
 	interruptLimit: number;
 	interruptsToday: number;
 	notices: InboxNotice[];
+	/** 本人的免打扰与摘要时间：返回 true 的先放进摘要 */
+	hold?: (item: InboxItem) => boolean;
 }
 
 const WEIGHT: Record<RiskLevel, number> = { R0: 1, R1: 2, R2: 4, R3: 8 };
@@ -75,7 +77,7 @@ export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: Inb
 		}
 		// 只聚合审阅；契约待确认的子任务若也隐藏，没人会知道它停着
 		if (task.state === "in_review" && !aggregated) {
-			push(task, "review", `review:${task.id}`, "审阅结果并决定是否接受", task.stateSince ?? task.updatedAt);
+			push(task, "review", `review:${task.id}`, task.relations.rivals?.length ? "几个 agent 各做了一份：比一比，接受其中一份" : "审阅结果并决定是否接受", task.stateSince ?? task.updatedAt);
 		}
 	}
 
@@ -92,7 +94,7 @@ export function buildInbox(input: InboxInput): { items: InboxItem[]; digest: Inb
 	const items: InboxItem[] = [];
 	const digest: InboxItem[] = [];
 	for (const item of all) {
-		if (!item.digestible || slots-- > 0) items.push(item);
+		if (!item.digestible || (!input.hold?.(item) && slots-- > 0)) items.push(item);
 		else digest.push(item);
 	}
 	return { items, digest };

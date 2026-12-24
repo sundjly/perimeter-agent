@@ -1,29 +1,42 @@
+import { uuid } from "./browser.js";
 import { createApi } from "./api.js";
-import { h, icon } from "./dom.js";
+import { h, icon, visit } from "./dom.js";
 import { bindStatic, currentLang, labels, LANGS, onLang, tr } from "./i18n.js";
 import { createAttention, createInspection, createLatest, isStale } from "./model.js";
 import { createAppearance, MODES, THEMES } from "./appearance.js";
+import { createDevices } from "./devices.js";
+import { createFocus } from "./focus.js";
+import { markHost, tellHost } from "./native.js";
 import { createReminders } from "./notify.js";
+import { createPush } from "./push.js";
 import { createPalette } from "./palette.js";
 import { railItems } from "./rail.js";
-import { formatHash, parseCommand, parseHash } from "./router.js";
+import { formatHash, parseCommand, parseHash, parseLogin } from "./router.js";
 import { createSide } from "./side.js";
 import { connectStream } from "./sse.js";
 import { createTip } from "./tip.js";
 import { delegateBar } from "./views/delegate.js";
+import { batchView } from "./views/batch.js";
+import { adminView } from "./views/admin.js";
 import { cockpitView } from "./views/cockpit.js";
 import { contextView } from "./views/context.js";
+import { recallView } from "./views/recall.js";
 import { contractView } from "./views/contract.js";
 import { inboxView } from "./views/inbox.js";
+import { cliView } from "./views/cli.js";
+import { integrationsView } from "./views/integrations.js";
+import { knowledgeView, TAB_LABELS } from "./views/knowledge.js";
 import { memoryView } from "./views/memory.js";
+import { metricsView } from "./views/metrics.js";
 import { observeView } from "./views/observe.js";
 import { reviewView } from "./views/review.js";
+import { reviewKey } from "./views/review-keys.js";
 import { taskView } from "./views/task.js";
 import { traceView } from "./views/trace.js";
 
-const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView };
+const VIEWS = { inbox: inboxView, task: taskView, contract: contractView, review: reviewView, context: contextView, recall: recallView, memory: memoryView, cockpit: cockpitView, trace: traceView, observe: observeView, knowledge: knowledgeView, integrations: integrationsView, batch: batchView, metrics: metricsView, admin: adminView, cli: cliView };
 const SURFACE = { review: "review", contract: "contract" };
-const TITLES = labels({ inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", observe: "运行观测" });
+const TITLES = labels({ inbox: "收件箱", memory: "记忆库", cockpit: "驾驶舱", context: "上下文清单", recall: "追回", observe: "运行观测", knowledge: "项目知识", integrations: "集成", batch: "批量审阅", metrics: "度量", admin: "管理", cli: "登录命令行" });
 /** 委派框常驻在这些页的底部；其余页的底部留给操作条，按需弹出 */
 const DOCKED = ["inbox", "task"];
 
@@ -36,8 +49,13 @@ const latest = createLatest();
 const after = [];
 const attention = createAttention(Date.now);
 
-// 令牌只在内存里：web/ 不写任何浏览器存储，刷新后重新登录（production 走会话 cookie，不受影响）
-let auth = {};
+/** 启动链接里带的登录信息。先从地址栏拿掉再做别的：地址会被截图、分享、留在历史里 */
+function takeLogin() {
+	const link = parseLogin(location.hash);
+	if (link) history.replaceState(history.state, "", location.pathname);
+	return link;
+}
+let linkLogin = takeLogin();
 // 上一页退出时只留下原因，记在本条历史记录上：不写浏览器存储，也不拼地址跳转
 const left = history.state?.signout;
 /** 登录前在这一页选的语言；登录后存到服务端 */
@@ -55,6 +73,8 @@ let flash;
 let flashTimer;
 let stream;
 let composing = false;
+/** 正拖着滑杆或在截图上框选：这时换掉元素，拖动就断了 */
+let dragging = false;
 let frame = 0;
 let reloadTimer;
 let refreshTimer;
@@ -63,8 +83,8 @@ let waitingCount = 0;
 
 const api = createApi({
 	fetch: (url, init) => fetch(url, init),
-	auth: () => ({ ...auth, csrfToken: me?.csrfToken }),
-	uuid: () => crypto.randomUUID(),
+	auth: () => ({ csrfToken: me?.csrfToken }),
+	uuid,
 	onUnauthenticated: () => signOut(),
 });
 
@@ -100,8 +120,10 @@ const ctx = {
 		sheetOpen = false;
 		render();
 	},
+	/** 收件箱里的条目：审阅页据此知道下一件是哪件 */
+	get inbox() { return side.items(); },
 	/** 收件箱页读到的内容同时喂给侧栏 */
-	shareInbox: (items) => side.setInbox(items),
+	shareInbox: (items, digest) => side.setInbox(items, digest),
 	go(next) {
 		// 刚弹出的提示是说给跳转后的页面看的
 		if (flash && Date.now() - flash.at < 1000) flash.carry = true;
@@ -209,12 +231,12 @@ function scheduleReload() {
 	reloadTimer = setTimeout(() => (composing ? scheduleReload() : void reload()), 150);
 }
 
-/** 下一帧重绘；输入法组字期间不动 DOM */
+/** 下一帧重绘；输入法组字、拖动期间不动 DOM */
 function render() {
-	if (frame || composing) return;
+	if (frame || composing || dragging) return;
 	frame = requestAnimationFrame(() => {
 		frame = 0;
-		if (!composing) paint();
+		if (!composing && !dragging) paint();
 	});
 }
 
@@ -228,10 +250,13 @@ function paint() {
 	$("login").hidden = Boolean(me);
 	if (!me) return;
 	$("who").textContent = me.actor;
-	// 只有 cookie 会话可以登出；共享令牌模式关掉标签页即可
 	$("logout").hidden = !me.csrfToken;
 	for (const link of document.querySelectorAll("#nav a")) {
-		link.ariaCurrent = link.dataset.view === route.view ? "page" : "false";
+		const here = link.dataset.view === route.view;
+		// 刚进「更多」里的页面时展开；之后收不收由人
+		const fold = here && link.ariaCurrent !== "page" && link.closest("details");
+		if (fold) fold.open = true;
+		link.ariaCurrent = here ? "page" : "false";
 	}
 	const docked = DOCKED.includes(route.view);
 	const composer = $("delegate");
@@ -298,6 +323,12 @@ function release() {
 }
 
 function onRoute() {
+	// 已经开着页面时又点了启动链接：换成链接里的人重新登录，整页重来
+	const link = takeLogin();
+	if (link) {
+		void api.login(link.token, link.actor).then(() => location.reload(), (err) => ctx.say(err.message, "bad"));
+		return;
+	}
 	const command = parseCommand(location.hash);
 	if (command) {
 		// 动作不留在地址里：刷新不该再执行一次
@@ -336,6 +367,7 @@ function toggleSide() {
 function setTitle() {
 	const name = TITLES[route.view] ?? data?.task?.title ?? tr`任务`;
 	document.title = `${waitingCount ? `(${waitingCount}) ` : ""}${name} · TNA`;
+	tellHost({ type: "title", title: name });
 }
 
 /** 从任何一页开始交办：常驻的直接聚焦，其余页弹出来 */
@@ -355,8 +387,13 @@ const side = createSide(ctx, {
 		setTitle();
 		// 装成独立窗口时，数字显示在程序坞或任务栏图标上
 		navigator.setAppBadge?.(n).catch(() => {});
+		tellHost({ type: "waiting", count: n, working: side.rows().working.length });
 	},
-	onItems: (items) => reminders.update(items),
+	onItems(items) {
+		reminders.update(items);
+		// 完成卡上的「下一件」跟着收件箱走
+		if (document.querySelector("#view .done-card")) render();
+	},
 });
 
 function paletteEntries() {
@@ -376,7 +413,8 @@ function paletteEntries() {
 		...Object.entries(THEMES).map(([theme, name]) => ({ group: tr`操作`, quiet: true, title: tr`配色：${name}`, keywords: tr`theme 主题 ${theme}`, run: () => appearance.set({ theme }) })),
 		...Object.entries(MODES).map(([mode, name]) => ({ group: tr`操作`, quiet: true, title: tr`深浅：${name}`, keywords: `dark light mode ${mode}`, run: () => appearance.set({ mode }) })),
 		...Object.entries(LANGS).map(([lang, name]) => ({ group: tr`操作`, quiet: true, title: tr`语言：${name}`, keywords: `language 语言 english chinese ${lang}`, run: () => appearance.set({ lang }) })),
-		page("inbox", tr`inbox 待办`), page("memory", "memory"), page("cockpit", tr`cockpit 指标 花费 授权`), page("observe", tr`observability 观测 延迟 出错 排队 接口`),
+		page("inbox", tr`inbox 待办`), page("memory", "memory"), page("cockpit", tr`cockpit 指标 花费 授权`), page("observe", tr`observability 观测 延迟 出错 排队 接口`), page("metrics", tr`metrics 指标 基线 趋势 目标`), page("integrations", tr`integrations 集成 github linear webhook 同步`), page("admin", tr`admin 令牌 账单 审计 导出 成员 基线`),
+		...Object.entries(TAB_LABELS).map(([tab, name]) => ({ group: tr`页面`, quiet: true, title: tr`项目知识：${name}`, keywords: tr`knowledge ${tab} 模板 导入 技能 策略 校准`, run: () => ctx.go({ view: "knowledge", id: tab }) })),
 		...(data?.task ? [{ group: tr`页面`, title: tr`这个任务的链路`, keywords: tr`trace 耗时 步骤`, run: () => ctx.go({ view: "trace", id: data.task.id }) }] : []),
 		...tasks(tr`进行中`, working),
 		...tasks(tr`已结束`, settled),
@@ -392,16 +430,55 @@ window.addEventListener("beforeinstallprompt", (e) => {
 });
 window.addEventListener("appinstalled", () => (installPrompt = undefined));
 const install = {
-	ready: () => Boolean(installPrompt),
+	ready: () => Boolean(installPrompt ?? globalThis.tnaShell?.install),
+	home: () => Boolean(globalThis.tnaShell?.install),
 	async run() {
+		if (globalThis.tnaShell?.install) return globalThis.tnaShell.install((await api.write("/session/web?for=home-screen")).code);
 		const prompt = installPrompt;
 		installPrompt = undefined;
 		await prompt?.prompt();
 	},
 };
+const push = createPush({ api, onOpen(category) {
+	if (!me) return;
+	ctx.setDraft("inbox:only", category ?? "");
+	ctx.go({ view: "inbox", ...(category ? { id: category } : {}) });
+} });
 bindStatic(document.documentElement);
-const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement, preferred: navigator.language, reminders, install });
+markHost(document.documentElement);
+const appearance = createAppearance($("appearance"), { api, say: ctx.say, root: document.documentElement, preferred: navigator.language, reminders, install, push, focus: createFocus({ api, say: ctx.say }), devices: createDevices({ api, say: ctx.say, me: () => me, isOpen: () => $("appearance").open }) });
 if (pickedLang) appearance.preview(pickedLang);
+
+/** 公司账号登录的结果由服务端带在地址上；说完就从地址里拿掉，刷新不再出现 */
+const LOGIN_FAILED = labels({
+	denied: "你取消了登录，或公司账号没有批准。", expired: "登录过程超时或已经用过，请重新登录。", failed: "登录没有通过校验，请重新登录。",
+	unavailable: "暂时连不上公司的登录服务，请稍后重试。", no_tenant: "你的账号没有可访问的团队，请联系管理员。",
+});
+const loginResult = new URLSearchParams(location.search).get("login");
+if (loginResult) history.replaceState(history.state, "", `${location.pathname}${location.hash}`);
+
+/** 没登录时才问：这个站点有没有接公司账号 */
+let oidc;
+/** 从设备通道进来的只能配对，共享令牌在这里不管用 */
+let unpaired = false;
+async function offerOidc() {
+	if (oidc !== undefined) return;
+	oidc = false;
+	try {
+		const config = await (await fetch("/auth/config", { cache: "no-store" })).json();
+		oidc = config.oidc === true;
+		unpaired = config.pairing === true;
+	} catch {
+		// 问不到就只留粘贴凭证那条路
+	}
+	$("oidc-login").hidden = !oidc;
+	$("login-form").hidden = oidc || unpaired;
+	$("credential-form").closest("details").hidden = unpaired;
+	$("pair-link").hidden = !unpaired;
+}
+$("pair-link").addEventListener("click", () => visit("/pair"));
+// 点的时候再取地址：打开页面后可能换过要去的任务
+$("oidc-login").addEventListener("click", () => visit(`/auth/oidc/login?return=${encodeURIComponent(location.hash)}`));
 
 /** 登录前没有个人设置可读，也得能换语言。按钮上写的是要换成的那种语言 */
 function syncLoginLang() {
@@ -444,11 +521,12 @@ async function start() {
 	} catch (err) {
 		me = undefined;
 		if (err.status !== 401) $("login-error").textContent = err.message;
-		else if (auth.token) $("login-error").textContent = tr`访问令牌无效，请重新输入。`;
+		void offerOidc();
 		paint();
 		return;
 	}
 	pickedLang = undefined;
+	push.load().catch((err) => err.status !== 401 && console.info(err.message));
 	render();
 	side.refresh();
 	if (pendingCommand) {
@@ -473,50 +551,65 @@ async function start() {
 	});
 }
 
+/** 点了退出、服务端还没回话：这时后台请求先收到 401，也算本人退出 */
+let leaving = false;
+
 /**
  * 各视图有自己的模块级状态（导出的记忆、已查看记录、批量结果……），逐个清迟早漏掉一个，
  * 在途请求回来还会写回去。整页重来，上一个人的东西一样不留。
  */
-function signOut(reason = "expired") {
+function signOut(reason = leaving ? "user" : "expired", away) {
 	if (!me) return;
 	me = undefined;
 	stream?.stop();
 	$("shell").hidden = true;
+	// 应用里嵌的网页登录过期：由应用拿设备凭证换一个新的
+	tellHost({ type: "signed-out", reason });
 	// 路由也清掉：下一个人不该落在上一个人看的任务上
 	history.replaceState({ signout: reason, lang: currentLang() }, "", location.pathname);
-	location.reload();
+	// 公司账号那边的会话也要退，不然下一个人点一下就又是你
+	if (!away || !visit(away)) location.reload();
 }
 
 $("logout").addEventListener("click", async () => {
+	leaving = true;
 	try {
-		await api.write("/session", undefined, "DELETE");
-		signOut("user");
+		// 退出之后，这台设备不该再替这个人收推送
+		await push.disable();
+		const { logoutUrl } = await api.write("/session", undefined, "DELETE");
+		signOut("user", logoutUrl);
 	} catch (err) {
 		if (err.status !== 401) ctx.say(err.message, "bad");
+	} finally {
+		leaving = false;
 	}
 });
 
-$("credential-form").addEventListener("submit", async (e) => {
-	e.preventDefault();
-	const input = $("credential");
-	const credential = input.value.trim();
-	input.value = "";
-	auth = {};
+/** 凭证只用来换会话 cookie，换完就丢：页面里不留，刷新也不用重输 */
+async function login(credential, actor, invalid) {
 	$("login-error").textContent = "";
 	try {
-		await api.login(credential);
+		await api.login(credential, actor);
 	} catch (err) {
-		$("login-error").textContent = err.status === 401 ? tr`凭证无效或已过期。` : err.message;
+		$("login-error").textContent = err.status === 401 ? invalid : err.message;
+		paint();
 		return;
 	}
 	await start();
+}
+
+$("credential-form").addEventListener("submit", (e) => {
+	e.preventDefault();
+	const credential = $("credential").value.trim();
+	$("credential").value = "";
+	void login(credential, undefined, tr`凭证无效或已过期。`);
 });
 
 $("login-form").addEventListener("submit", (e) => {
 	e.preventDefault();
-	auth = { token: $("token").value.trim(), actor: $("actor").value.trim() };
+	const token = $("token").value.trim();
 	$("token").value = "";
-	void start();
+	void login(token, $("actor").value.trim(), tr`访问令牌无效，请重新输入。`);
 });
 
 window.addEventListener("hashchange", onRoute);
@@ -527,6 +620,14 @@ document.addEventListener("compositionend", () => {
 	composing = false;
 	render();
 });
+document.addEventListener("pointerdown", (e) => (dragging = Boolean(e.target.closest?.(".compare-range, .region-layer"))), true);
+for (const type of ["pointerup", "pointercancel", "blur"]) {
+	window.addEventListener(type, () => {
+		if (!dragging) return;
+		dragging = false;
+		render();
+	});
+}
 
 const syncActive = () => attention.setActive(document.visibilityState === "visible" && document.hasFocus());
 document.addEventListener("visibilitychange", () => {
@@ -575,6 +676,13 @@ document.addEventListener("keydown", (e) => {
 	e.preventDefault();
 });
 
+/** 审阅页的键盘流，见 views/review-keys.js */
+document.addEventListener("keydown", (e) => {
+	// 换一件不用等这件读完
+	if (route.view !== "review" || (!data && e.key !== "j" && e.key !== "k") || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing || typing(e.target) || document.querySelector("dialog[open]")) return;
+	if (reviewKey(ctx, e.key)) e.preventDefault();
+});
+
 /** j / k 在列表行之间移动，Enter 由按钮原生处理 */
 document.addEventListener("keydown", (e) => {
 	if ((e.key !== "j" && e.key !== "k") || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -593,5 +701,8 @@ new ResizeObserver(([entry]) => {
 	document.documentElement.style.setProperty("--dock", `${$("delegate").classList.contains("docked") ? Math.ceil(entry.target.offsetHeight) : 0}px`);
 }).observe($("delegate"));
 
-if (left) $("login-error").textContent = left === "user" ? tr`已退出。` : tr`登录已失效，请重新登录。`;
-void start();
+if (loginResult) $("login-error").textContent = LOGIN_FAILED[loginResult] ?? LOGIN_FAILED.failed;
+else if (left) $("login-error").textContent = left === "user" ? tr`已退出。` : tr`登录已失效，请重新登录。`;
+if (linkLogin) void login(linkLogin.token, linkLogin.actor, tr`这个登录链接已经失效，请重新运行 tna。`);
+else void start();
+linkLogin = undefined;

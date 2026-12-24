@@ -172,6 +172,22 @@ export function describeSpan(span, now) {
 	return `${kind} · ${ts(span.name)} · ${status} · ${took}`;
 }
 
+/** 任务页「正在做什么」只列这几类：一次运行里的动作，外层的容器和等待不算 */
+const STEPS = ["model", "tool", "check", "diff"];
+/** 最近几步（旧的在前），以及这一轮是什么时候开始的：最后一次运行，没有就取列出的第一步 */
+export function liveSteps(spans, limit = 5) {
+	const byStart = [...spans].sort((a, b) => a.startedAt - b.startedAt);
+	const steps = byStart.filter((s) => STEPS.includes(s.kind)).slice(-limit);
+	return { steps, since: byStart.findLast((s) => s.kind === "run")?.startedAt ?? steps[0]?.startedAt };
+}
+
+/** 一步的短标签：有命令写命令，有文件写工具和文件名 */
+export function stepLabel({ name, attrs = {} }) {
+	if (attrs.command) return String(attrs.command);
+	if (attrs.path) return `${attrs.tool ?? ""} ${String(attrs.path).split(/[\\/]/).filter(Boolean).at(-1) ?? attrs.path}`.trim();
+	return ts(name);
+}
+
 /** 每条事件都把前一条的哈希算进来，任何一条被改过都会在这里断开 */
 export function chainSummary(tasks) {
 	const broken = tasks.filter((t) => !t.chain.ok);

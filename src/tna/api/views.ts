@@ -7,7 +7,7 @@ export const HIDDEN_ID = "[无权查看]";
 const HIDDEN_WAIT = "等待其他任务";
 
 export type TaskSummary = Pick<Task, "id" | "kind" | "taskType" | "project" | "title" | "state" | "ball" | "waitingOn" | "size" | "createdAt" | "updatedAt" | "version">
-	& { risk?: RiskLevel; parent?: string; children: number; blocking: number; autonomy?: AutonomyLevel; costUsd: number; delegator: string };
+	& { risk?: RiskLevel; parent?: string; children: number; blocking: number; autonomy?: AutonomyLevel; costUsd: number; delegator: string; executor: string } & Pick<Task, "pullRequests" | "releasedAt">;
 
 export type MemoryView = MemoryEntry & { canDecide: boolean };
 
@@ -63,10 +63,10 @@ export class View {
 
 	publicTask(task: Task): Task {
 		const r = task.relations;
-		const hidden = this.#hidden([r.parent, ...r.children, ...r.dependsOn, ...r.related, r.duplicateOf, ...(task.waitingOn?.taskIds ?? [])]);
+		const hidden = this.#hidden([r.parent, ...r.children, ...r.dependsOn, ...r.related, r.duplicateOf, ...(r.rivals ?? []), ...(task.waitingOn?.taskIds ?? [])]);
 		if (hidden.length === 0) return task;
 		const seen = (ids: string[]) => ids.filter((id) => !hidden.includes(id));
-		const out: Task = { ...task, relations: { children: seen(r.children), dependsOn: seen(r.dependsOn), related: seen(r.related) } };
+		const out: Task = { ...task, relations: { children: seen(r.children), dependsOn: seen(r.dependsOn), related: seen(r.related), ...(r.rivals ? { rivals: seen(r.rivals) } : {}) } };
 		if (r.parent !== undefined && !hidden.includes(r.parent)) out.relations.parent = r.parent;
 		if (r.duplicateOf !== undefined && !hidden.includes(r.duplicateOf)) out.relations.duplicateOf = r.duplicateOf;
 		// 依赖类等待的说明可能带着别人任务的标题，整句替换
@@ -89,7 +89,8 @@ export class View {
 			...(t.waitingOn ? { waitingOn: t.waitingOn } : {}), ...(t.size ? { size: t.size } : {}),
 			...(t.risk ? { risk: t.risk.level } : {}), ...(t.relations.parent === undefined ? {} : { parent: t.relations.parent }),
 			children: t.relations.children.filter((id) => this.canRead(id)).length, blocking: this.blocking(t.id),
-			...(t.contract ? { autonomy: t.contract.autonomy } : {}), costUsd: t.usage.costUsd, delegator: t.ownership.delegator,
+			...(t.contract ? { autonomy: t.contract.autonomy } : {}), costUsd: t.usage.costUsd, delegator: t.ownership.delegator, executor: t.ownership.executor,
+			...(t.pullRequests ? { pullRequests: t.pullRequests } : {}), ...(t.releasedAt === undefined ? {} : { releasedAt: t.releasedAt }),
 		};
 	}
 
@@ -131,6 +132,8 @@ export class View {
 		const owner = e.namespace.slice(colon + 1);
 		if (kind === "project" || kind === "procedural") return this.projectIds.has(owner);
 		if (kind === "task") return this.canRead(owner);
+		// 限定了项目的令牌多半给了别的系统，个人记忆不跟着出去
+		if (kind === "user" && this.ctx.actor.only !== undefined) return false;
 		if (kind === "working") return e.proposedBy === this.ctx.actor.id;
 		return true;
 	}

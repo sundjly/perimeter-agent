@@ -19,14 +19,8 @@ export function createApi({ fetch, auth, uuid, onUnauthenticated = () => {} }) {
 	const pending = new Map();
 
 	function headers(write) {
-		const { token, actor, csrfToken } = auth();
-		const h = {};
-		if (token) {
-			h.authorization = `Bearer ${token}`;
-			// 头只能是 Latin-1，中文名要编码
-			if (actor) h["x-actor"] = encodeURIComponent(actor);
-		} else if (write && csrfToken) h["x-csrf-token"] = csrfToken;
-		return h;
+		const { csrfToken } = auth();
+		return write && csrfToken ? { "x-csrf-token": csrfToken } : {};
 	}
 
 	async function send(path, init) {
@@ -69,13 +63,17 @@ export function createApi({ fetch, auth, uuid, onUnauthenticated = () => {} }) {
 		async blob(path) {
 			return body(await send(path, { headers: headers(false) }), (r) => r.blob());
 		},
+		/** 要留痕的下载走 POST，和写请求一样带 CSRF 与幂等键 */
+		async download(path, payload) {
+			return body(await send(path, { method: "POST", headers: { ...headers(true), "idempotency-key": uuid(), "content-type": "application/json" }, body: JSON.stringify(payload) }), (r) => r.blob());
+		},
 		stream(since, signal) {
 			// 首次订阅不带游标：带 0 会让服务端把全部历史补发一遍或要求整体刷新
 			return send(since ? `/stream?since=${encodeURIComponent(since)}` : "/stream", { headers: headers(false), signal });
 		},
-		/** 用企业凭证换会话 cookie。凭证只在这一次请求头里出现，不保存 */
-		async login(credential) {
-			await send("/session", { method: "POST", headers: { authorization: `Bearer ${credential}` } });
+		/** 用凭证换会话 cookie。凭证只在这一次请求头里出现，不保存；本机模式的共享令牌要另外说明是谁 */
+		async login(credential, actor) {
+			await send("/session", { method: "POST", headers: { authorization: `Bearer ${credential}`, ...(actor ? { "x-actor": encodeURIComponent(actor) } : {}) } });
 		},
 		/** init 透传给 fetch，例如页面卸载时的 keepalive */
 		async write(path, payload, method = "POST", init = {}) {

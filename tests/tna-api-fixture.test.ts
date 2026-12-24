@@ -10,6 +10,7 @@ import { MemoryService } from "../src/tna/memory/service.ts";
 import type { ProjectConfig, TenantConfig } from "../src/tna/orchestrator/commands.ts";
 import { AutonomyService } from "../src/tna/review/autonomy.ts";
 import { buildCard } from "../src/tna/review/card.ts";
+import { FocusStore } from "../src/tna/review/focus.ts";
 import { PaceMonitor } from "../src/tna/review/pace.ts";
 import { TaskService } from "../src/tna/task/service.ts";
 import { TaskStore } from "../src/tna/task/store.ts";
@@ -33,7 +34,7 @@ export const TENANTS: TenantConfig[] = [
 ];
 
 export const HUMAN = (actor: string, tenantId = "t1"): Ctx => ({ tenantId, actor: { kind: "human", id: actor } });
-const SYSTEM = (tenantId = "t1"): Ctx => ({ tenantId, actor: { kind: "system", id: "orchestrator" } });
+export const SYSTEM = (tenantId = "t1"): Ctx => ({ tenantId, actor: { kind: "system", id: "orchestrator" } });
 
 export interface Call { name: string; ctx?: Ctx; args: unknown[] }
 
@@ -67,11 +68,12 @@ export function makeApp(db: TnaDb) {
 	};
 
 	const app: TnaAppPort = {
-		tasks, store, memory, autonomy, pace, trace: new TraceStore(db),
+		tasks, store, memory, autonomy, pace, trace: new TraceStore(db), focus: new FocusStore(db), interruptLimit: 10,
 		confirmMemory: (ctx, id) => ({ memory: memory.confirm(ctx, id).entry, rerun: false }),
 		writeMemory: (ctx, input) => ({ memory: memory.write(ctx, input).entry, rerun: false }),
 		async start() {}, async stop() {}, async idle() {},
 		slots: () => ({ used: 1, total: 8 }),
+		sessionMemory: () => ({}),
 		projects: (ctx) => tenant(ctx.tenantId)?.projects.filter((p) => p.members.includes(ctx.actor.id)) ?? [],
 		isAdmin: (ctx) => tenant(ctx.tenantId)?.admins.includes(ctx.actor.id) ?? false,
 		isProjectOwner: (ctx, p) => projectOf(ctx.tenantId, p)?.owners.includes(ctx.actor.id) ?? false,
@@ -114,6 +116,8 @@ export function makeApp(db: TnaDb) {
 		takeOver: (ctx, id) => onTask("takeOver")(ctx, id),
 		submitManual: (ctx, id, summary) => onTask("submitManual")(ctx, id, summary),
 		handoff: (ctx, id, to, note) => onTask("handoff")(ctx, id, to, note),
+		setExecutor: (ctx, id, executor, reason) => onTask("setExecutor")(ctx, id, executor, reason),
+		agents: () => [],
 		setAutonomy: (ctx, id, level, reason) => onTask("setAutonomy")(ctx, id, level, reason),
 		reportDefect: (ctx, id, d) => onTask("reportDefect")(ctx, id, d),
 		inbox: (ctx) => {
@@ -137,6 +141,10 @@ export function makeApp(db: TnaDb) {
 		reject: (ctx, id, input) => onTask("reject")(ctx, id, input),
 		comment: (ctx, id, input) => ({ task: onTask("comment")(ctx, id, input), commentId: "c1" }),
 		recordAttention: (ctx, id, surface, ms) => { onTask("recordAttention")(ctx, id, surface, ms); },
+		observed: () => {},
+		dismissFinding: onTask("dismissFinding"),
+		flagStep: onTask("flagStep"),
+		setStepFilter: (ctx, id, on) => { log("setStepFilter", ctx, id, on); return { on }; },
 		withdrawComment: (ctx, id, commentId) => onTask("withdrawComment")(ctx, id, commentId),
 		retryDelivery: async (ctx, id, repo) => onTask("retryDelivery")(ctx, id, repo),
 		abandonDelivery: (ctx, id, repo, reason) => onTask("abandonDelivery")(ctx, id, repo, reason),
@@ -150,6 +158,9 @@ export function makeApp(db: TnaDb) {
 			log("staleMemory", ctx, id, replacementId);
 			return { memory: memory.markStale(ctx, id, replacementId), rerun: false };
 		},
+		recallMemory: (ctx, memoryId) => { log("recallMemory", ctx, memoryId); return {}; },
+		recall: (ctx, recallId) => { throw new TnaError("not_found", `没有追回记录 ${recallId}`); },
+		actRecall: (ctx, recallId) => { throw new TnaError("not_found", `没有追回记录 ${recallId}`); },
 		removeFromManifest: (ctx, manifestId, memoryId) => {
 			log("removeFromManifest", ctx, manifestId, memoryId);
 			memory.removeForTask(ctx, manifestId, memoryId);
@@ -261,12 +272,12 @@ export async function harness(options: Partial<TnaServerOptions> = {}, clock?: {
 }
 
 /** fetch 不让改 Host，这里用裸请求 */
-export function rawRequest(port: number, options: { method?: string; path: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; body: string }> {
+export function rawRequest(port: number, options: { method?: string; path: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; body: string; headers: Record<string, string | string[] | undefined> }> {
 	return new Promise((resolve, reject) => {
 		const req = request({ host: "127.0.0.1", port, method: options.method ?? "GET", path: options.path, headers: options.headers }, (res) => {
 			let body = "";
 			res.on("data", (c) => (body += c));
-			res.on("end", () => resolve({ status: res.statusCode!, body }));
+			res.on("end", () => resolve({ status: res.statusCode!, body, headers: res.headers }));
 		});
 		req.on("error", reject);
 		req.end(options.body);

@@ -19,6 +19,7 @@ interface World {
 	secretProposal: string;
 	secretMessage: string;
 	secretArtifact: string;
+	secretToken: string;
 }
 
 async function world(): Promise<World> {
@@ -49,8 +50,9 @@ async function world(): Promise<World> {
 	}).id;
 	app.autonomy.grant(HUMAN("carol"), { taskType: "bug-fix", repo: "vault", level: "L2", sampleRate: 0 });
 	toReview(app, secret.id);
+	const secretToken = h.server.enterprise.tokens.create(HUMAN("carol"), { kind: "personal", name: "SECRET", scopes: ["read"], days: 30 }).token.id;
 	const secretMessage = (await app.postMessage(HUMAN("carol"), { text: "x", taskId: secret.id })).messageId;
-	return { h, task: parent.id, child: child.id, secret: secret.id, mem, secretMem, secretTaskMem, manifest, secretManifest, secretProposal, secretMessage, secretArtifact: "art_secret" };
+	return { h, task: parent.id, child: child.id, secret: secret.id, mem, secretMem, secretTaskMem, manifest, secretManifest, secretProposal, secretMessage, secretArtifact: "art_secret", secretToken };
 }
 
 /** 每条路由一个合法请求，全部指向另一个项目的对象。新增路由不在这里登记就会测试失败 */
@@ -76,8 +78,12 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"POST /tasks/:id/takeover": { path: `${t}/takeover` },
 		"POST /tasks/:id/submit": { path: `${t}/submit`, body: { summary: "s" } },
 		"POST /tasks/:id/handoff": { path: `${t}/handoff`, body: { to: "bob", note: "" } },
+		"POST /tasks/:id/executor": { path: `${t}/executor`, body: { executor: { agent: "a" }, reason: "r" } },
 		"POST /tasks/:id/autonomy": { path: `${t}/autonomy`, body: { level: "L1", reason: "r" } },
 		"POST /tasks/:id/defects": { path: `${t}/defects`, body: { description: "d" } },
+		"POST /tasks/:id/steps/:stepId/flag": { path: `${t}/steps/s1/flag`, body: {} },
+		"POST /projects/:id/step-filter": { path: "/projects/vaultproj/step-filter", body: { on: true } },
+		"POST /tasks/:id/findings/dismiss": { path: `${t}/findings/dismiss`, body: { expectedVersion: 1, evidenceId: "ev1", reason: "r" } },
 		"GET /inbox": {},
 		"POST /decisions/:taskId/:requestId/resolve": { path: `/decisions/${w.secret}/dec1/resolve`, body: { option: 0 } },
 		"GET /tasks/:id/card": { path: `${t}/card` },
@@ -89,6 +95,12 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"POST /tasks/:id/comments/:commentId/withdraw": { path: `${t}/comments/c1/withdraw` },
 		"POST /tasks/:id/delivery/retry": { path: `${t}/delivery/retry`, body: {} },
 		"POST /tasks/:id/delivery/abandon": { path: `${t}/delivery/abandon`, body: { repo: "vault", reason: "r" } },
+		"GET /integrations": {},
+		"POST /integrations/:id/retry": { path: "/integrations/repo:vault/retry" },
+		"POST /tasks/:id/release/confirm": { path: `${t}/release/confirm`, body: { repo: "vault", attempt: 1, commit: "c", confirmed: 0 } },
+		"POST /tasks/:id/release/check": { path: `${t}/release/check`, body: { repo: "vault" } },
+		"POST /tasks/:id/release/resolve": { path: `${t}/release/resolve`, body: { repo: "vault", released: true, note: "n" } },
+		"POST /tasks/:id/release/abandon": { path: `${t}/release/abandon`, body: { repo: "vault", reason: "r" } },
 		"POST /attention": { body: { taskId: w.secret, surface: "review", ms: 5 } },
 		"GET /memories": {},
 		"POST /memories": { body: { layer: "project", namespace: "project:vaultproj", content: "注入" } },
@@ -101,9 +113,14 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"POST /memories/:id/correct": { path: `/memories/${w.secretTaskMem}/correct`, body: { content: "改" } },
 		"POST /memories/:id/stale": { path: `/memories/${w.secretMem}/stale`, body: {} },
 		"DELETE /memories/:id": { path: `/memories/${w.secretTaskMem}` },
+		"POST /memories/:id/recall": { path: `/memories/${w.secretMem}/recall` },
+		"GET /recalls/:id": { path: "/recalls/rcl_secret" },
+		"POST /recalls/:id": { path: "/recalls/rcl_secret", body: { taskId: w.secret, action: "fine" } },
 		"GET /manifests/:id": { path: `/manifests/${w.secretManifest}` },
 		"POST /manifests/:id/remove": { path: `/manifests/${w.secretManifest}/remove`, body: { memoryId: w.secretMem } },
 		"POST /manifests/:id/pin": { path: `/manifests/${w.secretManifest}/pin`, body: { memoryId: w.secretMem, on: true } },
+		"GET /manifests/:id/open/:cite": { path: `/manifests/${w.secretManifest}/open/M1` },
+		"POST /memories/session": { body: { commonDir: "/nowhere", session: "s", run: "tna" } },
 		"GET /manifests/:id/why/:memoryId": { path: `/manifests/${w.secretManifest}/why/${w.secretMem}` },
 		"GET /grants": {},
 		"POST /grants": { body: { taskType: "bug-fix", repo: "vault", level: "L1", sampleRate: 0 } },
@@ -120,8 +137,51 @@ const probes = (w: World): Record<string, { path?: string; body?: unknown }> => 
 		"GET /observability/integrity": {},
 		"GET /me/preferences": {},
 		"POST /me/preferences": { body: { theme: "ocean", mode: "auto", glass: true } },
+		"GET /metrics/trend": {},
+		"POST /memories/propose": { body: { namespace: "project:vaultproj", content: "注入" } },
+		"GET /admin/members": {},
+		"GET /tokens": {},
+		"POST /tokens": { body: { kind: "personal", name: "x", scopes: ["read"], projects: ["vaultproj"], days: 1 } },
+		"POST /tokens/:id/revoke": { path: `/tokens/${w.secretToken}/revoke` },
+		"GET /baselines": { path: "/baselines?project=vaultproj" },
+		"POST /baselines": { body: { project: "vaultproj", format: "json", content: "[]" } },
+		"POST /baselines/:project/:version/lock": { path: "/baselines/vaultproj/1/lock" },
+		"GET /size-reviews": {},
+		"POST /size-reviews/:taskId": { path: `/size-reviews/${w.secret}`, body: { size: "S" } },
+		"GET /billing": {},
+		"GET /admin/audit": {},
+		"GET /admin/audit/verify": {},
+		"POST /admin/export": { body: {} },
+		"GET /admin/webhooks": {},
+		"POST /admin/webhooks": { body: { url: "https://hooks.example.com/x", events: ["task.created"] } },
+		"POST /admin/webhooks/:id/disable": { path: "/admin/webhooks/sub_x/disable" },
+		"GET /admin/deliveries": {},
+		"POST /admin/deliveries/:id/redeliver": { path: "/admin/deliveries/dlv_x/redeliver" },
+		"GET /me/focus": {},
+		"POST /me/focus": { body: { digestAt: [], timeZone: "UTC" } },
+		"GET /openapi.json": {},
 		"POST /session": {},
+		"POST /session/cli": { body: { challenge: "c".repeat(43) } },
 		"DELETE /session": {},
+		"GET /tasks/:id/preview": { path: `${t}/preview` },
+		"POST /tasks/:id/preview": { path: `${t}/preview` },
+		"POST /tasks/:id/preview/stop": { path: `${t}/preview/stop` },
+		"GET /tasks/:id/workspace": { path: `${t}/workspace` },
+		"GET /tasks/:id/decisions/:requestId/options/:option": { path: `${t}/decisions/dec1/options/0` },
+		"POST /tasks/:id/decisions/:requestId/options/:option/open": { path: `${t}/decisions/dec1/options/0/open` },
+		"GET /push": {},
+		"POST /push/subscriptions": { body: { endpoint: "https://fcm.googleapis.com/x", keys: { p256dh: "a", auth: "b" }, lang: "zh" } },
+		"POST /push/unsubscribe": { body: { endpoint: "https://fcm.googleapis.com/x" } },
+		"POST /push/test": {},
+		"GET /devices": { path: "/devices?all=1" },
+		"POST /devices/pairings": {},
+		"POST /devices/:id/revoke": { path: "/devices/dev_x/revoke" },
+		"POST /devices/push": { body: { token: "ExponentPushToken[abcdefghij]", lang: "zh" } },
+		"DELETE /devices/push": {},
+		"POST /session/web": {},
+		"GET /remote": {},
+		"POST /remote": { body: { mode: "off" } },
+		"POST /remote/relay": { body: {} },
 	};
 };
 
@@ -160,7 +220,8 @@ describe("路由表逐条鉴权", () => {
 				if (key === "GET /stream") continue;
 				const [method, path] = key.split(" ") as [string, string];
 				const res = await w.h.call(actor, method, probe.path ?? path, probe.body, { tenant });
-				assert.ok([200, 403, 404].includes(res.status), `${key} → ${res.status} ${res.text}`);
+				// 自己名下的令牌点名别人的项目时，与点名不存在的项目得到同一句 400
+				assert.ok([200, 403, 404].includes(res.status) || (key === "POST /tokens" && res.status === 400), `${key} → ${res.status} ${res.text}`);
 				// 批量结果会原样带回调用者自己提交的 id
 				assert.deepEqual(leaks(res.text).filter((s) => !(key === "POST /batch/accept" && s === w.secret)), [], `${key} → ${res.text}`);
 				// 指向具体对象的请求不能得到 200（批量接口逐条报错）
@@ -204,7 +265,9 @@ describe("各接口的正常路径", () => {
 			["POST", `${t}/confirm`, { expectedVersion: 1, size: "M", criteria: [{ text: "新判据", check: "machine", checkId: "test" }], budget: { timeMin: 1, costUsd: 0.5, interrupts: 1 }, subtasks: [{ key: "a", goal: "g", repo: "web", criteriaIds: [], dependsOn: [] }] }],
 			["POST", `${t}/redraft`, { goal: "新目标" }], ["POST", `${t}/cancel`, { reason: "r" }], ["POST", `${t}/retry`, { reason: "r" }],
 			["POST", `${t}/takeover`, {}], ["POST", `${t}/submit`, { summary: "s" }], ["POST", `${t}/handoff`, { to: "bob", note: "" }],
-			["POST", `${t}/autonomy`, { level: "L1", reason: "r" }], ["POST", `${t}/defects`, { description: "d" }],
+			["POST", `${t}/autonomy`, { level: "L1", reason: "r" }], ["POST", `${t}/executor`, { executor: { agent: "a" }, reason: "r" }], ["POST", `${t}/defects`, { description: "d" }],
+			["POST", `${t}/steps/s1/flag`, {}],
+			["POST", `${t}/findings/dismiss`, { expectedVersion: 1, evidenceId: "ev1", reason: "r" }],
 			["GET", "/inbox"], ["POST", `/decisions/${w.task}/dec1/resolve`, { option: 0, note: "好" }], ["GET", `${t}/card`],
 			["POST", `${t}/accept`, { expectedVersion: version(), inspected: ["risk"], attentionMs: 10 }],
 			["POST", `${t}/request-changes`, { expectedVersion: 1, summary: "s", cause: "context_wrong", theme: "lint", commentIds: [] }],
@@ -231,6 +294,12 @@ describe("各接口的正常路径", () => {
 			["GET", "/cockpit?project=alpha"], ["GET", "/metrics?project=alpha&from=0&to=9999999999999"],
 			["GET", `${t}/trace`], ["GET", `${t}/trace?format=otlp`],
 			["GET", "/observability?project=alpha&hours=6"], ["GET", "/observability/integrity?project=alpha"],
+			["GET", "/metrics/trend?project=alpha&weeks=2"], ["GET", "/admin/members"], ["GET", "/tokens"],
+			["POST", "/tokens", { kind: "personal", name: "ci", scopes: ["read"], projects: ["alpha"], days: 30 }],
+			["POST", "/memories/propose", { namespace: "project:alpha", content: "提交前跑 lint", reason: "上次漏了" }],
+			["GET", "/baselines?project=alpha"], ["POST", "/baselines", { project: "alpha", format: "json", content: JSON.stringify([{ id: "h1", proposedAt: "2025-01-01", releasedAt: "2025-01-10", size: "S", hours: { dev: 8 }, escapedDefects: 0 }]) }],
+			["POST", "/baselines/alpha/1/lock"], ["GET", "/size-reviews"], ["GET", "/me/focus"],
+			["POST", "/me/focus", { dailyLimit: 5, quiet: { from: "22:00", to: "08:00" }, digestAt: ["09:30"], timeZone: "Asia/Shanghai" }], ["GET", "/openapi.json"],
 			["POST", "/me/preferences", { theme: "forest", mode: "dark", glass: false }], ["GET", "/me/preferences"],
 		];
 		for (const [method, path, body] of ok) {
@@ -307,6 +376,26 @@ describe("各接口的正常路径", () => {
 		assert.deepEqual((await h.call("alice", "GET", `/tasks?parent=${w.secret}`)).body, { tasks: [] });
 		// 有两边权限的人照常看到
 		assert.ok((await h.call("carol", "GET", `/tasks/${blockedByMe.id}`)).text.includes("SECRET-DOWNSTREAM"));
+	});
+
+	test("回放到某个时点：序号或时间，只读且权限与现查相同", async () => {
+		const { h } = w;
+		const task = createTask(h.app, "alice", "alpha", "回放用", { dependsOn: [w.secret] });
+		confirmed(h.app, task.id);
+		const events = h.app.store.events(HUMAN("alice"), task.id);
+		const at = async (value: string | number, who = "alice") => h.call(who, "GET", `/tasks/${task.id}?at=${encodeURIComponent(value)}`);
+		const first = (await at(1)).body;
+		assert.deepEqual([first.task.state, first.task.version, first.history.seq, first.history.readOnly, first.history.version], ["draft", 1, 1, true, events.length]);
+		assert.equal(first.history.time, events[0]!.at);
+		assert.deepEqual([first.draftHash, first.children, first.summary], [undefined, undefined, undefined]);
+		assert.ok(!JSON.stringify(first).includes(w.secret), "历史快照同样抹掉看不见的任务");
+		const byTime = (await at(new Date(events.at(-1)!.at).toISOString())).body;
+		assert.deepEqual([byTime.task.state, byTime.history.seq], ["ready", events.length]);
+		assert.equal((await at(999)).body.history.seq, events.length);
+		assert.equal((await at("2000-01-01T00:00:00Z")).status, 404);
+		for (const bad of ["0", "昨天", "2026-01-01T10:00:00", "1.5", ""]) assert.equal((await at(bad)).status, 400, bad);
+		assert.equal((await h.call("alice", "GET", `/tasks/${w.secret}?at=1`)).status, 404);
+		assert.equal(h.app.store.events(HUMAN("alice"), task.id).length, events.length);
 	});
 
 	test("翻页跳过看不见的任务", async () => {
@@ -580,6 +669,8 @@ describe("接真实编排器", () => {
 	test("抽中复核的任务不进批量分组，批量接受拒绝，审阅卡标明并要求查看", async () => {
 		const w = await real();
 		try {
+			// 抽检只发生在本可自动验收的任务上：改动要有检查盯着
+			w.h.executor.proven();
 			// 先攒够按原样接受的记录，L4 授权才生效
 			for (let i = 0; i < 21; i++) {
 				w.h.accept(await w.h.run(`修复登录超时 ${i}`));

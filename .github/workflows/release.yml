@@ -1,0 +1,142 @@
+name: Release
+
+# 推 v1.2.3 这样的标签触发；版本号必须与 package.json 一致
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "22.24"
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  apps:
+    uses: ./.github/workflows/apps.yml
+    with:
+      release: true
+    # 每一项都可以不配：没有哪家的证书，就跳过那一家的签名或上架
+    secrets: inherit
+
+  build:
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Check version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: for f in . apps/desktop apps/mobile; do test "v$(node -p "require('./$f/package.json').version")" = "$TAG" || { echo "$f/package.json"; exit 1; }; done
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/package-smoke.ts dist
+      - run: npm pack ./dist
+      - name: Release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: awk -v v="## ${TAG#v}" 'index($0, v) == 1 {on=1; next} /^## /{on=0} on' CHANGELOG.md > notes.md && test -s notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: |
+            tna-cli-*.tgz
+            notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # 应用没打出来就不发 npm：几样东西要么一起出，要么都不出
+  npm:
+    needs: [build, apps]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # 在 npmjs.com 把这个工作流登记为可信发布者后不需要任何令牌
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v5
+        with:
+          name: package
+      - name: Publish
+        env:
+          TAG: ${{ github.ref_name }}
+        # 1.1.0-beta.1 这样的预发布版不占用 latest
+        run: npm publish ./tna-cli-*.tgz --tag "$(case "$TAG" in *-*) echo next ;; *) echo latest ;; esac)"
+
+  image:
+    needs: [build, apps]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: dist
+          path: dist
+      - run: chmod +x dist/src/tna/cli.js
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: dist
+          file: deploy/tna.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/tna:${{ github.ref_name }}
+
+  github:
+    needs: [npm, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: package
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: "{desktop,mobile}-*"
+          path: apps
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: gh release create "$TAG" tna-cli-*.tgz $(find apps -type f) --repo "$REPO" --title "$TAG" --notes-file notes.md --verify-tag $(case "$TAG" in *-*) echo --prerelease ;; esac)

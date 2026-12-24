@@ -17,8 +17,9 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -839,14 +840,20 @@ test("全栈：命中→403 响应体携带审批 ID→审批事件→owner 自�
 	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
 	const masterKey = randomBytes(32);
 	const internalToken = randomBytes(24).toString("base64url");
-	const gwPort = await new Promise<number>((resolve) => {
-		const s = createServer();
-		s.listen(0, "127.0.0.1", () => {
-			const addr = s.address();
-			resolve(typeof addr === "object" && addr ? addr.port : 0);
-			s.close();
+	// 代理与网关互相要对方的地址。入口端口从头占住，连进来再转给网关：先探端口再释放，会被并行的测试抢走
+	let gwPort = 0;
+	const front = createServer((req, res) => {
+		// 网关核对 Host 里的端口，转发时换成它自己的
+		const headers = { ...req.headers, host: `127.0.0.1:${gwPort}` };
+		const forward = httpRequest({ host: "127.0.0.1", port: gwPort, method: req.method, path: req.url, headers }, (reply) => {
+			res.writeHead(reply.statusCode!, reply.headers);
+			reply.pipe(res);
 		});
+		forward.on("error", () => res.destroy());
+		req.pipe(forward);
 	});
+	const entryPort = await new Promise<number>((resolve) => front.listen(0, "127.0.0.1", () => resolve((front.address() as AddressInfo).port)));
+	cleanups.push(() => void front.close());
 
 	// 真实 git 上游 + gitproxy（protectedGlobs + 审批通道指向网关）
 	const up = await startUpstream();
@@ -854,11 +861,11 @@ test("全栈：命中→403 响应体携带审批 ID→审批事件→owner 自�
 	const proxyAudit = AuditLog.open(join(dir, "gitproxy.jsonl"));
 	const proxy = new GitCredentialProxy({
 		port: 0, host: "127.0.0.1", mode: "production", masterKey,
-		registry: { url: `http://127.0.0.1:${gwPort}/internal/git/registry`, internalToken, pollMs: 250 },
+		registry: { url: `http://127.0.0.1:${entryPort}/internal/git/registry`, internalToken, pollMs: 250 },
 		audit: proxyAudit,
 		repos: [{ name: "git.internal/app.git", upstream: `http://127.0.0.1:${up.port}/upstream.git`, username: "x-access-token", token: UPSTREAM_TOKEN, allowPush: true }],
 		protectedGlobs: PROTECTED_GLOBS,
-		pushApprovals: { url: `http://127.0.0.1:${gwPort}/internal/git/push-approvals`, policyHash: POLICY_HASH },
+		pushApprovals: { url: `http://127.0.0.1:${entryPort}/internal/git/push-approvals`, policyHash: POLICY_HASH },
 	});
 	cleanups.push(async () => {
 		await proxy.close();
@@ -875,7 +882,7 @@ test("全栈：命中→403 响应体携带审批 ID→审批事件→owner 自�
 	});
 
 	const gateway = new Gateway({
-		mode: "demo", port: gwPort, host: "127.0.0.1", token: GW_TOKEN,
+		mode: "demo", port: 0, host: "127.0.0.1", token: GW_TOKEN,
 		policyFile: POLICY_FILE, auditFile: join(dir, "audit.jsonl"),
 		workspaceRoot: join(dir, "workspaces"), stateRoot: join(dir, "state"), webRoot: join(REPO, "web"),
 		model: { baseUrl: `http://127.0.0.1:${mockPort}/v1`, token: "dummy", model: "mock-model" },
@@ -888,7 +895,7 @@ test("全栈：命中→403 响应体携带审批 ID→审批事件→owner 自�
 		pushApprovals: {},
 	});
 	cleanups.push(() => gateway.close());
-	await gateway.listen();
+	gwPort = await gateway.listen();
 
 	// 快照就绪探针（同 wiring.test R74 教训）：代理对网关的轮询未及首轮时 clone 撞「快照缺失」
 	// fail-closed。epoch 必不匹配的探针 grant 在「快照缺失」阶段拒「快照缺失」，快照在位后拒

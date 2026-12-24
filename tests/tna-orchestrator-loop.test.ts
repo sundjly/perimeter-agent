@@ -1,7 +1,9 @@
+import { draftContract } from "../src/tna/orchestrator/drafter.ts";
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { TnaError, type TnaErrorCode } from "../src/tna/db.ts";
 import { createTna } from "../src/tna/orchestrator/wiring.ts";
+import { renderBrief } from "../src/tna/task/service.ts";
 import { alice, as, hang, harness, latch, type HarnessOptions, type Harness } from "./fixtures/tna-fakes.ts";
 
 const code = (expected: TnaErrorCode) => (err: unknown) => err instanceof TnaError && err.code === expected;
@@ -109,9 +111,10 @@ it("决策超时按推荐项续跑", async (h) => {
 	assert.match(h.executor.specs[1]!.prompt, /选择：乙/);
 });
 
+// 带着练习剧本的标记也一样：只有练习里才认
 it("blocked：带原因进入收件箱，人可以让它继续或停止", async (h) => {
 	let turn = 0;
-	h.executor.script = async (run) => (++turn === 1 ? run.complete({ status: "blocked", summary: "缺少测试账号" }) : run.complete({}));
+	h.executor.script = async (run) => (++turn === 1 ? run.complete({ status: "blocked", summary: "缺少测试账号", practiceOnly: true }) : run.complete({}));
 	const id = await h.run();
 	assert.equal(h.task(id).state, "waiting");
 	assert.ok(h.app.inbox(alice).items.some((i) => i.ask.includes("缺少测试账号")));
@@ -388,6 +391,7 @@ it("接受需要版本与必看区块；R3 两步且幂等重试不会算作第�
 	assert.equal(card.confirmations.required, 2);
 	assert.throws(() => h.app.accept(alice, id, { expectedVersion: version - 1, inspected: card.mustInspect }), code("conflict"));
 	assert.throws(() => h.app.accept(alice, id, { expectedVersion: version, inspected: [] }), code("forbidden"));
+	h.clock.at += 1000;
 	const input = { expectedVersion: version, inspected: card.mustInspect, attentionMs: 1000 };
 	const first = h.app.accept(as("alice", "t1", "k1"), id, input);
 	const again = h.app.accept(as("alice", "t1", "k1"), id, input);
@@ -425,6 +429,7 @@ it("要求修改带意见返工，三次同类意见形成提议进收件箱", a
 
 /** 造出足以让单元得到 R0 的历史与授权 */
 function trusted(h: Harness, sampleRate: number): void {
+	h.executor.proven();
 	for (let i = 0; i < 20; i++) h.db.run("INSERT INTO tna_orch_outcomes (tenant_id,task_type,repo,task_id,outcome) VALUES ('t1','bug-fix','site',?,'accepted_as_is')", `old${i}`);
 	h.db.run("INSERT INTO tna_orch_extensions (tenant_id,repo,ext) VALUES ('t1','site','ts')");
 	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate });
@@ -438,6 +443,21 @@ it("R0 且授权 L4：策略验收并交付；交付后抽检失败即降级", a
 	assert.equal(h.deliverer.pushes.length, 1);
 	h.app.spotCheck(alice, id, false, "漏了边界");
 	assert.equal(h.app.autonomy.listGrants(alice)[0]!.status, "downgraded");
+});
+
+it("没有测试的新定时任务：攒够记录、授权 L4 也不自动验收", async (h) => {
+	trusted(h, 0);
+	// 检查照样通过，但改坏新代码没有任何检查发现
+	h.executor.script = async (run) => {
+		run.write("src/cron/nightly.ts", "cron.schedule(\"0 3 * * *\", () => db.orders.purge(30));");
+		return run.complete({});
+	};
+	h.executor.forkWith(() => true);
+	const id = await h.run("清理订单", {}, { autonomy: "L4" });
+	const risk = h.task(id).risk!;
+	assert.equal(h.task(id).state, "in_review");
+	assert.ok(risk.level === "R2" || risk.level === "R3", risk.level);
+	assert.match(risk.unverified.join("\n"), /src\/cron\/nightly\.ts/);
 });
 
 it("抽中的留给人审，人接受记为抽检通过；没有授权时 L4 请求被压到 L3", async (h) => {
@@ -743,4 +763,155 @@ it("大 diff 分批验证不会被单次时限掐断；超时后中止，不再�
 	assert.equal(h.task(stuck).verifier!.conclusion, "unavailable");
 	await new Promise((r) => setTimeout(r, 50));
 	assert.deepEqual([calls, aborted], [1, 1]);
+});
+
+it("授权收紧立即作用到已开工与排队的任务；调高不抬已有任务", async (h) => {
+	h.executor.script = async (run) => {
+		await run.onAbort;
+		return { kind: "aborted" };
+	};
+	const running = await h.delegate("甲");
+	h.confirm(running);
+	const queued = await h.delegate("乙");
+	h.confirm(queued);
+	await h.until(() => h.executor.starts.length === 1);
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L0", sampleRate: 1 });
+	await h.idle();
+	for (const id of [running, queued]) assert.equal(h.task(id).contract!.autonomy, "L0");
+	assert.equal([...h.executor.runs.values()][0]!.run.aborted, true);
+	assert.equal(h.task(running).state, "waiting");
+	assert.equal(h.task(queued).state, "ready");
+	assert.equal(h.executor.starts.length, 1);
+	const changed = h.events(queued).find((e) => e.body.type === "autonomy.changed")!.body as { reason: string };
+	assert.match(changed.reason, /授权收紧.*bug-fix.*site/);
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L3", sampleRate: 0 });
+	await h.idle();
+	for (const id of [running, queued]) assert.equal(h.task(id).contract!.autonomy, "L0");
+}, { slots: 1 });
+
+it("问的时候能超时自动选，之后授权降了就一直等人", async (h) => {
+	h.executor.script = async (run) => run.complete({ status: "decision", decision: { question: "用哪个库", options: [{ label: "A", consequence: "小" }, { label: "B", consequence: "大" }], recommended: 0 } });
+	const id = await h.delegate();
+	h.confirm(id, { autonomy: "L3" });
+	await h.until(() => h.task(id).state === "waiting");
+	assert.equal(h.openRequest(id).timeout.defaultOption, 0);
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L2", sampleRate: 1 });
+	h.clock.at += 7 * 24 * 3_600_000;
+	assert.deepEqual(h.app.tasks.sweepDecisions(h.clock.at), []);
+	assert.equal(h.openRequest(id).status, "open");
+});
+
+it("回滚授权把进行中任务压回默认上限；降到 L1 重开成逐步审批；失败的任务重试时也是新等级", async (h) => {
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L4", sampleRate: 0 });
+	h.executor.script = async (run) => {
+		await run.onAbort;
+		return { kind: "aborted" };
+	};
+	const id = await h.delegate("甲");
+	h.confirm(id, { autonomy: "L4" });
+	await h.until(() => h.executor.starts.length === 1);
+	h.app.autonomy.rollback(as("olivia"), { by: "unit", taskType: "bug-fix", repo: "site", reason: "出过事" });
+	assert.equal(h.task(id).contract!.autonomy, "L3");
+	assert.equal(h.executor.starts.length, 1);
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L1", sampleRate: 1 });
+	await h.until(() => h.executor.starts.length === 2);
+	assert.equal(h.executor.specs[1]!.stepApproval, true);
+	assert.equal([...h.executor.runs.values()][0]!.run.aborted, true);
+	h.executor.script = async () => ({ kind: "failed", reason: "崩了" });
+	const failed = await h.delegate("乙");
+	h.confirm(failed);
+	await h.until(() => h.task(failed).state === "failed");
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "site", level: "L0", sampleRate: 1 });
+	assert.equal(h.task(failed).contract!.autonomy, "L0");
+});
+
+it("agent 一声不吭也按时长预算停下；等人批复的时间不算", async (h) => {
+	let report = () => {};
+	h.executor.script = async (run) => {
+		report = () => run.hooks.onUsage({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, activeMs: 3_600_000 });
+		await run.onAbort;
+		// 被中止时执行端补报整段时长：同一段不能记两次
+		report();
+		return { kind: "aborted" };
+	};
+	const id = await h.delegate();
+	h.confirm(id, { budget: { timeMin: 30, costUsd: 5, interrupts: 5 } });
+	await h.until(() => h.executor.starts.length === 1);
+	const tick = () => new Promise((r) => setTimeout(r, 30));
+	h.clock.at += 60_000;
+	await tick();
+	assert.equal(h.task(id).state, "running");
+	h.clock.at += 3_540_000;
+	await h.until(() => h.task(id).state === "waiting", "超时停下");
+	await h.idle();
+	assert.equal(h.openRequest(id).kind, "budget");
+	assert.equal(h.task(id).usage.activeMs, 3_600_000);
+	assert.equal([...h.executor.runs.values()][0]!.run.aborted, true);
+});
+
+it("停在步骤审批上的时间不计入时长预算", async (h) => {
+	h.executor.script = async (run) => {
+		await run.waitApproval("a1");
+		return run.complete();
+	};
+	const id = await h.delegate();
+	h.confirm(id, { budget: { timeMin: 1, costUsd: 5, interrupts: 5 } });
+	await h.until(() => h.task(id).state === "waiting");
+	h.clock.at += 3_600_000;
+	await new Promise((r) => setTimeout(r, 30));
+	assert.equal(h.openRequest(id).kind, "step_approval");
+	assert.equal(h.task(id).usage.activeMs, 0);
+});
+
+it("简报让人不读记录就能接手：下一步是谁做什么，自述、改动、验证、返工与位置都在一页里", async (h) => {
+	h.executor.script = async (run) => {
+		run.write("src/a.ts", "a");
+		return run.complete({
+			changeGroups: [{ intent: "修超时", summary: "放宽到三秒", files: ["src/a.ts"] }],
+			tradeoffs: ["用固定超时换简单"], rejectedOptions: ["自适应超时"], uncertainties: ["高峰期没测过"],
+		});
+	};
+	h.verifyResult = () => ({ conclusion: "mixed", findings: [{ severity: "warn", text: "没有覆盖重试路径" }] });
+	const id = await h.run();
+	h.app.requestChanges(alice, id, { expectedVersion: h.task(id).version, summary: "超时要可配置" });
+	await h.idle();
+	const brief = h.app.tasks.brief(alice, id);
+	assert.equal(brief.nextStep, `alice：审阅，接受或要求修改（tna review ${id}）`);
+	const page = renderBrief(brief);
+	for (const part of ["高峰期没测过", "用固定超时换简单", "自适应超时", "修超时：放宽到三秒（1 个文件）", "独立验证：有疑点", "没有覆盖重试路径", "风险 R", "超时要可配置", "仓库 site：改动在任务工作区"]) assert.ok(page.includes(part), part);
+	h.accept(id);
+	await h.idle();
+	assert.match(renderBrief(h.app.tasks.brief(alice, id)), new RegExp(`已推到分支 tna/${id}`));
+});
+
+it("需求的简报并进子任务的内容，超出一页时报出略去多少；看不见的子任务不并进来", async (h) => {
+	h.executor.script = async (run) => {
+		run.write(`src/${run.spec.repo}.ts`, "x");
+		return run.complete({ uncertainties: Array.from({ length: 15 }, (_, i) => `${run.spec.repo} 不确定 ${i} ${"长".repeat(200)}`) });
+	};
+	const id = await h.run("跨仓库改动", { project: "multi" });
+	const brief = h.app.tasks.brief(alice, id);
+	const page = renderBrief(brief);
+	assert.equal(brief.uncertainties.length, 45);
+	assert.match(page, /另有 4\d 项/);
+	assert.ok(page.length < 6000, String(page.length));
+	assert.equal(h.app.tasks.brief(alice, id, () => false).uncertainties.length, 0);
+});
+
+it("确认过的授权让起草的契约直接要 L4，写明凭哪个授权、谁确认；项目上限仍压得住", async (h) => {
+	h.draft = (r) => draftContract(r);
+	const before = await h.delegate("修复 a");
+	assert.notEqual(h.task(before).draft!.contract.autonomy, "L4");
+	trusted(h, 0);
+	const id = await h.delegate("修复 b");
+	const { autonomy, grants } = h.task(id).draft!.contract;
+	assert.equal(autonomy, "L4");
+	assert.deepEqual(grants!.map((g) => [g.repo, g.confirmedBy]), [["site", "olivia"]]);
+	// 没有模型时起草会带一条人判据，留着它风险到不了 R0
+	h.confirm(id, { criteria: h.task(id).draft!.contract.criteria.filter((c) => c.check === "machine").map(({ id: cid, text, check }) => ({ id: cid, text, check })) });
+	await h.idle();
+	assert.deepEqual([h.task(id).state, h.task(id).contract!.grants?.[0]?.confirmedBy], ["accepted", "olivia"]);
+	h.app.autonomy.rollback(as("olivia"), { by: "all", reason: "收回" });
+	const after = await h.delegate("修复 c");
+	assert.notEqual(h.task(after).draft!.contract.autonomy, "L4");
 });

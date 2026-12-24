@@ -30,6 +30,22 @@ export function append(el, children) {
 	}
 }
 
+/** 整页跳走。只去本站的路径或 https 地址，别的（javascript:、//别处）不去并返回 false */
+export function visit(url) {
+	const own = /^\/(?![/\\])/.test(url);
+	if (!own && !(URL.canParse(url) && new URL(url).protocol === "https:")) return false;
+	h("a", { href: url }).click();
+	return true;
+}
+
+/** 把一次性 code 交给本机的命令行；主机写死，端口只收数字 */
+export function visitLocal(port, params) {
+	const n = Number(port);
+	if (!Number.isInteger(n) || n < 1024 || n > 65535) return false;
+	h("a", { href: `http://127.0.0.1:${n}/?${new URLSearchParams(params)}` }).click();
+	return true;
+}
+
 /** 图标是页面里写死的 SVG，按名字克隆；对读屏隐藏，含义由旁边的文字或 aria-label 说明 */
 export function icon(name) {
 	const source = document.getElementById("icons").content.querySelector(`[data-name="${name}"]`);

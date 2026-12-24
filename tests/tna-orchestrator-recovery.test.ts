@@ -166,3 +166,66 @@ test("配置里删掉项目后，带着它的旧任务仍能启动", async () =>
 		await h.close();
 	}
 });
+
+/** 第一次运行放行了 calls 里的命令（true = 看到结果）后丢失，第二次正常完成 */
+async function interrupted(calls: [command: string, settled: boolean][]) {
+	const h = harness();
+	await h.app.start();
+	const inner = h.executor.script;
+	h.executor.script = async (run) => {
+		if (h.executor.runs.size > 1) return inner(run);
+		for (const [i, [action, settled]] of calls.entries()) {
+			run.hooks.onEffect!({ callId: `c${i}`, action, command: true });
+			if (settled) run.hooks.onEffect!({ callId: `c${i}`, action, command: true, ok: true });
+		}
+		return { kind: "lost", reason: "agent 被杀" };
+	};
+	const id = await h.run("修复登录");
+	return { h, id };
+}
+
+test("中断后续跑：做过的命令写进提示词，有外部效果的那些原样再来要人批", async () => {
+	const { h, id } = await interrupted([["curl -X POST https://pay.example/charge", true], ["echo one >> notes.txt", true], ["rm -rf build", false]]);
+	try {
+		assert.equal(h.task(id).state, "in_review");
+		const [, second] = h.executor.specs;
+		assert.match(second!.prompt, /不要再做一遍[^]*"curl -X POST https:\/\/pay\.example\/charge"\n- "echo one >> notes\.txt"[^]*没有记到结果[^]*"rm -rf build"/);
+		assert.deepEqual(second!.ran, ["curl -X POST https://pay.example/charge"]);
+	} finally {
+		await h.close();
+	}
+});
+
+test("有外部效果又不知道做没做的命令：问人，不自动重来", async () => {
+	const { h, id } = await interrupted([[`curl -H "Authorization: Bearer abcdefghijklmnop1234" https://api.example/deploy`, false]]);
+	try {
+		assert.equal(h.task(id).state, "waiting");
+		assert.equal(h.executor.specs.length, 1, "人答复之前不再开跑");
+		const request = h.openRequest(id);
+		assert.equal(request.timeout.defaultOption, "keep_waiting");
+		assert.match(request.question, /api\.example\/deploy/);
+		assert.doesNotMatch(JSON.stringify(h.events(id)), /abcdefghijklmnop1234/);
+		h.app.resolveDecision(alice, id, request.id, 0);
+		await h.idle();
+		const second = h.executor.specs[1]!;
+		assert.match(second.prompt, /不要再做一遍[^]*api\.example\/deploy/);
+		assert.equal(second.ran?.length, 1);
+		assert.doesNotMatch(second.prompt, /abcdefghijklmnop1234/);
+	} finally {
+		await h.close();
+	}
+});
+
+test("正常结束后流水清掉：返工时不再拦同样的命令", async () => {
+	const { h, id } = await interrupted([["curl https://docs.example", true]]);
+	try {
+		const { version } = h.app.card(alice, id);
+		h.app.requestChanges(alice, id, { expectedVersion: version, summary: "再改改" });
+		await h.idle();
+		const third = h.executor.specs[2]!;
+		assert.deepEqual(third.ran, []);
+		assert.doesNotMatch(third.prompt, /中断前执行过的操作/);
+	} finally {
+		await h.close();
+	}
+});

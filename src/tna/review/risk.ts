@@ -3,10 +3,14 @@
  * 不可逆模式匹配是启发式的提示手段，**不是安全边界**（见 commands.ts）。
  */
 import { IRREVERSIBLE_EFFECTS, type EffectClass, type RiskAssessment, type RiskLevel, type Task, type VerifierReport } from "../types.ts";
+import { unaccounted } from "./accounted.ts";
+import { definiteHits } from "./content.ts";
+import { MAX_SCRIPTS, type RepoFiles } from "./scripts.ts";
 import { analyzeCommand, type CommandHit, destructiveCode, destructiveSql, destructiveSqlAll } from "./commands.ts";
+import { counterGaps, type CounterInfo, isCode, vouches } from "../evidence/counter.ts";
 import { type DiffFile, parseDiff } from "./diff.ts";
 
-export const ENGINE_VERSION = "risk-1";
+export const ENGINE_VERSION = "risk-3";
 export const RISK_ORDER: Readonly<Record<RiskLevel, number>> = { R0: 0, R1: 1, R2: 2, R3: 3 };
 
 export interface RiskThresholds {
@@ -25,8 +29,12 @@ export interface RiskInput {
 	verifier?: VerifierReport;
 	history: { accepted: number; rejected: number; escaped: number };
 	knownExtensions: string[];
+	/** 命令要跑的仓库内脚本、Makefile 与 package.json：读得到才说得清跑了什么 */
+	scripts?: RepoFiles;
 	/** 判据命令涉及的文件：路径、`repo:路径`、以 / 结尾的目录或带 * 的通配 */
 	criteriaCommandFiles: string[];
+	/** 反证的结果：能证明改过的检查没有变松，改了测试就不再等于「通过结论不可靠」 */
+	counter?: CounterInfo;
 	thresholds?: Partial<RiskThresholds>;
 }
 
@@ -36,15 +44,19 @@ const DEPENDENCY = /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|bun\
 const TEST_DIR = /(^|\/)(tests?|__tests__|spec|e2e|fixtures|testdata)\//i;
 // 只认代码文件的后缀：unit-test.yml、0042_drop_test.sql 这类 CI 与迁移文件不是测试
 const TEST_NAME = /[._-](test|spec)\.(ts|tsx|js|jsx|mjs|cjs|py|go|rb|java|kt|rs|php|cs|swift|scala|c|cc|cpp)$|(^|\/)test_[^/]+\.py$/i;
-const PROSE = /\.(md|mdx|rst|adoc|txt)$|(^|\/)(LICENSE|CHANGELOG)$/i;
+const PROSE = /\.(md|rst|adoc|txt)$|(^|\/)(LICENSE|CHANGELOG)$/i;
 const CI_PATH = /(^|\/)\.(github|circleci)\/|(^|\/)(\.gitlab-ci\.yml|Jenkinsfile)$/i;
-const MIGRATION_DIR = /(^|\/)(migrations?|migrate)\//i;
+const MIGRATION_DIR = /(^|\/)(migrations?|migrate)\/|(^|\/)alembic\/versions\//i;
+/** 给 agent 看的指令改了就是行为改了；mdx 里能写会执行的代码 */
+const AGENT_FILE = /(^|\/)(AGENTS|CLAUDE|GEMINI|SKILL)\.md$|(^|\/)\.(claude|cursor|codex|agents)\//i;
 const SECRET_PATH = /(^|\/)\.env(\.[^/]*)?$|(^|[/_.-])(secrets?|credentials?|keys?|keystore|vault)([/_.-]|$)|\.(pem|key|p12|pfx)$/i;
 const SCRIPT_PATH = /\.(sh|bash|zsh|ps1|tf|tfvars)$|(^|\/)(Makefile|Dockerfile[^/]*|Jenkinsfile|Procfile|justfile|\.gitlab-ci\.yml|docker-compose[^/]*\.ya?ml)$|(^|\/)\.(github|circleci)\/|(^|\/)(k8s|kubernetes|helm|charts|deploy|infra|terraform|ansible)\/|(^|\/)[^/]*(deploy|release|publish)[^/]*\.(ya?ml|py|js|mjs|ts|rb)$/i;
 
 export function classifyFile(path: string): FileKind {
 	if (DEPENDENCY.test(path)) return "dependency";
 	const inTestDir = TEST_DIR.test(path);
+	if (AGENT_FILE.test(path)) return "source";
+	if (/(^|\/)CMakeLists\.txt$/i.test(path)) return "script";
 	// 文字文件不会被执行；.txt 里放密钥的例外
 	if (PROSE.test(path) && !(/\.txt$/i.test(path) && SECRET_PATH.test(path))) return inTestDir ? "test" : "doc";
 	// 迁移、SQL、CI 会被直接执行，必须先于测试豁免判断
@@ -57,7 +69,38 @@ export function classifyFile(path: string): FileKind {
 	return "source";
 }
 
+/** 有了具体原因（没有浏览器、起不来……）时由编排器用具体的替换它 */
+export const MISSING_SHOTS = "界面改动缺少改动前后两张截图";
+
 const exempt = (kind: FileKind): boolean => kind === "doc" || kind === "test";
+
+/**
+ * R0 要有正面证据：改动的每个非豁免文件都被活着的反证改坏过、全部被发现。
+ * 没找到坏模式不算证据
+ */
+function exercise(file: DiffFile, live: string[], repo: string, counter: CounterInfo | undefined, out: Findings, raise: (reason: string) => void): void {
+	// 删掉或挪出去的源码：没有什么可改坏的，证明不了没人在用
+	const gone = file.newPath === null || !live.includes(file.newPath);
+	const path = gone ? live[0]! : file.newPath!;
+	if (file.binary || !isCode(path)) {
+		out.unverified.add(`反证验证不了这类改动：${path}`);
+		return;
+	}
+	if (gone) {
+		raise(`删掉的代码没有检查能证明没人在用：${path}`);
+		out.unverified.add(`删掉的代码没有检查能证明没人在用：${path}`);
+		return;
+	}
+	const proof = counter?.repo === repo && counter.skipped === undefined && counter.live && counter.tried > 0 ? counter.proof?.find((p) => p.path === path) : undefined;
+	if (!proof) {
+		raise(`没有检查实际跑到过这处改动：${path}`);
+		out.unverified.add(`没有检查实际跑到过这处改动：${path}`);
+	} else if (proof.open) {
+		out.unverified.add(`这处改动有的行改坏了没被发现，或没来得及试：${path}`);
+	} else if (proof.blind.length > 0) {
+		out.unverified.add(`这些行改坏不了，没有被检查证明过：${path} 第 ${proof.blind.slice(0, 10).join("、")} 行`);
+	}
+}
 /** 重命名、删除要连旧路径一起看：把鉴权代码挪进 docs/ 等于删掉它。复制的来源没有被改动 */
 const touchedPaths = (file: DiffFile): string[] =>
 	[...new Set([file.status === "copied" ? null : file.oldPath, file.newPath])].filter((p): p is string => p !== null);
@@ -129,7 +172,7 @@ function contentHits(path: string, kind: FileKind, file: DiffFile): CommandHit[]
 		if (kind === "sql") continue;
 		const block = added.join("\n");
 		if (kind === "script" || kind === "dependency") hits.push(...scriptHitsOfBlock(path, block));
-		else hits.push(...destructiveCode(block.replace(/^\s*(\/\/|#|\*).*$/gm, "")).filter((h) => !h.why.includes("DELETE") && !h.why.startsWith("SQL ")));
+		else hits.push(...destructiveCode(block.replace(/^\s*(\/\/|#|\*).*$/gm, "")).filter((h) => !h.why.includes("WHERE") && !h.why.startsWith("SQL ")));
 	}
 	return hits;
 }
@@ -160,9 +203,10 @@ function inspectFile(file: DiffFile, out: Findings): void {
 			out.reasons.add(`改动内容涉及${surface}：${path}`);
 		}
 	}
-	for (const hit of contentHits(path, kind, file)) {
+	const definite = definiteHits(path, file);
+	for (const hit of [...definite, ...contentHits(path, kind, file)]) {
 		// 脚本、SQL、迁移会被直接执行；普通源码里只是「含有调用」，按敏感面处理
-		const executes = kind === "script" || kind === "dependency" || kind === "sql" || (kind === "migration" && hit.effect === "data_delete");
+		const executes = definite.includes(hit) || kind === "script" || kind === "dependency" || kind === "sql" || (kind === "migration" && hit.effect === "data_delete");
 		if (hit.effect === undefined) {
 			out.opaque = true;
 			out.reasons.add(`分析失败：${path} ${hit.why}`);
@@ -186,7 +230,7 @@ function inScope(task: Task, repo: string, path: string): boolean {
 	});
 }
 
-function matchesCriteriaFile(entry: string, repo: string, path: string): boolean {
+export function matchesCriteriaFile(entry: string, repo: string, path: string): boolean {
 	const e = (entry.startsWith(`${repo}:`) ? entry.slice(repo.length + 1) : entry).replace(/^\.\//, "");
 	if (e.endsWith("/")) return path.startsWith(e);
 	if (!e.includes("*")) return path === e || path.startsWith(`${e}/`);
@@ -195,6 +239,8 @@ function matchesCriteriaFile(entry: string, repo: string, path: string): boolean
 	return new RegExp(`^${re}$`).test(path);
 }
 
+/** 改动里有没有会影响界面的源文件（文档与测试不算） */
+export const touchesUi = (files: readonly string[]): boolean => files.some((f) => !exempt(classifyFile(f)) && UI_PATH.test(f));
 const UI_PATH = /\.(tsx|jsx|vue|svelte|css|scss|less|html)$|(^|\/)web\//i;
 
 function extensionOf(path: string): string {
@@ -221,8 +267,12 @@ function analyze(input: RiskInput): RiskAssessment {
 			out.reasons.add(`任务声明了不可逆副作用：${effect}`);
 		}
 	}
+	/** 已经认定不可逆或无法分析的命令，不再重复说看不出 */
+	const unexplained = new Set<string>();
 	for (const command of input.commands) {
-		for (const hit of analyzeCommand(command)) {
+		const hits = analyzeCommand(command, 0, input.scripts);
+		if (hits.length === 0) for (const what of unaccounted(command, 0, input.scripts)) unexplained.add(what);
+		for (const hit of hits) {
 			const shown = command.length > 120 ? `${command.slice(0, 120)}…` : command;
 			if (hit.effect === undefined) {
 				out.opaque = true;
@@ -234,12 +284,17 @@ function analyze(input: RiskInput): RiskAssessment {
 		}
 	}
 
+	const unknown = [...unexplained];
+	for (const what of unknown.slice(0, 10)) out.unverified.add(`看不出这条命令做了什么：${what}`);
+	if (unknown.length > 10) out.unverified.add(`还有 ${unknown.length - 10} 条命令看不出做了什么`);
+
 	const known = new Set(input.knownExtensions.map((e) => e.replace(/^\./, "").toLowerCase()));
 	const machine = (task.contract?.criteria ?? []).filter((c) => c.check === "machine");
+	const { counter } = input;
 	const uncovered = new Set<string>();
 	let fileCount = 0;
 	let changedLines = 0;
-	let touchesUi = false;
+	let ui = false;
 	for (const { repo, text } of input.diffs) {
 		for (const file of parseDiff(text)) {
 			const path = (file.newPath ?? file.oldPath)!;
@@ -249,23 +304,27 @@ function analyze(input: RiskInput): RiskAssessment {
 			inspectFile(file, out);
 			for (const p of paths) {
 				if (!inScope(task, repo, p)) raise(`超出授权范围的改动：${repo}:${p}`);
-				if (input.criteriaCommandFiles.some((e) => matchesCriteriaFile(e, repo, p))) {
+				if (input.criteriaCommandFiles.some((e) => matchesCriteriaFile(e, repo, p)) && !(counter?.repo === repo && vouches(counter) && counter.checks.includes(p) && classifyFile(p) === "test")) {
 					raise(`改动了判据涉及的文件：${p}`);
 					out.unverified.add(`判据涉及的文件被本次改动修改，通过结论不可靠：${p}`);
 				}
 			}
 			if (file.newPath !== null && !known.has(extensionOf(path))) novelty.push(`新的文件类型：${extensionOf(path)}（${path}）`);
 			if (file.binary) out.unverified.add(`二进制文件无法逐行审阅：${path}`);
+			const live = paths.filter((p) => !exempt(classifyFile(p)));
+			if (live.length > 0) exercise(file, live, repo, counter, out, raise);
 			if (paths.some((p) => !exempt(classifyFile(p)))) {
 				if (!machine.some((c) => c.repo === undefined || c.repo === repo)) uncovered.add(repo);
-				if (UI_PATH.test(path)) touchesUi = true;
+				if (UI_PATH.test(path)) ui = true;
 			}
 		}
 	}
+	if (counter?.skipped === undefined && counter?.old === "fail") raise("改动前的检查放到新代码上不通过：要看清是需求变了，还是改了检查凑过去的");
+	for (const gap of counter ? counterGaps(counter) : []) out.unverified.add(gap);
 	for (const repo of uncovered) out.unverified.add(`仓库 ${repo} 的源码改动没有任何机器判据覆盖`);
 	const shots = task.evidence.filter((e) => e.kind === "screenshot" && e.collectedBy !== "agent");
-	if (touchesUi && !(shots.some((e) => e.phase === "before") && shots.some((e) => e.phase === "after"))) {
-		out.unverified.add("界面改动缺少改动前后两张截图");
+	if (ui && !(shots.some((e) => e.phase === "before") && shots.some((e) => e.phase === "after"))) {
+		out.unverified.add(MISSING_SHOTS);
 	}
 
 	const criteria = task.contract?.criteria ?? [];
@@ -318,6 +377,29 @@ function analyze(input: RiskInput): RiskAssessment {
 		novelty,
 		engineVersion: ENGINE_VERSION,
 	};
+}
+
+/** 按命令把要跑的脚本读进来：记下分析时问过哪些路径，读到后再分析一遍（脚本里还会调脚本），最多三层 */
+export async function readScripts(commands: string[], read: (path: string) => Promise<string | null | undefined>): Promise<RepoFiles> {
+	const files = new Map<string, string>();
+	const tried = new Set<string>();
+	for (let round = 0; round < 3; round++) {
+		const wanted = new Set<string>();
+		const record = { has: (path: string) => (files.has(path) ? true : (wanted.add(path), false)), get: (path: string) => files.get(path) } as RepoFiles;
+		for (const command of commands) {
+			analyzeCommand(command, 0, record);
+			unaccounted(command, 0, record);
+		}
+		const next = [...wanted].filter((path) => !tried.has(path));
+		if (next.length === 0) break;
+		for (const path of next) {
+			if (tried.size >= MAX_SCRIPTS) return files;
+			tried.add(path);
+			const text = await read(path);
+			if (typeof text === "string") files.set(path, text);
+		}
+	}
+	return files;
 }
 
 export function assessRisk(input: RiskInput): RiskAssessment {

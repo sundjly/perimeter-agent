@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>昨晚修好的</title>
+<style nonce="NONCE">
+:root{color-scheme:light dark;--bg:light-dark(#fff,#111214);--ink:light-dark(#15171a,#f1f0ec);--soft:light-dark(#646a73,#a3a7ae);--line:light-dark(#dfe1e5,#2c2f34);--field:light-dark(#ffd23f,#ffd23f);--stage:light-dark(#f0f1f3,#1b1d21);--go:light-dark(#15171a,#ffd23f);--on:light-dark(#fff,#15171a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,"PingFang SC","Noto Sans SC",sans-serif;overflow-x:clip;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+header{background:var(--field);color:#15171a;padding:12px max(16px,env(safe-area-inset-left)) 12px;padding-top:max(12px,env(safe-area-inset-top));display:flex;gap:4px 18px;flex-wrap:wrap;align-items:baseline}
+header b{font-size:19px}header span{font-size:14px}header .n{margin-inline-start:auto;font-variant-numeric:tabular-nums}
+main{padding:clamp(14px,3vw,28px) max(16px,4vw);overflow:auto;display:flex;flex-direction:column;gap:14px;width:100%;max-width:1240px;margin:0 auto}
+h1{font-size:clamp(24px,4vw,38px);line-height:1.12;margin:0;letter-spacing:-.01em;text-wrap:balance}
+.said{margin:0;max-width:68ch;color:var(--soft)}.said b{color:var(--ink);font-weight:600}
+.stage{flex:1 1 auto;min-height:240px;display:grid;grid-template-columns:1fr 1fr;gap:16px}
+figure{margin:0;display:flex;flex-direction:column;gap:6px;min-height:0}
+figcaption{font-size:14px;color:var(--soft);font-weight:600}figure.now figcaption{color:var(--ink)}
+.pic{flex:1;min-height:0;grid-template:minmax(0,1fr)/minmax(0,1fr);background:var(--stage);border-radius:10px;display:grid;place-items:center;overflow:auto;padding:10px}
+.pic img{max-width:100%;max-height:100%;object-fit:contain;border-radius:4px;display:block}
+.pic pre{margin:0;align-self:start;justify-self:stretch;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,"Noto Sans Mono CJK SC",monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.flip{display:none}
+footer{border-top:1px solid var(--line);padding:12px max(16px,4vw) max(12px,env(safe-area-inset-bottom));display:flex;gap:10px;align-items:center;width:100%;max-width:1240px;margin:0 auto}
+button{font:inherit;font-weight:600;min-height:50px;border-radius:12px;padding:0 24px;border:1px solid var(--line);background:none;color:inherit;cursor:pointer}
+button.keep{background:var(--go);color:var(--on);border-color:var(--go);flex:1.4;max-width:340px}
+button.drop{flex:1;max-width:240px}button.back{padding:0 16px;margin-inline-start:auto;border-color:transparent;color:var(--soft);font-weight:500}
+button:focus-visible{outline:3px solid var(--field);outline-offset:2px}button:disabled{opacity:.4;cursor:default}
+kbd{font:inherit;font-weight:400;opacity:.65;margin-inline-start:6px}
+details{font-size:14px;color:var(--soft)}summary{cursor:pointer;min-height:28px}details p{margin:4px 0;max-width:75ch;white-space:pre-wrap;overflow-wrap:anywhere}
+.end{display:grid;gap:18px;align-content:start}.end ul{list-style:none;margin:0;padding:0;display:grid}.end li{display:flex;gap:14px;justify-content:space-between;border-top:1px solid var(--line);padding:12px 0}.end li span{flex:none;font-weight:600}.end li.dropped{color:var(--soft)}
+.end code{background:var(--stage);border-radius:8px;padding:12px 14px;display:block;overflow:auto;font-size:14px}
+main.out{animation:out .16s ease-in forwards}@keyframes out{to{opacity:0;transform:translateX(var(--to,30px))}}
+@media(max-width:700px){.stage{grid-template-columns:1fr;flex:none;min-height:0}.pic{overflow:visible;grid-template:auto/minmax(0,1fr)}.pic img{width:100%;max-height:none}.stage figure{display:none}.stage figure.on{display:flex}.flip{display:flex;border:1px solid var(--line);border-radius:12px;padding:3px}.flip button{flex:1;min-height:40px;border:0;border-radius:9px;padding:0}.flip button[aria-pressed=true]{background:var(--ink);color:var(--bg)}kbd{display:none}footer button{padding:0 12px}}
+@media(prefers-reduced-motion:reduce){main.out{animation:none}}
+</style>
+</head>
+<body>
+<header><b id="head"></b><span id="sub"></span><span class="n" id="count"></span></header>
+<main id="main" aria-live="polite"></main>
+<footer id="foot"></footer>
+<script nonce="NONCE" id="night" type="application/json">{"cards":[]}</script>
+<script nonce="NONCE">
+{
+const N = JSON.parse(document.getElementById("night").textContent);
+const zh = (N.lang || "zh") === "zh";
+const t = (a, b) => (zh ? a : b);
+document.documentElement.lang = zh ? "zh" : "en";
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter((k) => k !== undefined && k !== "")); return e; };
+const cards = N.cards;
+let at = 0, side = "after", busy = false, note = "";
+const next = () => { at = cards.findIndex((c) => c.state === "new"); if (at < 0) at = cards.length; };
+next();
+$("head").textContent = N.title || t("昨晚修好的", "Fixed last night");
+const people = (N.people || []).length;
+$("sub").textContent = N.sub || (people ? t(`${people} 个没见过它的人用了一晚，撞到 ${N.snagCount} 处`, `${people} strangers used it, ${N.snagCount} things got in their way`) : "");
+const picture = (src, text, label, cls) => el("figure", { className: cls }, el("figcaption", { textContent: label }), el("div", { className: "pic" }, src ? el("img", { src, alt: label }) : el("pre", { textContent: text || "" })));
+async function act(state) {
+	if (busy || at >= cards.length) return;
+	busy = true;
+	const c = cards[at];
+	note = "";
+	if (N.live) {
+		try {
+			const r = await (await fetch("act", { method: "POST", headers: { "content-type": "application/json", "x-tna": N.live }, body: JSON.stringify({ id: c.id, state }) })).json();
+			if (!r.ok) note = r.why; else if (r.branch) N.branch = r.branch;
+			c.state = r.ok ? state : "stuck";
+			c.why = r.ok ? "" : r.why;
+		} catch { note = t("没存上：命令行那头已经关了", "Not saved: the command that serves this page has stopped"); busy = false; return draw(); }
+	} else c.state = state;
+	$("main").style.setProperty("--to", state === "kept" ? "40px" : "-40px");
+	$("main").classList.add("out");
+	setTimeout(() => { $("main").classList.remove("out"); busy = false; side = "after"; next(); draw(); $("main").scrollTop = 0; }, matchMedia("(prefers-reduced-motion:reduce)").matches ? 0 : 160);
+}
+function back() {
+	const done = cards.map((c, i) => [c, i]).filter(([c]) => c.state !== "new");
+	if (!done.length || N.live) return;
+	at = done.at(-1)[1]; cards[at].state = "new"; draw();
+}
+function draw() {
+	const main = $("main"), foot = $("foot");
+	main.className = "";
+	$("count").textContent = at < cards.length ? `${at + 1} / ${cards.length}` : "";
+	if (at >= cards.length) {
+		const kept = cards.filter((c) => c.state === "kept");
+		main.className = "end";
+		const text = cards.map((c) => `${{ kept: t("留", "keep"), dropped: t("扔", "drop"), stuck: t("没叠上", "stuck") }[c.state]}  ${c.title}`).join("\n");
+		main.replaceChildren(
+			el("h1", { textContent: cards.length ? t(`留下 ${kept.length} 件，扔掉 ${cards.length - kept.length} 件`, `Kept ${kept.length}, dropped ${cards.length - kept.length}`) : t("昨晚没有要给你看的", "Nothing to show from last night") }),
+			N.branch && kept.length ? el("code", { textContent: `git merge ${N.branch}` }) : "",
+			el("ul", {}, ...cards.map((c) => el("li", { className: c.state }, c.title + (c.state === "stuck" && c.why ? ` (${c.why})` : ""), el("span", { textContent: { kept: t("留", "Kept"), dropped: t("扔", "Dropped"), stuck: t("没叠上", "Didn't fit") }[c.state] })))),
+		);
+		foot.replaceChildren(...(N.live || !cards.length ? [] : [el("button", { className: "keep", textContent: t("复制我的选择", "Copy my choices"), onclick: (e) => navigator.clipboard.writeText(text).then(() => { e.target.textContent = t("复制好了", "Copied"); }, () => { e.target.textContent = t("复制不了，直接告诉我就行", "Couldn't copy"); }) }), el("button", { className: "back", textContent: t("退一步", "Undo"), onclick: back })]));
+		return;
+	}
+	const c = cards[at];
+	const flip = (name, label) => el("button", { textContent: label, ariaPressed: String(side === name), onclick: () => { side = name; draw(); } });
+	const said = el("p", { className: "said" });
+	said.append(el("b", { textContent: t("有人撞到：", "What someone hit: ") }), c.happened, document.createElement("br"), el("b", { textContent: t("现在：", "Now: ") }), c.now);
+	const stage = el("div", { className: "stage" }, picture(c.beforeSrc, c.beforeText, t("原来", "Before"), side === "before" ? "on" : ""), picture(c.afterSrc, c.afterText, t("现在", "After"), "now" + (side === "after" ? " on" : "")));
+	const more = el("details", {}, el("summary", { textContent: t(`改了 ${c.files} 个文件，+${c.added} -${c.removed}`, `${c.files} files, +${c.added} -${c.removed}`) }), c.again ? el("p", { textContent: t("换个人再用一遍，他说：", "Someone else tried again: ") + c.again }) : "", c.steps ? el("p", { textContent: t("自己试：", "Try it: ") + c.steps }) : "");
+	main.replaceChildren(el("h1", { textContent: c.title }), said, el("div", { className: "flip" }, flip("before", t("原来", "Before")), flip("after", t("现在", "After"))), stage, more, note ? el("p", { className: "said", textContent: note }) : "");
+	foot.replaceChildren(
+		el("button", { className: "drop", onclick: () => act("dropped") }, t("扔", "Drop"), el("kbd", { textContent: "←" })),
+		el("button", { className: "keep", onclick: () => act("kept") }, t("留", "Keep"), el("kbd", { textContent: "→" })),
+		N.live ? "" : el("button", { className: "back", textContent: t("退一步", "Undo"), disabled: !cards.some((x) => x.state !== "new"), onclick: back }),
+	);
+}
+addEventListener("keydown", (e) => { if (e.metaKey || e.ctrlKey || e.altKey) return; if (e.key === "ArrowRight") act("kept"); else if (e.key === "ArrowLeft") act("dropped"); else if (e.key === " " && at < cards.length && e.target.tagName !== "BUTTON" && e.target.tagName !== "SUMMARY") { e.preventDefault(); side = side === "after" ? "before" : "after"; draw(); } });
+let x0 = null;
+addEventListener("touchstart", (e) => { x0 = e.touches.length === 1 ? [e.touches[0].clientX, e.touches[0].clientY] : null; }, { passive: true });
+addEventListener("touchend", (e) => { if (!x0) return; const dx = e.changedTouches[0].clientX - x0[0], dy = e.changedTouches[0].clientY - x0[1]; x0 = null; if (Math.abs(dx) > 90 && Math.abs(dx) > 2.5 * Math.abs(dy)) act(dx > 0 ? "kept" : "dropped"); }, { passive: true });
+draw();
+}
+</script>
+</body>
+</html>

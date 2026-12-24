@@ -2,6 +2,7 @@
 import { h, icon } from "../dom.js";
 import { labels, tr, ts } from "../i18n.js";
 import { button, field, input, select, tag } from "../ui.js";
+import { stopVoice, voiceButton, voiceNotice } from "../voice.js";
 
 const state = { result: undefined, direct: false, moving: false, targets: [], needProject: false };
 const HEAD = labels({ attached: "归到已有任务", created: "新建了任务", undone: "已撤销", chat: "没有建任务", ask: "归到哪里？" });
@@ -18,15 +19,23 @@ export function delegateBar(ctx) {
 	const send = () => ctx.act("delegate", async () => {
 		const text = ctx.draft("delegate:text", "").trim();
 		if (!text) return;
+		stopVoice();
 		const project = ctx.draft("delegate:project", fallback);
 		const kind = ctx.draft("delegate:kind", "");
 		// 发送时再认一次对象：刚改完选择、还没重绘就按了回车，也不能发错地方
 		const to = target();
-		state.result = await ctx.api.write("/messages", to ? { text, taskId: to.id } : { text, ...(project ? { project } : {}), ...(kind ? { kind } : {}) });
+		// 判断归到哪要等模型：框先腾出来，人可以接着打下一句
+		ctx.clearDraft("delegate:text");
+		ctx.render();
+		try {
+			state.result = await ctx.api.write("/messages", to ? { text, taskId: to.id } : { text, ...(project ? { project } : {}), ...(kind ? { kind } : {}) });
+		} catch (err) {
+			ctx.setDraft("delegate:text", [text, ctx.draft("delegate:text", "")].filter(Boolean).join("\n"));
+			throw err;
+		}
 		state.direct = Boolean(to);
 		state.moving = false;
 		state.needProject = false;
-		ctx.clearDraft("delegate:text");
 		await ctx.reload();
 	});
 	const form = h("form", {
@@ -52,15 +61,16 @@ export function delegateBar(ctx) {
 			task && select(ctx, toKey, [["this", tr`发给这个任务`], ["auto", tr`交办别的事`]], { initial: "this", ariaLabel: tr`发给谁` }),
 			!direct && [
 				select(ctx, "delegate:project", [["", tr`项目自动判断`], ...ctx.projects.map((p) => [p.id, p.name])], { initial: fallback, ariaLabel: tr`项目` }),
-				select(ctx, "delegate:kind", [["", tr`类型自动`], ["task", tr`任务`], ["requirement", tr`需求`]], { ariaLabel: tr`类型` }),
+				select(ctx, "delegate:kind", [["", tr`类型自动`], ["task", tr`单个任务`], ["requirement", tr`需求`]], { ariaLabel: tr`类型` }),
 			],
 			h("span", { className: "hint keys" }, tr`回车发送，Shift+回车换行`),
+			voiceButton(ctx, "delegate:text"),
 			h("button", { type: "submit", className: "send", disabled: ctx.isBusy("delegate"), ariaLabel: ctx.isBusy("delegate") ? tr`发送中` : tr`发送`, title: tr`发送` },
 				ctx.isBusy("delegate") ? h("span", { className: "spinner" }) : icon("send"))));
 	return h("div", { className: "composer" },
 		ctx.sheetOpen && h("div", { className: "sheet-head" }, h("strong", null, tr`交办新任务`),
 			h("button", { type: "button", className: "icon-btn", ariaLabel: tr`关闭`, title: tr`关闭（Esc）`, on: { click: ctx.closeSheet } }, icon("close"))),
-		state.result && resultPanel(ctx, state.result), form);
+		state.result && resultPanel(ctx, state.result), voiceNotice(ctx, "delegate:text"), form);
 }
 
 function resultPanel(ctx, result) {
@@ -103,6 +113,7 @@ function resultPanel(ctx, result) {
 	}
 	// 判断错了也不能丢：原话还在服务端，一步就能建成任务
 	if (result.action === "chat") actions.push(button(ctx, tr`仍然建任务`, newTask, { busyKey: "delegate" }));
+	if (result.canRecreate) actions.push(button(ctx, tr`另建新任务`, newTask, { busyKey: "delegate" }));
 	return h("div", { className: "delegate-result", role: "status" },
 		h("div", { className: "delegate-line" },
 			tag(state.direct && result.action === "attached" ? tr`已补充给` : HEAD[result.action] ?? String(result.action)),
@@ -112,7 +123,7 @@ function resultPanel(ctx, result) {
 		result.action === "ask" && h("ul", { className: "candidates" },
 			(result.options ?? []).map((o) => h("li", null,
 				button(ctx, o.title, () => follow("reassign", { taskId: o.taskId }), { busyKey: "delegate" }),
-				h("span", { className: "hint" }, `${Math.round(o.confidence * 100)}% · ${ts(o.reason)}`))),
+				o.confidence > 0 && h("span", { className: "hint" }, `${Math.round(o.confidence * 100)}% · ${ts(o.reason)}`))),
 			h("li", null, button(ctx, tr`新任务`, newTask, { kind: "primary", busyKey: "delegate" }))),
 		state.needProject && h("div", { className: "row" },
 			field(tr`建在哪个项目（选好后再点一次）`, select(ctx, "delegate:newproject", ctx.projects.map((p) => [p.id, p.name]), { initial: ctx.projects[0]?.id }))),

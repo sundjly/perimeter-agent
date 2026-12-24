@@ -23,11 +23,20 @@ export function formatTime(ts: number): string;
 export function formatUsd(n: number): string;
 export function formatSample(item: { unit: string; numerator: number; denominator: number }): string;
 export function formatMetric(item: { value: number | null; unit: string }): string;
+export function goalState(item: { value: number | null; goal?: { op: string; value: number } }): "met" | "missed" | undefined;
+export function niceMax(value: number, unit: string): number;
 export function doneCount(progress: { total: number; byState: Partial<Record<string, number>>; blocked: unknown[] }): number;
 export function progressText(progress: { total: number; byState: Partial<Record<string, number>>; blocked: unknown[] }): string;
+export function agentOptions(agents: { id: string; name: string; model?: string; models?: string[] }[]): [string, string][];
+export function parseExecutor(value: string): { agent: string; model?: string };
+export function executorName(agents: { id: string; name: string }[], executor: string): string;
 export function dropSubtask(form: any, subtask: any): void;
 export function restoreSubtask(form: any, entry: any): void;
 export function droppedRepos(draft: any, form: any): Set<string>;
+export function addSubtask(form: any, draft: any, step?: { goal?: string; repo?: string; executor?: string; dependsOn?: string[] }): void;
+export function splitTask(form: any, draft: any): void;
+export function orderOptions(form: any, subtask: any): [string, string][];
+export function executorValue(choice?: { agent: string; model?: string }): string;
 export function createLatest(): (key: string) => () => boolean;
 export function isStale(current: number | undefined, next: number | undefined): boolean;
 export function decisionTiming(request: { timeout: { afterMin: number; defaultOption: number | "keep_waiting" }; options: { label: string }[]; createdAt: number }, now: number): string;
@@ -40,14 +49,19 @@ export function batchEligibility(card: object): string;
 export function describeChanges(before: object | undefined, after: object | undefined): string[];
 export interface FormCriterion { key: string; id?: string; text: string; check: "machine" | "human"; checkId?: string; repo?: string; command?: string }
 export interface ContractForm {
+	/** 再找谁各做一份，值同 agentOptions */
+	rivals: string[];
 	criteria: FormCriterion[];
 	constraints: string;
 	budget: { timeMin: string; costUsd: string; interrupts: string };
 	autonomy: string;
 	size: string;
-	subtasks: { key: string; goal: string; repo: string; criteriaIds: string[]; dependsOn: string[] }[];
+	subtasks: { key: string; goal: string; repo: string; criteriaIds: string[]; dependsOn: string[]; executor: string; mine?: boolean }[];
+	dropped: object[];
+	executor: string;
 	added: number;
 }
+export function rivalOptions(agents: object[], task: object, form: ContractForm): [string, string][];
 export function contractForm(task: object): ContractForm;
 export function contractEdited(base: ContractForm, form: ContractForm): boolean;
 export function rebaseContract(base: ContractForm, mine: ContractForm, task: object): ContractForm;

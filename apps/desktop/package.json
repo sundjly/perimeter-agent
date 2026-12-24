@@ -1,0 +1,27 @@
+{
+  "name": "tna-desktop",
+  "productName": "TNA",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "TNA for macOS, Windows and Linux",
+  "author": "TNA contributors",
+  "homepage": "https://github.com/sundjly/perimeter-agent",
+  "license": "Apache-2.0",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "node scripts/prepare.js && electron .",
+    "test": "node --test --test-reporter=spec \"test/*.test.js\"",
+    "prepare:server": "node scripts/prepare.js",
+    "dist": "node scripts/prepare.js && electron-builder --publish never",
+    "smoke": "node scripts/smoke.js"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "playwright-core": "^1.60.0"
+  }
+}

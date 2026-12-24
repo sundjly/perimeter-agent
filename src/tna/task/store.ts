@@ -1,5 +1,5 @@
 import { canonicalJson, hashOf, TnaDb, TnaError } from "../db.ts";
-import type { Actor, Ctx, EffectClass, Task, TaskEvent, TaskEventBody, TaskState } from "../types.ts";
+import { type Actor, type Ctx, type EffectClass, recordedActor, type Task, type TaskEvent, type TaskEventBody, type TaskState } from "../types.ts";
 import { applyEvent, assertAllowed, LIVE_STATES, scopeWithin } from "./machine.ts";
 
 /** 事件溯源存储：task_events 是真相源，tna_tasks / deps / effects 是同事务写入的投影 */
@@ -150,13 +150,14 @@ export class TaskStore {
 	}
 
 	#appendOne(ctx: Ctx, taskId: string, task: Task | undefined, body: TaskEventBody): Task {
-		assertAllowed(task, body, ctx.actor, { requireTwoPeople: this.#requireTwoPeople });
+		const actor = recordedActor(ctx.actor);
+		assertAllowed(task, body, actor, { requireTwoPeople: this.#requireTwoPeople });
 		this.#assertCrossTask(ctx, taskId, task, body);
 		const t = ctx.tenantId;
 		const last = this.#db.get<{ seq: number; hash: string }>("SELECT seq, hash FROM tna_task_events WHERE tenant_id=? AND task_id=? ORDER BY seq DESC LIMIT 1", t, taskId);
 		const partial = {
 			tenantId: t, taskId, seq: (last?.seq ?? 0) + 1, gseq: this.#maxGseq() + 1, at: this.#db.clock.now(),
-			actor: { kind: ctx.actor.kind, id: ctx.actor.id }, body, prevHash: last?.hash ?? "",
+			actor, body, prevHash: last?.hash ?? "",
 		};
 		const event: TaskEvent = { ...partial, hash: eventHash(partial) };
 		this.#db.run(
@@ -232,6 +233,11 @@ export class TaskStore {
 					throw new TnaError("forbidden", "继承契约不得引入父契约没有的命令");
 				}
 				if (body.contract.autonomy > parent.contract.autonomy) throw new TnaError("forbidden", "继承契约的自主等级不得高于父任务");
+				return;
+			}
+			case "autonomy.changed": {
+				const parentId = task!.relations.parent;
+				if (parentId !== undefined && body.level > this.get(ctx, parentId).contract!.autonomy) throw new TnaError("forbidden", "子任务的自主等级不得高于父任务");
 				return;
 			}
 			case "effect.intended": {
@@ -336,6 +342,11 @@ export class TaskStore {
 		const task = this.#fold(this.#rows(ctx.tenantId, taskId, 1, seq).map(toEvent));
 		if (!task) throw new TnaError("not_found", "该序号之前任务不存在");
 		return task;
+	}
+
+	/** 那一刻（含）为止的最后一条任务内序号；那时任务还不存在则为 0 */
+	seqAt(ctx: Ctx, taskId: string, time: number): number {
+		return this.#db.get<{ n: number }>("SELECT COALESCE(MAX(seq), 0) AS n FROM tna_task_events WHERE tenant_id=? AND task_id=? AND at<=?", ctx.tenantId, taskId, time)!.n;
 	}
 
 	#fold(events: TaskEvent[]): Task | undefined {

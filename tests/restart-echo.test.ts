@@ -210,6 +210,8 @@ test("重启恢复：续跑任务链仍在跑时发 prompt，受理（带 text �
 			// placed 回显照常到达（durable 放置时机未变），排队条目随放置清空
 			await waitForUserEcho(next.events, NEW_TEXT, "placed 回显（等续跑链结束）");
 			assert.ok(next.events.some((event) => event.type === "message.end" && event.text === RESUMED_TEXT), "续跑 run 应已结束");
+			// 同一次提交里先发消息、再发队列更新，两者是两帧：回显到了，清空那一帧可能还在路上
+			await wait(() => next.events.reduce(reduce, initialState()).inbox.length === 0, "placed 后排队条目应清空", 5_000);
 			const finalState = next.events.reduce(reduce, initialState());
 			assert.deepEqual(finalState.inbox, [], "placed 后排队条目应清空");
 			assert.ok(finalState.messages.some((message) => message.role === "user" && message.text === NEW_TEXT && message.actor === "owner"),
@@ -347,15 +349,16 @@ test("出口预算（r1）：忙时排队 33 条 64KiB 控制字符 prompt —�
 
 			first.ws.send(JSON.stringify({ type: "prompt", text: "慢任务", requestId: "busy" }));
 			await wait(() => first.events.some((event) => event.type === "agent.start"), "busy run start");
-			// 服务端限速 20 条/秒：60ms/条（16.7 条/秒）分批发送，33 条全部 followUp 排队
+			const queued = () => first.events.findLast((event): event is Extract<ClientEvent, { type: "inbox.update" }> => event.type === "inbox.update")?.items.length ?? 0;
+			// 服务端限速 20 条/秒，按收到的时刻计：60ms/条（16.7 条/秒），且上一条入队了才发下一条 ——
+			// 否则服务端停顿 200ms 以上，积压的几条会挤进同一秒，触发限速断连
 			for (let i = 0; i < COUNT; i++) {
 				first.ws.send(JSON.stringify({ type: "prompt", text: BIG, requestId: `q${i}` }));
 				await new Promise((resolve) => setTimeout(resolve, 60));
+				await wait(() => closed !== undefined || queued() > i, `第 ${i + 1} 条进入服务端队列`, 15_000);
+				assert.equal(closed, undefined, "排队期间连接不得被关闭");
 			}
-			await wait(() => {
-				const updates = first.events.filter((event): event is Extract<ClientEvent, { type: "inbox.update" }> => event.type === "inbox.update");
-				return updates.length > 0 && (updates.at(-1)?.items.length ?? 0) >= COUNT;
-			}, "33 条全部进入服务端队列", 15_000);
+			assert.ok(queued() >= COUNT, "33 条全部进入服务端队列");
 			assert.equal(closed, undefined, "现有连接不得被 1009/1013 关闭（r1 前全量文本会撞 2MiB 帧上限）");
 			assert.ok(maxFrame < DEFAULT_LIMITS.maxFrameBytes, `帧字节必须 < maxFrameBytes(2MiB)，实际 ${maxFrame}`);
 			// 预览预算推导上界：8 项×2KiB×6（JSON 最坏转义）≈ 96KiB + 快照固定面 96KiB 余量

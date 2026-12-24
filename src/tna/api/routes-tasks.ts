@@ -6,7 +6,7 @@ import { TASK_STATES, type Task, type TaskState } from "../types.ts";
 import type { TnaAppPort } from "./app-port.ts";
 import { notFound, Reply, sendJson } from "./http.ts";
 import { route, type ApiRequest, type Route } from "./router.ts";
-import { AUTONOMY, ID, intText, onTask } from "./routes-common.ts";
+import { AUTONOMY, EXECUTOR, ID, intText, onTask } from "./routes-common.ts";
 import { arr, bool, int, invalid, num, obj, oneOf, opt, str, type Schema } from "./schema.ts";
 import type { View } from "./views.ts";
 
@@ -23,6 +23,8 @@ const SURFACE = oneOf(["contract", "decision", "review", "other"]);
 const MS = int(0, 24 * 3600_000);
 const VERSION = int(0, Number.MAX_SAFE_INTEGER);
 const INSPECTED = arr(str(64), 16);
+/** 截图上框选的范围，相对图片宽高 */
+const REGION = obj({ x: num(0, 1), y: num(0, 1), w: num(0, 1), h: num(0, 1) });
 const REASON = obj({ reason: TEXT });
 
 const CONFIRM = obj({
@@ -34,7 +36,9 @@ const CONFIRM = obj({
 	constraints: opt(arr(TEXT, 100)),
 	budget: opt(obj({ timeMin: num(0, 1e6), costUsd: num(0, 1e6), interrupts: int(0, 1000) })),
 	autonomy: opt(oneOf(AUTONOMY)),
-	subtasks: opt(arr(obj({ key: ID, goal: TEXT, repo: ID, criteriaIds: arr(ID, 100), dependsOn: arr(ID, 100) }), 50)),
+	executor: opt(EXECUTOR),
+	rivals: opt(arr(EXECUTOR, 3)),
+	subtasks: opt(arr(obj({ key: ID, goal: TEXT, repo: ID, criteriaIds: arr(ID, 100), dependsOn: arr(ID, 100), executor: opt(EXECUTOR) }), 50)),
 });
 
 const stateList: Schema<TaskState[]> = (v, p) => (typeof v === "string" ? v.split(",") : invalid(p, "必须是逗号分隔的状态"))
@@ -47,6 +51,20 @@ export function messageView(view: View, result: MessageResult) {
 		...(taskId !== undefined && view.canRead(taskId) ? { task: view.summary(view.task(taskId)) } : {}),
 		...(options ? { options: options.filter((o) => view.canRead(o.taskId)) } : {}),
 	};
+}
+
+/** 不带时区的时间会按服务器本地理解，宁可拒绝 */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+
+/** 重放出的历史快照：只有任务本身，不带现在的进度、子任务与可据以操作的摘要 */
+function pastTask(app: TnaAppPort, view: View, current: Task, at: string) {
+	const seqGiven = /^[1-9]\d{0,14}$/.test(at) ? Number(at) : undefined;
+	const time = seqGiven === undefined && ISO_TIME.test(at) ? Date.parse(at) : undefined;
+	if (seqGiven === undefined && (time === undefined || Number.isNaN(time))) invalid("at", "要给事件序号或带时区的 ISO 时间");
+	const seq = Math.min(current.version, seqGiven ?? app.store.seqAt(view.ctx, current.id, time!));
+	if (seq === 0) throw notFound();
+	const past = app.store.at(view.ctx, current.id, seq);
+	return { task: view.publicTask(past), history: { seq, time: app.store.events(view.ctx, current.id, seq)[0]!.at, version: current.version, readOnly: true as const } };
 }
 
 /** 只由看得见的子任务构成的聚合进度 */
@@ -130,14 +148,19 @@ async function stillRunning(work: Promise<unknown>, ms: number): Promise<boolean
 	}
 }
 
-export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] {
+export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAlert: (r: ApiRequest) => object | undefined = () => undefined, practice = false): Route[] {
 	const command = <B>(path: string, body: Schema<B> | undefined, run: (r: ApiRequest<B>, id: string) => Task) =>
 		route("POST", `/tasks/:id/${path}`, body ? { body } : {}, (r) => onTask(r, (id) => run(r as ApiRequest<B>, id)));
 
 	return [
 		route("GET", "/me", {}, (r) => ({
-			actor: r.ctx.actor.id, tenantId: r.ctx.tenantId, mode: r.caller.via === "token" ? "demo" : "production",
+			actor: r.ctx.actor.id, tenantId: r.ctx.tenantId, mode: r.caller.via === "token" ? "demo" : r.caller.via === "access" ? "token" : "production",
+			...(r.caller.device ? { device: { id: r.caller.device.id, name: r.caller.device.name, platform: r.caller.device.platform } } : {}),
+			...(r.caller.access ? { agent: r.ctx.actor.via, scopes: r.caller.access.scopes } : {}),
 			...(r.caller.csrfToken === undefined ? {} : { csrfToken: r.caller.csrfToken }), admin: app.isAdmin(r.ctx),
+			// 只有一个固定执行端时没得选
+			...(app.agents().length ? { agents: app.agents() } : {}),
+			...(practice ? { practice } : {}),
 		})),
 		route("GET", "/projects", {}, (r) => ({
 			projects: app.projects(r.ctx).map((p) => ({
@@ -168,8 +191,10 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 		route("GET", "/tasks", {
 			query: { project: opt(ID), state: opt(stateList), parent: opt(ID), kind: opt(oneOf(["task", "requirement"])), limit: opt(intText(1, 200)), before: opt(ID) },
 		}, (r) => listTasks(app, r)),
-		route("GET", "/tasks/:id", {}, (r) => {
+		route("GET", "/tasks/:id", { query: { at: opt(str(40)) } }, (r) => {
 			const task = r.view.task(r.params.id!);
+			if (r.query.at !== undefined) return pastTask(app, r.view, task, r.query.at);
+			app.observed(r.ctx, task.id);
 			const children = readableChildren(r.view, task);
 			return {
 				task: r.view.publicTask(task), summary: r.view.summary(task),
@@ -185,9 +210,13 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 		}),
 		route("GET", "/tasks/:id/brief", {}, (r) => {
 			const task = r.view.task(r.params.id!);
-			const brief = app.tasks.brief(r.ctx, task.id);
+			const brief = app.tasks.brief(r.ctx, task.id, (id) => r.view.canRead(id));
 			const waiting = r.view.publicTask(task).waitingOn?.reason;
-			const safe = r.view.scrubFor(task, { ...brief, ...(waiting === undefined ? {} : { waiting }) });
+			const latest = task.manifests.at(-1);
+			// 只数条数，任务看得见就够了
+			const forms = latest === undefined ? [] : app.memory.store.getManifest(r.ctx.tenantId, latest)?.manifest.items.map((i) => i.form) ?? [];
+			const context = { full: forms.filter((f) => f === "full" || f === "summary_with_pointer").length, index: forms.filter((f) => f === "index").length, native: forms.filter((f) => f === "native").length };
+			const safe = r.view.scrubFor(task, { ...brief, ...(waiting === undefined ? {} : { waiting }), ...(forms.length ? { context } : {}) });
 			return { brief: safe, markdown: renderBrief(safe) };
 		}),
 		route("GET", "/tasks/:id/artifacts/:artifactId", {}, (r) => {
@@ -220,14 +249,21 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 		command("submit", obj({ summary: TEXT }), (r, id) => app.submitManual(r.ctx, id, r.body.summary)),
 		command("handoff", obj({ to: ID, note: str(4000, 0) }), (r, id) => app.handoff(r.ctx, id, r.body.to, r.body.note)),
 		command("autonomy", obj({ level: oneOf(AUTONOMY), reason: TEXT }), (r, id) => app.setAutonomy(r.ctx, id, r.body.level, r.body.reason)),
+		command("executor", obj({ executor: EXECUTOR, reason: TEXT }), (r, id) => app.setExecutor(r.ctx, id, r.body.executor, r.body.reason)),
 		command("defects", obj({ description: TEXT }), (r, id) => app.reportDefect(r.ctx, id, r.body.description)),
 
 		route("GET", "/inbox", {}, (r) => {
 			const inbox = app.inbox(r.ctx);
+			// 决定可以直接在收件箱里做：看到列表就算打开了那个任务
+			for (const i of inbox.items) if (i.category === "decision" && r.view.canRead(i.taskId)) app.observed(r.ctx, i.taskId);
 			const shape = (items: typeof inbox.items) => items.filter((i) => r.view.canRead(i.taskId)).map((i) =>
 				r.view.scrubFor(r.view.task(i.taskId), { ...i, blocking: r.view.blocking(i.taskId) }));
+			const budget = budgetAlert(r as ApiRequest);
 			return {
+				...(budget ? { budget } : {}),
 				...inbox, items: shape(inbox.items), digest: shape(inbox.digest),
+				// 练习里做不了的事：已经结束，不算在等人，但收件箱里要说一声
+				...(practice ? { practiceOnly: app.store.list(r.ctx, { states: ["cancelled"] }).filter((t) => t.practiceOnly && r.view.canRead(t.id)).map((t) => ({ taskId: t.id, goal: r.view.publicTask(t).intent.goal })) } : {}),
 				groups: inbox.groups.map((g) => ({ ...g, taskIds: g.taskIds.filter((id) => r.view.canRead(id)) })).filter((g) => g.taskIds.length > 1),
 			};
 		}),
@@ -249,11 +285,29 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 		}),
 		command("request-changes", obj({ expectedVersion: VERSION, summary: TEXT, commentIds: opt(arr(ID, 100)), cause: opt(CAUSE), theme: opt(str(200)), attentionMs: opt(MS) }),
 			(r, id) => app.requestChanges(r.ctx, id, r.body)),
+		route("POST", "/tasks/:id/findings/dismiss", { body: obj({ expectedVersion: VERSION, evidenceId: ID, reason: TEXT }) }, (r) => {
+			const task = r.view.task(r.params.id!);
+			// 父任务卡上的意见可能出自子任务：和看卡片一样，有看不见的就不让动
+			if (task.relations.children.some((id) => !r.view.canRead(id))) throw new TnaError("forbidden", "含有你无权查看的子任务，无法显示聚合审阅卡");
+			return onTask(r, (id) => app.dismissFinding(r.ctx, id, r.body));
+		}),
+		route("POST", "/tasks/:id/steps/:stepId/flag", {}, (r) => {
+			const task = r.view.task(r.params.id!);
+			if (task.relations.children.some((id) => !r.view.canRead(id))) throw new TnaError("forbidden", "含有你无权查看的子任务，无法显示聚合审阅卡");
+			return onTask(r, (id) => app.flagStep(r.ctx, id, r.params.stepId!));
+		}),
+		route("POST", "/projects/:id/step-filter", { body: obj({ on: bool }) }, (r) => {
+			if (!r.view.projectIds.has(r.params.id!)) throw notFound();
+			return app.setStepFilter(r.ctx, r.params.id!, r.body.on);
+		}),
 		command("reject", obj({ expectedVersion: VERSION, reason: TEXT, attentionMs: opt(MS) }), (r, id) => app.reject(r.ctx, id, r.body)),
 		route("POST", "/tasks/:id/comments", {
 			body: obj({
 				text: TEXT, cause: opt(CAUSE),
-				anchor: opt(obj({ artifactId: ID, path: opt(str(1024)), line: opt(int(0, 1e9)), selector: opt(str(1024)), quote: opt(str(4000, 0)) })),
+				anchor: opt(obj({
+					artifactId: ID, path: opt(str(1024)), line: opt(int(0, 1e9)), selector: opt(str(1024)), quote: opt(str(4000, 0)),
+					region: opt(REGION), viewport: opt(obj({ width: int(1, 10_000), height: int(1, 10_000) })),
+				})),
 			}),
 		}, (r) => {
 			r.view.task(r.params.id!);
@@ -301,11 +355,16 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number): Route[] 
 	];
 }
 
-export function sessionRoutes(login: (r: ApiRequest) => string, logout: (r: ApiRequest) => string): Route[] {
-	const withCookie = (cookie: string) => new Reply((res) => sendJson(res, 200, {}, { "set-cookie": cookie }));
+export function sessionRoutes(login: (r: ApiRequest) => string, logout: (r: ApiRequest) => string, logoutUrl: (r: ApiRequest) => string | undefined = () => undefined, grantCli: (r: ApiRequest, challenge: string) => string = () => ""): Route[] {
+	const withCookie = (cookie: string, body: object = {}) => new Reply((res) => sendJson(res, 200, body, { "set-cookie": cookie }));
 	return [
 		route("POST", "/session", {}, (r) => withCookie(login(r as ApiRequest))),
-		route("DELETE", "/session", {}, (r) => withCookie(logout(r as ApiRequest))),
+		route("POST", "/session/cli", { body: obj({ challenge: str(43, 43) }) }, (r) => ({ code: grantCli(r as ApiRequest, r.body.challenge) })),
+		route("DELETE", "/session", {}, (r) => {
+			// 先取地址：登出之后就不知道是不是从 IdP 登进来的了
+			const url = logoutUrl(r as ApiRequest);
+			return withCookie(logout(r as ApiRequest), url === undefined ? {} : { logoutUrl: url });
+		}),
 	];
 }
 

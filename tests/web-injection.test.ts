@@ -34,6 +34,23 @@ function webSources(): { file: string; text: string }[] {
 		.map((f) => ({ file: f, text: readFileSync(join(WEB, f), "utf8") }));
 }
 
+/**
+ * 逐行登记的例外：
+ * - shell.js 拼的是电脑自己的界面代码（和直接打开时服务端给的是同一份文件），里面没有 agent 的输出
+ * - viewer.js 把方案稿放进空 sandbox 的框，和给地址时权限一样
+ */
+const KNOWN: Record<string, readonly string[]> = {
+	"tna/shell.js": ["new DOMParser().parseFromString(files[`/tna/${page}.html`], \"text/html\")", "document.documentElement.setAttribute(name, value)", "link.href = url(files[el.getAttribute(\"href\")], \"text/css\")"],
+	"tna/views/viewer.js": ["const frame = h(\"iframe\", locked);\n\tvoid fetch(url).then((r) => r.text()).then((text) => (frame.srcdoc = text));"],
+};
+function withoutKnown(file: string, text: string): string {
+	for (const line of KNOWN[file.replaceAll("\\", "/")] ?? []) {
+		assert.equal(text.split(line).length, 2, `${file} 里登记过的写法变了，要重新核对：${line}`);
+		text = text.replace(line, "");
+	}
+	return text;
+}
+
 test("解析假设成立 —— 否则下面几条是空转", () => {
 	const sources = webSources();
 	assert.ok(sources.length >= 2, `web/ 下只找到 ${sources.length} 个文件`);
@@ -52,7 +69,8 @@ test("不得用 innerHTML 一类的 HTML 注入接口渲染 agent 输出", () =>
 		/\b(innerHTML|outerHTML|insertAdjacentHTML|setHTMLUnsafe|srcdoc|createContextualFragment|parseFromString)\b|\bdocument\.write/;
 	// 不做注释过滤：与下面几条保持一致，且「注释里提到 innerHTML」本身
 	// 就该让人停下来看一眼（app.js 里那条说明性注释已相应改写）
-	for (const { file, text } of webSources()) {
+	for (const { file, text: source } of webSources()) {
+		const text = withoutKnown(file, source);
 		assert.ok(!banned.test(text), `${file} 用了 HTML 注入接口 —— agent 输出必须走 textContent`);
 	}
 });
@@ -63,8 +81,32 @@ test("不得引入 URL 型 sink —— agent 可控的值不能进 href/src/属�
 	const banned = /\.(href|src)\s*=|\bsetAttribute\s*\(|\blocation\.(assign|replace)\s*\(|\bwindow\.open\s*\(/;
 	for (const { file, text } of webSources()) {
 		if (!file.endsWith(".js")) continue;
-		assert.ok(!banned.test(text), `${file} 引入了 URL 型 sink —— 需要先有净化层再放行`);
+		assert.ok(!banned.test(withoutKnown(file, text)), `${file} 引入了 URL 型 sink —— 需要先有净化层再放行`);
 	}
+});
+
+test("经 h() 设的地址只在登记过的地方，且都先核对过地址", () => {
+	// h() 是属性赋值，上一条看不见它。新增一处要先有核对，再来这里登记
+	const known: Record<string, [count: number, check: RegExp]> = {
+		"tna/dom.js": [2, /protocol === "https:"\)\) return false;\n\th\("a"[\s\S]*Number\.isInteger\(n\)[^\n]* return false;\n\th\("a", \{ href: `http:\/\/127\.0\.0\.1:\$\{n\}\/\?/],
+		"tna/views/release.js": [1, /if \(!\/\^https\?:.*\n\treturn h\("a"/],
+		"tna/views/proof.js": [2, /createObjectURL[\s\S]*LOCAL\.test\(u\)/],
+		"tna/views/admin.js": [1, /createObjectURL\(blob\);\n\th\("a"/],
+		"tna/views/takeover.js": [1, /editorLinks\(/],
+		// 协议写死，其余都经 URLSearchParams 编码
+		"tna/pair.js": [1, /new URLSearchParams\(\[\.\.\.addresses\(\)\.map\(\(u\) => \["url", u\]\)[^\n]*\n\treturn `tna:\/\/pair\?\$\{query\}`;[\s\S]*href: appLink\(\)/],
+		"tna/views/viewer.js": [1, /tna-sandbox.*\n[\s\S]*sandbox: "" \};\n[^\n]*\{ \.\.\.locked, src: url \}/],
+	};
+	const found: Record<string, number> = {};
+	for (const { file, text } of webSources()) {
+		if (!file.endsWith(".js")) continue;
+		const count = text.match(/[{,]\s*(href|src|srcset|formAction)\s*[:,}]/g)?.length ?? 0;
+		if (!count) continue;
+		const path = file.replaceAll("\\", "/");
+		found[path] = count;
+		assert.match(text, known[path]?.[1] ?? /(?!)/, `${path} 的地址没有核对`);
+	}
+	assert.deepEqual(found, Object.fromEntries(Object.entries(known).map(([file, [count]]) => [file, count])));
 });
 
 test("不得用 eval / new Function 一类的动态求值", () => {

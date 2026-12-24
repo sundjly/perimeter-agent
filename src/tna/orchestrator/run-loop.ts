@@ -3,10 +3,17 @@ import { TnaError } from "../db.ts";
 import type { BudgetDimension } from "../task/service.ts";
 import { IRREVERSIBLE_EFFECTS, type ChangeGroup, type DecisionRequest, type Task, type TaskEventBody } from "../types.ts";
 import { type ActiveRun, approversOf, clip, type Core, type Driver, errorText, type OrchState, writableRepos } from "./context.ts";
+import { anchorText, captureOptions } from "./evidence.ts";
+import { declareWait } from "./wait.ts";
+import { clearJournal, journal, journalNote, ranOutside, recordEffect } from "./journal.ts";
 import type { ApprovalRequest, RunHooks, RunOutcome, RunSpec, WorkspaceDiff } from "./ports.ts";
 import { buildFormatRepairPrompt, buildPlanPrompt, buildRunPrompt, type RunPromptInput, type RunReason } from "./prompt.ts";
 import { type AgentReport, parseReport } from "./report.ts";
 import { RunTrace } from "./run-trace.ts";
+import { grantStep, stepFilter } from "./triage.ts";
+import { type Base, baseFor, upstreamOf, workBase } from "./stack.ts";
+import { correctionNotes, usedLate } from "./rerun.ts";
+import { standingInstructions, syncTaskMemory } from "./task-memory.ts";
 import { AGENT_DECISION_TIMEOUT_MIN, MAX_COMMANDS_PER_TASK, MAX_LOST_RUNS, PLAN_TIMEOUT_MIN } from "./settings.ts";
 
 export function repoOf(core: Core, task: Task): string {
@@ -20,14 +27,17 @@ export function repoOf(core: Core, task: Task): string {
 const planApproved = (task: Task): boolean =>
 	task.decisionRequests.some((r) => r.kind === "plan_approval" && r.status === "resolved" && r.resolution?.option === 0);
 
-/** 网关侧没有逐步审批能力，L1 至少和 L2 一样先批计划 */
-export const needsPlan = (task: Task): boolean => (task.contract?.autonomy === "L1" || task.contract?.autonomy === "L2") && !planApproved(task);
+/** L1 是每一步都批：本机 agent 做得到；网关执行端没有逐步审批，至少和 L2 一样先批计划 */
+export const needsPlan = (core: Core, task: Task): boolean =>
+	(task.contract?.autonomy === "L2" || (task.contract?.autonomy === "L1" && core.executorOf(task).remote)) && !planApproved(task);
 
 /** 时长与费用超限即停；打断次数只在要再打断人时才算数 */
 export const spendExceeded = (core: Core, task: Task): BudgetDimension[] => core.tasks.checkBudget(task).exceeded.filter((d) => d !== "interrupts");
 
-export function compileManifest(core: Core, task: Task, runId: string, repo: string) {
+export function compileManifest(core: Core, task: Task, runId: string, repo: string, executor = core.executorOf(task)) {
 	const { intent } = task;
+	const files = executor.remote ? undefined : core.settings.repoCheckout?.(repo, core.sessionOf(task.tenantId, task.id, repo));
+	const kind = core.settings.agents?.list.find((a) => a.id === executor.agent)?.kind;
 	return core.memory.compileFor(core.sys(task.tenantId), {
 		id: task.id, taskType: task.taskType, project: task.project, goal: intent.goal,
 		...(intent.background ? { background: intent.background } : {}),
@@ -35,7 +45,10 @@ export function compileManifest(core: Core, task: Task, runId: string, repo: str
 		constraints: task.contract?.constraints ?? [],
 		namespaces: ["org", `user:${task.ownership.delegator}`, `project:${task.project}`, `procedural:${task.project}`],
 		delegator: task.ownership.delegator, repos: [repo],
-	}, { runId, model: core.settings.executorModel });
+	}, {
+		runId, model: executor.label, canExpand: core.settings.agentTools === true && !executor.remote,
+		...(files ? { checkout: { repo, ...files, ...(kind ? { agent: kind } : {}) } } : {}),
+	});
 }
 
 /** 归到本任务、但建任务之后才说的话：撤销归属后自然从提示词里消失 */
@@ -59,15 +72,20 @@ function unconsumedAnswers(task: Task, state: OrchState): DecisionRequest[] {
 		&& (r.status === "resolved" || r.status === "expired") && r.resolution && !state.answered.includes(r.id));
 }
 
-/** 换了全新会话后，历史只能靠提示词带过去 */
-function humanHistory(core: Core, task: Task): string {
-	const skip = new Set(task.decisionRequests.filter((r) => r.kind === "step_approval" || r.kind === "budget").map((r) => r.id));
-	const decisions = task.decisions.filter((d) => d.by.kind === "human" && !skip.has(d.requestId ?? ""))
-		.map((d) => `决定：${d.question} → ${d.choice}${d.rationale ? `（${d.rationale}）` : ""}`);
-	const changes = core.store.events(core.sys(task.tenantId), task.id).flatMap((e) => (e.body.type !== "changes.requested" ? [] : [
-		[`修改意见：${e.body.summary}`, ...e.body.commentIds.flatMap((id) => task.comments.find((c) => c.id === id && c.status !== "withdrawn")?.text ?? [])].join("\n"),
-	]));
-	return [...decisions, ...changes].join("\n");
+/** 历次指示占提示词的字节上限，放不下整个提示词时逐档收紧 */
+const HISTORY_BYTES = [20_000, 8000, 2000, 0];
+const HISTORY_FULL = 12;
+
+/** 全部带上；放不下先把早的缩短，再放不下才丢最早的，丢了几条如实返回 */
+function fitHistory(lines: readonly string[], max: number): { text: string; dropped: number } {
+	let out: string[] = [];
+	for (const short of [400, 80, 40]) {
+		out = lines.map((l, i) => (i < lines.length - HISTORY_FULL ? clip(l, short) : l));
+		if (Buffer.byteLength(out.join("\n")) <= max) return { text: out.join("\n"), dropped: 0 };
+	}
+	let used = 0;
+	const from = out.findLastIndex((l) => (used += Buffer.byteLength(l) + 1) > max) + 1;
+	return { text: out.slice(from).join("\n"), dropped: from };
 }
 
 /** 未处理评论里只有能操作任务的人写的、且没被要求修改的人略过的，才交给 agent */
@@ -76,18 +94,21 @@ function actionableComments(core: Core, task: Task, state: OrchState) {
 		&& core.mayAct({ tenantId: task.tenantId, actor: { kind: "human", id: c.by } }, task));
 }
 
-function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason, purpose: ActiveRun["purpose"], sections: RunPromptInput["sections"], answers: DecisionRequest[]): string {
+function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason, purpose: ActiveRun["purpose"], sections: RunPromptInput["sections"], answers: DecisionRequest[], base: Base | undefined): string {
 	const feedback = [
+		...(state.retracted ?? []).map((text) => `下面这段话当初归错了任务，已经撤销。把工作区和计划里只因它而做的改动拿掉；任务目标、验收标准和其他补充说明要求的保持不变：${text}`),
+		...correctionNotes(core, task, state.corrections ?? []),
 		state.feedback,
-		...actionableComments(core, task, state).map((c) => `评论（${c.by}）：${c.text}${
-			c.anchor?.path ? ` @${c.anchor.path}:${c.anchor.line ?? ""}` : ""}${c.anchor?.quote ? `（所指原文：${c.anchor.quote}）` : ""}`),
+		...actionableComments(core, task, state).map((c) => `评论（${c.by}）：${c.text}${anchorText(c.anchor)}`),
 		...attachedMessages(core, task).map((m) => m.ofParent
 			? `所属需求的原话（仅供了解背景：你只做上面契约里的这一部分，其他仓库由别的任务负责，不必提及也不必为它们预留代码）：${m.text}`
 			: `补充说明：${m.text}`),
 	].filter(Boolean).join("\n");
 	const prior = [task.checkpoints.at(-1)?.summary, state.progress].filter(Boolean).join("\n");
 	const { intent } = task;
+	const ran = journalNote(journal(core, task.tenantId, task.id));
 	const input = {
+		...(ran ? { ran } : {}),
 		task: {
 			id: task.id, title: task.title, taskType: task.taskType, project: task.project,
 			intent: { goal: intent.goal, ...(intent.background ? { background: intent.background } : {}), utteranceRefs: [] },
@@ -100,46 +121,122 @@ function buildPrompt(core: Core, task: Task, state: OrchState, reason: RunReason
 				...(a.resolution!.note ? { note: a.resolution!.note } : {}),
 			})),
 		} : {}),
-		...(state.replayHistory ? { history: humanHistory(core, task) } : {}),
+		...(base || state.moved ? { base: { ...(base ? { title: base.task.title } : {}), moved: state.moved === true } } : {}),
 		...(feedback ? { feedback } : {}),
 		...(reason !== "first" && prior ? { priorSummary: prior } : {}),
+		...(core.settings.agentTools && !core.executorOf(task).remote ? { memoryTools: true } : {}),
 	};
-	if (purpose === "plan") return buildPlanPrompt(input);
 	const approved = task.plan.length > 0 && planApproved(task) ? task.plan.map((p) => `- ${p.text}`).join("\n") : "";
-	return buildRunPrompt({ ...input, reason, ...(approved ? { approvedPlan: approved } : {}) });
+	const build = (history: string): string => {
+		const all = history ? { ...input, history } : input;
+		return purpose === "plan" ? buildPlanPrompt(all) : buildRunPrompt({ ...all, reason, ...(approved ? { approvedPlan: approved } : {}) });
+	};
+	if (task.runs === 0 && !state.replayHistory) return build("");
+	return withHistory(core, task, state.replayHistory === true, build);
+}
+
+/**
+ * 仍然有效的指示每一条都要到下一次运行：清单和反馈里没带到的补进历次指示里。
+ * 换了全新会话时整份都带。
+ */
+function withHistory(core: Core, task: Task, all: boolean, build: (history: string) => string): string {
+	const standing = standingInstructions(core, task);
+	const wanted = new Set<number>(all ? standing.keys() : []);
+	let prompt = build("");
+	for (;;) {
+		const before = wanted.size;
+		standing.forEach((d, i) => {
+			if (!prompt.includes(d.line) && !(d.changes && prompt.includes(d.quote))) wanted.add(i);
+		});
+		if (wanted.size === 0 || (wanted.size === before && !all)) return prompt;
+		const lines = standing.flatMap((d, i) => (wanted.has(i) ? [d.line] : []));
+		for (const max of HISTORY_BYTES) {
+			const fitted = fitHistory(lines, max);
+			try {
+				prompt = build(fitted.text);
+			} catch (err) {
+				if (max === 0 || !(err instanceof TnaError && err.code === "invalid_input")) throw err;
+				continue;
+			}
+			if (fitted.dropped > 0) noteDropped(core, task, fitted.dropped);
+			break;
+		}
+		// 补进历史可能挤掉资料段里原本带着的几条，再查一遍
+		if (wanted.size === before) return prompt;
+		all = false;
+	}
+}
+
+function noteDropped(core: Core, task: Task, dropped: number): void {
+	if (core.state(task.tenantId, task.id).historyDropped) return;
+	core.update(task.tenantId, task.id, (s) => { s.historyDropped = true; });
+	const { actor } = core.sys(task.tenantId);
+	core.append(task.tenantId, actor, task.id, {
+		type: "comment.added",
+		comment: { id: core.newId("cmt"), at: core.now(), by: actor.id, text: `这个任务的历次意见太多，提示词放不下：最早的 ${dropped} 条没有带给 agent。要保留的请再说一次，或另开任务`, status: "open" },
+	});
 }
 
 /** 记下 run.started 与本次运行的全部输入；返回 undefined = 预算已超，转入等待 */
 function prepareRun(core: Core, task: Task): ActiveRun | undefined {
 	const { tenantId, id } = task;
 	return core.tx(() => {
-		const state = core.state(tenantId, id);
+		const base = baseFor(core, task);
+		const stacked = upstreamOf(core, task) !== undefined || core.state(tenantId, id).baseTree != null;
+		const tree = base?.tree ?? null;
+		// 起点换了：只补报告块没有意义，得回去看代码
+		const state = !stacked ? core.state(tenantId, id) : core.update(tenantId, id, (s) => {
+			if (s.baseTree !== undefined && s.baseTree !== tree) {
+				s.moved = true;
+				s.nextReason = "upstream_changed";
+				delete s.repair;
+			}
+			s.baseTree = tree;
+		});
 		const repo = repoOf(core, task);
 		const runId = core.newId("run");
 		// 降了自主等级后，执行运行的格式修复也作废：先出计划
-		const repair = state.repair && (state.repair.purpose === "plan" || !needsPlan(task)) ? state.repair : undefined;
-		const purpose = repair?.purpose ?? (needsPlan(task) ? "plan" : "work");
+		const repair = state.repair && (state.repair.purpose === "plan" || !needsPlan(core, task)) ? state.repair : undefined;
+		const purpose = repair?.purpose ?? (needsPlan(core, task) ? "plan" : "work");
 		const reason: RunReason = state.nextReason ?? (task.state === "changes_requested" ? "changes" : task.runs === 0 ? "first" : "resumed");
+		const executor = core.executorOf(task, purpose);
 		const compiling = core.trace.begin(task, { kind: "context", name: "编译上下文", runId });
-		const { manifest, sections } = compileManifest(core, task, runId, repo);
+		syncTaskMemory(core, task, runId);
+		const { manifest, sections } = compileManifest(core, task, runId, repo, executor);
 		compiling.end("ok", { manifest: manifest.id, items: manifest.items.length, tokens: manifest.tokensUsed, tokenBudget: manifest.tokenBudget });
 		const answers = repair ? [] : unconsumedAnswers(task, state);
-		const prompt = repair ? buildFormatRepairPrompt(repair.reason) : buildPrompt(core, task, state, reason, purpose, sections, answers);
-		const agent = core.agent(tenantId).actor;
-		const started = core.append(tenantId, agent, id, { type: "run.started", runId, manifestId: manifest.id, model: core.settings.executorModel, reason });
+		const prompt = repair ? buildFormatRepairPrompt(repair.reason) : buildPrompt(core, task, state, reason, purpose, sections, answers, base);
+		const agent = core.agent(task).actor;
+		const started = core.append(tenantId, agent, id, { type: "run.started", runId, manifestId: manifest.id, model: executor.label, reason });
 		const exceeded = spendExceeded(core, started);
 		if (exceeded.length > 0) {
 			core.tasks.enterBudgetWait(core.sys(tenantId), id, exceeded);
 			return undefined;
 		}
+		const unknown = journal(core, tenantId, id).filter((e) => e.outside && e.status === "started");
+		if (unknown.length > 0) {
+			askUnknown(core, started, runId, unknown.map((e) => clip(e.action, 200)));
+			return undefined;
+		}
 		const run: ActiveRun = {
-			runId, repo, sessionRef: core.sessionOf(tenantId, id, repo), manifestId: manifest.id, purpose, approvers: approversOf(task),
+			runId, repo, executor, sessionRef: core.sessionOf(tenantId, id, repo), manifestId: manifest.id, purpose, approvers: approversOf(task),
 			promptBlob: core.memory.store.linkPrompt(tenantId, manifest.id, core.settings.db.putBlob(tenantId, prompt)),
+			...(stacked ? { base: workBase(core, base) } : {}),
 			// 只重写报告块的运行沿用原运行带过的内容
 			messageIds: repair?.messageIds ?? attachedMessages(core, task).map((m) => m.id),
 			answered: repair?.answered ?? answers.map((a) => a.id),
+			...(state.freshSession ? { freshSession: true } : {}),
 		};
-		core.update(tenantId, id, (s) => { s.activeRun = run; });
+		const given = [...run.messageIds, ...actionableComments(core, task, state).map((c) => c.id)];
+		// 更正里引了旧条目的原文：它被彻底删除时，这份提示词也得删
+		for (const c of state.corrections ?? []) core.memory.store.linkPrompt(tenantId, c.manifestId, run.promptBlob);
+		core.update(tenantId, id, (s) => {
+			s.activeRun = run;
+			s.consumed = [...new Set([...s.consumed ?? [], ...given])];
+			delete s.freshSession;
+			// 这次的提示词里已经写明了
+			for (const c of s.corrections ?? []) delete c.late;
+		});
 		return run;
 	});
 }
@@ -151,11 +248,19 @@ export function launchRun(core: Core, tenantId: string, taskId: string): void {
 	if (!run) return;
 	core.drive(tenantId, taskId, { runId: run.runId, parked: task.state === "waiting" }, async (driver) => {
 		const prompt = core.settings.db.getBlob(tenantId, run.promptBlob);
+		const executor = run.executor ?? core.executorOf(task, run.purpose);
 		const spec: RunSpec = {
-			runId: run.runId, tenantId, taskId, repo: run.repo, sessionRef: run.sessionRef, model: core.settings.executorModel,
+			runId: run.runId, tenantId, taskId, repo: run.repo, sessionRef: run.sessionRef, model: executor.label,
 			prompt: Buffer.from(prompt!.bytes).toString("utf8"), approvers: run.approvers,
+			...(executor.agent ? { agent: executor.agent } : {}), ...(executor.model ? { agentModel: executor.model } : {}),
+			...(run.base === undefined ? {} : { base: run.base }),
+			...(run.purpose === "work" ? { ran: ranOutside(journal(core, tenantId, taskId)) } : {}),
+			...(run.freshSession ? { freshConversation: true as const } : {}),
+			readOnly: run.purpose === "plan", stepApproval: task.contract?.autonomy === "L1",
+			...(task.contract ? { maxCostUsd: Math.max(0, task.contract.budget.costUsd - task.usage.costUsd) } : {}),
 		};
-		const trace = new RunTrace(core.trace, task, run, core.settings.executorModel);
+		driver.clock = { base: task.usage.activeMs, ms: 0, at: core.now(), charged: 0 };
+		const trace = new RunTrace(core.trace, task, run, executor.label);
 		let handle;
 		try {
 			handle = core.settings.executor.start(spec, hooksFor(core, driver, trace));
@@ -203,7 +308,9 @@ function hooksFor(core: Core, driver: Driver, trace: RunTrace): RunHooks {
 			core.tx(() => {
 				const task = core.store.get(core.sys(tenantId), taskId);
 				if (task.state === "accepted" || task.state === "cancelled") return;
-				const next = core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "usage.recorded", usage: delta, runId });
+				const overlap = Math.min(driver.clock?.charged ?? 0, delta.activeMs);
+				if (overlap) driver.clock!.charged -= overlap;
+				const next = core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "usage.recorded", usage: overlap ? { ...delta, activeMs: delta.activeMs - overlap } : delta, runId });
 				if (!current(core, driver)) return;
 				const exceeded = spendExceeded(core, next);
 				if (exceeded.length > 0) stopForBudget(core, driver, exceeded);
@@ -212,6 +319,7 @@ function hooksFor(core: Core, driver: Driver, trace: RunTrace): RunHooks {
 		onCommand: (command) => { if (live()) recordCommand(core, driver, command); },
 		onToolDenied: (denial) => { if (live() && denial.command) recordCommand(core, driver, denial.command); },
 		onApproval: (request) => { if (current(core, driver)) requestApproval(core, driver, request); },
+		onReview: stepFilter(core, tenantId, taskId, runId, driver.cancel.signal),
 		onApprovalAnswered: (approvalId) => { if (live()) settleApproval(core, driver, approvalId, 1); },
 		onProgress: (text) => {
 			// 只为换实例续跑留个摘要，不必每条都写
@@ -220,6 +328,7 @@ function hooksFor(core: Core, driver: Driver, trace: RunTrace): RunHooks {
 			core.update(tenantId, taskId, (s) => { s.progress = clip(text, 500); });
 		},
 		onStep: (step) => { if (live()) trace.step(step); },
+		onEffect: (effect) => { if (live()) recordEffect(core, core.store.get(core.sys(tenantId), taskId), runId, effect); },
 	};
 }
 
@@ -232,6 +341,27 @@ function stopForBudget(core: Core, driver: Driver, exceeded: BudgetDimension[]):
 		s.nextReason = "resumed";
 	});
 	core.settings.db.afterCommit(() => core.abort(tenantId, taskId));
+}
+
+/** 执行端只在有用量时才报时长：agent 不出声也要能超时。口径同执行端，等人批复的时间不算 */
+export function sweepRunTime(core: Core): void {
+	const now = core.now();
+	for (const driver of core.drivers.values()) {
+		const { clock, tenantId, taskId, runId } = driver;
+		if (!clock || driver.dead) continue;
+		if (!driver.parked) clock.ms += Math.max(0, now - clock.at);
+		clock.at = now;
+		core.tx(() => {
+			const task = current(core, driver);
+			const limit = task?.contract?.budget.timeMin;
+			const spent = clock.base + clock.ms;
+			if (!task || task.state !== "running" || limit === undefined || spent / 60_000 < limit || spent <= task.usage.activeMs) return;
+			const silent = spent - task.usage.activeMs;
+			const next = core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "usage.recorded", usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, activeMs: silent }, runId });
+			clock.charged += silent;
+			stopForBudget(core, driver, spendExceeded(core, next));
+		});
+	}
 }
 
 function settleApproval(core: Core, driver: Driver, approvalId: string, settled: 0 | 1): void {
@@ -265,18 +395,19 @@ function requestApproval(core: Core, driver: Driver, approval: ApprovalRequest):
 			return true;
 		}
 		const requestId = core.newId("approval");
-		core.append(tenantId, core.agent(tenantId).actor, taskId, {
+		core.append(tenantId, core.agent(core.store.get(core.sys(tenantId), taskId)).actor, taskId, {
 			type: "decision.requested",
 			request: {
 				id: requestId, taskId, runId, kind: "step_approval", executorApprovalId: approval.approvalId,
-				question: clip(`是否允许执行 ${approval.summary}`, 500),
-				options: [{ label: "允许", consequence: clip(`执行这一步（拦下原因：${approval.reason}）`, 500) }, { label: "拒绝", consequence: "跳过这一步，agent 另想办法" }],
+				question: `是否允许执行 ${clip(approval.summary, 240)}（${clip(approval.reason, 240)}）`,
+				options: [{ label: "允许", consequence: clip(`执行这一步（拦下原因：${approval.reason}）`, 500) }, { label: "拒绝", consequence: "跳过这一步，agent 另想办法" },
+					...(approval.grantKey ? [{ label: "允许，这个任务里不再问", consequence: "只对一模一样的这一步有效，24 小时后或契约变了就重新问" }] : [])],
 				recommended: 1,
 				timeout: { afterMin: Math.max(1, Math.ceil((approval.expiresAt - core.now()) / 60_000)), defaultOption: 1 },
 				createdAt: core.now(), status: "open",
 			},
 		});
-		db.run("INSERT INTO tna_orch_approvals (tenant_id, task_id, run_id, approval_id, request_id, delivered, operation) VALUES (?,?,?,?,?,0,?)", tenantId, taskId, runId, approval.approvalId, requestId, clip(approval.summary, 300));
+		db.run("INSERT INTO tna_orch_approvals (tenant_id, task_id, run_id, approval_id, request_id, delivered, operation, grant_key) VALUES (?,?,?,?,?,0,?,?)", tenantId, taskId, runId, approval.approvalId, requestId, clip(approval.summary, 300), approval.grantKey ?? null);
 		return false;
 	});
 	if (!known) driver.parked = true;
@@ -291,13 +422,14 @@ export function deliverApprovals(core: Core, driver: Driver): void {
 	if (!task || !handle) return;
 	const { db } = core.settings;
 	const { tenantId, taskId, runId } = driver;
-	const rows = db.all<{ approval_id: string; request_id: string }>("SELECT approval_id, request_id FROM tna_orch_approvals WHERE tenant_id=? AND task_id=? AND run_id=? AND delivered=0", tenantId, taskId, runId);
+	const rows = db.all<{ approval_id: string; request_id: string; grant_key: string | null }>("SELECT approval_id, request_id, grant_key FROM tna_orch_approvals WHERE tenant_id=? AND task_id=? AND run_id=? AND delivered=0", tenantId, taskId, runId);
 	for (const row of rows) {
 		const resolution = task.decisionRequests.find((r) => r.id === row.request_id);
 		if (!resolution?.resolution || resolution.status === "withdrawn") continue;
 		db.run("UPDATE tna_orch_approvals SET delivered=1 WHERE tenant_id=? AND task_id=? AND run_id=? AND approval_id=?", tenantId, taskId, runId, row.approval_id);
 		const { option, by } = resolution.resolution;
-		const allow = resolution.status === "resolved" && by.kind === "human" && option === 0;
+		const allow = resolution.status === "resolved" && by.kind === "human" && (option === 0 || (option === 2 && row.grant_key !== null));
+		if (allow && option === 2) grantStep(core, tenantId, taskId, row.grant_key!, by.id);
 		const sent = handle.resolveApproval(row.approval_id, allow, by.id).then(() => {
 			if (allow && current(core, driver)) settleApproval(core, driver, row.approval_id, 1);
 		}, (err) => {
@@ -334,6 +466,8 @@ function redeliver(core: Core, driver: Driver, approvalId: string, err: unknown)
  * 修好后重试不该丢掉整个工作区
  */
 const REJECTED = /dlp_block|^413\b|context_length_exceeded|context[ _]window|maximum context length|prompt is too long|request_too_large/i;
+/** 其中只是对话太长的：换个新会话就能接着做，工作区不用动 */
+const OVERFLOW = /^413\b|context_length_exceeded|context[ _]window|maximum context length|prompt is too long|request_too_large/i;
 
 async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promise<void> {
 	const { tenantId, taskId } = driver;
@@ -357,6 +491,16 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			delete s.activeRun;
 		});
 		if (state.lost > MAX_LOST_RUNS) core.fail(tenantId, taskId, `连续接不回运行：${outcome.reason}`);
+		return;
+	}
+	if (outcome.kind === "failed" && OVERFLOW.test(outcome.reason) && !outcome.reason.includes("dlp_block") && !core.state(tenantId, taskId).overflowed && !core.executorOf(task).remote) {
+		core.update(tenantId, taskId, (s) => {
+			s.overflowed = s.freshSession = s.replayHistory = true;
+			s.nextReason = "recovered";
+			s.feedback = [s.feedback, "上一个会话的对话太长，接不下去了，这是一个新会话。工作区里是已经做了的改动：先看 git status 和 git diff，接着做。"].filter(Boolean).join("\n");
+			delete s.activeRun;
+			delete s.repair;
+		});
 		return;
 	}
 	if (outcome.kind !== "completed") {
@@ -389,10 +533,15 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			.run(() => core.settings.executor.diff(run.sessionRef), (d) => ({ attrs: { files: d.files.length, bytes: d.text.length } })).catch(() => undefined);
 		if (!current(core, driver)) return;
 	}
+	const decision = report.decision && { ...report.decision, options: await captureOptions(core, tenantId, run.sessionRef, report.decision.options) };
+	if (!current(core, driver)) return;
 	core.tx(() => {
 		const fresh = current(core, driver)!;
+		// 正常结束的运行自己交代过做了什么，流水只为中断服务
+		clearJournal(core, tenantId, taskId);
 		writeBack(core, fresh, run, report);
-		const agent = core.agent(tenantId).actor;
+		const late = usedLate(core, tenantId, core.state(tenantId, taskId).corrections);
+		const agent = core.agent(fresh).actor;
 		const bodies: TaskEventBody[] = [{
 			type: "checkpoint.saved",
 			checkpoint: { id: core.newId("ckpt"), runId: run.runId, at: core.now(), executorRef: run.sessionRef, summary: report.summary },
@@ -409,10 +558,17 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 			// 只记真正写进过提示词的答复
 			s.answered = [...new Set([...s.answered, ...(run.answered ?? [])])];
 			delete s.replayHistory;
+			delete s.overflowed;
+			if (run.purpose === "work" && report.status === "done" && !late) delete s.corrections;
+			delete s.moved;
 		});
 		// 运行期间又有人补充了话：这份结果没有考虑它，带上再跑一轮
 		if (report.status === "done" && !sameMessages(core, fresh, run.messageIds)) core.update(tenantId, taskId, (s) => { s.nextReason = "changes"; });
-		else if (report.status === "decision") askDecision(core, fresh, run, report.decision!);
+		else if (report.status === "done" && late) core.update(tenantId, taskId, (s) => { s.nextReason = "context_corrected"; });
+		else if (report.status === "decision") askDecision(core, fresh, run, decision!);
+		else if (report.status === "blocked" && report.wait) enterWait(core, fresh, run, report.summary, report.wait);
+		// 练习剧本之外的活没有人能「处理」：直接结束，不占着人的收件箱
+		else if (report.status === "blocked" && report.practiceOnly && core.settings.practice) core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "task.cancelled", reason: "练习里只会做示例任务", practiceOnly: true });
 		else if (report.status === "blocked") askBlocked(core, fresh, run, report.summary);
 		else if (run.purpose === "plan") askPlan(core, fresh, run, report, !parsed.ok);
 		else if (skippedOperations(core, fresh).length > 0) askSkipped(core, fresh, run, report, diff, !parsed.ok);
@@ -428,10 +584,10 @@ function writeBack(core: Core, task: Task, run: ActiveRun, report: AgentReport):
 	for (const [i, item] of (report.learned ?? []).entries()) {
 		try {
 			const before = memory.store.head(tenantId);
-			const { entry } = memory.propose({ ...core.agent(tenantId), idempotencyKey: `learn:${run.runId}:${i}` }, {
+			const { entry } = memory.propose({ ...core.agent(task), idempotencyKey: `learn:${run.runId}:${i}` }, {
 				namespace: `project:${task.project}`, layer: "project", content: item.content,
 				...(item.subject ? { subject: item.subject } : {}),
-				source: { kind: "agent_inferred", ref: `task:${id}#${run.runId}`, author: core.agent(tenantId).actor.id },
+				source: { kind: "agent_inferred", ref: `task:${id}#${run.runId}`, author: core.agent(task).actor.id },
 				onBehalfOf: task.ownership.delegator,
 			});
 			if (memory.store.head(tenantId) === before) continue;
@@ -444,14 +600,27 @@ function writeBack(core: Core, task: Task, run: ActiveRun, report: AgentReport):
 	}
 }
 
-function ask(core: Core, task: Task, run: ActiveRun, request: Pick<DecisionRequest, "kind" | "question" | "options" | "recommended" | "timeout">, prefix: string): void {
-	core.append(task.tenantId, core.agent(task.tenantId).actor, task.id, {
+function ask(core: Core, task: Task, run: Pick<ActiveRun, "runId">, request: Pick<DecisionRequest, "kind" | "question" | "options" | "recommended" | "timeout">, prefix: string): void {
+	core.append(task.tenantId, core.agent(task).actor, task.id, {
 		type: "decision.requested",
 		request: { ...request, id: core.newId(prefix), taskId: task.id, runId: run.runId, createdAt: core.now(), status: "open" },
 	});
 }
 
-export function askDecision(core: Core, task: Task, run: ActiveRun, decision: NonNullable<AgentReport["decision"]>): void {
+/** 有外部效果、又不知道做没做的命令：让人定，不能闷头重来 */
+function askUnknown(core: Core, task: Task, runId: string, commands: string[]): void {
+	ask(core, task, { runId }, {
+		kind: "choice", question: clip(`运行中断时这些有外部效果的命令没有记到结果，可能已经生效：${commands.join("；")}。怎么办？`, 1000),
+		options: [
+			{ label: "已经生效，不要重做", consequence: "agent 接着做，原样再执行需要你批准" },
+			{ label: "确认没有生效，可以重做", consequence: "agent 接着做，需要时重新执行" },
+			{ label: "停止任务", consequence: "任务取消，已产出的内容保留" },
+		],
+		recommended: 0, timeout: { afterMin: PLAN_TIMEOUT_MIN, defaultOption: "keep_waiting" },
+	}, "unsettled");
+}
+
+export function askDecision(core: Core, task: Task, run: ActiveRun, decision: Pick<DecisionRequest, "question" | "options" | "recommended">): void {
 	const { exceeded } = core.tasks.checkBudget(core.store.get(core.sys(task.tenantId), task.id));
 	// 打断额度用完：不再拿 agent 的问题打扰人，先问要不要追加
 	if (exceeded.length > 0) {
@@ -468,7 +637,18 @@ export function askDecision(core: Core, task: Task, run: ActiveRun, decision: No
 	}, "decision");
 }
 
-function askBlocked(core: Core, task: Task, run: ActiveRun, summary: string): void {
+/** 接受不了的等待照旧问人 */
+function enterWait(core: Core, task: Task, run: ActiveRun, summary: string, wait: NonNullable<AgentReport["wait"]>): void {
+	const on = declareWait(core, task, wait);
+	if (typeof on === "string") return askBlocked(core, task, run, `${summary}（不能自动等待：${on}）`);
+	core.update(task.tenantId, task.id, (s) => {
+		s.waits = (s.waits ?? 0) + 1;
+		s.nextReason = "resumed";
+	});
+	core.append(task.tenantId, core.agent(task).actor, task.id, { type: "waiting.entered", on });
+}
+
+export function askBlocked(core: Core, task: Task, run: Pick<ActiveRun, "runId">, summary: string): void {
 	ask(core, task, run, {
 		kind: "choice", question: clip(`agent 被卡住了：${summary}`, 500),
 		options: [{ label: "已处理，继续", consequence: "agent 带着你的备注接着做" }, { label: "停止任务", consequence: "任务取消，已产出的内容保留" }],
@@ -578,15 +758,16 @@ function submit(core: Core, task: Task, run: ActiveRun, report: AgentReport, dif
 		: { groups: (report.changeGroups ?? []).map((g) => ({ ...g, artifactRefs: refs })), unverified: [] };
 	unverified.push(...skipped);
 	if (reportMissing) unverified.push("agent 报告缺失或格式错误：没有变更说明与自陈");
-	const agent = core.agent(tenantId).actor;
+	const agent = core.agent(task).actor;
 	core.append(tenantId, agent, id, ...(artifact ? [artifact] : []), {
 		type: "work.submitted", runId: run.runId, changeGroups: groups,
 		notes: { tradeoffs: report.tradeoffs ?? [], rejectedOptions: report.rejectedOptions ?? [], uncertainties: report.uncertainties ?? [] },
 	});
 	core.update(tenantId, id, (s) => {
 		s.seen = run.messageIds;
+		delete s.retracted;
 		s.submission = {
-			seq: ++s.seq, runId: run.runId, repo: run.repo, manual: false, unverified,
+			seq: ++s.seq, runId: run.runId, repo: run.repo, manual: false, unverified, executor: run.executor?.label ?? core.executorOf(task).label,
 			...(diff ? { artifactId: refs[0]!, tree: diff.tree, files: diff.files } : {}),
 		};
 	});

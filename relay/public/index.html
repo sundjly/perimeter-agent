@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+		<meta name="color-scheme" content="light dark" />
+		<meta name="mobile-web-app-capable" content="yes" />
+		<meta name="apple-mobile-web-app-capable" content="yes" />
+		<meta name="apple-mobile-web-app-title" content="TNA" />
+		<title>TNA</title>
+		<link rel="icon" href="/tna/icon.svg" type="image/svg+xml" />
+		<link rel="apple-touch-icon" href="/tna/icon-192.png" />
+		<link rel="stylesheet" href="/relay.css" data-shell />
+	</head>
+	<body>
+		<main class="card" data-shell>
+			<img src="/tna/icon.svg" alt="" width="56" height="56" />
+			<h1 id="title">TNA</h1>
+			<p id="text"></p>
+			<form id="form" hidden>
+				<input id="link" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required />
+				<button type="submit" id="go"></button>
+			</form>
+			<p><button type="button" id="other" hidden></button></p>
+		</main>
+		<script type="module" src="/relay.js"></script>
+	</body>
+</html>

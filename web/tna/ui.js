@@ -1,4 +1,5 @@
 /** 视图共用的小部件。 */
+import { writeClipboard } from "./browser.js";
 import { h } from "./dom.js";
 import { tr } from "./i18n.js";
 import { riskInfo } from "./model.js";
@@ -83,13 +84,21 @@ export const heading = (ctx, project, title) => [h("span", { className: "crumb" 
 export const section = (title, ...children) => h("section", { className: "section" }, h("h2", null, title), children);
 export const empty = (text) => h("p", { className: "empty" }, text);
 
+/** 折叠块：开合记在状态里，后台刷新重绘不会把正在看的收起来 */
+export function fold(ctx, key, title, body, props = {}) {
+	return h("details", {
+		...props, open: ctx.isOpen(key),
+		on: { toggle: (e) => e.target.open !== ctx.isOpen(key) && ctx.setOpen(key, e.target.open) },
+	}, h("summary", null, title), ctx.isOpen(key) && body());
+}
+
 /** 长文本（日志、简报、导出）：只读、可复制 */
 export function copyable(ctx, text, key) {
 	return h("div", { className: "copyable" },
 		h("textarea", { readOnly: true, value: text, rows: 10, ariaLabel: tr`可复制的内容`, data: { key } }),
 		button(ctx, tr`复制`, async () => {
 			try {
-				await navigator.clipboard.writeText(text);
+				await writeClipboard(text);
 				ctx.say(tr`已复制`);
 			} catch {
 				ctx.say(tr`无法自动复制，请选中文字后手动复制。`, "bad");
@@ -102,3 +111,8 @@ export function lazyBlock(res, render) {
 	if (res.state === "error") return h("p", { className: "error-text" }, res.error, " ", h("button", { type: "button", className: "link", on: { click: res.retry } }, tr`重试`));
 	return render(res.value);
 }
+
+/** 纠正或作废一条记忆时要说清是哪一种：只有「原来就错」会追查已经做完的任务 */
+export const wasChoice = (ctx, key) => field(tr`原来就错了，还是从今以后不适用？`, select(ctx, `${key}:was`, [["", tr`请选一个`], ["wrong", tr`原来就是错的：追查用过它的任务`], ["outdated", tr`以后不适用：过去做完的不动`]]));
+export const wasOf = (ctx, key) => ctx.draft(`${key}:was`, "");
+export const pickWas = () => tr`先选一下：原来就错，还是以后不适用`;

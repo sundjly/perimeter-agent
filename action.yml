@@ -1,0 +1,42 @@
+name: TNA check
+description: Did this pull request bend its tests to go green, and which new lines is no test watching? Marks the exact lines. No tokens, no model.
+author: TNA
+branding:
+  icon: check-square
+  color: green
+inputs:
+  command:
+    description: Your test command. Found automatically when left out.
+    default: ""
+  base:
+    description: What to compare with. Defaults to the pull request's base branch.
+    default: ""
+  seconds:
+    description: How long to spend breaking the new code on purpose (1-480).
+    default: "120"
+  fail:
+    description: Set to true to fail the job when tests were bent. By default it only marks the lines.
+    default: "false"
+  version:
+    description: Which tna-cli version to run.
+    default: "1"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TNA_LANG: en
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_SECONDS: ${{ inputs.seconds }}
+        INPUT_FAIL: ${{ inputs.fail }}
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        args=(--seconds "$INPUT_SECONDS")
+        [ -z "$INPUT_COMMAND" ] || args+=(--command "$INPUT_COMMAND")
+        [ -z "$INPUT_BASE" ] || args+=(--base "$INPUT_BASE")
+        code=0
+        npx -y "tna-cli@$INPUT_VERSION" check "${args[@]}" || code=$?
+        # 1 = tests were bent, 2 = could not run them
+        if [ "$code" -eq 1 ] && [ "$INPUT_FAIL" != true ]; then code=0; fi
+        exit "$code"

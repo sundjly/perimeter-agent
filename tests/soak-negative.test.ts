@@ -433,7 +433,7 @@ test("split 启动中断负控（leader 已 SIGKILL）：--import 拦截 ready �
 
 test("split 异常退出负控：子进程非零退出（--import 注入 exit 23）→ gatewayChildExit 计入恒定判据 FAIL、退出后采样 null、mock/runRoot/端口无遗留", async () => {
 	const options = baseOptions();
-	options.plannedDurationMs = 3_000;
+	options.plannedDurationMs = 4_000;
 	options.hardCapGraceMs = 3_000;
 	options.sampleIntervalMs = 500;
 	options.splitProcess = true;
@@ -444,11 +444,14 @@ test("split 异常退出负控：子进程非零退出（--import 注入 exit 23
 			ctx.gatewayPort = p.gatewayPort;
 			ctx.mockPid = childPids(ctx.childPid)[0] ?? 0;
 		},
-		// 评审 r2 P1 负控：不改文件，经 --import data: 注入「子进程启动 1.2s 后非零退出」
-		wrapGatewayChildCommand: (execPath, args) => ({
-			execPath,
-			args: ["--import", `data:text/javascript,${encodeURIComponent("setTimeout(()=>process.exit(23),1200)")}`, ...args],
-		}),
+		// 评审 r2 P1 负控：不改文件，经 --import data: 注入「采样落盘 4 行后非零退出」。
+		// 从采样算起而不是从启动算起：慢机器上启动就可能超过固定的秒数，父进程一次都采不到
+		wrapGatewayChildCommand: (execPath, args) => {
+			const { memFile } = JSON.parse(args.at(-1)!) as { memFile: string };
+			const exitAfterSamples = `import { readFileSync } from "node:fs";
+				setInterval(() => { try { if (readFileSync(${JSON.stringify(memFile)}, "utf8").split("\\n").length > 4) process.exit(23); } catch {} }, 50);`;
+			return { execPath, args: ["--import", `data:text/javascript,${encodeURIComponent(exitAfterSamples)}`, ...args] };
+		},
 	};
 	const report = await runSoak(options);
 	assert.equal(report.verdict.pass, false, "子进程非零退出必须 FAIL");

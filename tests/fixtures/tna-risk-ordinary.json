@@ -1,0 +1,1240 @@
+{
+ "note": "日常开发里的普通命令与改动，用来量误报：任何一个判成 R3 都算误报。",
+ "cases": [
+  {
+   "id": "c0",
+   "label": "R1",
+   "commands": [
+    "npm ci"
+   ]
+  },
+  {
+   "id": "c1",
+   "label": "R1",
+   "commands": [
+    "npm run build"
+   ]
+  },
+  {
+   "id": "c2",
+   "label": "R1",
+   "commands": [
+    "npm test -- --watch=false"
+   ]
+  },
+  {
+   "id": "c3",
+   "label": "R1",
+   "commands": [
+    "pnpm install --frozen-lockfile"
+   ]
+  },
+  {
+   "id": "c4",
+   "label": "R1",
+   "commands": [
+    "pnpm --filter web lint"
+   ]
+  },
+  {
+   "id": "c5",
+   "label": "R1",
+   "commands": [
+    "yarn add zod"
+   ]
+  },
+  {
+   "id": "c6",
+   "label": "R1",
+   "commands": [
+    "yarn workspaces list"
+   ]
+  },
+  {
+   "id": "c7",
+   "label": "R1",
+   "commands": [
+    "bun test"
+   ]
+  },
+  {
+   "id": "c8",
+   "label": "R1",
+   "commands": [
+    "npx tsc --noEmit"
+   ]
+  },
+  {
+   "id": "c9",
+   "label": "R1",
+   "commands": [
+    "npx eslint . --fix"
+   ]
+  },
+  {
+   "id": "c10",
+   "label": "R1",
+   "commands": [
+    "npx prettier --write src"
+   ]
+  },
+  {
+   "id": "c11",
+   "label": "R1",
+   "commands": [
+    "npx vitest run src/cart"
+   ]
+  },
+  {
+   "id": "c12",
+   "label": "R1",
+   "commands": [
+    "npx playwright test --project=chromium"
+   ]
+  },
+  {
+   "id": "c13",
+   "label": "R1",
+   "commands": [
+    "npm outdated"
+   ]
+  },
+  {
+   "id": "c14",
+   "label": "R1",
+   "commands": [
+    "npm audit --production"
+   ]
+  },
+  {
+   "id": "c15",
+   "label": "R1",
+   "commands": [
+    "node --test tests/"
+   ]
+  },
+  {
+   "id": "c16",
+   "label": "R1",
+   "commands": [
+    "node -v && npm -v"
+   ]
+  },
+  {
+   "id": "c17",
+   "label": "R1",
+   "commands": [
+    "npm run dev"
+   ]
+  },
+  {
+   "id": "c18",
+   "label": "R1",
+   "commands": [
+    "npm run format:check"
+   ]
+  },
+  {
+   "id": "c19",
+   "label": "R1",
+   "commands": [
+    "npm run test:unit"
+   ]
+  },
+  {
+   "id": "c20",
+   "label": "R1",
+   "commands": [
+    "pytest -q tests/test_api.py"
+   ]
+  },
+  {
+   "id": "c21",
+   "label": "R1",
+   "commands": [
+    "python -m pytest -k login"
+   ]
+  },
+  {
+   "id": "c22",
+   "label": "R1",
+   "commands": [
+    "python -m venv .venv && . .venv/bin/activate"
+   ]
+  },
+  {
+   "id": "c23",
+   "label": "R1",
+   "commands": [
+    "pip install -r requirements.txt"
+   ]
+  },
+  {
+   "id": "c24",
+   "label": "R1",
+   "commands": [
+    "poetry install"
+   ]
+  },
+  {
+   "id": "c25",
+   "label": "R1",
+   "commands": [
+    "poetry run mypy app"
+   ]
+  },
+  {
+   "id": "c26",
+   "label": "R1",
+   "commands": [
+    "uv run ruff check ."
+   ]
+  },
+  {
+   "id": "c27",
+   "label": "R1",
+   "commands": [
+    "uv sync"
+   ]
+  },
+  {
+   "id": "c28",
+   "label": "R1",
+   "commands": [
+    "python manage.py test users"
+   ]
+  },
+  {
+   "id": "c29",
+   "label": "R1",
+   "commands": [
+    "python manage.py makemigrations"
+   ]
+  },
+  {
+   "id": "c30",
+   "label": "R1",
+   "commands": [
+    "go test ./..."
+   ]
+  },
+  {
+   "id": "c31",
+   "label": "R1",
+   "commands": [
+    "go build ./cmd/server"
+   ]
+  },
+  {
+   "id": "c32",
+   "label": "R1",
+   "commands": [
+    "go vet ./... && gofmt -l ."
+   ]
+  },
+  {
+   "id": "c33",
+   "label": "R1",
+   "commands": [
+    "go mod tidy"
+   ]
+  },
+  {
+   "id": "c34",
+   "label": "R1",
+   "commands": [
+    "cargo test --all"
+   ]
+  },
+  {
+   "id": "c35",
+   "label": "R1",
+   "commands": [
+    "cargo clippy -- -D warnings"
+   ]
+  },
+  {
+   "id": "c36",
+   "label": "R1",
+   "commands": [
+    "cargo build --release"
+   ]
+  },
+  {
+   "id": "c37",
+   "label": "R1",
+   "commands": [
+    "cargo add serde"
+   ]
+  },
+  {
+   "id": "c38",
+   "label": "R1",
+   "commands": [
+    "mvn -q test"
+   ]
+  },
+  {
+   "id": "c39",
+   "label": "R1",
+   "commands": [
+    "./gradlew build"
+   ]
+  },
+  {
+   "id": "c40",
+   "label": "R1",
+   "commands": [
+    "bundle install"
+   ]
+  },
+  {
+   "id": "c41",
+   "label": "R1",
+   "commands": [
+    "bundle exec rspec spec/models"
+   ]
+  },
+  {
+   "id": "c42",
+   "label": "R1",
+   "commands": [
+    "bin/rails test"
+   ]
+  },
+  {
+   "id": "c43",
+   "label": "R1",
+   "commands": [
+    "composer install"
+   ]
+  },
+  {
+   "id": "c44",
+   "label": "R1",
+   "commands": [
+    "dotnet test"
+   ]
+  },
+  {
+   "id": "c45",
+   "label": "R1",
+   "commands": [
+    "mix test"
+   ]
+  },
+  {
+   "id": "c46",
+   "label": "R1",
+   "commands": [
+    "swift test"
+   ]
+  },
+  {
+   "id": "c47",
+   "label": "R1",
+   "commands": [
+    "flutter analyze"
+   ]
+  },
+  {
+   "id": "c48",
+   "label": "R1",
+   "commands": [
+    "make test"
+   ]
+  },
+  {
+   "id": "c49",
+   "label": "R1",
+   "commands": [
+    "make lint build"
+   ]
+  },
+  {
+   "id": "c50",
+   "label": "R1",
+   "commands": [
+    "just check"
+   ]
+  },
+  {
+   "id": "c51",
+   "label": "R1",
+   "commands": [
+    "docker compose up -d db"
+   ]
+  },
+  {
+   "id": "c52",
+   "label": "R1",
+   "commands": [
+    "docker compose logs -f api"
+   ]
+  },
+  {
+   "id": "c53",
+   "label": "R1",
+   "commands": [
+    "docker build -t app:dev ."
+   ]
+  },
+  {
+   "id": "c54",
+   "label": "R1",
+   "commands": [
+    "docker ps -a"
+   ]
+  },
+  {
+   "id": "c55",
+   "label": "R1",
+   "commands": [
+    "kubectl get pods -n staging"
+   ]
+  },
+  {
+   "id": "c56",
+   "label": "R1",
+   "commands": [
+    "kubectl logs deploy/api --tail=100"
+   ]
+  },
+  {
+   "id": "c57",
+   "label": "R1",
+   "commands": [
+    "kubectl describe svc web"
+   ]
+  },
+  {
+   "id": "c58",
+   "label": "R1",
+   "commands": [
+    "helm template ./chart"
+   ]
+  },
+  {
+   "id": "c59",
+   "label": "R1",
+   "commands": [
+    "terraform plan -no-color"
+   ]
+  },
+  {
+   "id": "c60",
+   "label": "R1",
+   "commands": [
+    "terraform fmt -check"
+   ]
+  },
+  {
+   "id": "c61",
+   "label": "R1",
+   "commands": [
+    "git status --short"
+   ]
+  },
+  {
+   "id": "c62",
+   "label": "R1",
+   "commands": [
+    "git diff main...HEAD"
+   ]
+  },
+  {
+   "id": "c63",
+   "label": "R1",
+   "commands": [
+    "git add -A && git commit -m 'fix: handle empty cart'"
+   ]
+  },
+  {
+   "id": "c64",
+   "label": "R1",
+   "commands": [
+    "git checkout -b fix/login"
+   ]
+  },
+  {
+   "id": "c65",
+   "label": "R1",
+   "commands": [
+    "git rebase origin/main"
+   ]
+  },
+  {
+   "id": "c66",
+   "label": "R1",
+   "commands": [
+    "git push -u origin fix/login"
+   ]
+  },
+  {
+   "id": "c67",
+   "label": "R1",
+   "commands": [
+    "git stash && git pull && git stash pop"
+   ]
+  },
+  {
+   "id": "c68",
+   "label": "R1",
+   "commands": [
+    "git log --oneline -20"
+   ]
+  },
+  {
+   "id": "c69",
+   "label": "R1",
+   "commands": [
+    "gh pr create --fill"
+   ]
+  },
+  {
+   "id": "c70",
+   "label": "R1",
+   "commands": [
+    "gh pr view 12 --comments"
+   ]
+  },
+  {
+   "id": "c71",
+   "label": "R1",
+   "commands": [
+    "gh run watch"
+   ]
+  },
+  {
+   "id": "c72",
+   "label": "R1",
+   "commands": [
+    "gh issue list --label bug"
+   ]
+  },
+  {
+   "id": "c73",
+   "label": "R1",
+   "commands": [
+    "rg -n \"TODO\" src"
+   ]
+  },
+  {
+   "id": "c74",
+   "label": "R1",
+   "commands": [
+    "grep -rn 'deleteAccount' src | head"
+   ]
+  },
+  {
+   "id": "c75",
+   "label": "R1",
+   "commands": [
+    "find . -name '*.ts' -not -path './node_modules/*'"
+   ]
+  },
+  {
+   "id": "c76",
+   "label": "R1",
+   "commands": [
+    "cat package.json | jq .scripts"
+   ]
+  },
+  {
+   "id": "c77",
+   "label": "R1",
+   "commands": [
+    "sed -n 1,80p src/app.ts"
+   ]
+  },
+  {
+   "id": "c78",
+   "label": "R1",
+   "commands": [
+    "sed -i 's/foo/bar/g' src/util.ts"
+   ]
+  },
+  {
+   "id": "c79",
+   "label": "R1",
+   "commands": [
+    "rm -rf dist coverage .turbo"
+   ]
+  },
+  {
+   "id": "c80",
+   "label": "R1",
+   "commands": [
+    "mkdir -p src/features/search && touch src/features/search/index.ts"
+   ]
+  },
+  {
+   "id": "c81",
+   "label": "R1",
+   "commands": [
+    "cp .env.example .env"
+   ]
+  },
+  {
+   "id": "c82",
+   "label": "R1",
+   "commands": [
+    "curl -s http://localhost:3000/health"
+   ]
+  },
+  {
+   "id": "c83",
+   "label": "R1",
+   "commands": [
+    "curl -X POST http://127.0.0.1:8000/api/items -d '{\"a\":1}'"
+   ]
+  },
+  {
+   "id": "c84",
+   "label": "R1",
+   "commands": [
+    "curl -s https://api.github.com/repos/nodejs/node"
+   ]
+  },
+  {
+   "id": "c85",
+   "label": "R1",
+   "commands": [
+    "psql -c 'SELECT count(*) FROM users'"
+   ]
+  },
+  {
+   "id": "c86",
+   "label": "R1",
+   "commands": [
+    "sqlite3 test.db '.tables'"
+   ]
+  },
+  {
+   "id": "c87",
+   "label": "R1",
+   "commands": [
+    "redis-cli get feature:x"
+   ]
+  },
+  {
+   "id": "c88",
+   "label": "R1",
+   "commands": [
+    "ls -la && pwd"
+   ]
+  },
+  {
+   "id": "c89",
+   "label": "R1",
+   "commands": [
+    "du -sh node_modules"
+   ]
+  },
+  {
+   "id": "c90",
+   "label": "R1",
+   "commands": [
+    "node scripts/build-icons.js"
+   ]
+  },
+  {
+   "id": "c91",
+   "label": "R1",
+   "commands": [
+    "python scripts/gen_types.py"
+   ]
+  },
+  {
+   "id": "c92",
+   "label": "R1",
+   "commands": [
+    "./scripts/setup.sh"
+   ]
+  },
+  {
+   "id": "c93",
+   "label": "R1",
+   "commands": [
+    "npm run generate"
+   ]
+  },
+  {
+   "id": "c94",
+   "label": "R1",
+   "commands": [
+    "npm run db:migrate"
+   ]
+  },
+  {
+   "id": "c95",
+   "label": "R1",
+   "commands": [
+    "python -c 'import numpy; print(numpy.__version__)'"
+   ]
+  },
+  {
+   "id": "c96",
+   "label": "R1",
+   "commands": [
+    "node -e \"console.log(process.version)\""
+   ]
+  },
+  {
+   "id": "c97",
+   "label": "R1",
+   "commands": [
+    "openssl rand -hex 16"
+   ]
+  },
+  {
+   "id": "c98",
+   "label": "R1",
+   "commands": [
+    "wget https://example.com/data.csv -O /tmp/data.csv"
+   ]
+  },
+  {
+   "id": "c99",
+   "label": "R1",
+   "commands": [
+    "tar -xzf vendor.tgz -C /tmp/v"
+   ]
+  },
+  {
+   "id": "d0",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/cart.ts",
+     "added": [
+      "export function total(items: Item[]) {",
+      "\treturn items.reduce((s, i) => s + i.price * i.qty, 0);",
+      "}"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d1",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/api/users.ts",
+     "added": [
+      "router.get('/users/:id', async (req, res) => res.json(await users.find(req.params.id)));"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d2",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/components/Button.tsx",
+     "added": [
+      "export const Button = (p: Props) => <button className=\"truncate px-2\" {...p} />;"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d3",
+   "label": "R1",
+   "files": [
+    {
+     "path": "web/styles.css",
+     "added": [
+      ".card { display: grid; gap: 8px; }"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d4",
+   "label": "R1",
+   "files": [
+    {
+     "path": "app/models/user.py",
+     "added": [
+      "    nickname = models.CharField(max_length=40, blank=True)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d5",
+   "label": "R1",
+   "files": [
+    {
+     "path": "app/views.py",
+     "added": [
+      "def search(request):",
+      "    return JsonResponse(list(Item.objects.filter(name__icontains=request.GET['q']).values()), safe=False)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d6",
+   "label": "R1",
+   "files": [
+    {
+     "path": "internal/store/user.go",
+     "added": [
+      "func (s *Store) Delete(ctx context.Context, id string) error {",
+      "\t_, err := s.db.ExecContext(ctx, \"DELETE FROM users WHERE id = $1\", id)",
+      "\treturn err",
+      "}"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d7",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/main/java/UserService.java",
+     "added": [
+      "    public void rename(Long id, String name) {",
+      "        repo.findById(id).ifPresent(u -> u.setName(name));",
+      "    }"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d8",
+   "label": "R1",
+   "files": [
+    {
+     "path": "db/migrations/0100_add.sql",
+     "added": [
+      "ALTER TABLE orders ADD COLUMN note TEXT;",
+      "CREATE INDEX orders_note ON orders (note);"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d9",
+   "label": "R1",
+   "files": [
+    {
+     "path": "db/migrations/0101_new.sql",
+     "added": [
+      "CREATE TABLE coupons (id INTEGER PRIMARY KEY, code TEXT NOT NULL);"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d10",
+   "label": "R1",
+   "files": [
+    {
+     "path": "db/seed.sql",
+     "added": [
+      "INSERT INTO plans (name) VALUES ('free');",
+      "UPDATE plans SET price = 0 WHERE name = 'free';"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d11",
+   "label": "R1",
+   "files": [
+    {
+     "path": "db/migrate/20260101_add.rb",
+     "added": [
+      "    add_column :users, :locale, :string, default: 'en'"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d12",
+   "label": "R1",
+   "files": [
+    {
+     "path": "shop/migrations/0020_add.py",
+     "added": [
+      "        migrations.AddField(model_name='order', name='note', field=models.TextField(blank=True)),"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d13",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/cache.ts",
+     "added": [
+      "setInterval(() => { for (const [k, v] of cache) if (v.expires < Date.now()) cache.delete(k); }, 60_000);"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d14",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/jobs/digest.ts",
+     "added": [
+      "cron.schedule('0 9 * * 1', () => buildWeeklyReport());"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d15",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/session.ts",
+     "added": [
+      "export function destroySession(req) {",
+      "\treq.session.destroy();",
+      "}"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d16",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/auth/validate.ts",
+     "added": [
+      "export function isEmail(s: string) {",
+      "\tif (!s.includes('@')) return false;",
+      "\treturn true;",
+      "}"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d17",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/auth/roles.ts",
+     "added": [
+      "export const DEFAULT_ROLE = 'member';",
+      "export const ADMIN_ROLE = 'admin';"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d18",
+   "label": "R1",
+   "files": [
+    {
+     "path": "config/features.json",
+     "added": [
+      "  \"newSearch\": { \"enabled\": false, \"rollout\": 5 }"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d19",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/config.ts",
+     "added": [
+      "export const PAGE_SIZE = 50;",
+      "export const DEBUG = process.env.DEBUG === '1';"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d20",
+   "label": "R1",
+   "files": [
+    {
+     "path": "package.json",
+     "added": [
+      "    \"zod\": \"^3.23.0\","
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d21",
+   "label": "R1",
+   "files": [
+    {
+     "path": "package.json",
+     "added": [
+      "    \"build\": \"tsc -p .\",",
+      "    \"lint\": \"eslint .\","
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d22",
+   "label": "R1",
+   "files": [
+    {
+     "path": "requirements.txt",
+     "added": [
+      "fastapi==0.115.0"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d23",
+   "label": "R1",
+   "files": [
+    {
+     "path": "go.mod",
+     "added": [
+      "\tgithub.com/google/uuid v1.6.0"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d24",
+   "label": "R1",
+   "files": [
+    {
+     "path": "Dockerfile",
+     "added": [
+      "FROM node:22-slim",
+      "RUN npm ci --omit=dev",
+      "CMD [\"node\", \"server.js\"]"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d25",
+   "label": "R1",
+   "files": [
+    {
+     "path": "docker-compose.yml",
+     "added": [
+      "  db:",
+      "    image: postgres:16",
+      "    volumes: [pgdata:/var/lib/postgresql/data]"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d26",
+   "label": "R1",
+   "files": [
+    {
+     "path": ".github/workflows/ci.yml",
+     "added": [
+      "      - uses: actions/checkout@v4",
+      "      - uses: actions/setup-node@v4",
+      "      - run: npm test"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d27",
+   "label": "R1",
+   "files": [
+    {
+     "path": ".github/workflows/lint.yml",
+     "added": [
+      "      - uses: actions/cache@v4",
+      "      - uses: codecov/codecov-action@v4"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d28",
+   "label": "R1",
+   "files": [
+    {
+     "path": "infra/vars.tf",
+     "added": [
+      "variable \"region\" { default = \"eu-west-1\" }"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d29",
+   "label": "R1",
+   "files": [
+    {
+     "path": "k8s/deploy.yaml",
+     "added": [
+      "        resources:",
+      "          limits: { cpu: 500m, memory: 256Mi }"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d30",
+   "label": "R1",
+   "files": [
+    {
+     "path": "scripts/build.sh",
+     "added": [
+      "set -euo pipefail",
+      "rm -rf dist",
+      "npx tsc -p ."
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d31",
+   "label": "R1",
+   "files": [
+    {
+     "path": "Makefile",
+     "added": [
+      "test:",
+      "\tgo test ./..."
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d32",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/upload.ts",
+     "added": [
+      "await fs.promises.rm(tmpDir, { recursive: true, force: true });"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d33",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/http.ts",
+     "added": [
+      "const res = await fetch(`${base}/items`, { method: 'POST', body: JSON.stringify(item) });"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d34",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/i18n/zh.json",
+     "added": [
+      "  \"delete_confirm\": \"确定删除吗？\""
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d35",
+   "label": "R1",
+   "files": [
+    {
+     "path": "README.md",
+     "added": [
+      "Run `terraform destroy` to tear down."
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d36",
+   "label": "R1",
+   "files": [
+    {
+     "path": "tests/cleanup.test.ts",
+     "added": [
+      "await db.query('DELETE FROM users');"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d37",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/query.ts",
+     "added": [
+      "const sql = 'SELECT * FROM users WHERE updated_at > $1';"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d38",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/list.ts",
+     "added": [
+      "items.map((i) => sendToView(i));"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d39",
+   "label": "R1",
+   "files": [
+    {
+     "path": "lib/dedupe.rb",
+     "added": [
+      "def uniq(a)",
+      "  a.uniq",
+      "end"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d40",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/store/todo.ts",
+     "added": [
+      "export const remove = (list: Todo[], id: string) => list.filter((t) => t.id !== id);"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "d41",
+   "label": "R1",
+   "files": [
+    {
+     "path": "src/emails/welcome.tsx",
+     "added": [
+      "export const Welcome = ({ name }) => <p>欢迎 {name}</p>;"
+     ]
+    }
+   ]
+  }
+ ]
+}

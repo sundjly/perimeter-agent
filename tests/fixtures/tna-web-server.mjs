@@ -11,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { buildCard, groupHomogeneous } from "../../src/tna/review/card.ts";
 import { buildInbox } from "../../src/tna/review/inbox.ts";
+import { addReview, serveSandbox } from "./tna-web-review.mjs";
+import { enterpriseRoutes } from "./tna-web-enterprise.mjs";
 import { traceData } from "./tna-web-trace.mjs";
 
 const WEB = fileURLToPath(new URL("../../web/tna", import.meta.url));
@@ -44,6 +46,11 @@ function png(after) {
 		for (let i = 0; i < 9; i++) rect(255 + i * 10, 176 + (i % 3) * 7, 6, 16, [90, 100, 115]);
 	}
 	rect(135, 222, 210, 30, [36, 80, 184]);
+	return encodePng(w, h, raw);
+}
+
+/** raw：每行一个过滤字节加 RGB */
+export function encodePng(w, h, raw) {
 	const chunk = (type, data) => {
 		const body = Buffer.concat([Buffer.from(type), data]);
 		const out = Buffer.alloc(body.length + 8);
@@ -59,7 +66,7 @@ function png(after) {
 	return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
-function fileDiff(path, lines, start = 1) {
+export function fileDiff(path, lines, start = 1) {
 	const old = lines.filter((l) => l[0] !== "+").length;
 	const next = lines.filter((l) => l[0] !== "-").length;
 	return `diff --git a/${path} b/${path}\nindex 1111111..2222222 100644\n--- a/${path}\n+++ b/${path}\n@@ -${start},${old} +${start},${next} @@\n${lines.join("\n")}\n`;
@@ -236,6 +243,24 @@ function seed(now) {
 		contract: contract([criterion("c1", "拼写检查通过")], { autonomy: "L4" }), risk: risk("R0"), verifier: verifier("pass"),
 		acceptedBy: { actor: { kind: "policy", id: "g-1" }, policyId: "g-1", confirmations: [] },
 	}));
+	tasks.push(task("t-ship", {
+		title: "修复 iOS 上登录页白屏", state: "accepted", ball: "system", taskType: "bug-fix", updatedAt: now - 60 * HOUR,
+		contract: contract([criterion("c1", "iOS 16 上能打开登录页")]), risk: risk("R2"), verifier: verifier("pass"),
+		acceptedBy: { actor: { kind: "human", id: "lin" }, confirmations: ["lin"] },
+		origin: { provider: "sentry", kind: "alert", key: "sentry:issue:900", label: "TypeError: undefined is not a function", url: "https://sentry.example/issues/900" },
+		delivery: [{ repo: "web-shop", branch: "tna/t-ship", commit: "4f1c2d3e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d", at: now - 60 * HOUR }],
+		pullRequests: [{ repo: "web-shop", number: 218, url: "https://github.example/acme/web-shop/pull/218", state: "merged", head: "4f1c2d3e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d", mergeCommit: "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b", mergedAt: now - 59 * HOUR, mergedBy: "zhao", checks: { state: "passed", total: 4, passed: 4, failing: [] } }],
+		releases: [{ repo: "web-shop", label: "正式环境", attempt: 1, status: "ready", commit: "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b", command: "./scripts/deploy.sh production --wait", checks: [{ command: "npm run test:smoke", ok: true }, { command: "npm run build", ok: true }], confirmations: [], at: now - 58 * HOUR }],
+	}));
+	tasks.push(task("t-ci", {
+		title: "CI: 端到端测试 (main)", state: "accepted", ball: "system", taskType: "bug-fix", updatedAt: now - 61 * HOUR,
+		contract: contract([criterion("c1", "端到端测试通过")]), risk: risk("R1"), verifier: verifier("pass"),
+		acceptedBy: { actor: { kind: "human", id: "lin" }, confirmations: ["lin"] },
+		origin: { provider: "github", kind: "ci", key: "ci:acme/web-shop:7:main", label: "acme/web-shop · 端到端测试", url: "https://github.example/acme/web-shop/actions/runs/11" },
+		delivery: [{ repo: "web-shop", branch: "tna/t-ci", commit: "1111111111111111111111111111111111111111", at: now - 61 * HOUR }],
+		pullRequests: [{ repo: "web-shop", number: 221, url: "javascript:window.__xss=1", state: "open", head: "2222222222222222222222222222222222222222", checks: { state: "failed", total: 5, passed: 3, failing: ["端到端测试", "类型检查"] } }],
+		releases: [{ repo: "web-shop", label: "预发环境", attempt: 2, status: "unknown", commit: "1111111111111111111111111111111111111111", command: "make deploy", checks: [], confirmations: ["lin", "zhao"], detail: "发布命令开始之后服务中断过，不知道有没有执行完。请到生产环境看一下", at: now - 60 * HOUR }],
+	}));
 	const draftCriteria = [
 		{ id: "c1", text: "导出的对账单按门店分页，金额与订单一致", check: "machine", command: "npm run test:export", status: "pending", evidenceRefs: [], repo: "orders" },
 		{ id: "c2", text: "超过 5 万行时转为后台任务并通知", check: "human", status: "pending", evidenceRefs: [] },
@@ -306,6 +331,13 @@ function seed(now) {
 		],
 		messages: new Map(),
 		removals: new Map(),
+		connections: [
+			{ id: "repo:web-shop", kind: "delivery", provider: "github", project: "account", name: "acme/web-shop", status: "ok", lastAt: now - 3 * MIN, linked: 1, problems: [] },
+			{ id: "issues", kind: "requirement", provider: "github", project: "account", name: "acme/web-shop", status: "ok", lastAt: now - 4 * MIN, linked: 12, problems: [] },
+			{ id: "eng", kind: "requirement", provider: "linear", project: "pay", name: "ENG", status: "error", lastAt: now - 9 * HOUR, linked: 3, error: "Linear：请求被拒绝（FORBIDDEN）", errorAt: now - 5 * MIN, problems: [{ taskId: "t-contract", label: "对账单导出", error: "Linear 的团队流程里没有状态「待发布」" }] },
+			{ id: "hook:github", kind: "hook", provider: "github", project: "account", name: "/hooks/github", status: "ok", lastAt: now - 3 * MIN, problems: [] },
+			{ id: "hook:alerts", kind: "hook", provider: "alertmanager", project: "account", name: "/hooks/alerts", status: "waiting", lastAt: null, problems: [] },
+		],
 		deliveries: [{ taskId: "t-auto", repo: "web-help", status: "failed", detail: "远端拒绝连接", at: now - 2 * HOUR }],
 		events: new Map(),
 	};
@@ -328,11 +360,11 @@ const missing = () => new Fail(404, "not_found", "对象不存在");
 const invalid = (message) => new Fail(400, "invalid_input", message);
 
 const CSP = "default-src 'self'; form-action 'none'; base-uri 'none'";
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png" };
 const TERMINAL = new Set(["accepted", "cancelled"]);
 
-/** governor=false：本人既不是任何项目的负责人也不是管理员 */
-export async function startFixture({ mode = "demo", token = "demo-token", port = 0, hostile, governor = true } = {}) {
+/** governor=false：本人既不是任何项目的负责人也不是管理员；review=true：再加上带截图、性能、方案稿的任务 */
+export async function startFixture({ mode = "demo", oidc = false, token = "demo-token", port = 0, hostile, governor = true, review = false, agents } = {}) {
 	const db = seed(Date.now());
 	const streams = new Set();
 	const idempotency = new Map();
@@ -387,7 +419,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 	const summary = (t) => ({
 		id: t.id, kind: t.kind, taskType: t.taskType, project: t.project, title: t.title, state: t.state, ball: t.ball, waitingOn: t.waitingOn,
 		size: t.size, createdAt: t.createdAt, updatedAt: t.updatedAt, version: t.version, risk: t.risk?.level, parent: t.relations.parent,
-		children: childrenOf(t.id).length, blocking: blocking(t.id), autonomy: t.contract?.autonomy, costUsd: t.usage.costUsd, delegator: t.ownership.delegator,
+		children: childrenOf(t.id).length, blocking: blocking(t.id), autonomy: t.contract?.autonomy, costUsd: t.usage.costUsd, delegator: t.ownership.delegator, executor: t.ownership.executor, pullRequests: t.pullRequests, releasedAt: t.releasedAt,
 	});
 	const rollup = (all) => {
 		const sum = (pick) => all.reduce((n, t) => n + pick(t), 0);
@@ -458,7 +490,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 	const routes = [];
 	const route = (method, pattern, fn) => routes.push({ method, pattern: new RegExp(`^${pattern.replace(/:\w+/g, "([^/]+)")}$`), fn });
 
-	route("GET", "/me", ({ actor, cookie }) => ({ actor, tenantId: "demo", mode, admin: governor, ...(cookie ? { csrfToken } : {}) }));
+	route("GET", "/me", ({ actor, cookie }) => ({ actor, tenantId: "demo", mode, admin: governor, ...(agents ? { agents } : {}), ...(cookie ? { csrfToken } : {}) }));
 	route("GET", "/projects", () => ({ projects: PROJECTS }));
 
 	route("POST", "/messages", ({ body }) => {
@@ -613,7 +645,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 				ask: `分支 tna/${d.taskId} 还没推上去（已尝试 1 次，稍后自动重试；任务仍是已验收）：${d.detail}`, since: d.at, digestible: false, delivery: { repo: d.repo, status: d.status },
 			};
 		}));
-		return { items, digest, groups: groupHomogeneous(tasks), interruptsToday: 3, interruptLimit: 8 };
+		return { items, digest, groups: groupHomogeneous(tasks), interruptsToday: 3, interruptLimit: 8, ...hooks.inbox };
 	});
 	route("POST", "/decisions/:taskId/:requestId/resolve", ({ params: [id, requestId], body, actor }) => {
 		const t = get(id);
@@ -668,6 +700,42 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 		db.deliveries = db.deliveries.filter((d) => !rows.includes(d));
 		emit(id);
 		return { task: get(id) };
+	});
+	const releaseOf = (id, body, ...states) => {
+		const r = get(id).releases?.find((x) => x.repo === body.repo);
+		if (!r || !states.includes(r.status)) throw new Fail(409, "invalid_transition", "当前状态不能这样操作");
+		return r;
+	};
+	const finish = (id, r, outcome, detail) => {
+		Object.assign(r, { status: outcome, detail });
+		emit(id, { type: "release.finished", repo: r.repo, outcome, detail });
+		if (outcome === "released") {
+			get(id).releasedAt = Date.now();
+			emit(id, { type: "release.recorded", repo: r.repo, at: Date.now(), ref: r.commit, by: "lin" });
+		}
+		return { task: get(id) };
+	};
+	route("POST", "/tasks/:id/release/confirm", ({ params: [id], body, actor }) => {
+		const r = releaseOf(id, body, "ready");
+		if (body.attempt !== r.attempt || body.commit !== r.commit || body.confirmed !== r.confirmations.length) throw conflict("确认情况已经变了，请重新查看");
+		r.confirmations.push(actor);
+		emit(id, { type: "release.confirmed", repo: r.repo, attempt: r.attempt, commit: r.commit }, actor);
+		if (r.confirmations.length === 2) finish(id, r, "released");
+		return { task: get(id), confirmed: r.confirmations.length, required: 2 };
+	});
+	route("POST", "/tasks/:id/release/check", ({ params: [id], body }) => {
+		const r = releaseOf(id, body, "ready", "blocked", "failed");
+		Object.assign(r, { status: "ready", attempt: r.attempt + 1, confirmations: [], detail: undefined });
+		emit(id, { type: "release.checked", repo: r.repo, ok: true, checks: r.checks });
+		return { task: get(id) };
+	});
+	route("POST", "/tasks/:id/release/resolve", ({ params: [id], body }) => finish(id, releaseOf(id, body, "unknown"), body.released ? "released" : "failed", text(body.note, "说明")));
+	route("POST", "/tasks/:id/release/abandon", ({ params: [id], body }) => finish(id, releaseOf(id, body, "ready", "blocked", "failed"), "abandoned", text(body.reason, "原因")));
+	route("GET", "/integrations", () => ({ connections: db.connections }));
+	route("POST", "/integrations/:id/retry", ({ params: [id] }) => {
+		const c = db.connections.find((x) => x.id === decodeURIComponent(id)) ?? (() => { throw missing(); })();
+		if (hooks.integration !== "fail") Object.assign(c, { status: "ok", error: undefined, errorAt: undefined, problems: [], lastAt: Date.now() });
+		return { connection: c };
 	});
 	route("POST", "/tasks/:id/reject", ({ params: [id], body, actor }) => {
 		const t = get(id);
@@ -805,20 +873,14 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 			spend: { todayUsd: 4.18, totalUsd: 63.5 },
 		};
 	});
-	route("GET", "/metrics", () => ({
-		generatedAt: Date.now(),
-		items: [
-			{ id: "first_pass", label: "一次通过率", value: 0.72, unit: "ratio", target: "≥ 70%", numerator: 18, denominator: 25 },
-			{ id: "review_time", label: "R1 审阅中位时长", value: 24_000, unit: "ms", target: "≤ 30 秒", numerator: 0, denominator: 11 },
-			{ id: "voah", label: "每小时注意力交付点数", value: null, unit: "points_per_hour", numerator: 0, denominator: 0, note: "还没有验收过带规模的需求" },
-			{ id: "escaped", label: "逃逸缺陷", value: 1, unit: "count", numerator: 1, denominator: 25 },
-		],
-	}));
+	const enterprise = enterpriseRoutes(route, { projects: PROJECTS, summary: (id) => summary(get(id)), isGovernor: () => governor, Fail, missing });
 
 	const trace = traceData({ tasks: db.tasks, taskEvents, childrenOf, startedAt: Date.now() });
 	route("GET", "/tasks/:id/trace", ({ params: [id], query }) => trace.forTask(get(id), query.get("format")));
 	route("GET", "/observability", ({ query }) => trace.overview(Number(query.get("hours") ?? 24), governor));
 	route("GET", "/observability/integrity", () => trace.integrity());
+	route("GET", "/devices", () => ({ devices: [] }));
+	route("GET", "/remote", () => ({ configurable: true, mode: "off", listening: false, routes: [] }));
 	const preferences = new Map();
 	route("GET", "/me/preferences", ({ actor }) => ({ preferences: preferences.get(actor) ?? null }));
 	route("POST", "/me/preferences", ({ actor, body }) => {
@@ -826,11 +888,13 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 		return { preferences: body };
 	});
 
+	addReview({ db, route, get, missing, on: review });
+
 	// ── HTTP ──
 
 	const pollute = (value, key) => {
 		if (!hostile) return value;
-		if (typeof value === "string") return key === "mode" || key === "code" || (hostile === "text" && ENUMS.has(key)) ? value : value + HOSTILE;
+		if (typeof value === "string") return key === "mode" || key === "csrfToken" || key === "code" || (hostile === "text" && ENUMS.has(key)) ? value : value + HOSTILE;
 		if (Array.isArray(value)) return value.map((v) => pollute(v, key));
 		if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, pollute(v, k)]));
 		return value;
@@ -844,7 +908,14 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 
 	const server = createServer(async (req, res) => {
 		const url = new URL(req.url, "http://fixture");
+		if (url.pathname === "/auth/config") return reply(res, 200, { oidc });
+		if (url.pathname === "/auth/oidc/login" && oidc) {
+			log.push({ method: "GET", path: url.pathname, query: url.searchParams });
+			res.writeHead(303, { location: hooks.login ?? `/${url.searchParams.get("return")}`, "set-cookie": `tna_session=${session}.lin; Path=/; HttpOnly; SameSite=Strict` }).end();
+			return;
+		}
 		if (!url.pathname.startsWith("/api/v1/")) {
+			if (serveSandbox(url.pathname, res)) return;
 			const rel = url.pathname === "/" || url.pathname === "/tna/" ? "index.html" : normalize(url.pathname.replace(/^\/tna\//, ""));
 			const type = TYPES[extname(rel)];
 			try {
@@ -862,21 +933,21 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 			const chunks = [];
 			for await (const chunk of req) chunks.push(chunk);
 			const raw = Buffer.concat(chunks).toString("utf8");
-			const cookie = mode === "production" && req.headers.cookie?.includes(`tna_session=${session}`);
+			const cookie = new RegExp(`tna_session=${session}\\.([^;]+)`).exec(req.headers.cookie ?? "")?.[1];
 			const bearer = req.headers.authorization === `Bearer ${token}`;
 			const entry = { method: req.method, path, body: raw ? JSON.parse(raw) : undefined, headers: req.headers };
 			log.push(entry);
 			if (!cookie && !bearer) throw new Fail(401, "unauthenticated", "请先登录");
-			if (path === "/session" && mode === "production") {
+			if (path === "/session") {
 				const sameOrigin = req.headers.origin === `http://${req.headers.host}`;
 				if (req.method === "POST") {
 					if (!bearer || !sameOrigin || raw) throw new Fail(403, "forbidden", "登录必须用 Bearer 凭证并来自本站");
-					return reply(res, 200, {}, { "set-cookie": `tna_session=${session}; Path=/; HttpOnly; SameSite=Strict` });
+					return reply(res, 200, {}, { "set-cookie": `tna_session=${session}.${req.headers["x-actor"] ?? "lin"}; Path=/; HttpOnly; SameSite=Strict` });
 				}
 				if (!cookie || !sameOrigin || req.headers["x-csrf-token"] !== csrfToken) throw new Fail(403, "forbidden", "CSRF 校验失败");
-				return reply(res, 200, {}, { "set-cookie": "tna_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict" });
+				return reply(res, 200, oidc ? { logoutUrl: "/?bye=1" } : {}, { "set-cookie": "tna_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict" });
 			}
-			const actor = bearer ? decodeURIComponent(req.headers["x-actor"] ?? "lin") : "lin";
+			const actor = decodeURIComponent(bearer ? req.headers["x-actor"] ?? "lin" : cookie);
 			const write = req.method !== "GET";
 			if (write && !bearer && (req.headers["x-csrf-token"] !== csrfToken || req.headers.origin !== `http://${req.headers.host}`)) throw new Fail(403, "forbidden", "CSRF 校验失败");
 			await hooks.delay?.(entry);
@@ -928,7 +999,7 @@ export async function startFixture({ mode = "demo", token = "demo-token", port =
 
 	return {
 		url: `http://127.0.0.1:${actualPort}`,
-		db, log, hooks, streams, token, session, trace, preferences,
+		db, log, hooks, streams, token, session, trace, preferences, enterprise,
 		/** 模拟别处的改动 */
 		touch(id, change) {
 			change?.(get(id));

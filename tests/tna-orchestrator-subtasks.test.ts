@@ -161,13 +161,6 @@ it("L0 的多仓需求：人逐个接管提交后父任务照常聚合", async (
 	assert.equal(h.task(parent).state, "in_review", h.task(parent).failure?.reason);
 });
 
-it("确认时传入同仓库子任务之间的依赖：拒绝并说明", async (h) => {
-	const id = await h.delegate("暗色模式", { project: "multi", kind: "requirement" });
-	const sub = (key: string, repo: string, dependsOn: string[]) => ({ key, goal: key, repo, criteriaIds: [], dependsOn });
-	assert.throws(() => h.confirm(id, { subtasks: [sub("x", "a", []), sub("y", "b", ["x"]), sub("z", "a", ["y"])] }),
-		(err: unknown) => err instanceof TnaError && err.code === "invalid_input" && /同一仓库.*合并/.test(err.message));
-});
-
 it("上游离开 in_review 后下游不再开跑并说明原因，别的项目照常调度", async (h) => {
 	const inner = h.draft;
 	h.draft = async (r) => ({
@@ -189,4 +182,39 @@ it("上游离开 in_review 后下游不再开跑并说明原因，别的项目�
 	assert.equal(h.task(other).state, "in_review", h.task(other).failure?.reason);
 	assert.equal(h.task(ui).state, "failed");
 	assert.match(h.task(ui).failure!.reason, /依赖的任务 .* 已取消/);
+});
+
+it("子任务的自主等级永远不高于父任务：单独调、整体调、授权收紧都一样", async (h) => {
+	h.executor.script = async (run) => {
+		await run.onAbort;
+		return { kind: "aborted" };
+	};
+	const id = await h.delegate("跨仓库改动", { project: "multi" });
+	h.confirm(id, { autonomy: "L1" });
+	const [first] = h.task(id).relations.children;
+	h.app.setAutonomy(alice, first!, "L4", "想快一点");
+	assert.equal(h.task(first!).contract!.autonomy, "L1");
+	assert.throws(() => h.app.store.append(alice, first!, [{ type: "autonomy.changed", level: "L3", reason: "绕过" }]), code("forbidden"));
+	h.app.setAutonomy(alice, id, "L3", "放开");
+	for (const t of [id, ...h.task(id).relations.children]) assert.equal(h.task(t).contract!.autonomy, "L3");
+	// 授权只收紧了一个仓库：父任务降级，别的仓库的子任务也不能高过它
+	h.app.autonomy.grant(as("olivia"), { taskType: "bug-fix", repo: "b", level: "L2", sampleRate: 0 });
+	for (const t of [id, ...h.task(id).relations.children]) assert.equal(h.task(t).contract!.autonomy, "L2");
+});
+
+it("子任务共用父任务的打断额度，不再每个各得至少一次", async (h) => {
+	h.executor.script = async (run) => run.complete({ status: "decision", decision: { question: "怎么做", options: [{ label: "a", consequence: "x" }, { label: "b", consequence: "y" }], recommended: 0 } });
+	const id = await h.delegate("跨仓库改动", { project: "multi" });
+	h.confirm(id, { budget: { timeMin: 60, costUsd: 6, interrupts: 1 } });
+	await h.idle();
+	const children = h.task(id).relations.children.map((c) => h.task(c));
+	const asked = children.flatMap((c) => c.decisionRequests);
+	assert.equal(asked.filter((r) => r.kind === "choice").length, 1);
+	assert.equal(asked.filter((r) => r.kind === "budget").length, children.length - 1);
+	assert.equal(children.reduce((n, c) => n + c.contract!.budget.costUsd, 0), 6);
+	// 追加额度后能继续问，不会立刻又超限
+	const waiting = children.find((c) => c.decisionRequests.some((r) => r.kind === "budget"))!;
+	h.app.resolveDecision(alice, waiting.id, h.openRequest(waiting.id).id, 0);
+	await h.idle();
+	assert.equal(h.openRequest(waiting.id).kind, "choice");
 });

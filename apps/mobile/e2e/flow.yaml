@@ -1,0 +1,78 @@
+# 模拟器上真的走一遍：配对 → 批准两次 → 重开还记得 → 交办 → 网页版自动登录。由 run.sh 带着配对链接来跑
+# iOS 把一行里的文字并成一句读，所以按片段匹配
+appId: io.github.sundjly.tna
+---
+- launchApp:
+    clearState: true
+    clearKeychain: true
+- extendedWaitUntil:
+    visible: "Connect your computer"
+    timeout: 60000
+- takeScreenshot: 1-pair
+- openLink: ${LINK}
+- tapOn:
+    text: "Open"
+    optional: true
+- extendedWaitUntil:
+    visible: { id: "pair-found" }
+    timeout: 30000
+- takeScreenshot: 2-link
+- tapOn: { id: "pair-found" }
+- extendedWaitUntil:
+    visible: ".*Write the release notes.*"
+    timeout: 60000
+- takeScreenshot: 3-inbox
+- tapOn: ".*Write the release notes.*"
+- tapOn: { id: "option-0" }
+- takeScreenshot: 4-decision
+- scrollUntilVisible:
+    element: { id: "decide" }
+- tapOn: { id: "decide" }
+- extendedWaitUntil:
+    visible: "Back to inbox"
+    timeout: 30000
+- tapOn: "Back to inbox"
+# agent 接着干活，走到打标签又停下来问
+- extendedWaitUntil:
+    visible: ".*Allow bash: git tag.*"
+    timeout: 60000
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: ".*Allow bash: git tag.*"
+    timeout: 60000
+- tapOn: ".*Allow bash: git tag.*"
+- tapOn: { id: "option-0" }
+- scrollUntilVisible:
+    element: { id: "decide" }
+- tapOn: { id: "decide" }
+- extendedWaitUntil:
+    visible: "Back to inbox"
+    timeout: 30000
+- tapOn: "Back to inbox"
+- tapOn: { id: "tab-new" }
+- tapOn: { id: "new-text" }
+- inputText: "Add a dark theme to settings.js"
+- hideKeyboard:
+    optional: true
+- takeScreenshot: 5-new
+- scrollUntilVisible:
+    element: { id: "send" }
+- tapOn: { id: "send" }
+- extendedWaitUntil:
+    visible: "Open task"
+    timeout: 60000
+- takeScreenshot: 6-sent
+- tapOn: { id: "tab-settings" }
+- assertVisible: "Computers and servers"
+- takeScreenshot: 7-settings
+- tapOn: { id: "tab-tasks" }
+- tapOn: ".*Fix the login page on Safari.*"
+# 网页里固定在底部的按钮先出来；验收标准在小屏上要往下滚才看得到
+- extendedWaitUntil:
+    visible: "Confirm and start"
+    timeout: 60000
+- takeScreenshot: 8-web
+- scrollUntilVisible:
+    element: "Acceptance criteria.*"
+    timeout: 30000

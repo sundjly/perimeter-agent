@@ -6,7 +6,10 @@ import type { Ctx, ReviewCard, Task } from "../types.ts";
 import { DELIVERY_BACKOFF_MIN } from "./settings.ts";
 import { type Core, clip, driverKey, errorText, isParent, sessionRefOf, writableRepos } from "./context.ts";
 import type { DeliverInput } from "./ports.ts";
+import { compareRivals } from "./rivals.ts";
+import { stepReview } from "./triage.ts";
 import { repoOf } from "./run-loop.ts";
+import { baseFor } from "./stack.ts";
 
 export const childrenOf = (core: Core, task: Task): Task[] => task.relations.children.map((id) => core.store.get(core.sys(task.tenantId), id));
 export const liveChildren = (core: Core, task: Task): Task[] => childrenOf(core, task).filter((c) => c.state !== "cancelled");
@@ -14,7 +17,7 @@ export const liveChildren = (core: Core, task: Task): Task[] => childrenOf(core,
 /** 同一个人看卡片与点接受走的是同一个函数：mustInspect 与节奏提档不能两样 */
 export function cardFor(core: Core, ctx: Ctx, task: Task): ReviewCard {
 	const pace = ctx.actor.kind === "human" ? core.pace.assess(ctx, ctx.actor.id) : { depthBump: 0 as const };
-	return buildCard({
+	const card = buildCard({
 		task,
 		...(isParent(task) ? { children: liveChildren(core, task) } : {}),
 		reviewDepthBump: pace.depthBump,
@@ -22,6 +25,8 @@ export function cardFor(core: Core, ctx: Ctx, task: Task): ReviewCard {
 		requireTwoPeople: core.settings.requireTwoPeople,
 		sampled: task.state === "in_review" && isSampledNow(core, task),
 	});
+	const steps = stepReview(core, task);
+	return { ...card, ...(task.relations.rivals?.length ? { rivals: compareRivals(core, task) } : {}), ...(steps ? { stepReview: steps } : {}) };
 }
 
 /** 自主授权的单元：任务类型 × 仓库；父任务按子任务计 */
@@ -48,6 +53,8 @@ export const isSampledNow = (core: Core, task: Task): boolean => {
 export function autoDecide(core: Core, tenantId: string, taskId: string): void {
 	const ctx: Ctx = { tenantId, actor: { kind: "policy", id: "auto-accept" } };
 	const task = core.store.get(ctx, taskId);
+	// 比稿要人挑：先做完的那份不能因为够格自动验收就赢了
+	if (task.relations.rivals?.length) return;
 	const card = buildCard({ task, ...(isParent(task) ? { children: liveChildren(core, task) } : {}), requireTwoPeople: core.settings.requireTwoPeople });
 	const decision = core.autonomy.decideAutoAccept(ctx, task, card);
 	if (decision.sampled) core.update(tenantId, taskId, (s) => { s.sampled = s.submission!.seq; });
@@ -130,41 +137,57 @@ async function deliver(core: Core, row: DeliveryRow): Promise<void> {
 	const { tenant_id: tenantId, task_id: taskId, repo, submission } = row;
 	const ctx = core.sys(tenantId);
 	const task = core.store.get(ctx, taskId);
+	const base = baseFor(core, task);
+	const before = base && core.settings.db.get<{ status: string }>("SELECT status FROM tna_orch_delivery WHERE tenant_id=? AND task_id=? AND repo=? ORDER BY submission DESC", tenantId, base.task.id, repo)?.status;
+	// 前一个还在路上：它到了会再来叫。放弃了的要告诉人，不然会一直等下去
+	if (before !== undefined && before !== "done" && before !== "abandoned") return;
+	const onto = before === "done" ? base!.task.delivery.findLast((d) => d.repo === repo)?.commit : undefined;
 	const input: DeliverInput = {
 		tenantId, taskId, repo, sessionRef: core.sessionOf(tenantId, taskId, repo),
 		message: `tna: ${task.title}\n\nTNA-Task: ${taskId}`,
 		// 取自任务状态而非时钟：重试得到同一个提交
 		date: task.enteredAt.accepted!,
 		expectedTree: row.tree,
+		...(onto ? { onto } : {}),
 	};
-	const mark = (status: string, detail: string | null) => core.tx(() => {
-		const where = [tenantId, taskId, repo, submission] as const;
-		const match = "WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?";
+	const where = [tenantId, taskId, repo, submission] as const;
+	const match = "WHERE tenant_id=? AND task_id=? AND repo=? AND submission=?";
+	const mark = (status: string, detail: string | null, notBefore = 0) => core.tx(() => {
 		const { attempts } = core.settings.db.get<{ attempts: number }>(`SELECT attempts FROM tna_orch_delivery ${match}`, ...where)!;
 		const wait = DELIVERY_BACKOFF_MIN[Math.min(attempts, DELIVERY_BACKOFF_MIN.length - 1)]! * 60_000;
 		const escalate = status === "conflict" || (status !== "done" && attempts >= 1) ? 1 : 0;
-		core.settings.db.run(`UPDATE tna_orch_delivery SET status=?, detail=?, attempts=?, next_at=?, escalated=MAX(escalated, ?) ${match}`, status, detail, attempts + 1, core.now() + wait, escalate, ...where);
+		core.settings.db.run(`UPDATE tna_orch_delivery SET status=?, detail=?, attempts=?, next_at=?, escalated=MAX(escalated, ?) ${match}`, status, detail, attempts + 1, Math.max(core.now() + wait, notBefore), escalate, ...where);
 	});
 	try {
+		if (before === "abandoned") throw new TnaError("conflict", `前一个子任务「${base!.task.title}」的分支没有推送，这个接着它做的也推不了。自己处理完可以放弃这次推送`);
 		const commit = await core.trace.begin(task, { kind: "deliver", name: `推送 tna/${taskId}`, attrs: { repo, branch: `tna/${taskId}` } }).run(
 			() => core.tasks.effects.perform(ctx, taskId,
 				{ key: `deliver:${taskId}:${repo}:${submission}`, class: "branch_push", description: `推送 tna/${taskId}（${repo}）`, args: input },
 				{ execute: () => core.settings.deliverer.deliver(input), reconcile: () => core.settings.deliverer.reconcile(input) }),
 			(commit) => ({ attrs: { commit: String(commit) } }));
 		if (core.stopped) return;
+		const publish = core.publisher(tenantId, repo);
 		core.tx(() => {
 			if (!core.store.get(ctx, taskId).delivery.some((d) => d.repo === repo && d.commit === commit)) {
 				core.append(tenantId, ctx.actor, taskId, { type: "delivery.recorded", delivery: { repo, branch: `tna/${taskId}`, commit, at: core.now() } });
 			}
-			mark("done", null);
+			if (publish) core.settings.db.run(`UPDATE tna_orch_delivery SET stage='publish' ${match}`, ...where);
+			else mark("done", null);
 		});
+		if (publish) {
+			await publish(core.store.get(ctx, taskId), commit, submission, base?.task);
+			if (core.stopped) return;
+			mark("done", null);
+		}
 		release(core, task);
+		// 接着它做的那个在等
+		if (task.relations.parent !== undefined) startDeliveries(core);
 	} catch (err) {
 		if (core.stopped) return;
 		// 验收不回退；交付问题进收件箱。unavailable = 查不清推没推出去，要人看
 		const code = err instanceof TnaError ? err.code : undefined;
 		// 冲突项重试时账本对账仍说不清 = 远端还是对不上
 		const status = code === "conflict" || (code === "unavailable" && row.status === "conflict") ? "conflict" : code === "unavailable" ? "manual" : "failed";
-		mark(status, clip(errorText(err), 300));
+		mark(status, clip(errorText(err), 300), (err as { retryAt?: number }).retryAt);
 	}
 }

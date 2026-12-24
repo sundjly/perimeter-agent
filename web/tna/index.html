@@ -9,6 +9,7 @@
 		<link rel="apple-touch-icon" href="/tna/icon-192.png" />
 		<link rel="manifest" href="/tna/manifest.webmanifest" />
 		<link rel="stylesheet" href="/tna/app.css" />
+		<link rel="stylesheet" href="/tna/review.css" />
 	</head>
 	<body>
 		<div id="shell" hidden>
@@ -23,8 +24,15 @@
 				<nav id="nav" aria-label="主导航">
 					<a href="#/inbox" data-view="inbox" data-icon="inbox"><span>收件箱</span><span id="nav-count" class="nav-count"></span></a>
 					<a href="#/memory" data-view="memory" data-icon="memory"><span>记忆库</span></a>
+					<a href="#/knowledge" data-view="knowledge" data-icon="contract"><span>项目知识</span></a>
 					<a href="#/cockpit" data-view="cockpit" data-icon="gauge"><span>驾驶舱</span></a>
-					<a href="#/observe" data-view="observe" data-icon="work"><span>观测</span></a>
+					<details id="nav-more">
+						<summary>更多</summary>
+						<a href="#/observe" data-view="observe" data-icon="work"><span>观测</span></a>
+						<a href="#/metrics" data-view="metrics" data-icon="chart"><span>度量</span></a>
+						<a href="#/integrations" data-view="integrations" data-icon="link"><span>集成</span></a>
+						<a href="#/admin" data-view="admin" data-icon="team"><span>管理</span></a>
+					</details>
 				</nav>
 				<div id="tasks" class="side-tasks"></div>
 				<div class="side-foot">
@@ -53,6 +61,8 @@
 			<div class="login-card">
 				<div class="login-head"><h1>登录 TNA</h1><button type="button" id="login-lang" class="btn quiet" lang="en">English</button></div>
 				<p id="login-error" class="error-text" role="alert"></p>
+				<button type="button" id="oidc-login" class="btn primary" hidden>用公司账号登录</button>
+				<button type="button" id="pair-link" class="btn primary" hidden>配对这台设备</button>
 				<form id="login-form">
 					<label class="field"><span class="field-label">访问令牌</span><input id="token" type="password" autocomplete="off" required /></label>
 					<label class="field"><span class="field-label">你的名字</span><input id="actor" type="text" autocomplete="username" required /></label>
@@ -80,6 +90,8 @@
 			<svg data-name="inbox" viewBox="0 0 24 24"><path d="M3 13h5l1.5 3h5L16 13h5" /><path d="M5.6 5.5 3 13v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4l-2.6-7.5A2 2 0 0 0 16.5 4h-9a2 2 0 0 0-1.9 1.5z" /></svg>
 			<svg data-name="memory" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 2-2h12v15H7a2 2 0 0 0-2 2z" /><path d="M5 20a1.5 1.5 0 0 0 1.5 1.5H19" /><path d="M9 7.5h6" /></svg>
 			<svg data-name="gauge" viewBox="0 0 24 24"><path d="M4.5 18a9 9 0 1 1 15 0" /><path d="m12 14 4-5" /></svg>
+			<svg data-name="chart" viewBox="0 0 24 24"><path d="M4 20h16M7 16v-4M12 16V6M17 16v-7" /></svg>
+			<svg data-name="team" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5" /><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 5a3.5 3.5 0 0 1 0 6.5M18 14.5c1.9.9 3 2.9 3 5.5" /></svg>
 			<svg data-name="back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7" /></svg>
 			<svg data-name="forward" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></svg>
 			<svg data-name="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg>
@@ -94,7 +106,14 @@
 			<svg data-name="close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg>
 			<svg data-name="trace" viewBox="0 0 24 24"><path d="M4 6h9M8 12h9M13 18h7" /></svg>
 			<svg data-name="settings" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9" /><circle cx="16" cy="7" r="2.5" /><circle cx="8" cy="17" r="2.5" /></svg>
+			<svg data-name="link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1.6 1.6" /><path d="M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1.6-1.6" /></svg>
+			<svg data-name="expand" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" /></svg>
+			<svg data-name="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15a2 2 0 0 1-1-1.7V6a2 2 0 0 1 2-2h7.3A2 2 0 0 1 15 5" /></svg>
+			<svg data-name="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" /></svg>
+			<svg data-name="model" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16v5M16.500 18.500h5" /></svg>
+			<svg data-name="tool" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 9 3 3-3 3M13 15h4" /></svg>
 			<svg data-name="work" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>
+			<svg data-name="done" viewBox="0 0 64 64"><circle cx="32" cy="32" r="29" pathLength="1" /><path d="M19 33.5 28 42.5 46 23.5" pathLength="1" /></svg>
 		</template>
 		<script type="module" src="/tna/app.js"></script>
 	</body>

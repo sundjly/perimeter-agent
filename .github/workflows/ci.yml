@@ -5,13 +5,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # 发布流程复用同一套检查
+  workflow_call:
 
 permissions:
   contents: read
 
 # 同一分支只保留最新一次；main 上的每次都跑完
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -32,6 +34,50 @@ jobs:
       - run: npm ci
       - run: node scripts/pi-env-patch.ts apply
       - run: npm run typecheck
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # 像用户那样装进空目录再跑一遍
+      - run: node scripts/package-smoke.ts dist
+      # 发布流水线用同一份 Dockerfile，坏了要在合并前知道
+      - run: docker build -q -t tna:ci -f deploy/tna.Dockerfile dist
+      - run: docker run --rm tna:ci --version
+
+  # Cloudflare 版中转：在 workerd 里跑和 Node 版同一套用例
+  relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TNA_TEST_RELAY: http://127.0.0.1:8797
+      TNA_TEST_RELAY_KEY: ci-only
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Start the Workers relay
+        working-directory: relay
+        run: |
+          npx --yes wrangler@4 dev --port 8797 --var "RELAY_KEY:$TNA_TEST_RELAY_KEY" > /tmp/relay.log 2>&1 &
+          for _ in $(seq 60); do curl -sf "$TNA_TEST_RELAY/healthz" && exit 0; sleep 1; done
+          cat /tmp/relay.log; exit 1
+      - run: node --test --test-timeout=60000 tests/tna-relay.test.ts
 
   test:
     name: test (${{ matrix.shard }}/6)
@@ -80,4 +126,4 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
       # 没有浏览器时这个文件会整体跳过：先确认能启动
       - run: node -e 'require("playwright").chromium.launch().then((b) => b.close())'
-      - run: node --test --test-reporter=spec tests/tna-web-ui.test.ts tests/web-lang.test.ts
+      - run: node --test --test-reporter=spec tests/tna-web-ui.test.ts tests/tna-web-ui-knowledge.test.ts tests/tna-web-enterprise.test.ts tests/tna-web-review-ui.test.ts tests/tna-web-devices.test.ts tests/web-lang.test.ts

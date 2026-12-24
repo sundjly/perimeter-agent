@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { Actor, Ctx, ExclusionCause, MemoryLayer } from "../src/tna/types.ts";
 import { TnaDb, TnaError, type TnaErrorCode } from "../src/tna/db.ts";
-import { DEFAULT_POLICY, type CompileTask } from "../src/tna/memory/compiler.ts";
+import { ROUTE_1, type CompileTask } from "../src/tna/memory/compiler.ts";
 import type { MemoryInput } from "../src/tna/memory/gate.ts";
 import { confirmBatch, importProject, splitMarkdown } from "../src/tna/memory/importer.ts";
 import { HIDDEN, MemoryService } from "../src/tna/memory/service.ts";
@@ -32,7 +32,8 @@ function setup(file = ":memory:", opts: { tokenBudget?: number; fullFormMaxToken
 			isProjectMember: (_t, p, a) => p !== "secret" || a === "sam",
 			canActOnTask: (_t, _task, a) => a === "alice" || a === "olivia",
 		},
-		policy: { ...DEFAULT_POLICY, ...opts },
+		// 这个文件里的旧用例靠相关度阈值排除条目，固定用 route-1；分层装载另见 tna-memory-tiers
+		policy: { ...ROUTE_1, ...opts },
 	});
 	return { db, service, tick: (ms: number) => { now += ms; } };
 }
@@ -220,7 +221,7 @@ test("回放：之后的修改、置顶、剔除、使用统计都不影响原�
 	assert.equal(again.manifest.inputHash, original.inputHash);
 	assert.deepEqual(again.manifest.items, original.items.map((i) => (i.memoryId === a.id ? { ...i, supersededBy: replacement.id } : i)));
 	assert.deepEqual(again.diff, { added: [], removed: [] });
-	const tight = service.replay(system, first.manifest.id, { ...DEFAULT_POLICY, version: "tight", tokenBudget: 0 });
+	const tight = service.replay(system, first.manifest.id, { ...ROUTE_1, version: "tight", tokenBudget: 0 });
 	assert.equal(tight.identical, false);
 	assert.deepEqual(tight.diff.removed.sort(), [a.id, b.id].sort());
 });

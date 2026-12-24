@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { sha256, type TnaDb, TnaError } from "../db.ts";
 import {
-	type Actor, type AutonomyGrant, type AutonomyLevel, type Criterion, type Ctx, IRREVERSIBLE_EFFECTS,
+	type Actor, type AutonomyGrant, type AutonomyLevel, type Criterion, type Ctx, type GrantRef, IRREVERSIBLE_EFFECTS,
 	type PolicyProposal, type ReviewCard, type Task,
 } from "../types.ts";
 
@@ -74,6 +74,8 @@ export class AutonomyService {
 	readonly #db: TnaDb;
 	readonly #defaultMax: AutonomyLevel;
 	readonly #seed: string;
+	/** 任何一次授权变动在同一事务里通知：收紧要立刻作用到进行中的任务 */
+	onChange: ((ctx: Ctx, unit: Unit, why: string) => void) | undefined;
 
 	constructor(db: TnaDb, opts: { defaultMax?: AutonomyLevel } = {}) {
 		this.#db = db;
@@ -110,6 +112,7 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 			ctx.tenantId, g.id, unit.taskType, unit.repo, g.level, g.confirmedBy, g.confirmedAt, g.status, g.reason, g.sampleRate);
 		this.#db.run("INSERT INTO review_grant_history (tenant_id,task_type,repo,grant_id,action,level,status,sample_rate,reason,actor_kind,actor_id,at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
 			ctx.tenantId, unit.taskType, unit.repo, g.id, action, g.level, g.status, g.sampleRate, g.reason ?? "", ctx.actor.kind, ctx.actor.id, this.#db.clock.now());
+		this.onChange?.(ctx, unit, `${action === "grant" ? `授权定为 ${g.level}` : action === "rollback" ? "授权回滚" : "授权降级"}（${unit.taskType} × ${unit.repo}，${ctx.actor.id}）${g.reason ? `：${g.reason}` : ""}`);
 		return toGrant(this.#row(ctx.tenantId, unit)!);
 	}
 
@@ -130,6 +133,14 @@ CREATE TABLE review_sampling (id INTEGER PRIMARY KEY CHECK (id = 1), seed TEXT N
 		const row = this.#applicable(ctx.tenantId, { taskType, repo });
 		if (!row) return minLevel(requested, this.#defaultMax);
 		return row.status === "active" ? minLevel(requested, row.level) : minLevel(requested, row.level, this.#defaultMax);
+	}
+
+	/** 这几个仓库上此刻有效的 L4 授权；起草与确认契约时写进契约 */
+	l4Grants(ctx: Ctx, taskType: string, repos: readonly string[]): GrantRef[] {
+		return repos.flatMap((repo) => {
+			const row = this.#applicable(ctx.tenantId, { taskType, repo });
+			return row?.status === "active" && row.level === "L4" ? [{ repo, grantId: row.id, confirmedBy: row.confirmed_by, confirmedAt: row.confirmed_at }] : [];
+		});
 	}
 
 	/** 收回只会缩小权限：人或系统皆可 */

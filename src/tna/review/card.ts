@@ -1,6 +1,7 @@
 /** 审阅卡、防橡皮图章的必看区块与批量合并（技术方案 §6.6、§7.3）。纯函数。 */
+import { parseConstraint } from "../../../web/tna/constraints.js";
 import { TnaError } from "../db.ts";
-import type { CardChangeGroup, CardOrigin, CommonGroup, Criterion, ReviewAction, ReviewCard, RiskAssessment, Task, TaskState, VerifierReport } from "../types.ts";
+import type { CardChangeGroup, CardOrigin, CommonGroup, ConstraintResult, Criterion, EvidenceRef, ReviewAction, ReviewCard, RiskAssessment, Task, TaskState, VerifierReport } from "../types.ts";
 import { aggregateRisk, ENGINE_VERSION, RISK_ORDER } from "./risk.ts";
 
 export const BLOCKS = ["criteria", "unverified", "risk", "notes", "changes", "verifier"] as const;
@@ -52,32 +53,88 @@ function mergeVerifier(task: Task, children: Task[]): VerifierReport | undefined
 	return { ...worst, independentModel: reports.every((r) => r.independentModel), findings: reports.flatMap((r) => r.findings) };
 }
 
-function verdict(state: TaskState, criteria: Criterion[], risk: RiskAssessment, unverified: string[], verifier: VerifierReport | undefined): string {
+/** 结论里已经由标准、约束与独立验证说清的话，不在风险与未验证项里再说一遍 */
+const SAID_ELSEWHERE = /^(验收标准(未通过|需人判断|未执行)：|违反约束：|独立验证结论：|独立验证发现阻断问题$)/;
+
+/** 几个任务的同一条约束合成一行，最坏的为准 */
+function mergeConstraints(tasks: Task[]): ConstraintResult[] {
+	const rank: Record<ConstraintResult["status"], number> = { advice: 0, met: 1, unknown: 2, violated: 3 };
+	const out = new Map<string, ConstraintResult>();
+	for (const t of tasks) {
+		for (const text of t.contract?.constraints ?? []) if (!out.has(text)) out.set(text, { text, status: "advice" });
+		for (const r of t.constraintResults ?? []) if (rank[r.status] > rank[out.get(r.text)?.status ?? "advice"]) out.set(r.text, r);
+	}
+	// 认得出该核对、却没有核对记录的（旧任务），说没核对，不混进「只是提示」
+	return [...out.values()].map((c) => (c.status === "advice" && parseConstraint(c.text) && tasks.some((t) => t.submissions > 0) ? { ...c, status: "unknown" } : c));
+}
+
+/** 阻断意见全被人驳回时，剩下的只是异议 */
+function overruled(verifier: VerifierReport | undefined): VerifierReport | undefined {
+	const blockers = verifier?.findings.filter((f) => f.severity === "blocker") ?? [];
+	return verifier?.conclusion === "fail" && blockers.length > 0 && blockers.every((f) => f.dismissed) ? { ...verifier, conclusion: "mixed" } : verifier;
+}
+
+interface VerdictInput {
+	state: TaskState;
+	criteria: Criterion[];
+	constraints: ConstraintResult[];
+	risk: RiskAssessment;
+	unverified: string[];
+	verifier: VerifierReport | undefined;
+	evidence: EvidenceRef[];
+	changes: string[];
+}
+
+/** 先说什么定了胜负（或改了什么），再说凭什么 */
+function verdict({ state, criteria, constraints, risk, unverified, verifier, evidence, changes }: VerdictInput): string[] {
 	const total = criteria.length;
 	const passed = criteria.filter((c) => c.status === "pass").length;
 	const failed = criteria.filter((c) => c.status === "fail").length;
-	const pending = total - passed - failed;
-	const blocked = verifier?.findings.some((f) => f.severity === "blocker") ?? false;
-	const clean = total > 0 && passed === total && unverified.length === 0 && verifier?.conclusion === "pass" && !blocked;
+	const judge = total - passed - failed;
+	if (state === "accepted") return [total === 0 ? "已验收" : `已验收：验收标准 ${passed}/${total} 条由检查通过${total > passed ? `，${total - passed} 条由人判断` : ""}`];
 
-	const parts: string[] = [];
-	if (state === "accepted") return total === 0 ? "已验收" : `已验收：验收标准 ${passed}/${total} 条由检查通过${pending > 0 ? `，${pending} 条由人判断` : ""}`;
-	if (state === "failed") parts.push("任务执行失败");
-	if (total === 0) parts.push("没有验收标准，结果需要你判断");
-	else if (clean && state !== "failed") parts.push(`${total} 条验收标准全部通过`);
-	else if (failed > 0) parts.push(`${failed} 条验收标准未通过（共 ${total} 条）`);
-	else parts.push(`验收标准 ${passed}/${total} 条通过`);
-	if (pending > 0) parts.push(`${pending} 条需要你判断`);
-	if (!verifier || verifier.conclusion === "unavailable") parts.push("独立验证不可用");
-	else if (verifier.conclusion === "fail") parts.push("独立验证未通过");
-	else if (verifier.conclusion === "mixed") parts.push("独立验证有异议");
-	if (blocked) parts.push("独立验证发现阻断问题");
-	if (unverified.length > 0) parts.push(`${unverified.length} 项未验证`);
-	if (risk.irreversible.length > 0) parts.push("包含不可逆操作，需要你确认");
-	else if (risk.level === "R3") parts.push("风险无法排除，需要你确认");
-	else if (risk.sensitiveSurfaces.length > 0) parts.push(`${risk.sensitiveSurfaces.length} 处需要你判断`);
-	else if (risk.level === "R2") parts.push("需要你判断");
-	return parts.join("，");
+	const refutes = (e: EvidenceRef) => e.kind === "verifier" && e.ok === false && !e.dismissed;
+	const proofOf = (c: Criterion) => evidence.filter((e) => c.evidenceRefs.includes(e.id) && e.ok === false && !e.dismissed);
+	const contradicted = criteria.findIndex((c) => c.status === "fail" && proofOf(c).length > 0 && proofOf(c).every(refutes));
+	const unmet = criteria.findIndex((c) => c.status === "fail");
+	const broken = constraints.find((c) => c.status === "violated");
+	const blocker = verifier?.findings.find((f) => f.severity === "blocker" && !f.dismissed);
+	const slower = evidence.filter((e) => e.kind === "perf" && e.ok === false).length;
+	const dismissed = evidence.filter((e) => e.kind === "verifier" && e.dismissed).length;
+
+	let lead: string[] = [];
+	if (state === "failed") lead = ["任务执行失败"];
+	else if (contradicted >= 0) lead = [`先别接受：第 ${contradicted + 1} 条验收标准被推翻`, proofOf(criteria[contradicted]!)[0]!.title];
+	else if (unmet >= 0) lead = [`先别接受：第 ${unmet + 1} 条验收标准未通过`, criteria[unmet]!.text];
+	else if (broken) lead = ["先别接受：改动越过了约束", `${broken.text}（${broken.detail ?? ""}）`];
+	else if (blocker) lead = ["先别接受：独立验证发现阻断问题", blocker.text];
+	else if (slower > 0) lead = [`先别接受：${slower} 项性能变差`];
+	else if (verifier?.conclusion === "fail" && dismissed === 0) lead = ["先别接受：独立验证未通过"];
+
+	const irreversible = risk.irreversible.length > 0;
+	const clean = lead.length === 0 && total > 0 && passed === total && unverified.length === 0 && verifier?.conclusion === "pass"
+		&& !constraints.some((c) => c.status === "unknown") && !irreversible && RISK_ORDER[risk.level] <= RISK_ORDER.R1;
+	const named = [...changes.slice(0, 2), ...(changes.length > 2 ? ["…"] : [])].join("、");
+	const change = changes.length === 0 || lead.length > 0 ? [] : [`改动：${named}`];
+	if (clean) return [...change, `验收标准 ${passed}/${total} 条已证明，没有未检查的项`, ...(dismissed > 0 ? [`${dismissed} 条验证意见被标为误报`] : [])];
+
+	const facts: string[] = [];
+	if (total === 0) facts.push("没有验收标准，结果需要你判断");
+	else if (lead.length === 0) facts.push(`验收标准 ${passed}/${total} 条已证明`);
+	else if (passed > 0) facts.push(`${passed} 条已证明`);
+	// 第一句点了名的那条不再计数
+	const others = failed - (contradicted >= 0 || unmet >= 0 ? 1 : 0);
+	if (others > 0) facts.push(`另有 ${others} 条未通过`);
+	if (judge > 0) facts.push(`${judge} 条由你判断`);
+	if (!verifier || verifier.conclusion === "unavailable") facts.push("独立验证不可用");
+	else if (!blocker && lead.length === 0 && verifier.conclusion === "mixed") facts.push("独立验证有异议");
+	if (dismissed > 0) facts.push(`${dismissed} 条验证意见被标为误报`);
+	if (unverified.length > 0) facts.push(`${unverified.length} 项未验证`);
+	if (irreversible) facts.push("包含不可逆操作，需要你确认");
+	else if (risk.level === "R3") facts.push("风险无法排除，需要你确认");
+	else if (risk.sensitiveSurfaces.length > 0) facts.push(`${risk.sensitiveSurfaces.length} 处需要你判断`);
+	else if (risk.level === "R2" && lead.length === 0) facts.push("需要你判断");
+	return [...lead, ...change, ...(facts.length ? [facts.join("，")] : [])];
 }
 
 const ACTIONS: Partial<Record<TaskState, ReviewAction[]>> = {
@@ -97,7 +154,7 @@ function currentOutput(t: Task) {
 	const repo = [...diffs.keys()][0] ?? writableRepo(t);
 	const origin: CardOrigin = { taskId: t.id, ...(repo === undefined ? {} : { repo }) };
 	return {
-		artifacts: [...diffs.values(), ...t.artifacts.filter((a) => a.kind !== "diff")].map((a) => ({ ...origin, ...a, taskId: t.id })),
+		artifacts: [...diffs.values(), ...t.artifacts.filter((a) => a.kind !== "diff" && (a.kind !== "document" || a.runId === undefined || a.runId === t.submissionRunId))].map((a) => ({ ...origin, ...a, taskId: t.id })),
 		evidence: t.evidence.filter((e) => e.runId === undefined || e.runId === t.submissionRunId).map((e) => ({ ...e, ...origin })),
 		changeGroups: t.changeGroups.map((g): CardChangeGroup => ({ ...g, ...origin })),
 	};
@@ -134,7 +191,8 @@ export function buildCard(input: CardInput): ReviewCard {
 		risk = task.risk ? aggregateRisk([task.risk, agg]) : agg;
 	}
 	const criteria = mergeCriteria(task, children);
-	const verifier = mergeVerifier(task, children);
+	const verifier = overruled(mergeVerifier(task, children));
+	const constraints = mergeConstraints(all);
 	const repoName = (c: Task) => writableRepo(c) ?? c.title;
 	const fromChildren = new Set(children.flatMap((c) => (c.risk ?? unassessed).unverified));
 	// 父任务风险若是由子任务聚合来的，同一项只按带仓库名的那条列出
@@ -149,7 +207,8 @@ export function buildCard(input: CardInput): ReviewCard {
 	}
 	const stale = all.flatMap((t) => (t.staleUpstream ?? []).map((title) =>
 		`依赖的「${title}」已重新提交，${t === task ? "本结果" : `「${t.title}」的结果`}基于旧版`));
-	const unverified = [...new Set([...own, ...[...affected].map(([u, repos]) => `${u}（仓库：${[...repos].join("、")}）`), ...stale])];
+	const unchecked = [...new Set([...own, ...[...affected].map(([u, repos]) => `${u}（仓库：${[...repos].join("、")}）`), ...stale])];
+	const unverified = unchecked.filter((u) => !SAID_ELSEWHERE.test(u));
 	let riskReasons = risk.reasons;
 	if (children.length > 0) {
 		const childReasons = new Set(children.flatMap((c) => (c.risk ?? unassessed).reasons));
@@ -158,6 +217,7 @@ export function buildCard(input: CardInput): ReviewCard {
 			...children.flatMap((c) => (c.risk ?? unassessed).reasons.map((text) => ({ text, repo: repoName(c) }))),
 		]);
 	}
+	riskReasons = riskReasons.filter((r) => !SAID_ELSEWHERE.test(r));
 	// 子任务在前：父任务抄来的同一条证据以子任务的原件为准
 	const outputs = [...children, task].map(currentOutput);
 	const seen = new Set<string>();
@@ -170,11 +230,13 @@ export function buildCard(input: CardInput): ReviewCard {
 
 	const must = new Set<BlockId>();
 	const serious = RISK_ORDER[risk.level] >= RISK_ORDER.R2;
-	if (unverified.length > 0 || serious) {
+	if (unchecked.length > 0 || serious) {
 		if (unverified.length > 0) must.add("unverified");
-		if (serious) must.add("risk");
+		if (serious && (riskReasons.length > 0 || risk.sensitiveSurfaces.length > 0 || risk.irreversible.length > 0)) must.add("risk");
 		if (criteria.some((c) => c.status !== "pass")) must.add("criteria");
-		if (verifier?.conclusion !== "pass") must.add("verifier");
+		// 意见全挂在标准上时，看标准就看到了
+		const elsewhere = verifier?.conclusion === "fail" && verifier.findings.every((f) => f.severity === "info" || (f.criterionId !== undefined && f.evidenceId !== undefined));
+		if (verifier?.conclusion !== "pass" && !elsewhere) must.add("verifier");
 		if (agentNotes.uncertainties.length > 0) must.add("notes");
 		if (risk.level === "R3") must.add("changes");
 	}
@@ -183,10 +245,17 @@ export function buildCard(input: CardInput): ReviewCard {
 		if (serious || unverified.length > 0) must.add("notes").add("verifier");
 	}
 
+	if (constraints.some((c) => c.status === "violated" || c.status === "unknown")) must.add("criteria");
+
 	// 抽检的任务多半低风险、本来没有必看区块
 	if (input.sampled) must.add("criteria").add("changes").add("verifier");
 
 	const confirmed = (task.state === "accepted" ? task.acceptedBy?.confirmations : task.reviewConfirmations) ?? [];
+	const changeGroups = outputs.flatMap((o) => o.changeGroups);
+	const verdictParts = verdict({
+		state: task.state, criteria, constraints, risk, unverified, verifier, evidence,
+		changes: children.length > 1 ? groupBatch(children).commonGroups.map((g) => g.intent) : [...new Set(changeGroups.map((g) => g.intent))],
+	});
 	const card: ReviewCard = {
 		taskId: task.id,
 		title: task.title,
@@ -194,9 +263,11 @@ export function buildCard(input: CardInput): ReviewCard {
 		state: task.state,
 		risk: risk.level,
 		riskReasons,
-		verdictLine: verdict(task.state, criteria, risk, unverified, verifier),
+		verdictLine: verdictParts.map((p) => p.replace(/[。.]$/, "")).join("。"),
+		verdictParts,
+		constraints,
 		criteria,
-		changeGroups: outputs.flatMap((o) => o.changeGroups),
+		changeGroups,
 		sensitiveSurfaces: risk.sensitiveSurfaces,
 		irreversible: [...risk.irreversible],
 		unverified,
@@ -230,34 +301,80 @@ export function checkInspection(card: ReviewCard, inspected: string[]): void {
 
 export const normalizeText = (s: string): string => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
+const paths = (g: CardChangeGroup | Task["changeGroups"][number]): string => g.files.join("\u0000");
+
+/** 出现最多的那一个；一样多取先出现的 */
+function usual<T>(items: T[], key: (item: T) => string): T {
+	const seen = new Map<string, number>();
+	for (const item of items) seen.set(key(item), (seen.get(key(item)) ?? 0) + 1);
+	return items.reduce((best, item) => (seen.get(key(item))! > seen.get(key(best))! ? item : best));
+}
+
+/** 改的文件多半相同，或说法相近，就是同一件事 */
+function alike(a: Task["changeGroups"][number], b: Task["changeGroups"][number]): boolean {
+	if (similarity(new Set(a.files), new Set(b.files)) >= 0.5) return true;
+	const [x, y] = [normalizeText(a.intent), normalizeText(b.intent)];
+	return x === y || similarity(bigrams(a.intent), bigrams(b.intent)) >= 0.5;
+}
+
+/**
+ * 按改了什么归组（PRD R-7）：过半任务做了的算共性，只说一次；各家只列自己和多数不一样的地方。
+ * 一个任务做法特别，不该让其余几个的共性跟着消失。
+ */
 export function groupBatch(children: Task[]): NonNullable<ReviewCard["batch"]> {
-	const perChild = children.map((c) => new Set(c.changeGroups.map((g) => normalizeText(g.intent))));
-	const shared = new Set(children.length < 2 ? [] : [...perChild[0]!].filter((k) => perChild.every((s) => s.has(k))));
-	const common = new Map<string, CommonGroup>();
-	const perTaskDiffs: Record<string, string[]> = {};
+	type Member = { child: Task; group: Task["changeGroups"][number] };
+	const clusters: Member[][] = [];
 	for (const child of children) {
-		const diffs: string[] = [];
-		for (const g of child.changeGroups) {
-			const key = normalizeText(g.intent);
-			if (!shared.has(key)) {
-				diffs.push(`${g.intent}：${g.summary}（${g.files.join(", ")}）`);
-				continue;
-			}
-			const merged = common.get(key);
-			const repo = writableRepo(child);
-			const part = { taskId: child.id, ...(repo === undefined ? {} : { repo }), files: [...g.files] };
-			if (!merged) {
-				common.set(key, { intent: g.intent, summary: g.summary, files: [...g.files], artifactRefs: [...g.artifactRefs], parts: [part] });
-				continue;
-			}
-			merged.parts.push(part);
-			merged.files = [...new Set([...merged.files, ...g.files])];
-			merged.artifactRefs = [...new Set([...merged.artifactRefs, ...g.artifactRefs])];
-			if (normalizeText(g.summary) !== normalizeText(merged.summary)) diffs.push(`${g.intent}（做法不同）：${g.summary}`);
+		const taken = new Set<Member[]>();
+		for (const group of child.changeGroups) {
+			const hit = clusters.find((c) => !taken.has(c) && c.some((m) => alike(m.group, group)));
+			const cluster = hit ?? [];
+			if (!hit) clusters.push(cluster);
+			cluster.push({ child, group });
+			taken.add(cluster);
 		}
-		perTaskDiffs[child.id] = diffs;
 	}
-	return { taskIds: children.map((c) => c.id), commonGroups: [...common.values()], perTaskDiffs };
+	const perTaskDiffs: Record<string, string[]> = Object.fromEntries(children.map((c) => [c.id, []]));
+	const commonGroups: CommonGroup[] = [];
+	for (const members of clusters) {
+		if (members.length * 2 <= children.length || members.length < 2) {
+			for (const { child, group } of members) perTaskDiffs[child.id]!.push(`${group.intent}：${group.summary}（${group.files.join(", ")}）`);
+			continue;
+		}
+		const intent = usual(members, (m) => normalizeText(m.group.intent)).group.intent;
+		const summary = usual(members, (m) => normalizeText(m.group.summary)).group.summary;
+		const counts = new Map<string, number>();
+		for (const file of members.flatMap((m) => m.group.files)) counts.set(file, (counts.get(file) ?? 0) + 1);
+		const most = [...counts].filter(([, n]) => n * 2 > members.length).map(([file]) => file);
+		commonGroups.push({
+			intent, summary,
+			files: [...new Set(members.flatMap((m) => m.group.files))],
+			artifactRefs: [...new Set(members.flatMap((m) => m.group.artifactRefs))],
+			parts: members.map(({ child, group }) => {
+				const repo = writableRepo(child);
+				return { taskId: child.id, ...(repo === undefined ? {} : { repo }), files: [...group.files] };
+			}),
+		});
+		for (const { child, group } of members) {
+			const diffs = perTaskDiffs[child.id]!;
+			if (normalizeText(group.intent) !== normalizeText(intent)) diffs.push(`做法：${group.intent}，${group.summary}`);
+			else if (normalizeText(group.summary) !== normalizeText(summary)) diffs.push(`做法：${group.summary}`);
+			// 各仓库目录不同时没有「多数都改」的文件，就不拿路径说事
+			if (most.length === 0 || paths(group) === most.join("\u0000")) continue;
+			const extra = group.files.filter((f) => !most.includes(f));
+			const missing = most.filter((f) => !group.files.includes(f));
+			if (extra.length) diffs.push(`另外还改了：${extra.join("、")}`);
+			if (missing.length) diffs.push(`没有改：${missing.join("、")}`);
+		}
+		for (const child of children) if (!members.some((m) => m.child === child)) perTaskDiffs[child.id]!.unshift(`没有做：${intent}`);
+	}
+	// 没证明、被推翻、越过约束的子任务要点名，不能只剩一句「与共性一致」；人人都一样的归标准区块说
+	const open = children.map((c) => [
+		...(c.contract?.criteria ?? []).flatMap((x) => (x.status === "fail" ? [{ line: `这件没通过：${x.text}`, always: true }] : x.status === "needs_judgment" ? [{ line: `这件没证明：${x.text}`, always: false }] : [])),
+		...(c.constraintResults ?? []).flatMap((x) => (x.status === "violated" ? [{ line: `这件越过了约束：${x.text}`, always: true }] : [])),
+	]);
+	children.forEach((child, i) => perTaskDiffs[child.id]!.push(...open[i]!.filter((o) => o.always || !open.every((list) => list.some((x) => x.line === o.line))).map((o) => o.line)));
+	return { taskIds: children.map((c) => c.id), commonGroups, perTaskDiffs };
 }
 
 function bigrams(s: string): Set<string> {

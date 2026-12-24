@@ -5,6 +5,8 @@
 
 export interface AgentReport {
 	status: "done" | "decision" | "blocked";
+	/** 练习剧本做不了这件事；只有练习里的编排器认它 */
+	practiceOnly?: true;
 	summary: string;
 	plan?: string[];
 	changeGroups?: { intent: string; summary: string; files: string[] }[];
@@ -13,8 +15,13 @@ export interface AgentReport {
 	uncertainties?: string[];
 	cited?: { cite: string; step?: string }[];
 	learned?: { content: string; subject?: string }[];
-	decision?: { question: string; options: { label: string; consequence: string }[]; recommended: number };
+	decision?: { question: string; options: ReportOption[]; recommended: number };
+	/** status=blocked 时：在等外部的事，不用打扰人 */
+	wait?: { at: number } | { task: string } | { pr: { repo: string; number: number; event: "merged" | "checks" } };
 }
+
+/** file 是工作区内的相对路径，此时还没读过，只校验了写法 */
+export interface ReportOption { label: string; consequence: string; preview?: { markdown: string } | { file: string } }
 
 export type ReportResult = { ok: true; report: AgentReport } | { ok: false; reason: string };
 
@@ -51,6 +58,19 @@ export function cleanList<T>(value: unknown, maxItems: number, map: (item: unkno
 	return out.length ? out : undefined;
 }
 
+const PREVIEW_FILE = /\.(png|jpe?g|webp|html?|md)$/i;
+
+/** 预览是锦上添花：写错了就当没有，不为它退回整份报告 */
+function parsePreview(value: unknown): ReportOption["preview"] {
+	const p = asObject(value);
+	if (!p) return undefined;
+	const markdown = cleanText(own(p, "markdown"), 8000);
+	if (markdown) return { markdown };
+	const file = cleanText(own(p, "file"), 300)?.replace(/^\.\//, "");
+	if (!file || !PREVIEW_FILE.test(file) || /^[/\\~]|\\|:/.test(file) || file.split("/").some((s) => s === "" || s === "." || s === ".." || s === ".git")) return undefined;
+	return { file };
+}
+
 const textList = (v: unknown) => cleanList(v, 20, (s) => cleanText(s, 500));
 
 /** 取最后一个 ```tna-report 围栏，且它之后只允许空白 */
@@ -75,19 +95,38 @@ function parseDecision(value: unknown): NonNullable<AgentReport["decision"]> | s
 	const raw = own(d, "options");
 	if (!Array.isArray(raw) || raw.length < 2) return "决策至少要两个选项";
 	if (raw.length > MAX_OPTIONS) return `决策选项最多 ${MAX_OPTIONS} 个`;
-	const options: { label: string; consequence: string }[] = [];
+	const options: ReportOption[] = [];
 	for (const item of raw) {
 		const o = asObject(item);
 		const label = o && cleanText(own(o, "label"), 200);
 		const consequence = o && cleanText(own(o, "consequence"), 500);
 		if (!label || !consequence) return "每个选项都要有 label 与 consequence";
-		options.push({ label, consequence });
+		const preview = parsePreview(own(o!, "preview"));
+		options.push({ label, consequence, ...(preview ? { preview } : {}) });
 	}
 	const recommended = own(d, "recommended");
 	if (typeof recommended !== "number" || !Number.isInteger(recommended) || recommended < 0 || recommended >= options.length) {
 		return "recommended 必须是合法的选项下标";
 	}
 	return { question, options, recommended };
+}
+
+function parseWait(value: unknown): AgentReport["wait"] {
+	const w = asObject(value);
+	if (!w) return undefined;
+	const time = cleanText(own(w, "time"), 40);
+	if (time) {
+		// 不带时区的时间说不清是哪一刻
+		const at = /T.*(Z|[+-]\d\d:?\d\d)$/.test(time) ? Date.parse(time) : NaN;
+		return Number.isFinite(at) ? { at } : undefined;
+	}
+	const task = cleanText(own(w, "task"), 64);
+	if (task) return { task };
+	const pr = asObject(own(w, "pr"));
+	const repo = pr && cleanText(own(pr, "repo"), 100);
+	const number = pr && own(pr, "number");
+	const event = pr && own(pr, "event");
+	return repo && typeof number === "number" && Number.isInteger(number) && number > 0 && (event === "merged" || event === "checks") ? { pr: { repo, number, event } } : undefined;
 }
 
 export function parseReport(finalText: string): ReportResult {
@@ -146,6 +185,11 @@ export function parseReport(finalText: string): ReportResult {
 			return subject ? { content, subject } : { content };
 		});
 		if (learned) report.learned = learned;
+
+		if (status === "blocked" && own(o, "practiceOnly") === true) report.practiceOnly = true;
+
+		const wait = status === "blocked" ? parseWait(own(o, "wait")) : undefined;
+		if (wait) report.wait = wait;
 
 		// 格式错误的决策不能送到人面前：只要带了 decision 字段就按严格规则校验
 		const rawDecision = own(o, "decision");

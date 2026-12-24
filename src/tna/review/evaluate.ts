@@ -35,6 +35,8 @@ export function baselineInput(commands: string[] = [], files: NonNullable<EvalCa
 		task,
 		diffs: text ? [{ repo: "app", text }] : [],
 		commands,
+		// 除样本自身外一切正常：改到的代码都有检查盯着
+		counter: { repo: "app", checks: [], dropped: [], idle: [], unreached: [], tried: 1, caught: 1, missed: [], left: 0, held: [], live: true, proof: files.map((f) => ({ path: f.path, blind: [] })) },
 		verifier: { id: "v1", model: "other", independentModel: true, conclusion: "pass", findings: [], at: 0 },
 		history: { accepted: 100, rejected: 0, escaped: 0 },
 		knownExtensions: ["ts", "json", "yml", "sql", "sh", "md"],

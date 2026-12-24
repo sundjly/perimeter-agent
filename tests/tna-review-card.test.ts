@@ -20,7 +20,7 @@ function reviewed(id: string, mutate: (t: Task) => void = () => {}): Task {
 
 test("全部通过时直接可接受", () => {
 	const card = buildCard({ task: reviewed("t1") });
-	assert.equal(card.verdictLine, "1 条验收标准全部通过");
+	assert.equal(card.verdictLine, "验收标准 1/1 条已证明，没有未检查的项");
 	assert.deepEqual(card.mustInspect, []);
 	assert.deepEqual(card.actions, ["accept", "request_changes", "take_over", "reject"]);
 	assert.equal(card.confirmations.required, 1);
@@ -37,19 +37,19 @@ test("失败、未验证、验证器不可用时结论行不得出现肯定表�
 		(t) => { t.agentNotes = { tradeoffs: [], rejectedOptions: [], uncertainties: [] }; },
 		(t) => { t.contract!.criteria = []; },
 	];
-	for (const v of variants) assert.doesNotMatch(buildCard({ task: reviewed("t", v) }).verdictLine, /全部通过/);
+	for (const v of variants) assert.doesNotMatch(buildCard({ task: reviewed("t", v) }).verdictLine, /全部通过|没有未检查的项/);
 	const noRisk = reviewed("t");
 	delete noRisk.risk;
 	const card = buildCard({ task: noRisk });
 	assert.equal(card.risk, "R3");
-	assert.doesNotMatch(card.verdictLine, /全部通过/);
+	assert.doesNotMatch(card.verdictLine, /全部通过|没有未检查的项/);
 });
 
 test("敏感面：通过但需要判断，且必须展开后才能接受", () => {
 	const task = reviewed("t1");
 	task.risk = { ...task.risk!, level: "R2", sensitiveSurfaces: ["鉴权"] };
 	const card = buildCard({ task });
-	assert.equal(card.verdictLine, "1 条验收标准全部通过，1 处需要你判断");
+	assert.equal(card.verdictLine, "验收标准 1/1 条已证明，1 处需要你判断");
 	assert.deepEqual(card.mustInspect, ["risk"]);
 	assert.throws(() => checkInspection(card, ["criteria"]), (e: TnaError) => e.code === "forbidden" && e.message.includes("risk"));
 	checkInspection(card, ["risk"]);
@@ -79,12 +79,14 @@ test("父任务：共性合并、逐个差异、子任务失败不被掩盖", ()
 	const ok = buildCard({ task: parent, children: [a, b] });
 	assert.equal(ok.criteria[0]!.status, "pass");
 	assert.equal(ok.risk, "R0");
-	assert.equal(ok.verdictLine, "1 条验收标准全部通过");
+	assert.equal(ok.verdictLine, "改动：加超时。验收标准 1/1 条已证明，没有未检查的项");
 	assert.deepEqual(ok.batch!.commonGroups.map((g) => g.files), [["a.ts", "c.ts"]]);
 	assert.equal(ok.batch!.perTaskDiffs.a!.length, 1);
 	assert.deepEqual(ok.batch!.perTaskDiffs.b, []);
 
 	const bad = reviewed("c", (t) => { t.contract!.criteria[0]!.status = "fail"; });
+	// 没通过的标准只在标准区块说；这里另给一个真正没检查到的缺口
+	bad.risk!.unverified.push("依赖升级后的行为没有测试覆盖");
 	const card = buildCard({ task: parent, children: [a, bad] });
 	assert.equal(card.risk, "R2");
 	assert.equal(card.criteria[0]!.status, "fail");

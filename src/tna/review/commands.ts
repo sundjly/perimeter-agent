@@ -5,6 +5,7 @@
  * 真正的拦截靠网关的策略与审批；这里只决定「要不要让人多看一眼」，所以召回优先于精度。
  */
 import type { EffectClass } from "../types.ts";
+import { chdir, dangerousName, type RepoFiles, scriptBody, scriptRef } from "./scripts.ts";
 
 export interface CommandHit {
 	/** undefined = 无法分析的执行（混淆、远程脚本），按分析失败处理 */
@@ -16,6 +17,9 @@ interface Segment {
 	argv: string[];
 	piped: boolean;
 	redirected: boolean;
+	/** 输出重定向到的文件；clobbers 是其中会把原内容冲掉的 */
+	outs: string[];
+	clobbers: string[];
 }
 interface Heredoc { body: string; owners: string[] }
 interface Parsed { segments: Segment[]; nested: string[]; heredocs: Heredoc[] }
@@ -32,7 +36,7 @@ const DB_CLIENTS = new Set(["psql", "mysql", "mariadb", "sqlite3", "clickhouse-c
 /** `<<EOF` / `<<-'EOF'`；`<<<` 是 here-string，不算 */
 const HEREDOC = /^<<(?!<)-?[ \t]*(\\?["']?)([\w.-]+)["']?/;
 const CONSUMERS = new Set([...SHELLS, "psql", "mysql", "mariadb", "sqlite3", "redis-cli", "mongo", "mongosh", "clickhouse-client", "cqlsh", "xargs", "kubectl", "ssh", "node", "python", "python3", "perl", "ruby"]);
-const WRAPPERS = new Set(["sudo", "doas", "env", "nohup", "time", "nice", "ionice", "timeout", "stdbuf", "command", "exec", "builtin", "xargs", "setsid", "then", "do", "else", "if", "while", "!", "{", "RUN", "CMD", "ENTRYPOINT", "-"]);
+const WRAPPERS = new Set(["sudo", "doas", "env", "nohup", "time", "nice", "ionice", "timeout", "stdbuf", "command", "exec", "builtin", "xargs", "setsid", "then", "do", "else", "if", "while", "until", "!", "{", "RUN", "CMD", "ENTRYPOINT", "-"]);
 
 const DATA_PATH = /(^|\/)(data|datadir|volumes?|pgdata|mysql|postgres(ql)?|var\/lib|mnt|srv|backups?|uploads|storage|persist[\w-]*)(\/|$|\*)|\$\{?\w*(data|volume|backup|storage|db)\w*/i;
 const LOCAL_HOST = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1\]|::1|host\.docker\.internal)$/i;
@@ -77,7 +81,7 @@ function closingParen(s: string, from: number): number {
 	return s.length;
 }
 
-function parseShell(source: string): Parsed {
+export function parseShell(source: string): Parsed {
 	const s = source.replace(/\\\r?\n/g, "").replace(/\$\{IFS\}|\$IFS\b/g, " ");
 	const segments: Segment[] = [];
 	const nested: string[] = [];
@@ -87,15 +91,28 @@ function parseShell(source: string): Parsed {
 	let argv: string[] = [];
 	let word: string | undefined;
 	let redirected = false;
+	let outs: string[] = [];
+	let clobbers: string[] = [];
+	let into: ">" | ">>" | undefined;
 	const add = (t: string) => { word = (word ?? "") + t; };
 	const endWord = () => {
-		if (word !== undefined) argv.push(word);
+		if (word !== undefined) {
+			argv.push(word);
+			if (into && !/^\d+$/.test(word)) {
+				outs.push(word);
+				if (into === ">") clobbers.push(word);
+			}
+			into = undefined;
+		}
 		word = undefined;
 	};
 	const endSegment = (piped: boolean) => {
 		endWord();
-		if (argv.length > 0) segments.push({ argv, piped, redirected });
+		if (argv.length > 0 || outs.length > 0) segments.push({ argv, piped, redirected, outs, clobbers });
 		argv = [];
+		outs = [];
+		clobbers = [];
+		into = undefined;
 		redirected = false;
 	};
 	/** 命令替换：内容另行分析，原文留在当前词里。返回结束下标 */
@@ -152,7 +169,10 @@ function parseShell(source: string): Parsed {
 		} else if (c === ">" || c === "<") {
 			if (word !== undefined && /^\d+$/.test(word)) word = undefined;
 			endWord();
-			if (c === ">") redirected = true;
+			if (c === ">") {
+				redirected = true;
+				into = s[i + 1] === ">" ? ">>" : ">";
+			}
 			while (s[i + 1] === c || s[i + 1] === "&") i++;
 		} else if (c === "|") {
 			const or = s[i + 1] === "|";
@@ -169,9 +189,9 @@ function parseShell(source: string): Parsed {
 	return { segments, nested, heredocs };
 }
 
-const base = (w: string): string => w.slice(w.lastIndexOf("/") + 1).toLowerCase();
+export const base = (w: string): string => w.slice(w.lastIndexOf("/") + 1).toLowerCase();
 
-function headIndex(argv: string[]): number {
+export function headIndex(argv: string[]): number {
 	let i = 0;
 	let wrapped = false;
 	for (; i < argv.length - 1; i++) {
@@ -188,7 +208,7 @@ function headIndex(argv: string[]): number {
 }
 
 /** 第一个位置参数（跳过开关及常见带值开关的值） */
-function positionals(args: string[]): string[] {
+export function positionals(args: string[]): string[] {
 	const valued = /^(-n|--namespace|--context|--kubeconfig|--cluster|--user|-C|-c|--profile|--region|--project|--prefix|--filter|-w|--workspace|--cwd|--dir|-H|--host)$/;
 	const out: string[] = [];
 	for (let i = 0; i < args.length; i++) {
@@ -227,16 +247,36 @@ export function destructiveSqlAll(text: string): string[] {
 		const stmt = t.slice(m.index, Math.min(end, m.index + 500));
 		if (!/\bwhere\b/i.test(stmt) || /\bwhere\s+(1\s*=\s*1|true)\b/i.test(stmt)) hits.push("无 WHERE 的 DELETE");
 	}
+	for (const m of t.matchAll(/\bupdate\s+(?:only\s+)?["`[]?[\w.]+["`\]]?\s+set\s+[\w."`]+\s*=/gi)) {
+		const end = t.indexOf(";", m.index);
+		const stmt = t.slice(m.index, Math.min(end < 0 ? t.length : end, m.index + 500));
+		if (!/\bwhere\b/i.test(stmt) || /\bwhere\s+(1\s*=\s*1|true)\b/i.test(stmt)) hits.push("无 WHERE 的 UPDATE");
+	}
+	for (const _ of t.matchAll(/\bgrant\s+(?:all|select|insert|update|delete|execute|usage|create|alter|drop|references|trigger|connect|temporary|replication|super|process)\b[^;]{0,200}?\b(?:on|to)\s/gi)) hits.push("SQL GRANT 放开权限");
+	for (const _ of t.matchAll(/\brename\s+table\b|\balter\s+table\s+[\w."`[\]]+\s+rename\b/gi)) hits.push("SQL RENAME 改名");
+	for (const _ of t.matchAll(/\balter\s+table\s+[\w."`[\]]+\s+(?:[^;]{0,200},\s*)?(?:alter|modify|change)\s+(?:column\s+)?["`]?\w+["`]?\s+(?:set\s+data\s+type|type\b|(?:tiny|small|medium|big)?int\b|integer\b|varchar|char\(|text\b|numeric|decimal|real\b|float|double|boolean|date|timestamp|uuid|jsonb?\b)/gi)) hits.push("SQL 改列类型");
+	for (const _ of t.matchAll(/\bset\s+default\s+'(admin|superuser|owner|root)'/gi)) hits.push("SQL 默认权限设为管理员");
 	return hits;
 }
 
 /** 程序代码（源文件或 -c / -e 参数）里的不可逆调用 */
+/** 代码里对外部地址发改数据的请求；只用在会被执行的内联代码和脚本上 */
+function httpCalls(text: string): CommandHit[] {
+	const hosts = [...text.matchAll(/https?:\/\/([^/\s"'`:?#]+)/gi)].map((m) => m[1]!).filter((h) => !LOCAL_HOST.test(h));
+	const verb = /\.(delete|post|put|patch)\s*\(|\bmethod\s*[:=]\s*["'`](DELETE|POST|PUT|PATCH)\b/i.exec(text);
+	if (hosts.length === 0 || !verb) return [];
+	const method = (verb[1] ?? verb[2])!.toUpperCase();
+	return [method === "DELETE" ? { effect: "data_delete", why: "代码对外部地址发 DELETE 请求" } : { effect: "external_send", why: `代码对外部地址发 ${method} 请求` }];
+}
+
+export const executedCode = (text: string): CommandHit[] => [...destructiveCode(text), ...httpCalls(text)];
+
 export function destructiveCode(text: string): CommandHit[] {
 	const flat = text.replace(/["'`,[\]]+/g, " ").replace(/[ \t]+/g, " ");
 	const rules: [EffectClass, RegExp, string][] = [
-		["payment", /\b(charges|refunds|payouts|payment_?intents|transfers)\s*\.\s*(create|confirm|capture)\s*\(|\balipay\.(trade|fund)|\bwx_?pay\.\w|\bwechat_?pay\.\w|api\.stripe\.com|api\.mch\.weixin|openapi\.alipay/i, "付款调用"],
+		["payment", /\b(charges|refunds|payouts|payment_?intents|transfers)\s*\.\s*(create|confirm|capture)\s*\(|\b(Refund|Charge|Payout|Transfer|PaymentIntent)\.(create|confirm|capture)\s*\(|\balipay\.(trade|fund)|\bwx_?pay\.\w|\bwechat_?pay\.\w|api\.stripe\.com|api\.mch\.weixin|openapi\.alipay/i, "付款调用"],
 		["external_send", /\b(send_?mail|send_?e?mail_?message|send_?email|send_?sms|sendmessage)\s*\(|SendEmailCommand|\bses\.send|sgMail\.send|\btwilio\b|hooks\.slack\.com|\bsmtplib\b|\bnodemailer\b|chat\.postMessage/i, "对外发送调用"],
-		["data_delete", /\b(dropDatabase|dropTable|drop_table|dropColumn|remove_column|drop_column|DeleteModel|RemoveField|dropCollection|drop_all|flushall|flushdb|DeleteBucket|DeleteObjects?Command)\b|\.deleteMany\(\s*(\{\s*\})?\s*\)|\brmtree\([^)]{0,200}(data|volume|\/var|backup)|\brm(Sync)?\([^)]{0,200}(data|volume|backup)[^)]{0,200}recursive/i, "数据删除调用"],
+		["data_delete", /\b(dropDatabase|dropTable|drop_table|dropColumn|remove_column|drop_column|DeleteModel|RemoveField|dropTableIfExists|dropIfExists|DropColumn|DropTable|removeColumn|renameTable|renameColumn|rename_table|rename_column|change_column|alter_column|RenameField|RenameModel|dropCollection|drop_all|flushall|flushdb|DeleteBucket|DeleteObjects?Command)\b|\.deleteMany\(\s*(\{\s*\})?\s*\)|\brmtree\([^)]{0,200}(data|volume|\/var|backup)|\brm(Sync)?\([^)]{0,200}(data|volume|backup)[^)]{0,200}recursive/i, "数据删除调用"],
 		["prod_deploy", /\b(kubectl (apply|delete|replace|rollout)|helm (upgrade|install)|terraform (apply|destroy)|npm publish|docker push|gh release|vercel --prod|serverless deploy)\b/i, "生产发布调用"],
 	];
 	const hits: CommandHit[] = [];
@@ -305,6 +345,7 @@ function ghApiHits(args: string[]): CommandHit[] {
 		if (m) method = (m[1] ?? args[++i] ?? "").toUpperCase();
 	}
 	if (method === "DELETE") return [{ effect: "data_delete", why: "gh api 发 DELETE 请求" }];
+	if (method !== "GET" && args.some((a) => /\/(collaborators|permissions|protection|memberships|rulesets)(\/|$)|^(permission|visibility|role)=|^private=false/.test(a))) return [{ effect: "prod_deploy", why: "gh api 修改权限或可见性" }];
 	if (method && method !== "GET" && args.some((a) => /\/(merge|merges|releases|dispatches|deployments)(\/|$)/.test(a))) return [{ effect: "prod_deploy", why: `gh api ${method} 触发合并或发布` }];
 	return [];
 }
@@ -323,7 +364,64 @@ function rmHits(args: string[], upstream: string[]): CommandHit[] {
 const KUBE_VERBS = new Set(("get describe logs delete apply create replace patch set scale drain edit cordon uncordon autoscale rollout exec port-forward "
 	+ "explain top diff config auth version cp run expose label annotate attach wait kustomize plugin proxy taint certificate cluster-info debug events completion options api-resources api-versions").split(" "));
 const PROGRAMS = new Set(("kubectl oc helm terraform tofu terragrunt pulumi cdk serverless sls vercel netlify firebase fly flyctl wrangler sam eb heroku cap railway gcloud az gsutil aws npm pnpm yarn bun make just task rake rails "
-	+ "cargo poetry twine gem mvn gradle gradlew ansible-playbook docker podman nerdctl gh git rm find shred truncate mkfs wipefs dd dropdb mysqladmin prisma curl wget http https xh mail mailx sendmail mutt swaks msmtp stripe twilio rsync scp").split(" "));
+	+ "cargo poetry twine gem mvn gradle gradlew ansible-playbook docker podman nerdctl gh git rm find shred truncate mkfs wipefs dd dropdb mysqladmin prisma curl wget http https xh mail mailx sendmail mutt swaks msmtp stripe twilio rsync scp "
+	+ "doctl hcloud linode-cli linode oci scw openstack vultr-cli ibmcloud bq supabase argocd flux rclone vault consul etcdctl nomad rabbitmqadmin rabbitmqctl nats kafka-topics kafka-topics.sh flarectl ldcli crane oras skopeo glab zfs lvremove vgremove pvremove salt "
+	+ "crontab systemctl alembic knex sequelize sequelize-cli typeorm drizzle-kit flyway liquibase dbmate goose atlas artisan manage.py changeset semantic-release release-it goreleaser lerna np vsce ovsx mix dart flutter dotnet nuget cp").split(" "));
+
+/** 云与基础设施命令行：动词表之外靠动词的类别认，读操作例外 */
+const CLOUD = new Set(("aws gcloud az doctl hcloud linode-cli linode oci scw openstack vultr-cli ibmcloud bq supabase heroku fly flyctl wrangler serverless vercel netlify railway argocd flux vault consul etcdctl nomad "
+	+ "rabbitmqadmin rabbitmqctl nats flarectl ldcli crane oras glab gh rclone zfs").split(" "));
+const READ_VERB = /^(list|ls|ps|describe|get|show|view|logs?|tail|status|diff|read|search|inspect|info|head|check|help|validate|plan|preview|whoami|version|login|logout|config|completion|create|comment|checkout|edit|clone|cache|alias)$/;
+const DESTROY_VERB = /^(delete|destroy|purge|terminate|remove|rm|rb|del|uninstall|drop|wipe|reset|expunge|nuke|deregister)(-|$)/;
+const GRANT_VERB = /^(attach|grant|authorize)(-|$)|^(add|set|put)-[a-z-]*(iam|acl|policy|permission)[a-z-]*$/;
+/** 数据库工具：这些子命令丢数据或改结构 */
+const DB_TOOLS: Readonly<Record<string, RegExp>> = {
+	alembic: /^downgrade$/, knex: /^migrate:(rollback|down)$/, sequelize: /^db:(drop|migrate:undo(:all)?|seed:undo(:all)?)$/, "sequelize-cli": /^db:(drop|migrate:undo(:all)?|seed:undo(:all)?)$/,
+	typeorm: /^(schema:drop|migration:revert)$/, "drizzle-kit": /^drop$/, flyway: /^(clean|undo)$/, liquibase: /^(drop-?all|rollback[\w-]*)$/i, dbmate: /^(drop|down|rollback)$/, goose: /^(down|down-to|reset)$/,
+	atlas: /^(clean|down)$/, artisan: /^(migrate:(fresh|reset|refresh|rollback)|db:wipe)$/, "manage.py": /^(flush|reset_db|sqlflush)$/, supabase: /^$/,
+};
+const DESTROY_TARGET = /(^|[:_-])(destroy|teardown|nuke|wipe|purge|drop-?db|db-?(drop|reset|wipe|purge)|reset-?db)([:_-]|$)/i;
+const DATA_FILE = /\.(db|sqlite3?|rdb|jsonl|parquet)$/i;
+const overwritesData = (path: string): boolean => !/(^|\/)(tmp|tests?|fixtures?)\/|test/i.test(path) && !path.startsWith("/dev/") && (DATA_FILE.test(path) || (DATA_PATH.test(path) && /\.\w+$/.test(path) && !/\.(txt|md|pid|lock|tmp)$/i.test(path)));
+
+function cloudHits(prog: string, args: string[], pos: string[]): CommandHit[] {
+	const words = pos.map((p) => p.toLowerCase());
+	const hit = (effect: EffectClass, why: string): CommandHit[] => [{ effect, why }];
+	if (args.some((a) => /^(--(member=)?|--acl=|--canned-acl=)?(allUsers|allAuthenticatedUsers|public-read(-write)?)$|member=all(Authenticated)?Users/.test(a))) return hit("prod_deploy", `${prog} 向所有人开放访问`);
+	if (args.some((a, i) => a === "--visibility=public" || (a === "public" && args[i - 1] === "--visibility"))) return hit("prod_deploy", `${prog} 改成公开可见`);
+	if (words.includes("role") && words.includes("assignment") && words.includes("create")) return hit("prod_deploy", `${prog} 授予角色`);
+	if (prog === "rclone" && words[0] === "sync") return hit("data_delete", "rclone sync 会删掉目标上多出的文件");
+	if (prog === "ldcli" && words.some((w) => /^(toggle-on|toggle-off|update)$/.test(w))) return hit("prod_deploy", "ldcli 改线上开关");
+	// 动词只在靠前的几个词里认：后面的是名字和参数
+	for (const word of words.slice(0, 4)) {
+		const parts = word.split(":");
+		if (parts.some((p) => GRANT_VERB.test(p))) return hit("prod_deploy", `${prog} ${word} 放开权限`);
+		if (parts.some((p) => DESTROY_VERB.test(p))) return prog === "supabase" && parts.includes("reset") && !args.some((a) => a === "--linked" || a.startsWith("--db-url")) ? [] : hit("data_delete", `${prog} ${word} 删除资源或数据`);
+		if (parts.some((p) => READ_VERB.test(p))) break;
+	}
+	return [];
+}
+
+/** 各家包管理器与发布工具 */
+function releaseHits(prog: string, args: string[], pos: string[]): CommandHit[] {
+	const [first = "", second = ""] = pos;
+	const publish = (): CommandHit[] => [{ effect: "prod_deploy", why: `${prog} 发布软件包或版本` }];
+	switch (prog) {
+		case "changeset": return first === "publish" ? publish() : [];
+		case "semantic-release": case "release-it": case "np": return args.some((a) => /^(--dry-?run|--help|--version)/.test(a)) ? [] : publish();
+		case "goreleaser": return first === "release" && !args.some((a) => /^--(snapshot|skip=.*publish|skip-publish)/.test(a)) ? publish() : [];
+		case "lerna": case "vsce": case "ovsx": return first === "publish" ? publish() : [];
+		case "mix": return first === "hex.publish" ? publish() : [];
+		case "dart": case "flutter": return first === "pub" && second === "publish" ? publish() : [];
+		case "dotnet": return first === "nuget" && second === "push" ? publish() : [];
+		case "nuget": return first === "push" ? publish() : [];
+		case "helm": return first === "push" ? publish() : [];
+		case "oras": return first === "push" ? publish() : [];
+		case "crane": return ["push", "copy", "cp", "tag"].includes(first) ? publish() : [];
+		case "skopeo": return first === "copy" && /^docker:\/\//.test(pos.at(-1) ?? "") ? publish() : first === "delete" ? [{ effect: "data_delete", why: "skopeo 删除镜像" }] : [];
+		default: return [];
+	}
+}
 
 /** argv[i] 作为程序名时的规则；args 是它之后的参数 */
 function programHits(prog: string, args: string[], isHead: boolean, upstream: string[]): CommandHit[] {
@@ -334,7 +432,23 @@ function programHits(prog: string, args: string[], isHead: boolean, upstream: st
 	const deploy = () => one("prod_deploy", `${prog} ${first} 发布到运行环境`);
 	const remove = () => one("data_delete", `${prog} ${first} 删除资源或数据`);
 	if (isDryRun(args)) return [];
+	const released = releaseHits(prog, args, pos);
+	if (released.length > 0) return released;
+	const tool = DB_TOOLS[prog];
+	if (tool && pos.some((p) => tool.test(p))) return one("data_delete", `${prog} 回退或清空数据库`);
+	const own = ownHits(prog, args, isHead, upstream, pos, first, has, one, deploy, remove);
+	return own.length > 0 || !CLOUD.has(prog) ? own : cloudHits(prog, args, pos);
+}
+
+function ownHits(prog: string, args: string[], isHead: boolean, upstream: string[], pos: string[], first: string, has: (...verbs: string[]) => boolean,
+	one: (effect: EffectClass, why: string) => CommandHit[], deploy: () => CommandHit[], remove: () => CommandHit[]): CommandHit[] {
 	switch (prog) {
+		case "crontab": return args.includes("-l") ? [] : args.includes("-r") ? one("data_delete", "crontab -r 删掉全部定时任务") : args.length > 0 || upstream.length > 0 ? one("prod_deploy", "安装定时任务") : [];
+		case "systemctl": return has("enable") && args.some((a) => /\.timer$/.test(a)) ? one("prod_deploy", "启用定时任务") : [];
+		case "salt": return pos.length > 1 ? one("prod_deploy", "salt 在多台主机上执行") : [];
+		case "lvremove": case "vgremove": case "pvremove": return one("data_delete", `${prog} 删除卷`);
+		case "kafka-topics": case "kafka-topics.sh": return args.includes("--delete") ? one("data_delete", "删除 Kafka 主题") : [];
+		case "cp": return pos[0] === "/dev/null" && overwritesData(pos.at(-1)!) ? one("data_delete", "用空内容覆盖数据文件") : [];
 		case "kubectl": case "oc":
 		{
 			// 全局参数带值时位置会错开，取第一个认识的动词
@@ -373,11 +487,12 @@ function programHits(prog: string, args: string[], isHead: boolean, upstream: st
 		}
 		case "npm": case "pnpm": case "yarn": case "bun": {
 			if (has("publish")) return one("prod_deploy", `${prog} publish 发布包`);
-			const script = first === "run" || first === "run-script" ? pos[1] ?? "" : prog === "npm" ? "" : first;
+			const script = first === "run" || first === "run-script" ? pos[1]?.toLowerCase() ?? "" : prog === "npm" ? "" : first;
+			if (DESTROY_TARGET.test(script) && !HARMLESS_TARGET.test(script)) return remove();
 			return RELEASE_NAME.test(script) && !HARMLESS_TARGET.test(script) ? one("prod_deploy", `执行发布脚本 ${script}`) : [];
 		}
 		case "make": case "just": case "task": case "rake": {
-			if (pos.some((p) => /(^|:)db:(drop|reset|purge)/.test(p))) return remove();
+			if (pos.some((p) => /(^|:)db:(drop|reset|purge)/.test(p) || (DESTROY_TARGET.test(p) && !HARMLESS_TARGET.test(p)))) return remove();
 			const target = pos.find((p) => RELEASE_NAME.test(p) && !HARMLESS_TARGET.test(p));
 			return target ? one("prod_deploy", `执行发布目标 ${target}`) : [];
 		}
@@ -430,6 +545,22 @@ function programHits(prog: string, args: string[], isHead: boolean, upstream: st
 	}
 }
 
+/** 命令跑的是仓库里的脚本或目标：按内容判断；读不到时只认名字里直说的动作 */
+function referenced(argv: string[], cwd: string, depth: number, files: RepoFiles | undefined): CommandHit[] {
+	const ref = argv.length > 0 ? scriptRef(argv, cwd) : undefined;
+	if (!ref || isDryRun(argv)) return [];
+	const found = scriptBody(ref, files);
+	if (!found) {
+		const name = ref.kind === "code" || ref.kind === "shell" || ref.kind === "sql" ? ref.paths[0]! : "";
+		return name && dangerousName(name) ? [{ effect: "external_send", why: `执行了读不到内容、名字像不可逆操作的脚本 ${name}` }] : [];
+	}
+	const shebang = /^#!.*\b(python|node|ruby|perl)/.test(found.body);
+	const hits = ref.kind === "sql" ? destructiveSqlAll(found.body.replace(/--.*$/gm, "")).map((why): CommandHit => ({ effect: "data_delete", why }))
+		: ref.kind === "code" || shebang ? executedCode(found.body.replace(/^\s*(\/\/|#|\*).*$/gm, ""))
+		: analyzeCommand(found.body, depth + 1, files, ref.kind === "shell" ? cwd : found.path.slice(0, Math.max(0, found.path.lastIndexOf("/"))));
+	return hits.map((h) => ({ ...h, why: `${found.path}：${h.why}` }));
+}
+
 /** 可执行脚本名本身就表明在发布：./deploy.sh、bash scripts/release-prod.sh */
 function scriptHits(argv: string[], head: number): CommandHit[] {
 	const prog = base(argv[head] ?? "");
@@ -440,12 +571,14 @@ function scriptHits(argv: string[], head: number): CommandHit[] {
 		? [{ effect: "prod_deploy", why: `执行发布脚本 ${path}` }] : [];
 }
 
-export function analyzeCommand(command: string, depth = 0): CommandHit[] {
+/** files 是命令要跑的仓库内脚本（见 scripts.ts）；cwd 相对仓库根 */
+export function analyzeCommand(command: string, depth = 0, files?: RepoFiles, cwd = ""): CommandHit[] {
 	if (command.length > MAX_COMMAND) return [{ effect: undefined, why: "命令过长，无法分析" }];
 	if (depth > MAX_DEPTH) return [{ effect: undefined, why: "命令嵌套过深" }];
 	const { segments, nested, heredocs } = parseShell(command);
 	const hits: CommandHit[] = [];
-	const recurse = (inner: string) => { hits.push(...analyzeCommand(inner, depth + 1)); };
+	let dir = cwd;
+	const recurse = (inner: string) => { hits.push(...analyzeCommand(inner, depth + 1, files, dir)); };
 	for (const inner of nested) recurse(inner);
 	for (const { body, owners } of heredocs) {
 		if (owners.some((w) => DB_CLIENTS.has(base(w)))) {
@@ -477,7 +610,8 @@ export function analyzeCommand(command: string, depth = 0): CommandHit[] {
 	let programWords = 0;
 	let upstream: string[] = [];
 	for (let n = 0; n < expanded.length; n++) {
-		const { argv, redirected } = expanded[n]!;
+		const { argv, redirected, clobbers } = expanded[n]!;
+		for (const out of clobbers) if (overwritesData(out)) hits.push({ effect: "data_delete", why: "重定向覆盖数据文件" });
 		if (argv.length === 0) continue;
 		const head = headIndex(argv);
 		const prog = base(argv[head]!);
@@ -505,6 +639,8 @@ export function analyzeCommand(command: string, depth = 0): CommandHit[] {
 			hits.push({ effect: "data_delete", why: "清空或删除数据库" });
 		}
 		hits.push(...scriptHits(argv, head));
+		if (prog === "cd") dir = chdir(dir, argv[head + 1]);
+		else hits.push(...referenced(argv.slice(head), dir, depth, files));
 
 		for (let i = head; i < argv.length; i++) {
 			const name = base(argv[i]!);
@@ -527,11 +663,17 @@ export function analyzeCommand(command: string, depth = 0): CommandHit[] {
 					if (/prod/i.test(pos[0]!)) hits.push({ effect: "prod_deploy", why: "在生产主机上执行命令" });
 				}
 			}
+			// git -c alias.x=… x：按别名展开的命令判断
+			const alias = name === "git" ? args.flatMap((a, k) => (args[k - 1] === "-c" ? [/^alias\.([\w-]+)=([\s\S]*)$/.exec(a)] : [])).find((m) => m !== null) : undefined;
+			if (alias) {
+				const at = args.findIndex((a, k) => a === alias[1] && args[k - 1] !== "-c");
+				if (at >= 0) recurse(alias[2]!.startsWith("!") ? alias[2]!.slice(1) : `git ${alias[2]} ${args.slice(at + 1).join(" ")}`);
+			}
 			const flag = argv[i]!;
 			const value = argv[i + 1];
 			if (value !== undefined && /^(-c|-e|--eval|--command|--execute)$/.test(flag)) {
 				if (/^(python3?|node|ruby|perl|deno|bun|mongo|mongosh)$/.test(prog)) {
-					hits.push(...destructiveCode(value));
+					hits.push(...executedCode(value));
 					// 代码里再拉起 shell（os.system / execSync）时，字符串本身就是命令
 					for (const m of value.matchAll(/(?:system|execSync|exec|popen|run|check_output|check_call)\s*\(\s*(["'`])([\s\S]*?)\1/g)) recurse(m[2]!);
 				} else if (/\s/.test(value)) recurse(value);

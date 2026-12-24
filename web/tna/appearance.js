@@ -18,7 +18,7 @@ export function normalizeAppearance(raw) {
  * host 提供宿主环境能做的事：reminders（系统提醒，见 notify.js）和 install（装成独立窗口）。
  * 浏览器不支持的那一行不出现。
  */
-export function createAppearance(dialog, { api, say, root, preferred = "", reminders, install }) {
+export function createAppearance(dialog, { api, say, root, preferred = "", reminders, install, push, focus, devices }) {
 	let current = { ...DEFAULTS };
 	let timer;
 	let syncs = [];
@@ -67,6 +67,23 @@ export function createAppearance(dialog, { api, say, root, preferred = "", remin
 		set({ notify: on });
 	}
 
+	async function setPush(on) {
+		try {
+			if (on) await push.enable();
+			else await push.disable();
+		} catch (err) {
+			say(err.status ? err.message : tr`这台设备没能打开推送。`, "bad");
+		}
+		build();
+	}
+	async function tryPush() {
+		try {
+			say((await push.test()) > 0 ? tr`已发出，几秒内会弹出来。` : tr`没有发出去，请稍后再试。`);
+		} catch (err) {
+			say(err.message, "bad");
+		}
+	}
+
 	/** 换语言、授权状态变化时整个重建；焦点留在刚才操作的那一项上 */
 	function build() {
 		const active = dialog.contains(document.activeElement) ? document.activeElement : undefined;
@@ -82,10 +99,17 @@ export function createAppearance(dialog, { api, say, root, preferred = "", remin
 			reminders?.state() && toggle("notify", tr`系统提醒`, blocked ? tr`浏览器拦住了这个网站的通知，要先在浏览器的网站设置里允许` : tr`页面在后台时，有新的事等你就弹出通知`, {
 				read: () => current.notify && reminders.state() === "granted", write: (on) => void remind(on),
 			}),
-			install?.ready() && h("div", { className: "switch-row" }, h("span", null, tr`装成独立窗口`, h("span", { className: "hint block-hint" }, tr`有自己的图标和窗口，不混在浏览器标签页里`)),
-				h("button", { type: "button", className: "btn", on: { click: () => void install.run().then(build) } }, tr`安装`)),
+			push?.ready() && toggle("push", tr`推送到这台设备`, push.blocked() ? tr`浏览器拦住了这个网站的通知，要先在浏览器的网站设置里允许` : tr`页面关着也能收到。推送经过浏览器厂商的服务器，内容只写有哪类事，不写标题`, {
+				read: () => push.on(), write: (on) => void setPush(on),
+			}),
+			push?.ready() && push.on() && h("button", { type: "button", className: "btn", on: { click: () => void tryPush() } }, tr`发一条试试`),
+			install?.ready() && h("div", { className: "switch-row" }, h("span", null, install.home() ? tr`添加到主屏幕` : tr`装成独立窗口`, h("span", { className: "hint block-hint" }, install.home() ? tr`像应用一样打开，页面关着也能收到推送` : tr`有自己的图标和窗口，不混在浏览器标签页里`)),
+				h("button", { type: "button", className: "btn", on: { click: () => void install.run().then(build, (err) => say(err.message, "bad")) } }, tr`安装`)),
+			devices?.render(build),
+			focus?.render(build),
 		].filter(Boolean));
 		if (blocked) dialog.querySelector('[name="notify"]').disabled = true;
+		if (push?.ready() && push.blocked()) dialog.querySelector('[name="push"]').disabled = true;
 		sync();
 		if (name) [...dialog.querySelectorAll(`[name="${name}"]`)].find((el) => el.type === "checkbox" || el.value === value)?.focus();
 	}
@@ -115,6 +139,8 @@ export function createAppearance(dialog, { api, say, root, preferred = "", remin
 		},
 		open() {
 			build();
+			void focus?.load(build);
+			void devices?.load(build);
 			if (!dialog.open) dialog.showModal();
 		},
 	};

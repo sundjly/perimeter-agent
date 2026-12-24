@@ -95,7 +95,7 @@ describe("kill -9 与恢复", { concurrency: false, timeout: 90_000 }, () => {
 		const tokens = (of: any[]) => of.reduce((s, e) => s + e.body.usage.inputTokens, 0);
 		// mock 每次回复 100 个输入 token：执行的用量带 runId，起草与验证的不带
 		assert.equal(tokens(records.filter((e) => e.body.runId)), 100 * modelCalls, "执行用量既没漏记也没重复记");
-		assert.ok(tokens(records.filter((e) => !e.body.runId)) <= 100 * (calls("drafter", goal).length + 1), "起草与验证的用量不重复记");
+		assert.ok(tokens(records.filter((e) => !e.body.runId)) <= 100 * (calls("drafter", goal).length + calls("attribution", goal).length + 1), "起草、归属与验证的用量不重复记");
 		assert.equal((await detail(id)).usage.inputTokens, tokens(records));
 		assert.equal(count(list, "review.ready"), 1);
 		assert.equal(count(list, "work.submitted"), 1);
@@ -138,7 +138,7 @@ describe("kill -9 与恢复", { concurrency: false, timeout: 90_000 }, () => {
 		const list = await intact(id, goal, 2);
 		assert.equal(calls("verifier", goal).length, 2, "验证没有副作用，从头再做一次");
 		assert.equal(count(list, "verifier.reported"), 1);
-		assert.equal(count(list, "evidence.attached"), 1);
+		assert.deepEqual(list.filter((e: any) => e.body.type === "evidence.attached").map((e: any) => e.body.evidence.kind).sort(), ["repro", "test_result"], "判据结果与复现步骤各一条，没有因为重做而重复");
 	});
 
 	test("推送之后、记账之前被杀：恰好一个交付提交", async () => {
