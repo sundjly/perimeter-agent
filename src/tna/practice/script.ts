@@ -154,6 +154,6 @@ export function perform(prompt: string, read: Read): Step[] {
 				done(say("更新日志写好了；标签按你的答复处理", "The changelog is written; the tag followed your answer"), say("更新日志", "Changelog"), NOTES),
 			];
 		}
-		default: return [report({ status: "blocked", summary: UNKNOWN[lang] })];
+		default: return [report({ status: "blocked", summary: UNKNOWN[lang], practiceOnly: true })];
 	}
 }

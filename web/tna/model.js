@@ -462,7 +462,7 @@ const EVENTS = {
 	"task.taken_over": (b) => tr`${b.by} 接管`,
 	"task.failed": (b) => tr`失败：${b.reason}`,
 	"task.retried": (b) => tr`重试：${b.reason}`,
-	"task.cancelled": (b) => tr`取消：${b.reason === "rejected" ? tr`审阅时拒绝` : b.reason}`,
+	"task.cancelled": (b) => tr`取消：${b.practiceOnly ? tr`练习里只会做示例任务` : b.reason === "rejected" ? tr`审阅时拒绝` : b.reason}`,
 	"executor.changed": (b) => tr`改由 ${[b.executor.agent, b.executor.model].filter(Boolean).join("/")} 执行：${b.reason}`,
 	"autonomy.changed": (b) => tr`自主等级改为 ${b.level}：${b.reason}`,
 	"ownership.changed": (b) => tr`移交：${b.reason}`,

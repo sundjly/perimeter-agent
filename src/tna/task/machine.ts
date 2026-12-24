@@ -574,6 +574,7 @@ function project(t: Task, e: TaskEvent, b: TaskEventBody): void {
 		case "dependency.resubmitted": addUnique((t.staleUpstream ??= []), b.title); break;
 		case "task.cancelled":
 			t.cancelReason = b.reason;
+			if (b.practiceOnly) t.practiceOnly = true;
 			delete t.reviewConfirmations;
 			withdrawOpen(t, e.at, e.actor);
 			break;

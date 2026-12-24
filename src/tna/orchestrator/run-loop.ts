@@ -567,6 +567,8 @@ async function settleRun(core: Core, driver: Driver, outcome: RunOutcome): Promi
 		else if (report.status === "done" && late) core.update(tenantId, taskId, (s) => { s.nextReason = "context_corrected"; });
 		else if (report.status === "decision") askDecision(core, fresh, run, decision!);
 		else if (report.status === "blocked" && report.wait) enterWait(core, fresh, run, report.summary, report.wait);
+		// 练习剧本之外的活没有人能「处理」：直接结束，不占着人的收件箱
+		else if (report.status === "blocked" && report.practiceOnly && core.settings.practice) core.append(tenantId, core.sys(tenantId).actor, taskId, { type: "task.cancelled", reason: "练习里只会做示例任务", practiceOnly: true });
 		else if (report.status === "blocked") askBlocked(core, fresh, run, report.summary);
 		else if (run.purpose === "plan") askPlan(core, fresh, run, report, !parsed.ok);
 		else if (skippedOperations(core, fresh).length > 0) askSkipped(core, fresh, run, report, diff, !parsed.ok);

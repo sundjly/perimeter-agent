@@ -4,6 +4,7 @@ import { formatSpan, KIND_LABELS, liveSteps, SPAN_STATUS_LABELS, spanFailed, ste
 import { agentOptions, AUTONOMY_LABELS, describeChanges, describeEvent, doneCount, executorName, foldEvents, formatDuration, formatTime, formatUsd, parseExecutor, progressText, stateLabel, STATE_LABELS, toneOf } from "../model.js";
 import { button, copyable, field, heading, input, lazyBlock, riskChip, section, select, tag } from "../ui.js";
 import { decisionPanel } from "./decision.js";
+import { practiceCard } from "./practice.js";
 import { originSection, pullsSection, releasePanel } from "./release.js";
 import { holding, takeoverPanel } from "./takeover.js";
 
@@ -243,8 +244,9 @@ function askDock(ctx, task) {
 	const next = task.state === "in_review" ? [tr`结果已经准备好，等你审阅。`, tr`去审阅`, view("review")]
 		: task.state === "clarifying" ? [tr`契约草案写好了，确认后开始执行。`, tr`确认契约`, view("contract")]
 			: task.state === "failed" ? [tr`它停在这里了，重试还是放弃由你定。`, tr`写明原因再试`, retry] : undefined;
-	if (open.length === 0 && !next) return null;
-	return h("section", { className: "ask-dock", ariaLabel: tr`需要你决定` },
+	if (open.length === 0 && !next && !task.practiceOnly) return null;
+	return h("section", { className: "ask-dock", ariaLabel: task.practiceOnly ? tr`这件事要用真的 agent 来做` : tr`需要你决定` },
+		task.practiceOnly && h("div", { className: "ask-card" }, practiceCard(ctx, task.id, task.intent.goal)),
 		open.map((r) => h("div", { className: "ask-card" }, h("h2", null, ts(r.question)), decisionPanel(ctx, task.id, r))),
 		next && h("div", { className: "ask-card ask-next" }, h("p", null, next[0]), button(ctx, next[1], next[2], { kind: "primary" })));
 }

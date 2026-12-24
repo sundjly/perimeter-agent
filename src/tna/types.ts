@@ -445,6 +445,8 @@ export interface Task {
 	staleUpstream?: string[];
 	failure?: { reason: string; at: number };
 	cancelReason?: string;
+	/** 因为练习剧本做不了而结束：界面据此引导去用真的 agent */
+	practiceOnly?: boolean;
 	createdAt: number;
 	updatedAt: number;
 	/** 首次进入各状态的时间，用于周期与审阅时长指标 */
@@ -509,7 +511,7 @@ export type TaskEventBody =
 	| { type: "task.taken_over"; by: string }
 	| { type: "task.failed"; reason: string }
 	| { type: "task.retried"; reason: string }
-	| { type: "task.cancelled"; reason: string }
+	| { type: "task.cancelled"; reason: string; practiceOnly?: boolean }
 	| { type: "autonomy.changed"; level: AutonomyLevel; reason: string }
 	/** 下一次运行起换成这个 agent；工作区不变 */
 	| { type: "executor.changed"; executor: ExecutorChoice; reason: string }

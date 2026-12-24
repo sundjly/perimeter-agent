@@ -262,6 +262,8 @@ export function taskRoutes(app: TnaAppPort, db: TnaDb, slowMs: number, budgetAle
 			return {
 				...(budget ? { budget } : {}),
 				...inbox, items: shape(inbox.items), digest: shape(inbox.digest),
+				// 练习里做不了的事：已经结束，不算在等人，但收件箱里要说一声
+				...(practice ? { practiceOnly: app.store.list(r.ctx, { states: ["cancelled"] }).filter((t) => t.practiceOnly && r.view.canRead(t.id)).map((t) => ({ taskId: t.id, goal: r.view.publicTask(t).intent.goal })) } : {}),
 				groups: inbox.groups.map((g) => ({ ...g, taskIds: g.taskIds.filter((id) => r.view.canRead(id)) })).filter((g) => g.taskIds.length > 1),
 			};
 		}),

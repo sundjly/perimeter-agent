@@ -84,6 +84,14 @@ for (const lang of ["zh", "en"] as const) {
 			const { task } = await client.json("POST", "/messages", { body: { text: lang === "zh" ? "把数据库换成 Postgres" : "Move the database to Postgres", project: "corner-shop", kind: "task" } });
 			const drafted = await until("起草", async () => { const t = await show(task.id); return t.draft ? t : undefined; });
 			assert.match(JSON.stringify(drafted.draft), /npx tna-cli/);
+			// 确认之后直接结束：不变成「被卡住了」来问人，收件箱另列一张卡
+			await client.json("POST", `/tasks/${task.id}/confirm`, { body: { expectedVersion: drafted.version, tookMs: 0, ...(drafted.draftHash ? { draftHash: drafted.draftHash } : {}) } });
+			const ended = await reach(task.id, "cancelled");
+			assert.equal(ended.practiceOnly, true);
+			assert.deepEqual(ended.decisionRequests, []);
+			const inbox = await client.json("GET", "/inbox");
+			assert.ok(!inbox.items.some((i: { taskId: string }) => i.taskId === task.id));
+			assert.deepEqual(inbox.practiceOnly, [{ taskId: task.id, goal: ended.intent.goal }]);
 		});
 	});
 }

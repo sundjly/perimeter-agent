@@ -5,6 +5,7 @@ import { batchEligibility, categoryLabel, CATEGORY_LABELS, formatDuration, forma
 import { button, empty, field, input, riskChip } from "../ui.js";
 import { batchId } from "./batch.js";
 import { decisionPanel } from "./decision.js";
+import { dismissKey, practiceCard } from "./practice.js";
 
 const batches = new Map();
 
@@ -178,13 +179,16 @@ export const inboxView = {
 			// 提交后分组会从服务端消失，结果仍要能逐条看到
 			...done.map(([key]) => batchPanel(ctx, { taskIds: JSON.parse(key), project: batches.get(key).cards[0].card.project ?? "", taskType: tr`批量结果` })),
 		];
+		const beyond = (data.practiceOnly ?? []).filter((p) => !ctx.draft(dismissKey(p.taskId), ""));
 		return h("div", { className: "inbox" },
-			ctx.me.practice && practiceNote(ctx),
+			// 下面已经有带命令的卡片时，顶上那条练习说明就不重复了
+			ctx.me.practice && beyond.length === 0 && practiceNote(ctx),
 			h("div", { className: "page-head" },
 				h("h1", null, tr`收件箱`),
 				h("span", { className: "hint" }, tr`${data.items.length} 件等你 · 今日打断 ${data.interruptsToday}/${data.interruptLimit}`)),
 			data.budget && h("div", { className: "notice warn" }, h("strong", null, tr`本月账单已到预算的 ${Math.round(data.budget.ratio * 100)}%`), button(ctx, tr`看账单`, () => ctx.go({ view: "admin", id: "billing" }), { kind: "link" })),
 			data.quietUntil && h("p", { className: "hint" }, tr`免打扰到 ${formatTime(data.quietUntil)}：可以等的都放在下面的摘要里。`),
+			beyond.length > 0 && h("ul", { className: "items practice-rows" }, beyond.map((p) => h("li", null, practiceCard(ctx, p.taskId, p.goal, () => ctx.go({ view: "task", id: p.taskId }))))),
 			categoryChips(ctx, data.items, picked),
 			data.items.length === 0
 				? empty(tr`没有要你处理的事。在下面写一句话可以交办新任务。`)

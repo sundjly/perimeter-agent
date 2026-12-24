@@ -125,9 +125,11 @@ export interface TnaAppOptions {
 	repoSource?: (repo: string) => string | undefined;
 	/** 采集截图、性能对比与文档；没有它就如实记成未验证 */
 	evidence?: EvidenceCollector;
+	/** `tna try` 的练习 */
+	practice?: boolean;
 }
 
-type Optional = "agents" | "evidence" | "judge" | "triage" | "repoCheckout" | "repoSource" | "calibrateSameModel";
+type Optional = "agents" | "evidence" | "judge" | "triage" | "repoCheckout" | "repoSource" | "calibrateSameModel" | "practice";
 export type Settings = Required<Omit<TnaAppOptions, Optional>> & Pick<TnaAppOptions, Optional>;
 
 export function withDefaults(options: TnaAppOptions): Settings {

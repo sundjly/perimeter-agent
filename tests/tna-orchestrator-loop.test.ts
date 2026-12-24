@@ -111,9 +111,10 @@ it("决策超时按推荐项续跑", async (h) => {
 	assert.match(h.executor.specs[1]!.prompt, /选择：乙/);
 });
 
+// 带着练习剧本的标记也一样：只有练习里才认
 it("blocked：带原因进入收件箱，人可以让它继续或停止", async (h) => {
 	let turn = 0;
-	h.executor.script = async (run) => (++turn === 1 ? run.complete({ status: "blocked", summary: "缺少测试账号" }) : run.complete({}));
+	h.executor.script = async (run) => (++turn === 1 ? run.complete({ status: "blocked", summary: "缺少测试账号", practiceOnly: true }) : run.complete({}));
 	const id = await h.run();
 	assert.equal(h.task(id).state, "waiting");
 	assert.ok(h.app.inbox(alice).items.some((i) => i.ask.includes("缺少测试账号")));

@@ -143,6 +143,7 @@ export async function startTna(config: ServerConfig, log: (line: string) => void
 			executorModel: config.executorModel,
 			...(catalog ? { agentTools: true, agents: catalog } : {}),
 			deliverer: new GitBranchDeliverer(git),
+			...(config.practice ? { practice: true } : {}),
 			policy: config.policy,
 			evidence,
 			models: {

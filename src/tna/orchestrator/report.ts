@@ -5,6 +5,8 @@
 
 export interface AgentReport {
 	status: "done" | "decision" | "blocked";
+	/** 练习剧本做不了这件事；只有练习里的编排器认它 */
+	practiceOnly?: true;
 	summary: string;
 	plan?: string[];
 	changeGroups?: { intent: string; summary: string; files: string[] }[];
@@ -183,6 +185,8 @@ export function parseReport(finalText: string): ReportResult {
 			return subject ? { content, subject } : { content };
 		});
 		if (learned) report.learned = learned;
+
+		if (status === "blocked" && own(o, "practiceOnly") === true) report.practiceOnly = true;
 
 		const wait = status === "blocked" ? parseWait(own(o, "wait")) : undefined;
 		if (wait) report.wait = wait;
