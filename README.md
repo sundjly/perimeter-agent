@@ -66,11 +66,11 @@ npx tna-cli try
 
 ![tna try: the agent's work passes its tests, a second model finds a bug, you send it back, and accept the fix](docs/images/try-en.webp)
 
-The real thing finds your installed agents, recognizes your test command and opens the browser. You need Node.js 22.19+ and git, but no Docker. With a signed-in agent you don't need an API key. Without one, give the [built-in pi](#no-agent-installed) a key, or start Ollama. If you'd rather skip the terminal, install the [desktop app](#desktop-and-phone), which includes its own runtime. TNA sends no usage data. Your code goes only to the model providers your agents already use, or the one you pick for pi. Prefer the terminal? [Everything works there too](#from-the-terminal).
+The real thing finds your installed agents, recognizes your test command and opens the browser. You need Node.js 22.19+ and git, but no Docker. With a signed-in agent you don't need an API key. Without one, give the [built-in pi](#no-agent-installed) a key, or start Ollama. TNA sends no usage data. Your code goes only to the model providers your agents already use, or the one you pick for pi. Prefer the terminal? [Everything works there too](#from-the-terminal).
 
 ![Reviewing a change: verdict, risk and evidence on one screen](docs/images/review-en.webp)
 
-[How the night goes](#how-the-night-goes) · [Checking the checks](#checking-the-checks) · [Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Desktop and phone](#desktop-and-phone) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams)
+[How the night goes](#how-the-night-goes) · [Checking the checks](#checking-the-checks) · [Design](#design) · [Compared with T3 Code and Orca](#compared-with-t3-code-and-orca) · [How a task moves](#how-a-task-moves) · [Terminal](#from-the-terminal) · [Safety](#safety) · [Agents](#supported-agents) · [Teams](#for-teams) · [Experimental](#experimental-desktop-phone-and-relay)
 
 ## How the night goes
 
@@ -203,8 +203,8 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 | Change agent midway | Yes, with contract, evidence and feedback | Yes, in the same thread | [Yes, by handing off the chat](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/native-chat.mdx) |
 | Starts work by itself | GitHub and Linear issues, failed CI, alerts | [Schedules, webhooks, issues and PRs](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) | Slack, GitHub, Linear, [schedules](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/automations.mdx) |
 | Command line | Every feature, checked by a test | [Threads and workflows](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#host-scripts-t3-thread) | [Broad, and agents can use it too](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/overview.mdx) |
-| Apps | Desktop, web, iOS, Android; the phone apps aren't in the stores yet | Desktop, web, iOS, Android | Desktop, iOS, Android, and a browser client for a paired server |
-| How the phone reaches your computer | Directly when it can, otherwise through an [end-to-end encrypted relay](docs/tna/relay.md) you deploy with one command. No TNA account. Tailscale or your own domain work too | Local network, Tailscale, or [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) with an account | Local network, Tailscale, or [Orca Relay](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) with an account |
+| Apps | Web. Desktop, iOS and Android are [experimental](#experimental-desktop-phone-and-relay) and not in the stores | Desktop, web, iOS, Android | Desktop, iOS, Android, and a browser client for a paired server |
+| How the phone reaches your computer | Local network, Tailscale or your own domain. An [end-to-end encrypted relay](docs/tna/relay.md) you deploy yourself is [experimental](#experimental-desktop-phone-and-relay). No TNA account | Local network, Tailscale, or [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) with an account | Local network, Tailscale, or [Orca Relay](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) with an account |
 | Agents | pi built in, 3 more tested end to end, others through ACP | 9 or more built in, others through ACP | Any agent that runs in a terminal |
 | Company use | Self-hosted server with SSO, tenants and audit export | [Managed policy per machine](https://github.com/pingdotgg/t3code/blob/main/docs/user/managed-policy.md) | [Managed configuration with SSO](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/managed-configuration.mdx) |
 | Usage data | None sent | [Minimal by default](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md), can be turned off | [Optional](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/telemetry.mdx), can be turned off |
@@ -212,7 +212,7 @@ Running ten agents at once is easy now. Telling them clearly what you want, and 
 
 Checked on 23 December 2026 against each project's own documentation. Both ship quickly, so follow the links for the current state, and [tell us](https://github.com/sundjly/perimeter-agent/issues) if a row is wrong.
 
-**Choose T3 Code** if you like to steer agents turn by turn, or want a hosted relay you only have to sign in to. With TNA you deploy your own.
+**Choose T3 Code** if you like to steer agents turn by turn, or want a hosted relay you only have to sign in to. With TNA you deploy your own, and that relay is still experimental.
 
 **Choose Orca** if you want a full workbench: terminals, editor, browser and design mode, SSH and cloud machines, bots in Slack, and the widest choice of agents.
 
@@ -227,18 +227,6 @@ Others worth knowing: [Paradev](https://github.com/paradevai/paradev) (formerly 
 3. **Do something else.** You're interrupted only for real choices, each with options, consequences and a recommendation. There's a daily limit per person, and the rest goes into a digest.
 4. **Review on one screen.** A verdict per criterion, before and after screenshots, the independent check, the reasons for the risk level, and what wasn't verified. Accept low-risk work in bulk.
 5. **Ship.** Push a branch, or open a GitHub pull request and follow its CI. A release always takes two confirmations from a person.
-
-## Desktop and phone
-
-![The phone app: inbox, approving a command, confirming a contract, and work saved while offline](docs/images/phone.webp)
-
-**Desktop** (macOS, Windows, Linux): get the installer from [Releases](https://github.com/sundjly/perimeter-agent/releases). It includes its own runtime. Agents keep working after you close the window, and a badge and a notification tell you when something needs you. On Windows, local agents run in WSL.
-
-**From anywhere**: `tna relay deploy` puts a relay in your own Cloudflare account; the free plan is enough. Your computer dials out to it, so there are no ports to open. Phones connect directly when they can and switch to the relay when they can't. The relay only carries ciphertext. It hasn't been deployed to a live Cloudflare account yet, only to Cloudflare's local runtime. [How it works](docs/tna/relay.md) (in Chinese).
-
-**Phone** (iOS, Android): scan the code under Settings → Phones and devices on your computer. You answer decisions in the app and open the web view for evidence. When you're offline you still see the last inbox, and anything you delegate is saved and sent once you reconnect. Without the app, scan the same code with your camera to use the browser. With a relay set up, you can add that page to an iPhone's Home Screen and use it like an app.
-
-Installing, pairing, notifications and security are covered in [Desktop and phone apps](docs/tna/apps.md) (in Chinese).
 
 ## From the terminal
 
@@ -329,6 +317,26 @@ npx tna-cli key openrouter
 One config file and one process (SQLite, single machine), with OIDC single sign-on, tenants, access tokens, MCP access, usage billed by accepted requirement points, full tenant export and audit export. See the [deployment guide](docs/tna/README.md) and [example config](config/tna.example.yaml). These guides are in Chinese for now.
 
 The headline metric is VOAH: accepted requirements with no escaped defect for 14 days, per hour of human attention. Generated lines of code don't count.
+
+## Experimental: desktop, phone and relay
+
+These three are built but haven't been used under real conditions yet. The command line and the local web page above don't depend on any of them. Try them if you like, and [tell us](https://github.com/sundjly/perimeter-agent/issues) what breaks.
+
+| | Where it stands |
+|---|---|
+| Desktop app | Opened and used automatically on macOS, Windows and Linux after every build. Signing and notarization haven't been run with real accounts; a build without certificates makes the system warn you the first time you open it |
+| Phone apps | Work in the iOS simulator and the Android emulator. Not tested on real devices, and not in the stores |
+| Relay | Only run in Cloudflare's local runtime. It hasn't been deployed to a live Cloudflare account |
+
+![The phone app: inbox, approving a command, confirming a contract, and work saved while offline](docs/images/phone.webp)
+
+**Desktop** (macOS, Windows, Linux): when the apps build for a version, its installers are attached to that version under [Releases](https://github.com/sundjly/perimeter-agent/releases). If they aren't there, that version's build didn't finish. The app includes its own runtime. Agents keep working after you close the window, and a badge and a notification tell you when something needs you. On Windows, local agents run in WSL.
+
+**From anywhere**: `tna relay deploy` puts a relay in your own Cloudflare account; the free plan is enough. Your computer dials out to it, so there are no ports to open. Phones connect directly when they can and switch to the relay when they can't. The relay only carries ciphertext. [How it works](docs/tna/relay.md) (in Chinese).
+
+**Phone** (iOS, Android): scan the code under Settings → Phones and devices on your computer. You answer decisions in the app and open the web view for evidence. When you're offline you still see the last inbox, and anything you delegate is saved and sent once you reconnect. Without the app, scan the same code with your camera to use the browser. With a relay set up, you can add that page to an iPhone's Home Screen and use it like an app.
+
+Installing, pairing, notifications and security are covered in [Desktop and phone apps](docs/tna/apps.md) (in Chinese).
 
 ## Development
 
