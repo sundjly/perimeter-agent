@@ -66,11 +66,11 @@ npx tna-cli try
 
 ![tna try：测试通过了，另一个模型查出问题，一键打回，修好后再接受](docs/images/try-zh.webp)
 
-正式用时，它会自动找到装好的 agent、认出测试命令、打开浏览器。需要 Node.js 22.19+ 和 git，不需要 Docker。有已登录的 agent 就不需要 API key；一个 agent 都没有，给[自带的 pi](#没装-agent-也能用) 一把密钥，或开着 Ollama。不想用终端就装[桌面应用](#桌面和手机应用)，自带运行时。TNA 不收集使用数据，你的代码只会发给这些 agent 本来就在用、或你给 pi 选的模型服务商。习惯用终端的话，[所有功能都有命令](#只用命令行)。
+正式用时，它会自动找到装好的 agent、认出测试命令、打开浏览器。需要 Node.js 22.19+ 和 git，不需要 Docker。有已登录的 agent 就不需要 API key；一个 agent 都没有，给[自带的 pi](#没装-agent-也能用) 一把密钥，或开着 Ollama。TNA 不收集使用数据，你的代码只会发给这些 agent 本来就在用、或你给 pi 选的模型服务商。习惯用终端的话，[所有功能都有命令](#只用命令行)。
 
 ![审阅一个改动：结论、风险、证据在同一屏](docs/images/review-zh.webp)
 
-[它怎么过这一晚](#它怎么过这一晚) · [检查本身也要查](#检查本身也要查) · [设计重点](#设计重点) · [和 T3 Code、Orca 的对比](#和-t3-codeorca-的对比) · [一个任务怎么走](#一个任务怎么走) · [桌面和手机](#桌面和手机应用) · [命令行](#只用命令行) · [安全](#安全) · [支持的 agent](#支持的-agent) · [团队](#给团队用)
+[它怎么过这一晚](#它怎么过这一晚) · [检查本身也要查](#检查本身也要查) · [设计重点](#设计重点) · [和 T3 Code、Orca 的对比](#和-t3-codeorca-的对比) · [一个任务怎么走](#一个任务怎么走) · [命令行](#只用命令行) · [安全](#安全) · [支持的 agent](#支持的-agent) · [团队](#给团队用) · [实验中的](#实验桌面手机中转)
 
 ## 它怎么过这一晚
 
@@ -203,8 +203,8 @@ jobs:
 | 中途换 agent | 可以，契约、证据、打回意见都带过去 | 可以，在同一个线程里换 | [可以，把对话交接过去](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/agents/native-chat.mdx) |
 | 自动开工 | GitHub 与 Linear issue、CI 失败、告警 | [定时、webhook、issue 与 PR](https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md) | Slack、GitHub、Linear、[定时](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/automations.mdx) |
 | 命令行 | 覆盖每个功能，由测试保证 | [线程与工作流](https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md#host-scripts-t3-thread) | [覆盖很广，agent 也能用](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/overview.mdx) |
-| 应用 | 桌面、网页、iOS、Android；手机应用还没上架商店 | 桌面、网页、iOS、Android | 桌面、iOS、Android，配对服务器后可用浏览器 |
-| 手机怎么连回电脑 | 能直连就直连，不能就走[端到端加密的中转](docs/tna/relay.md)，一条命令部署到你自己名下，不用注册 TNA 账号；也可以用 Tailscale 或自己的域名 | 局域网、Tailscale，或登录账号走 [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) | 局域网、Tailscale，或登录账号走 [Orca Relay](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) |
+| 应用 | 网页；桌面、iOS、Android [还在实验](#实验桌面手机中转)，没上架商店 | 桌面、网页、iOS、Android | 桌面、iOS、Android，配对服务器后可用浏览器 |
+| 手机怎么连回电脑 | 局域网、Tailscale 或自己的域名。自己部署的[端到端加密中转](docs/tna/relay.md)[还在实验](#实验桌面手机中转)，不用注册 TNA 账号 | 局域网、Tailscale，或登录账号走 [T3 Connect](https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md) | 局域网、Tailscale，或登录账号走 [Orca Relay](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) |
 | 支持的 agent | 自带 pi，另有 3 个完整实测，其余走 ACP | 内置 9 个以上，其余走 ACP | 任何能在终端里跑的 agent |
 | 公司使用 | 私有部署的服务端：单点登录、多租户、审计导出 | [按机器下发的管理策略](https://github.com/pingdotgg/t3code/blob/main/docs/user/managed-policy.md) | [统一下发的配置，支持单点登录](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/managed-configuration.mdx) |
 | 使用数据 | 不发送 | [默认发送最少量](https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md)，可关 | [可选](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/telemetry.mdx)，可关 |
@@ -212,7 +212,7 @@ jobs:
 
 以上按各项目自己的文档核对，日期是 2026 年 12 月 23 日。两家更新都很快，现状以链接为准；哪一行写错了，请[告诉我们](https://github.com/sundjly/perimeter-agent/issues)。
 
-**选 T3 Code**：你喜欢一轮一轮地带着 agent 走，或者想用现成的中转，登录就行；TNA 的中转要自己部署。
+**选 T3 Code**：你喜欢一轮一轮地带着 agent 走，或者想用现成的中转，登录就行；TNA 的中转要自己部署，而且还在实验。
 
 **选 Orca**：你想要一个完整的工作台，终端、编辑器、浏览器与设计模式、SSH 与云主机、Slack 里的 Bot 都在一处，可选的 agent 也最多。
 
@@ -227,18 +227,6 @@ jobs:
 3. **去忙别的。** 只有真正要你选的才会打断你，每个问题都带选项、后果和推荐；每人每天有打断上限，超出的并进摘要。
 4. **一屏审阅。** 逐条验收结论、改动前后截图、独立验证结论、风险理由，没验证到的部分写在明处。低风险的可以批量接受。
 5. **交付。** 推出一个分支，或在 GitHub 上开 PR、看 CI；上线永远要人确认两次。
-
-## 桌面和手机应用
-
-![手机应用：收件箱、批准一条命令、确认契约、断线时存下的事](docs/images/phone.webp)
-
-**桌面**（macOS、Windows、Linux）：安装包在 [Releases](https://github.com/sundjly/perimeter-agent/releases)。自带运行时；关掉窗口 agent 接着干活，要你时角标和通知会提醒。Windows 上本机的 agent 跑在 WSL 里。
-
-**在外面也连得上**：`tna relay deploy` 把中转放进你自己的 Cloudflare 账号，免费套餐就够。电脑主动连出去，不用开端口；手机能直连就直连，不能就走中转，中转只搬运密文。目前只在 Cloudflare 的本地运行时里测过，还没往真实账号上部署过。原理与限制见[中转](docs/tna/relay.md)。
-
-**手机**（iOS、Android）：在电脑的「设置 → 手机与设备」里扫码配对。要你选的事就地作答，看证据进网页版；断线时看得到上次的内容，交办先存着，连上再发。没装应用，用相机扫同一个码就能在浏览器里用；配了中转，还可以添加到 iPhone 主屏幕当应用用。
-
-安装、配对、通知与安全细节见[桌面应用与手机应用](docs/tna/apps.md)。
 
 ## 只用命令行
 
@@ -329,6 +317,26 @@ npx tna-cli key openrouter
 一份配置文件加一个进程（SQLite，单机）。支持 OIDC 单点登录、多租户、访问令牌、MCP 接入、按已验收需求点计费、整租户导出与审计导出。见[部署说明](docs/tna/README.md#部署服务端)与[配置示例](config/tna.example.yaml)。
 
 度量以「每小时人的注意力交付多少通过验收、14 天没出逃逸缺陷的需求」为准（VOAH），不数生成了多少行代码。
+
+## 实验：桌面、手机、中转
+
+这三样做出来了，但还没在真实条件下用过。上面的命令行和本机网页不依赖其中任何一样；想试可以试，出了问题请[告诉我们](https://github.com/sundjly/perimeter-agent/issues)。
+
+| | 现在到哪一步 |
+|---|---|
+| 桌面应用 | 每次打包后在 macOS、Windows、Linux 上自动打开走一遍。签名和公证还没用真实账号跑过；没配证书的版本，第一次打开系统会警告 |
+| 手机应用 | 在 iOS 和 Android 的模拟器里走通，真机没测，没上架商店 |
+| 中转 | 只在 Cloudflare 的本地运行时里测过，还没往真实账号上部署过 |
+
+![手机应用：收件箱、批准一条命令、确认契约、断线时存下的事](docs/images/phone.webp)
+
+**桌面**（macOS、Windows、Linux）：某一版的应用打包成功时，安装包挂在那一版的 [Releases](https://github.com/sundjly/perimeter-agent/releases) 上；没有就是那一版没打出来。自带运行时；关掉窗口 agent 接着干活，要你时角标和通知会提醒。Windows 上本机的 agent 跑在 WSL 里。
+
+**在外面也连得上**：`tna relay deploy` 把中转放进你自己的 Cloudflare 账号，免费套餐就够。电脑主动连出去，不用开端口；手机能直连就直连，不能就走中转，中转只搬运密文。原理与限制见[中转](docs/tna/relay.md)。
+
+**手机**（iOS、Android）：在电脑的「设置 → 手机与设备」里扫码配对。要你选的事就地作答，看证据进网页版；断线时看得到上次的内容，交办先存着，连上再发。没装应用，用相机扫同一个码就能在浏览器里用；配了中转，还可以添加到 iPhone 主屏幕当应用用。
+
+安装、配对、通知与安全细节见[桌面应用与手机应用](docs/tna/apps.md)。
 
 ## 开发
 
