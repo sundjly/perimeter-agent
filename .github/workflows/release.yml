@@ -64,9 +64,9 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
-  # 应用没打出来就不发 npm：几样东西要么一起出，要么都不出
+  # npm 只等包自己的检查。应用打包慢、要的证书多，它卡住时不该连 `npx tna-cli` 也没有
   npm:
-    needs: [build, apps]
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # 在 npmjs.com 把这个工作流登记为可信发布者后不需要任何令牌
@@ -89,7 +89,7 @@ jobs:
         run: npm publish ./tna-cli-*.tgz --tag "$(case "$TAG" in *-*) echo next ;; *) echo latest ;; esac)"
 
   image:
-    needs: [build, apps]
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -119,8 +119,11 @@ jobs:
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/tna:${{ github.ref_name }}
 
+  # 包和镜像发出去了就建 Release。应用是附带的：打出来就挂上，没打出来在说明里写明。
+  # 之后重跑失败的任务，这一步会跟着重跑，把补出来的安装包挂到同一个 Release 上
   github:
-    needs: [npm, image]
+    needs: [npm, image, apps]
+    if: ${{ !cancelled() && needs.npm.result == 'success' && needs.image.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -129,14 +132,26 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: package
+      # 按名字的模式取：一个都没有时什么也不下，不算错
       - uses: actions/download-artifact@v5
         with:
           pattern: "{desktop,mobile}-*"
           path: apps
           merge-multiple: true
-      - name: Create release
+      - name: Create or update release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
-        run: gh release create "$TAG" tna-cli-*.tgz $(find apps -type f) --repo "$REPO" --title "$TAG" --notes-file notes.md --verify-tag $(case "$TAG" in *-*) echo --prerelease ;; esac)
+          APPS: ${{ needs.apps.result }}
+        run: |
+          mkdir -p apps
+          if [ "$APPS" != success ]; then
+            printf '\n> 这一版的桌面与手机应用没有全部打出来，下面的安装包可能不全。命令行不受影响。\n' >> notes.md
+          fi
+          if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+            gh release upload "$TAG" tna-cli-*.tgz $(find apps -type f) --repo "$REPO" --clobber
+            gh release edit "$TAG" --repo "$REPO" --notes-file notes.md
+          else
+            gh release create "$TAG" tna-cli-*.tgz $(find apps -type f) --repo "$REPO" --title "$TAG" --notes-file notes.md --verify-tag $(case "$TAG" in *-*) echo --prerelease ;; esac)
+          fi

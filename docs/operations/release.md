@@ -1,6 +1,8 @@
 # 发布
 
-推一个 `v<版本号>` 标签，`.github/workflows/release.yml` 就会依次：跑完整 CI；构建并冒烟测试 npm 包；在三个系统和两种手机模拟器上打包桌面与手机应用并真的走一遍 → 发 npm、推容器镜像 → 建 GitHub Release，挂上安装包。版本号必须与根目录、`apps/desktop`、`apps/mobile` 三份 `package.json` 一致，更新日志里必须有同名的一节（`## 1.0.0`），缺一样都会停下。
+推一个 `v<版本号>` 标签，`.github/workflows/release.yml` 就会：跑完整 CI；构建并冒烟测试 npm 包 → 发 npm、推容器镜像 → 建 GitHub Release。桌面与手机应用同时在三个系统和两种手机模拟器上打包并真的走一遍，打出来的安装包挂到同一个 Release 上。版本号必须与根目录、`apps/desktop`、`apps/mobile` 三份 `package.json` 一致，更新日志里必须有同名的一节（`## 1.0.0`），缺一样都会停下。
+
+**npm 和镜像不等应用。** 应用打包失败时，包照样发出去，Release 照样建，说明里会写明安装包不全，整次运行显示为失败。修好后在 Actions 里重跑失败的任务，补出来的安装包会挂到已有的 Release 上，npm 不会重发。
 
 ## 第一次发布前
 
